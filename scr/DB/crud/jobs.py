@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 import hashlib
 import json
+import re
 import sys
 from uuid import UUID
 
@@ -67,6 +68,9 @@ class ClaimedRagChatJob:
     source_revision: int
     question: str | None
     question_digest: str | None
+    request_id: str | None
+    trace_id: str | None
+    traceparent: str | None
     chat_id: UUID | None
     reply_message_id: UUID | None
     state: str
@@ -135,6 +139,36 @@ def _source_revision(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2_147_483_647:
         raise ValueError("source_revision must be a non-negative 32-bit integer")
     return value
+
+
+_CORRELATION_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _durable_correlation(
+    *, request_id: str | None, trace_id: str | None, traceparent: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """Validate server-established opaque lineage before it reaches the ledger."""
+
+    values = (request_id, trace_id, traceparent)
+    if any(value is not None for value in values) and not all(value is not None for value in values):
+        raise ValueError("durable correlation fields must be present together")
+    if request_id is not None:
+        try:
+            if not isinstance(request_id, str) or str(UUID(request_id)) != request_id:
+                raise ValueError
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError("request_id is not a server UUID") from None
+    if trace_id is not None and (
+        not isinstance(trace_id, str) or not _CORRELATION_TRACE_ID.fullmatch(trace_id)
+    ):
+        raise ValueError("trace_id is not a bounded trace identifier")
+    from scr.observability import validate_traceparent
+
+    if traceparent is not None and validate_traceparent(traceparent) != traceparent:
+        raise ValueError("traceparent is not a valid W3C trace context")
+    if traceparent is not None and trace_id is not None and traceparent.split("-", 3)[1] != trace_id:
+        raise ValueError("trace_id does not match traceparent")
+    return request_id, trace_id, traceparent
 
 
 def _pre_dispatch_budget(
@@ -295,6 +329,9 @@ class RagChatJobRepository:
         raven_reply_message_id: str | None,
         global_queue_limit: int,
         owner_queue_limit: int,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         """Accept a verified native source without creating Chat or Message rows."""
 
@@ -304,6 +341,9 @@ class RagChatJobRepository:
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
         question_message_id = validate_job_source_identifier(question_message_id, "question_message_id")
         source_revision = _source_revision(source_revision)
+        request_id, trace_id, traceparent = _durable_correlation(
+            request_id=request_id, trace_id=trace_id, traceparent=traceparent
+        )
         if raven_reply_message_id is not None:
             raven_reply_message_id = validate_job_source_identifier(
                 raven_reply_message_id, "raven_reply_message_id"
@@ -339,7 +379,12 @@ class RagChatJobRepository:
             owner_user_id=access.user_id, global_limit=global_queue_limit, owner_limit=owner_queue_limit
         )
         job = self._insert_or_recover_job(
-            job_id=job_id, **fields, raven_reply_message_id=raven_reply_message_id
+            job_id=job_id,
+            **fields,
+            raven_reply_message_id=raven_reply_message_id,
+            request_id=request_id,
+            trace_id=trace_id,
+            traceparent=traceparent,
         )
         if raven_reply_message_id is not None and job.raven_reply_message_id not in {None, raven_reply_message_id}:
             raise JobConflict("native reply identifier is already bound to different data")
@@ -468,6 +513,7 @@ class RagChatJobRepository:
         self.accept_or_coalesce_native_summary(
             access=access, job_id=summary_job_id, site=job.site, channel_id=job.channel_id,
             question_message_id=job.question_message_id, source_revision=job.source_revision, question=job.question,
+            request_id=job.request_id, trace_id=job.trace_id, traceparent=job.traceparent,
         )
         if title_job_id is not None:
             from .memory import ChatMemoryRepository
@@ -479,6 +525,7 @@ class RagChatJobRepository:
                     access=access, job_id=title_job_id, kind="title", site=job.site,
                     channel_id=job.channel_id, question_message_id=job.question_message_id,
                     source_revision=job.source_revision, question=job.question,
+                    request_id=job.request_id, trace_id=job.trace_id, traceparent=job.traceparent,
                 )
         return job
 
@@ -550,6 +597,9 @@ class RagChatJobRepository:
         question_message_id: str,
         source_revision: int = 0,
         question: str | None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         """Accept a native title/summary task with no projection identifiers."""
         if kind not in {"title", "summary"}:
@@ -558,6 +608,7 @@ class RagChatJobRepository:
             access=access, job_id=job_id, kind=kind, site=site, channel_id=channel_id,
             question_message_id=question_message_id, source_revision=source_revision, question=question,
             chat_id=None, reply_message_id=None, queue_limits=None,
+            request_id=request_id, trace_id=trace_id, traceparent=traceparent,
         )
 
     def accept_native_thread_title_intent(
@@ -571,6 +622,9 @@ class RagChatJobRepository:
         question_message_id: str,
         source_revision: int = 0,
         question: str | None = None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         """Keep the first native title intent for a conversation.
 
@@ -653,6 +707,9 @@ class RagChatJobRepository:
             question_message_id=normalized_question_id,
             source_revision=normalized_revision,
             question=question,
+            request_id=request_id,
+            trace_id=trace_id,
+            traceparent=traceparent,
         )
 
     def accept_or_coalesce_native_summary(
@@ -665,6 +722,9 @@ class RagChatJobRepository:
         question_message_id: str,
         source_revision: int = 0,
         question: str | None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         """Keep one active native summary task per verified owner/site/channel."""
         validate_access_user_id(access.user_id)
@@ -706,6 +766,7 @@ class RagChatJobRepository:
         return self.accept_native_generation_job(
             access=access, job_id=job_id, kind="summary", site=site, channel_id=channel_id,
             question_message_id=question_message_id, source_revision=source_revision, question=question,
+            request_id=request_id, trace_id=trace_id, traceparent=traceparent,
         )
 
     def complete_native_title_if_fenced(
@@ -1683,6 +1744,9 @@ class RagChatJobRepository:
         chat_id: UUID | None,
         reply_message_id: UUID | None,
         queue_limits: tuple[int, int] | None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         validate_access_user_id(access.user_id)
         validate_uuid(job_id, "job_id")
@@ -1696,6 +1760,9 @@ class RagChatJobRepository:
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
         question_message_id = validate_job_source_identifier(question_message_id, "question_message_id")
         source_revision = _source_revision(source_revision)
+        request_id, trace_id, traceparent = _durable_correlation(
+            request_id=request_id, trace_id=trace_id, traceparent=traceparent
+        )
         if question is not None:
             validate_text_content(question)
             if len(question.encode("utf-8")) > MAX_TEXT_BYTES:
@@ -1719,6 +1786,9 @@ class RagChatJobRepository:
             "chat_id": chat_id,
             "reply_message_id": reply_message_id,
             "job_key": key,
+            "request_id": request_id,
+            "trace_id": trace_id,
+            "traceparent": traceparent,
         }
         existing = self._find_matching_job(job_id=job_id, **fields)
         if existing is not None:
@@ -1857,7 +1927,15 @@ class RagChatJobRepository:
         reply_message_id: UUID | None,
         job_key: str,
         raven_reply_message_id: str | None = None,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> None:
+        # Correlation is first-acceptance metadata, deliberately outside the
+        # deterministic source identity.  A retry can arrive under a fresh
+        # HTTP request/span yet must return the already accepted job without
+        # replacing its durable root lineage.
+        del request_id, trace_id, traceparent
         if (
             job.job_key != job_key
             or job.owner_user_id != owner_user_id
@@ -1951,6 +2029,9 @@ class RagChatJobRepository:
             source_revision=job.source_revision,
             question=job.question,
             question_digest=job.question_digest,
+            request_id=job.request_id,
+            trace_id=job.trace_id,
+            traceparent=job.traceparent,
             chat_id=job.chat_id,
             reply_message_id=job.reply_message_id,
             state=job.state,
@@ -2065,6 +2146,9 @@ class RagChatJobAcceptanceCoordinator:
         raven_reply_message_id: str | None,
         global_queue_limit: int,
         owner_queue_limit: int,
+        request_id: str | None = None,
+        trace_id: str | None = None,
+        traceparent: str | None = None,
     ) -> RagChatJob:
         """Run native acceptance under the same strict advisory quota locks."""
 
@@ -2084,6 +2168,7 @@ class RagChatJobAcceptanceCoordinator:
                         question_message_id=question_message_id, source_revision=source_revision, question=question,
                         question_digest=question_digest, raven_reply_message_id=raven_reply_message_id,
                         global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
+                        request_id=request_id, trace_id=trace_id, traceparent=traceparent,
                     )
         finally:
             failed = False

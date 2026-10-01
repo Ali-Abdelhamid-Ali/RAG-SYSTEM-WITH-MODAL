@@ -16,8 +16,17 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+from starlette.datastructures import Headers, MutableHeaders
 
-from scr.observability import configure_safe_namespace_logging
+from scr.observability import (
+    configure_observability_identity,
+    configure_safe_namespace_logging,
+    current_correlation_context,
+    log_metric,
+    start_observability_span,
+    suppress_unsafe_transport_loggers,
+    validate_traceparent,
+)
 
 from .config import GatewaySettings
 
@@ -93,6 +102,22 @@ def _safe_request_id(supplied_id: str) -> str:
     return str(uuid.uuid4())
 
 
+def _gateway_stage(event: str, *, stage: str, request_id: str, outcome: str | None = None, **fields: Any) -> None:
+    """Emit bounded Gateway telemetry without request bodies, URLs, or errors."""
+
+    correlation = current_correlation_context()
+    payload: dict[str, Any] = {
+        "stage": stage,
+        "trace_id": correlation.get("trace_id", request_id),
+        "request_id": request_id,
+        "provider": "gateway",
+        **fields,
+    }
+    if outcome is not None:
+        payload["outcome"] = outcome
+    log_metric(event, **payload)
+
+
 def _authenticated_api_key_id(authorization_values: list[str], keys: tuple[str, ...]) -> str | None:
     """Return a stable, non-secret key identifier for one unambiguous header.
 
@@ -135,11 +160,83 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return parsed
 
 
-def _metric_route(request: Request) -> str:
+def _metric_route(scope: dict[str, Any]) -> str:
     """Use a bounded route label; never turn attacker-controlled paths into series."""
 
-    path = getattr(request.scope.get("route"), "path", None)
+    path = getattr(scope.get("route"), "path", None)
     return path if isinstance(path, str) else "unmatched"
+
+
+class _GatewayRequestContextMiddleware:
+    """Pure ASGI request accounting that keeps a verified span through streaming.
+
+    Function middleware uses a task boundary around ``StreamingResponse``.  This
+    wrapper instead awaits the complete ASGI response in the same task that owns
+    the span's ContextVar tokens, so an authenticated stream can be ended safely
+    on its final byte, client disconnect, or exception.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        state = scope.setdefault("state", {})
+        headers = Headers(scope=scope)
+        state["request_id"] = _safe_request_id(headers.get("x-request-id", ""))
+        started = time.perf_counter()
+        status_code = 500
+        failure: BaseException | None = None
+
+        async def send_with_context(message: dict[str, Any]) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                response_headers = MutableHeaders(scope=message)
+                response_headers["X-Request-ID"] = state["request_id"]
+                response_headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        try:
+            content_lengths = headers.getlist("content-length")
+            if len(content_lengths) == 1 and content_lengths[0].isdigit():
+                configured = scope["app"].state.settings.max_request_bytes
+                if int(content_lengths[0]) > configured:
+                    response = Response(
+                        status_code=413,
+                        content=json.dumps({"error": {"message": "Request body is too large", "type": "invalid_request_error"}}),
+                        media_type="application/json",
+                    )
+                    await response(scope, receive, send_with_context)
+                    return
+            await self.app(scope, receive, send_with_context)
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            route = _metric_route(scope)
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            LATENCY.labels(route).observe(duration_ms / 1000)
+            REQUESTS.labels(route, str(status_code)).inc()
+            _gateway_stage(
+                "stage_end" if status_code < 400 else "stage_failure",
+                stage="http_request", request_id=state["request_id"],
+                outcome="success" if status_code < 400 else "failure",
+                duration_ms=duration_ms, http_status=status_code,
+            )
+            span = state.pop("gateway_observability_span", None)
+            if span is not None:
+                if failure is None and status_code >= 400:
+                    span.end(_GatewayHttpFailure())
+                else:
+                    span.end(failure)
+
+
+class _GatewayHttpFailure(RuntimeError):
+    """Safe synthetic span status for a handled, non-success HTTP response."""
 
 
 async def _acquire(request: Request, service: str) -> asyncio.Semaphore:
@@ -190,6 +287,12 @@ async def _post_with_cold_start_retry(
             )
             upstream = await request.app.state.http.send(built, stream=stream)
         except httpx.HTTPError as error:
+            _gateway_stage(
+                "stage_failure", stage="upstream_headers" if stream else "upstream_response",
+                request_id=request.state.request_id,
+                outcome="failure", duration_ms=int((time.perf_counter() - upstream_started) * 1000),
+                retry_count=attempt - 1, error_class=type(error).__name__,
+            )
             # Do not log the exception text: httpx can include an upstream URL in it.
             # These fields are sufficient to correlate a failure without disclosing
             # an upstream endpoint, request body, or credentials.
@@ -205,9 +308,16 @@ async def _post_with_cold_start_retry(
             raise _error(502, "Modal model service is unreachable") from None
         if upstream.status_code != 503 or not retry_upstream_503:
             UPSTREAM_REQUESTS.labels(service, str(upstream.status_code)).inc()
-            # ``http.send(..., stream=True)`` returns once response headers are
-            # available.  This is deliberately not named TTFB: the first raw
-            # SSE byte is timed separately by ``_timed_upstream_stream``.
+            # A streamed send returns at response headers; a normal send has
+            # consumed the full upstream body. Keep those timings distinct.
+            _gateway_stage(
+                "stage_end", stage="upstream_headers" if stream else "upstream_response",
+                request_id=request.state.request_id,
+                outcome="success" if upstream.status_code < 400 else "failure",
+                duration_ms=int((time.perf_counter() - upstream_started) * 1000),
+                retry_count=attempt - 1, http_status=upstream.status_code,
+                bytes_received=0 if stream else len(upstream.content),
+            )
             LOGGER.info(
                 "gateway_upstream_response_headers service=%s request_id=%s attempt=%s stream=%s response_headers_elapsed_ms=%s status=%s",
                 service,
@@ -262,6 +372,13 @@ class _MedMoReadinessGate:
 
         def log_not_dispatched(*, lock_wait_ms: int) -> None:
             """Record bounded health evidence without upstream details."""
+            _gateway_stage(
+                "stage_failure", stage="readiness", request_id=request.state.request_id,
+                outcome="failure", duration_ms=int((time.perf_counter() - readiness_started) * 1000),
+                retry_count=max(0, attempt - 1), http_status=last_health_status,
+                error_class=last_health_error_class, cache_hit=False,
+                lock_wait_ms=lock_wait_ms, health_http_total_ms=health_http_total_ms,
+            )
             LOGGER.info(
                 "gateway_medmo_readiness request_id=%s outcome=not_dispatched readiness_total_ms=%s lock_wait_ms=%s health_attempts=%s health_http_total_ms=%s last_health_status=%s last_health_error_class=%s",
                 request.state.request_id,
@@ -274,6 +391,11 @@ class _MedMoReadinessGate:
             )
 
         if _cold_start_monotonic() < self._ready_until:
+            _gateway_stage(
+                "stage_end", stage="readiness", request_id=request.state.request_id,
+                outcome="success", duration_ms=0, retry_count=0, cache_hit=True,
+                lock_wait_ms=0, health_http_total_ms=0,
+            )
             LOGGER.info(
                 "gateway_medmo_readiness request_id=%s cache_hit=true readiness_total_ms=0 lock_wait_ms=0 health_attempts=0 health_http_total_ms=0",
                 request.state.request_id,
@@ -288,6 +410,12 @@ class _MedMoReadinessGate:
         try:
             lock_wait_ms = int((time.perf_counter() - lock_wait_started) * 1000)
             if _cold_start_monotonic() < self._ready_until:
+                _gateway_stage(
+                    "stage_end", stage="readiness", request_id=request.state.request_id,
+                    outcome="success", duration_ms=int((time.perf_counter() - readiness_started) * 1000),
+                    retry_count=0, cache_hit=True, lock_wait_ms=lock_wait_ms,
+                    health_http_total_ms=0,
+                )
                 LOGGER.info(
                     "gateway_medmo_readiness request_id=%s cache_hit=true readiness_total_ms=%s lock_wait_ms=%s health_attempts=0 health_http_total_ms=0",
                     request.state.request_id,
@@ -342,6 +470,12 @@ class _MedMoReadinessGate:
                 if 200 <= status_code < 300:
                     self._ready_until = _cold_start_monotonic() + settings.medmo_readiness_ttl_seconds
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_" + str(status_code)).inc()
+                    _gateway_stage(
+                        "stage_end", stage="readiness", request_id=request.state.request_id,
+                        outcome="success", duration_ms=int((time.perf_counter() - readiness_started) * 1000),
+                        retry_count=attempt - 1, http_status=status_code, cache_hit=False,
+                        lock_wait_ms=lock_wait_ms, health_http_total_ms=health_http_total_ms,
+                    )
                     LOGGER.info(
                         "gateway_medmo_preflight_ready request_id=%s attempt=%s status=%s duration_ms=%s",
                         request.state.request_id,
@@ -397,6 +531,10 @@ async def _timed_upstream_stream(
                 chunk_count += 1
                 if first_raw_byte_ms is None:
                     first_raw_byte_ms = int((time.perf_counter() - stream_started) * 1000)
+                    _gateway_stage(
+                        "stage_end", stage="first_transport_byte", request_id=request_id,
+                        outcome="success", duration_ms=first_raw_byte_ms, bytes_received=len(chunk), chunk_count=1,
+                    )
                     LOGGER.info(
                         "gateway_stream_first_raw_byte service=%s request_id=%s first_raw_byte_elapsed_ms=%s",
                         service,
@@ -405,7 +543,7 @@ async def _timed_upstream_stream(
                     )
             yield chunk
     except asyncio.CancelledError:
-        transport_result = "client_cancelled"
+        transport_result = "consumer_closed"
         raise
     except GeneratorExit:
         transport_result = "consumer_closed"
@@ -424,18 +562,28 @@ async def _timed_upstream_stream(
             raise
         finally:
             _release(semaphore, service)
+            stream_elapsed_ms = int((time.perf_counter() - stream_started) * 1000)
             fields = [
                 "gateway_stream_closed",
                 f"service={service}",
                 f"request_id={request_id}",
                 f"transport_result={transport_result}",
-                f"stream_elapsed_ms={int((time.perf_counter() - stream_started) * 1000)}",
+                f"stream_elapsed_ms={stream_elapsed_ms}",
                 f"first_raw_byte_elapsed_ms={first_raw_byte_ms if first_raw_byte_ms is not None else 'none'}",
                 f"stream_bytes={byte_count}",
                 f"stream_chunks={chunk_count}",
             ]
             if error_class is not None:
                 fields.append(f"error_class={error_class}")
+            _gateway_stage(
+                "stage_end" if transport_result in {"closed", "consumer_closed"} else "stage_failure",
+                stage="stream_closed", request_id=request_id,
+                outcome="success" if transport_result == "closed" else ("cancelled" if transport_result in {"client_cancelled", "consumer_closed"} else "failure"),
+                duration_ms=stream_elapsed_ms,
+                bytes_received=byte_count, chunk_count=chunk_count,
+                transport_result=transport_result if transport_result in {"closed", "consumer_closed", "stream_error", "close_error"} else "unknown",
+                error_class=error_class,
+            )
             LOGGER.info(" ".join(fields))
 
 
@@ -445,7 +593,12 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_safe_namespace_logging("modal_gateway")
+        suppress_unsafe_transport_loggers()
         active_settings = configured or GatewaySettings.from_env()
+        configure_observability_identity(
+            service_name="model-gateway",
+            environment=active_settings.environment,
+        )
         app.state.settings = active_settings
         app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
         app.state.rate_limiter = FixedWindowRateLimiter(active_settings.rate_limit_requests_per_minute)
@@ -476,38 +629,34 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             await app.state.http.aclose()
 
     app = FastAPI(title="Modal Model Gateway", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-
-    @app.middleware("http")
-    async def request_context(request: Request, call_next: Any) -> Response:
-        supplied_id = request.headers.get("X-Request-ID", "")
-        request.state.request_id = _safe_request_id(supplied_id)
-        content_length = request.headers.get("content-length")
-        if content_length and content_length.isdigit() and int(content_length) > request.app.state.settings.max_request_bytes:
-            response = Response(status_code=413, content=json.dumps({"error": {"message": "Request body is too large", "type": "invalid_request_error"}}), media_type="application/json")
-        else:
-            started = time.perf_counter()
-            try:
-                response = await call_next(request)
-            finally:
-                LATENCY.labels(_metric_route(request)).observe(time.perf_counter() - started)
-        REQUESTS.labels(_metric_route(request), str(response.status_code)).inc()
-        response.headers["X-Request-ID"] = request.state.request_id
-        response.headers["Cache-Control"] = "no-store"
-        LOGGER.info("request_complete method=%s path=%s status=%s request_id=%s", request.method, request.url.path, response.status_code, request.state.request_id)
-        return response
+    app.add_middleware(_GatewayRequestContextMiddleware)
 
     async def require_api_key(request: Request) -> None:
         if request.app.state.settings.service_auth_mode == "signed":
             from .service_auth import verify_gateway_request
 
             request.state.api_key_id = await verify_gateway_request(request)
+        else:
+            key_id = _authenticated_api_key_id(
+                request.headers.getlist("authorization"), request.app.state.settings.api_keys
+            )
+            if key_id is None:
+                raise _error(401, "Invalid API key", "authentication_error", headers={"WWW-Authenticate": "Bearer"})
+            request.state.api_key_id = key_id
+        # Correlation headers carry no authorization.  They become eligible as
+        # an optional parent only after the service signature or Bearer key was
+        # accepted; malformed values simply begin a fresh trace.
+        try:
+            span = start_observability_span(
+                "gateway_request",
+                traceparent=validate_traceparent(request.headers.get("traceparent")),
+                request_id=request.state.request_id,
+            )
+        except Exception:
+            # Telemetry must never reject a valid model request.  The lifespan
+            # still pins the required dependencies for normal deployments.
             return
-        key_id = _authenticated_api_key_id(
-            request.headers.getlist("authorization"), request.app.state.settings.api_keys
-        )
-        if key_id is None:
-            raise _error(401, "Invalid API key", "authentication_error", headers={"WWW-Authenticate": "Bearer"})
-        request.state.api_key_id = key_id
+        request.state.gateway_observability_span = span
 
     async def throttle(request: Request, _: None = Depends(require_api_key)) -> None:
         retry_after = await request.app.state.rate_limiter.check(request.state.api_key_id)
@@ -543,13 +692,33 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         retry_upstream_503: bool = True,
         require_medmo_readiness: bool = False,
     ) -> Response:
+        global_wait_started = time.perf_counter()
         try:
             await asyncio.wait_for(request.app.state.global_limit.acquire(), timeout=0.05)
         except TimeoutError:
+            _gateway_stage(
+                "stage_failure", stage="admission", request_id=request.state.request_id,
+                outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
+                error_class="TimeoutError",
+            )
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
         semaphore: asyncio.Semaphore | None = None
         try:
-            semaphore = await _acquire(request, service)
+            global_wait_ms = int((time.perf_counter() - global_wait_started) * 1000)
+            service_wait_started = time.perf_counter()
+            try:
+                semaphore = await _acquire(request, service)
+            except HTTPException:
+                _gateway_stage(
+                    "stage_failure", stage="admission", request_id=request.state.request_id,
+                    outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
+                    error_class="HTTPException",
+                )
+                raise
+            _gateway_stage(
+                "stage_end", stage="admission", request_id=request.state.request_id,
+                outcome="success", duration_ms=global_wait_ms + int((time.perf_counter() - service_wait_started) * 1000),
+            )
             if require_medmo_readiness:
                 await request.app.state.medmo_readiness.ensure_ready(request)
             upstream = await _post_with_cold_start_retry(
@@ -584,6 +753,11 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             await asyncio.wait_for(request.app.state.global_limit.acquire(), timeout=0.05)
             global_wait_ms = int((time.perf_counter() - global_wait_started) * 1000)
         except TimeoutError:
+            _gateway_stage(
+                "stage_failure", stage="admission", request_id=request.state.request_id,
+                outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
+                error_class="TimeoutError",
+            )
             LOGGER.info(
                 "gateway_chat_admission request_id=%s outcome=not_dispatched stage=global global_wait_ms=%s",
                 request.state.request_id,
@@ -596,6 +770,11 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             try:
                 semaphore = await _acquire(request, MEDMO_MODEL)
             except HTTPException:
+                _gateway_stage(
+                    "stage_failure", stage="admission", request_id=request.state.request_id,
+                    outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
+                    error_class="HTTPException",
+                )
                 LOGGER.info(
                     "gateway_chat_admission request_id=%s outcome=not_dispatched stage=service global_wait_ms=%s service_wait_ms=%s",
                     request.state.request_id,
@@ -604,6 +783,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 )
                 raise
             service_wait_ms = int((time.perf_counter() - service_wait_started) * 1000)
+            _gateway_stage(
+                "stage_end", stage="admission", request_id=request.state.request_id,
+                outcome="success", duration_ms=global_wait_ms + service_wait_ms,
+            )
             LOGGER.info(
                 "gateway_chat_admission request_id=%s global_wait_ms=%s service_wait_ms=%s",
                 request.state.request_id,

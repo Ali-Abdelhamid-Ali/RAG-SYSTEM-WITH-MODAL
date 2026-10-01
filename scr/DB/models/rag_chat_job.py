@@ -49,6 +49,13 @@ class RagChatJob(Base):
     # Exact SHA-256 of the validated UTF-8 question.  Callbacks use this to
     # reject edited/deleted Raven source messages without copying them again.
     question_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Server-established observability context for a native handoff.  These
+    # stay nullable for legacy rows and are never sourced from browser or
+    # Raven payload identifiers.  ``traceparent`` retains the accepted span
+    # parent so a restarted worker can create a correctly linked attempt.
+    request_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    traceparent: Mapped[str | None] = mapped_column(String(55), nullable=True)
     # The IDs are deterministic source bindings, so accepting the job does
     # not need to create a chat or answer while the Raven handoff is waiting.
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)

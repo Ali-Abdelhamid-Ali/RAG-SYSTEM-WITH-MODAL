@@ -14,3 +14,6 @@ langgraph>=0.4,<2.0
 langchain-core>=0.3,<2.0
 # Required by Uvicorn's --env-file option; the service itself does not load it.
 python-dotenv>=1.2,<2.0
+opentelemetry-api>=1.28,<2.0
+opentelemetry-sdk>=1.28,<2.0
+structlog>=26.1,<27.0

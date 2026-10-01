@@ -93,7 +93,7 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261003_pre_dispatch_retry"
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261004_job_correlation"
 
 
 def test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head(monkeypatch) -> None:

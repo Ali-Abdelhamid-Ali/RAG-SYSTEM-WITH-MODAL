@@ -33,6 +33,88 @@ def test_accept_native_answer_commits_exact_revision_and_digest(migrated_native_
 
 
 @pytest.mark.non_rag_mariadb
+def test_native_acceptance_durably_preserves_first_server_correlation_across_replay(
+    migrated_native_schema,
+) -> None:
+    """A replay gets the accepted job without replacing its root trace lineage."""
+
+    from scr.DB.models import RagChatJob
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "synthetic correlation question"
+    common = dict(
+        access=access,
+        job_id=job_id,
+        site="synthetic-correlation.test",
+        channel_id=f"thread-{job_id.hex}",
+        question_message_id=f"source-{job_id.hex}",
+        source_revision=1,
+        question=question,
+        question_digest=sha256(question.encode()).hexdigest(),
+        raven_reply_message_id=None,
+        global_queue_limit=100,
+        owner_queue_limit=100,
+    )
+    first = dict(
+        request_id="01234567-89ab-4def-8123-456789abcdef",
+        trace_id="0123456789abcdef0123456789abcdef",
+        traceparent="00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+    )
+    replay = dict(
+        request_id="fedcba98-7654-4c10-8fed-cba987654321",
+        trace_id="fedcba9876543210fedcba9876543210",
+        traceparent="00-fedcba9876543210fedcba9876543210-fedcba9876543210-01",
+    )
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(**common, **first)
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        assert repository.accept_native_answer_in_transaction(**common, **replay).id == job_id
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, job_id)
+        assert stored is not None
+        assert (stored.request_id, stored.trace_id, stored.traceparent) == (
+            first["request_id"],
+            first["trace_id"],
+            first["traceparent"],
+        )
+
+
+@pytest.mark.non_rag_mariadb
+def test_native_legacy_correlation_columns_remain_null_when_unprovided(migrated_native_schema) -> None:
+    """Pre-observability and legacy-compatible acceptance rows remain readable."""
+
+    from scr.DB.models import RagChatJob
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "synthetic nullable lineage question"
+    with Session(migrated_native_schema) as session:
+        RagChatJobRepository(session).accept_native_answer_in_transaction(
+            access=access,
+            job_id=job_id,
+            site="synthetic-null-correlation.test",
+            channel_id=f"thread-{job_id.hex}",
+            question_message_id=f"source-{job_id.hex}",
+            source_revision=0,
+            question=question,
+            question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None,
+            global_queue_limit=100,
+            owner_queue_limit=100,
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, job_id)
+        assert stored is not None
+        assert (stored.request_id, stored.trace_id, stored.traceparent) == (None, None, None)
+
+
+@pytest.mark.non_rag_mariadb
 def test_mariadb_claim_normalizes_utc_acceptance_for_worker_queue_timing(migrated_native_schema) -> None:
     """A MariaDB DATETIME comes back naive but the detached worker DTO is UTC-aware."""
 
@@ -366,6 +448,11 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
     site, channel = "synthetic-followup.test", f"thread-{answer_job_id.hex}"
     question_id, question, answer = f"question-{answer_job_id.hex}", "First synthetic question", "Synthetic answer"
     title_job_id = deterministic_generation_job_id("title", site, channel, f"title:{channel}")
+    correlation = {
+        "request_id": "01234567-89ab-4def-8123-456789abcdef",
+        "trace_id": "0123456789abcdef0123456789abcdef",
+        "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+    }
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
         ChatMemoryRepository(session).ensure_native_conversation_state(
@@ -375,7 +462,7 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
             access=access, job_id=answer_job_id, site=site, channel_id=channel,
             question_message_id=question_id, source_revision=1, question=question,
             question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
-            global_queue_limit=100, owner_queue_limit=100,
+            global_queue_limit=100, owner_queue_limit=100, **correlation,
         )
         generation = repository.claim_next_generation(lease_seconds=30, native_only=True)
         assert generation is not None and generation.id == answer_job_id
@@ -406,11 +493,17 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
             answer_job.state, answer_job.source_revision, answer_job.raven_reply_message_id,
             summary_job.kind, summary_job.state, summary_job.source_revision, summary_job.summary_coalesce_version,
             title_job.kind, title_job.question_message_id, title_job.source_revision, title_job.question,
+            (answer_job.request_id, answer_job.trace_id, answer_job.traceparent),
+            (summary_job.request_id, summary_job.trace_id, summary_job.traceparent),
+            (title_job.request_id, title_job.trace_id, title_job.traceparent),
             coalesced_id,
         ) == (
             "delivered", 1, f"answer-{answer_job_id.hex}",
             "summary", "pending", 1, 1,
             "title", question_id, 1, question,
+            (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
+            (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
+            (correlation["request_id"], correlation["trace_id"], correlation["traceparent"]),
             summary_job_id,
         )
 

@@ -78,8 +78,9 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
     if table not in {"chats", "messages"}
 }
 _REQUIRED_NATIVE_SCHEMA["rag_chat_jobs"].add("source_revision")
+_REQUIRED_NATIVE_SCHEMA["rag_chat_jobs"].update({"request_id", "trace_id", "traceparent"})
 _REQUIRED_NATIVE_SCHEMA["model_runs"].add("raven_source_revision")
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261003_pre_dispatch_retry"
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261004_job_correlation"
 
 
 def _native_persistence_enabled() -> bool:

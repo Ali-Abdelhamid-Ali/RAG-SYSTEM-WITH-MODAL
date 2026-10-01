@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -11,6 +12,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import scr.integrations.raven_chat_service as raven_chat_service
+from scr.observability import correlation_context, start_observability_span
+from scr.integrations.model_telemetry import ModelInvocation
 from scr.integrations.raven_chat_service import (
     GatewayAdmissionRejected,
     MedMoHttpChatClient,
@@ -109,6 +112,23 @@ def test_signed_gateway_request_uses_one_exact_utf8_json_body() -> None:
         )
         assert principal.purpose is ServicePurpose.GATEWAY
         assert principal.owner_user_id is None
+    finally:
+        asyncio.run(client.close())
+
+
+def test_signed_gateway_request_adds_active_traceparent_only_after_service_headers() -> None:
+    key = ServiceKey(key_id="api-gateway-a", purpose=ServicePurpose.GATEWAY, site="raven.localhost", secret=b"g" * 32)
+    settings = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="api.internal:8080", keys=(key,),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+    client = MedMoHttpChatClient(_chat_settings(), service_auth_settings=settings)
+    try:
+        with start_observability_span("http_request") as span:
+            _target, headers, _body = client._gateway_request(payload={"model": "medmo"}, invocation=None)
+        assert headers["traceparent"] == span.traceparent
+        signature_input = next(value for name, value in headers.items() if name.lower() == "signature-input")
+        assert "traceparent" not in signature_input.lower()
     finally:
         asyncio.run(client.close())
 
@@ -473,3 +493,121 @@ def test_summary_selection_uses_complete_role_labelled_prefix_and_utf8_chunks() 
 )
 def test_summary_usability_rejects_acknowledgements_without_rejecting_factual_content(value: str, expected: bool) -> None:
     assert is_usable_summary(value) is expected
+
+
+def test_stream_observability_records_terminal_failure_without_provider_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Malformed provider SSE yields bounded terminal stages, never payload text."""
+
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(raven_chat_service, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+
+    async def scenario() -> None:
+        private_text = "student-private-answer"
+        client, _ = _stream_client([_event({"error": {"message": private_text}})])
+        try:
+            with pytest.raises(ModelUnavailableError, match="invalid stream"):
+                await client._stream_completion(
+                    payload={}, timeout_seconds=1, invocation=None, maximum_bytes=60_000,
+                    on_delta=lambda _value: asyncio.sleep(0),
+                )
+        finally:
+            await client.close()
+        assert all(private_text not in repr(record) for record in emitted)
+        assert any(event == "stage_failure" and fields.get("stage") == "stream_closed" and fields.get("transport_result") == "stream_error" for event, fields in emitted)
+        assert any(event == "stage_failure" and fields.get("stage") == "generation" for event, fields in emitted)
+
+    asyncio.run(scenario())
+
+
+def test_stream_observability_records_consumer_cancellation_without_delta_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled delta consumer has one cancelled transport terminal and no text log."""
+
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(raven_chat_service, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+
+    async def cancel_consumer(_value: str) -> None:
+        raise asyncio.CancelledError
+
+    async def scenario() -> None:
+        private_text = "student-private-delta"
+        client, _ = _stream_client([
+            _event({"choices": [{"index": 0, "delta": {"content": private_text}}]}),
+            b"data: [DONE]\n\n",
+        ])
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                await client._stream_completion(
+                    payload={}, timeout_seconds=1, invocation=None, maximum_bytes=60_000, on_delta=cancel_consumer,
+                )
+        finally:
+            await client.close()
+        assert all(private_text not in repr(record) for record in emitted)
+        assert sum(event == "stage_end" and fields.get("stage") == "stream_closed" and fields.get("outcome") == "cancelled" for event, fields in emitted) == 1
+        assert any(event == "stage_end" and fields.get("stage") == "generation" and fields.get("outcome") == "cancelled" for event, fields in emitted)
+
+    asyncio.run(scenario())
+
+
+def test_stream_observability_marks_first_meaningful_content_not_first_transport_byte(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A harmless SSE frame cannot be mistaken for application-visible content."""
+
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(raven_chat_service, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+
+    async def scenario() -> None:
+        client, _ = _stream_client([
+            _event({"choices": []}),
+            _event({"choices": [{"index": 0, "delta": {"content": "visible answer"}, "finish_reason": "stop"}]}),
+            b"data: [DONE]\n\n",
+        ])
+        received: list[str] = []
+
+        async def receive(value: str) -> None:
+            received.append(value)
+
+        try:
+            answer = await client._stream_completion(
+                payload={}, timeout_seconds=1, invocation=None, maximum_bytes=60_000,
+                on_delta=receive,
+            )
+        finally:
+            await client.close()
+        assert answer.text == "visible answer"
+        assert received == ["visible answer"]
+
+    asyncio.run(scenario())
+
+    first_content = [
+        fields for event, fields in emitted
+        if event == "stage_end" and fields.get("stage") == "first_content_received"
+    ]
+    assert len(first_content) == 1
+    assert first_content[0]["outcome"] == "success"
+    assert first_content[0]["bytes_received"] > 0
+    assert "visible answer" not in repr(emitted)
+
+
+def test_model_stage_keeps_ambient_job_id_when_summary_uses_a_chunk_call_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A derived-call suffix is not a durable job identifier for telemetry."""
+
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(raven_chat_service, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+    job_id = str(uuid4())
+    invocation = ModelInvocation(
+        run_id=uuid4(), chat_id=uuid4(), kind="summary", configured_model="medmo-8b-fp8",
+        owner=object(), logical_request_id=f"{job_id}:chunk:0",
+    )
+
+    with correlation_context(job_id=job_id):
+        raven_chat_service._model_stage("stage_begin", stage="generation", invocation=invocation)
+
+    assert emitted == [
+        ("stage_begin", {
+            "stage": "generation", "provider": "gateway", "run_id": str(invocation.run_id),
+            "trace_id": str(invocation.run_id), "kind": "summary", "job_id": job_id,
+        })
+    ]

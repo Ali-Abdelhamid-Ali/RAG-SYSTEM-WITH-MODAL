@@ -126,11 +126,9 @@ def test_recorder_failure_emits_safe_terminal_timing_without_exception_text(monk
     import scr.observability as observability
 
     emitted: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        observability.logger,
-        "info",
-        lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None,
-    )
+    capture = lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None
+    monkeypatch.setattr(observability.logger, "info", capture)
+    monkeypatch.setattr(observability.logger, "error", capture)
     recorder = SQLAlchemyModelRunRecorder(_UnavailableFactory())
 
     assert asyncio.run(recorder.start(_native_invocation())) is False

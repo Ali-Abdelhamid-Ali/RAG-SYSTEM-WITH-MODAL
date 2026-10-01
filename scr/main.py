@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-import re
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -18,7 +18,6 @@ from fastapi import FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from starlette.middleware.base import BaseHTTPMiddleware
 
 from scr.controllers.basecontroller import DomainError
 from scr.controllers.datacontroller import DataController
@@ -52,12 +51,15 @@ from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.routes import register_rag_routes
 from scr.stores.llm.medmo_modal_client import get_medmo_client
 from scr.stores.vectordb.provision import check_provisioned_collections
-from scr.observability import SafeStageTimer, configure_safe_namespace_logging
+from scr.observability import (
+    SafeStageTimer,
+    configure_observability_identity,
+    configure_safe_namespace_logging,
+    start_observability_span,
+    suppress_unsafe_transport_loggers,
+)
 
 logger = logging.getLogger("rag.api")
-# Keep incoming HTTP correlation IDs compatible with SafeStageTimer's trace
-# grammar so start/end records always share the response X-Request-ID.
-_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _HTTP_METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
 
 
@@ -191,38 +193,126 @@ def _install_openapi_metadata(app: FastAPI) -> None:
 
 
 def _safe_request_id(value: str | None) -> str:
-    """Keep untrusted correlation values bounded before they reach logs."""
-    return value if isinstance(value, str) and _REQUEST_ID_PATTERN.fullmatch(value) else str(uuid4())
+    """Create server-owned correlation identity; incoming values are ignored."""
+    return str(uuid4())
 
 
-class RequestObservabilityMiddleware(BaseHTTPMiddleware):
-    """Attach a request id and time safe response-header availability.
+class _NoopObservabilitySpan:
+    """Fallback when optional telemetry construction itself is unavailable."""
 
-    ``BaseHTTPMiddleware`` returns after response headers are available; it
-    does not prove that a streaming response body reached the client.  The
-    stage name deliberately records that boundary instead of claiming full
-    request completion.
+    trace_id = uuid4().hex
+
+    def mark_error(self, _error: BaseException) -> None:
+        return None
+
+    def end(self) -> None:
+        return None
+
+
+def _safe_span_mark_error(span: object, error: BaseException) -> None:
+    try:
+        span.mark_error(error)  # type: ignore[attr-defined]
+    except Exception:
+        return None
+
+
+def _safe_span_end(span: object) -> None:
+    try:
+        span.end()  # type: ignore[attr-defined]
+    except Exception:
+        return None
+
+
+class RequestObservabilityMiddleware:
+    """Pure ASGI timing through final body, disconnect, or application error.
+
+    No request or response body is read.  The middleware records only a fixed
+    route label and opaque correlation id, and is therefore safe for streamed
+    medical responses as well as regular JSON routes.
     """
 
-    async def dispatch(self, request: Request, call_next):
-        request_id = _safe_request_id(request.headers.get("X-Request-ID"))
-        request.state.request_id = request_id
-        method = request.method if request.method in _HTTP_METHODS else "unknown"
-        route_label = _request_route_label(request.url.path)
-        metric_id = f"{method}_{route_label}"
-        timer = SafeStageTimer.begin("response_headers", trace_id=request_id, source_id=metric_id)
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        # The API owns correlation identifiers.  A browser/client header is
+        # never accepted as a cross-request correlation capability.
+        request_id = _safe_request_id(None)
+        scope.setdefault("state", {})["request_id"] = request_id
+        method = scope.get("method") if scope.get("method") in _HTTP_METHODS else "unknown"
+        route_label = _request_route_label(scope.get("path", ""))
+        source_id = f"{method}_{route_label}"
         try:
-            response = await call_next(request)
-        except Exception as error:
-            timer.fail(error, source_id=metric_id)
+            span = start_observability_span("http_request", request_id=request_id)
+        except Exception:
+            span = _NoopObservabilitySpan()
+        trace_id = span.trace_id
+        timer = SafeStageTimer.begin("http_request", trace_id=trace_id, request_id=request_id, source_id=source_id)
+        response_status: int | None = None
+        response_completed = False
+        disconnected = False
+        terminal_recorded = False
+
+        def finish_response() -> None:
+            nonlocal terminal_recorded
+            if terminal_recorded:
+                return
+            terminal_recorded = True
+            outcome = "success" if isinstance(response_status, int) and response_status < 400 else "failure"
+            timer.end(source_id=source_id, http_status=response_status, outcome=outcome)
+            if outcome == "failure":
+                _safe_span_mark_error(span, RuntimeError("http_response_error"))
+
+        async def receive_wrapped():
+            nonlocal disconnected
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                disconnected = True
+            return message
+
+        async def send_wrapped(message) -> None:
+            nonlocal response_status, response_completed
+            if message.get("type") == "http.response.start":
+                raw_headers = list(message.get("headers", ()))
+                raw_headers.append((b"x-request-id", request_id.encode("ascii")))
+                message = {**message, "headers": raw_headers}
+                response_status = message.get("status")
+            await send(message)
+            if message.get("type") == "http.response.body" and not message.get("more_body", False):
+                response_completed = True
+                # This is the measured boundary: bytes were successfully
+                # handed to ASGI transport.  Background tasks are excluded.
+                finish_response()
+
+        try:
+            await self.app(scope, receive_wrapped, send_wrapped)
+        except asyncio.CancelledError:
+            if not terminal_recorded:
+                timer.end(outcome="cancelled", source_id=source_id, http_status=response_status)
+                _safe_span_mark_error(span, asyncio.CancelledError())
             raise
-        response.headers["X-Request-ID"] = request_id
-        timer.end(
-            source_id=metric_id,
-            http_status=response.status_code,
-            outcome="success" if response.status_code < 400 else "failure",
-        )
-        return response
+        except Exception as error:
+            if not terminal_recorded:
+                timer.fail(error, source_id=source_id, http_status=response_status)
+            _safe_span_mark_error(span, error)
+            raise
+        else:
+            if response_completed:
+                # A disconnect after final delivery cannot retroactively turn
+                # an already-sent response into a cancelled request.
+                pass
+            elif disconnected:
+                timer.end(outcome="cancelled", source_id=source_id, http_status=response_status)
+                _safe_span_mark_error(span, asyncio.CancelledError())
+            else:
+                error = RuntimeError("incomplete_asgi_response")
+                timer.fail(error, source_id=source_id, http_status=response_status)
+                _safe_span_mark_error(span, error)
+        finally:
+            _safe_span_end(span)
 
 
 def _readiness_probe(app: FastAPI) -> None:
@@ -246,7 +336,12 @@ def _readiness_probe(app: FastAPI) -> None:
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    configure_observability_identity(
+        service_name="rag-chat-api",
+        environment=os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower(),
+    )
     configure_safe_namespace_logging("rag", "raven")
+    suppress_unsafe_transport_loggers()
     # Analytics-backed RAG telemetry is installed only after the Raven DB
     # factory exists; this does not run inference or create a second session.
     stream_store = None
