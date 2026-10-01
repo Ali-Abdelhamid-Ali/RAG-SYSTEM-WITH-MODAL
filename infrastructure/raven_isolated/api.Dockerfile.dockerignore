@@ -1,0 +1,14 @@
+# Docker evaluates this file for the repository-root build context.
+*
+!requirements-api.txt
+!requirements-chat.txt
+!alembic.ini
+!scr/
+!scr/**
+!alembic/
+!alembic/**
+# Defense in depth for any future broad allowlist change.
+**/.env*
+**/*.runtime.env
+**/__pycache__/**
+**/.cache/**

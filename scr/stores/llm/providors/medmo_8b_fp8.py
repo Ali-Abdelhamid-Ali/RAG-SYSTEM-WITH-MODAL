@@ -1,8 +1,13 @@
 import modal
+from pathlib import Path
+import tempfile
 
 from ....gpu_modal.GPU import gpu_function
+from ....gpu_modal.shared.model_files import validate_model_artifacts
+from scr.helper import MEDMO_DEFAULT_MAX_NEW_TOKENS
 from ..LLMInterface import LLMInterface
 from ..LLMEnums import InputType
+from ..prompts import MEDMO_SYSTEM_PROMPT
 
 app = modal.App("medmo-8B-fp8-RAG")
 
@@ -32,6 +37,7 @@ image = (
 
     .pip_install(
         "accelerate",
+        "compressed-tensors",
         "pillow",
         "qwen-vl-utils",
         "numpy",
@@ -42,6 +48,8 @@ image = (
     )
 )
 
+# Only the preparation job creates/populates the Volume; an empty volume must
+# never masquerade as a prepared deployment.
 volume = modal.Volume.from_name("medmo-model")
 MODEL_PATH = "/weights/MedMO-8B-FP8"
 
@@ -79,11 +87,13 @@ class MedMo8BFP8(LLMInterface):
             AutoProcessor,
         )
 
+        validate_model_artifacts(Path(MODEL_PATH))
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(
             MODEL_PATH,
             dtype="auto",
             device_map="auto",
         )
+        self.model.eval()
 
         self.processor = AutoProcessor.from_pretrained(MODEL_PATH)
 
@@ -101,59 +111,99 @@ class MedMo8BFP8(LLMInterface):
         else:
             content = [{"type": "text", "text": text}]
 
-        return [{"role": "user", "content": content}]
+        return [
+            {"role": "system", "content": MEDMO_SYSTEM_PROMPT},
+            {"role": "user", "content": content},
+        ]
 
     @modal.method()
     def predict(
         self,
         text: str | None = None,
-        image_path: str | None = None,
+        image_bytes: bytes | None = None,
+        image_filename: str | None = None,
+        max_new_tokens: int = MEDMO_DEFAULT_MAX_NEW_TOKENS,
+        log_response: bool = False,
     ) -> str:
+        """Generate from prepared text and/or image bytes.
+
+        This is deliberately an inference-only method. The caller is responsible
+        for memory, prompt construction, embeddings, and Qdrant retrieval.
+        """
         from qwen_vl_utils import process_vision_info
+        import torch
 
-        input_type = _detect_input_type(text, image_path)
-        messages = self._build_messages(input_type, text, image_path)
+        if max_new_tokens < 1:
+            raise ValueError("max_new_tokens must be positive")
 
-        chat_text = self.processor.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=True,
-        )
+        image_path: str | None = None
+        temporary_image: str | None = None
+        if image_bytes:
+            suffix = Path(image_filename or "upload.png").suffix or ".png"
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as handle:
+                handle.write(image_bytes)
+                temporary_image = handle.name
+                image_path = handle.name
 
-        image_inputs, video_inputs = process_vision_info(messages)
+        try:
+            input_type = _detect_input_type(text, image_path)
+            messages = self._build_messages(input_type, text, image_path)
 
-        inputs = self.processor(
-            text=[chat_text],
-            images=image_inputs,
-            videos=video_inputs,
-            padding=True,
-            return_tensors="pt",
-        ).to(self.model.device)
+            chat_text = self.processor.apply_chat_template(
+                messages,
+                tokenize=False,
+                add_generation_prompt=True,
+            )
 
-        generated_ids = self.model.generate(
-            **inputs,
-            max_new_tokens=512,
-        )
+            image_inputs, video_inputs = process_vision_info(messages)
 
-        trimmed = [
-            out[len(inp):]
-            for inp, out in zip(inputs.input_ids, generated_ids)
-        ]
+            inputs = self.processor(
+                text=[chat_text],
+                images=image_inputs,
+                videos=video_inputs,
+                padding=True,
+                return_tensors="pt",
+            ).to(self.model.device)
 
-        return self.processor.batch_decode(
-            trimmed,
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=False,
-        )[0]
+            # This cache is local to one generation. Cross-request prefix reuse
+            # and session affinity are provided only by the SGLang HTTP service.
+            with torch.inference_mode():
+                generated_ids = self.model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    use_cache=True,
+                )
+
+            trimmed = [
+                out[len(inp):]
+                for inp, out in zip(inputs.input_ids, generated_ids)
+            ]
+
+            response = self.processor.batch_decode(
+                trimmed,
+                skip_special_tokens=True,
+                clean_up_tokenization_spaces=False,
+            )[0]
+            if log_response:
+                print(f"SMOKE_TEST_RESPONSE: {response}")
+            return response
+        finally:
+            if temporary_image:
+                Path(temporary_image).unlink(missing_ok=True)
 
 
 @app.local_entrypoint()
 def main(
     text: str = "",
     image_path: str = "",
+    max_new_tokens: int = MEDMO_DEFAULT_MAX_NEW_TOKENS,
 ):
+    image_bytes = Path(image_path).read_bytes() if image_path else None
     result = MedMo8BFP8().predict.remote(
-        text or None,
-        image_path or None,
+        text=text or None,
+        image_bytes=image_bytes,
+        image_filename=Path(image_path).name if image_path else None,
+        max_new_tokens=max_new_tokens,
+        log_response=True,
     )
     print(result)

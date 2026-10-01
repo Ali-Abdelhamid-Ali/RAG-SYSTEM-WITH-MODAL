@@ -1,0 +1,125 @@
+# Additive, synthetic-only FastAPI/worker overlay.  Run it only with
+# infrastructure/raven_isolated/compose.yml and a mode-0600 .api.runtime.env.
+# It never reads the repository .env or connects to the university database.
+name: raven-isolated-api
+
+x-native-runtime: &native-runtime
+  DATABASE_CONNECTION_MODE: direct
+  DATABASE_URL: ${RAVEN_ISOLATED_DATABASE_URL:?set only after the synthetic Frappe site exists}
+  DB_POOL_SIZE: ${RAVEN_ISOLATED_DB_POOL_SIZE:-3}
+  DB_MAX_OVERFLOW: ${RAVEN_ISOLATED_DB_MAX_OVERFLOW:-1}
+  DB_POOL_TIMEOUT: ${RAVEN_ISOLATED_DB_POOL_TIMEOUT:-30}
+  DB_POOL_RECYCLE: ${RAVEN_ISOLATED_DB_POOL_RECYCLE:-1800}
+  RAVEN_CHAT_SITE: raven.localhost
+  # Independent cursor-MAC material; never reuse an S2S signing key.
+  RAVEN_CHAT_CURSOR_SECRET: ${RAVEN_ISOLATED_CURSOR_SECRET:-}
+  RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_ISOLATED_CHAT_SERVICE_TOKEN:?set a synthetic S2S secret}
+  RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
+  RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
+  RAVEN_BRIDGE_CALLBACK_URL: http://raven-bridge:8000/api/method/raven_chat_bridge.events.deliver_job_result
+  RAVEN_BRIDGE_CALLBACK_HOST: raven.localhost
+  RAVEN_BRIDGE_CALLBACK_TOKEN: ${RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN:?set a synthetic callback secret}
+  RAVEN_STREAM_ENABLED: ${RAVEN_ISOLATED_STREAM_ENABLED:-true}
+  RAVEN_STREAM_REDIS_URL: redis://redis:6379/3
+  RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_ISOLATED_STREAM_TOKEN:?set a synthetic stream secret}
+  RAVEN_STREAM_SITE: raven.localhost
+  RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_REQUEST_TIMEOUT_SECONDS:-420}
+  RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_CONNECT_TIMEOUT_SECONDS:-10}
+  RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_ISOLATED_MAX_INFLIGHT:-2}
+  RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_ISOLATED_HISTORY_LIMIT:-20}
+  RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_ISOLATED_HISTORY_CHAR_BUDGET:-24000}
+  RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-2000}
+  RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_ISOLATED_LOCK_LEASE_SECONDS:-460}
+  RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_ISOLATED_MEMORY_TOKEN_BUDGET:-6000}
+  RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_ISOLATED_SUMMARY_SOURCE_LIMIT:-12}
+  RAVEN_CHAT_SUMMARY_MAX_TOKENS: ${RAVEN_ISOLATED_SUMMARY_MAX_TOKENS:-256}
+  RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_SUMMARY_TIMEOUT_SECONDS:-12}
+  RAVEN_CHAT_SUMMARY_TOTAL_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_SUMMARY_TOTAL_TIMEOUT_SECONDS:-150}
+  RAVEN_CHAT_SUMMARY_CHAR_BUDGET: ${RAVEN_ISOLATED_SUMMARY_CHAR_BUDGET:-9000}
+  RAVEN_JOB_GENERATION_LEASE_SECONDS: ${RAVEN_ISOLATED_JOB_GENERATION_LEASE_SECONDS:-460}
+  RAVEN_JOB_DELIVERY_LEASE_SECONDS: ${RAVEN_ISOLATED_JOB_DELIVERY_LEASE_SECONDS:-45}
+  RAVEN_JOB_POLLING_SECONDS: ${RAVEN_ISOLATED_JOB_POLLING_SECONDS:-0.25}
+  RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAVEN_ISOLATED_JOB_DISPATCH_CONCURRENCY:-2}
+  RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAVEN_ISOLATED_JOB_GLOBAL_QUEUE_LIMIT:-120}
+  RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAVEN_ISOLATED_JOB_OWNER_QUEUE_LIMIT:-8}
+  RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
+  # The isolated API never calls the shared development gateway.  This name
+  # resolves only on the synthetic Raven network to the sibling container.
+  MODEL_GATEWAY_URL: http://raven-isolated-gateway:8000
+  MODEL_GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set the isolated API gateway key}
+  MEDMO_CACHE_SALT_SECRET: ${RAVEN_ISOLATED_CACHE_SALT_SECRET:?set a synthetic cache salt}
+  MEDMO_SERVED_MODEL_NAME: ${RAVEN_ISOLATED_MEDMO_MODEL:-medmo-8b-fp8}
+
+x-native-image: &native-image
+  image: raven-isolated-api:latest
+  build:
+    context: ../..
+    dockerfile: infrastructure/raven_isolated/api.Dockerfile
+  networks:
+    raven-isolated:
+    rag-chat-private:
+
+services:
+  raven-isolated-gateway:
+    image: raven-isolated-gateway:latest
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    # The file is mode 0600 and contains only the upstream Modal endpoints,
+    # proxy credential, and existing Gateway limits.  The synthetic API key is
+    # injected separately so the demo cannot accept the shared Gateway key.
+    env_file:
+      - .gateway.runtime.env
+    environment:
+      GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
+      GATEWAY_API_KEYS: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: "no"
+    networks: [raven-isolated]
+
+  raven-isolated-api:
+    <<: *native-image
+    environment: *native-runtime
+    ports:
+      - "127.0.0.1:18081:8080"
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+    networks:
+      raven-isolated:
+        # The bridge sees only this alias on the synthetic Raven network.
+        aliases: [rag-chat-api]
+      rag-chat-private: {}
+
+  rag-chat-native-dispatcher:
+    <<: *native-image
+    command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+    environment: *native-runtime
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+
+  # Explicit only: no API startup DDL.  C supplies the synthetic site database
+  # URL after its Frappe site exists, then invokes this profile once.
+  raven-isolated-migrate:
+    <<: *native-image
+    profiles: ["migrate"]
+    command: ["alembic", "upgrade", "head"]
+    environment: *native-runtime
+    restart: "no"
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated
+  rag-chat-private:
+    external: true
+    # Discovered local Gateway network; override only for another isolated host.
+    name: ${RAVEN_ISOLATED_GATEWAY_NETWORK:-gpu_modal_rag-chat-private}

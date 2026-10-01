@@ -1,3 +1,5 @@
+"""Legacy Modal GPU presets used only by the explicit RPC fallback providers."""
+
 PRESETS: dict[str, dict] = {
     "dev": dict(
         gpu="L4:1", cpu=4.0, memory=16384, timeout=600,

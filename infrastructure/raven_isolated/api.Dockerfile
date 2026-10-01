@@ -1,0 +1,22 @@
+# Isolated Raven/FastAPI image.  It deliberately includes Alembic only so the
+# explicit one-shot `raven-isolated-migrate` profile can upgrade the synthetic
+# Frappe site.  It is never used by the main deployment Compose file.
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+COPY requirements-api.txt requirements-chat.txt /tmp/
+COPY scr/shared /tmp/raven-service-auth
+RUN pip install --no-cache-dir -r /tmp/requirements-api.txt -r /tmp/requirements-chat.txt /tmp/raven-service-auth \
+    && useradd --create-home --uid 10001 appuser
+
+COPY --chown=appuser:appuser scr /app/scr
+COPY --chown=appuser:appuser alembic /app/alembic
+COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
+
+USER 10001
+CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]

@@ -1,0 +1,21 @@
+# Shared scr.main API image.  The local sentence-transformers fallback and
+# Modal SDK are deliberately omitted: gateway-backed providers import neither
+# at application startup.
+fastapi>=0.115,<1.0
+pydantic>=2.7,<3.0
+uvicorn[standard]>=0.30,<1.0
+python-dotenv>=1.2,<2.0
+SQLAlchemy>=2.0,<3.0
+PyMySQL>=1.1,<2.0
+redis>=5,<7
+httpx>=0.28,<1.0
+http-message-signatures>=2.0.1,<3.0
+requests>=2.31,<3.0
+anyio>=4,<5
+langgraph>=0.4,<2.0
+langchain-core>=0.3,<2.0
+langchain-community>=0.3,<1.0
+langchain-text-splitters>=0.3,<2.0
+qdrant-client>=1.13,<1.15
+beautifulsoup4>=4.12,<5.0
+python-multipart>=0.0.9,<1.0

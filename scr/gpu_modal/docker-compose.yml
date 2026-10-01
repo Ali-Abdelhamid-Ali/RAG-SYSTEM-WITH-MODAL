@@ -1,0 +1,170 @@
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    # Deliberately allow-list the gateway's own upstream and admission settings.
+    # Run Compose with --env-file .env; do not pass the application environment
+    # wholesale, because it contains database and Raven secrets.
+    environment:
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?GATEWAY_API_KEY is required}
+      GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:-}
+      MODAL_PROXY_TOKEN: ${MODAL_PROXY_TOKEN:?MODAL_PROXY_TOKEN is required}
+      MEDMO_SERVER_URL: ${MEDMO_SERVER_URL:?MEDMO_SERVER_URL is required}
+      BGE_SERVER_URL: ${BGE_SERVER_URL:?BGE_SERVER_URL is required}
+      RERANKER_SERVER_URL: ${RERANKER_SERVER_URL:?RERANKER_SERVER_URL is required}
+      GATEWAY_REQUEST_TIMEOUT_SECONDS: ${GATEWAY_REQUEST_TIMEOUT_SECONDS:-660}
+      GATEWAY_CONNECT_TIMEOUT_SECONDS: ${GATEWAY_CONNECT_TIMEOUT_SECONDS:-10}
+      GATEWAY_MAX_REQUEST_BYTES: ${GATEWAY_MAX_REQUEST_BYTES:-10485760}
+      GATEWAY_MAX_INFLIGHT_REQUESTS: ${GATEWAY_MAX_INFLIGHT_REQUESTS:-32}
+      GATEWAY_MAX_INFLIGHT_CHAT: ${GATEWAY_MAX_INFLIGHT_CHAT:-4}
+      GATEWAY_MAX_INFLIGHT_EMBEDDING: ${GATEWAY_MAX_INFLIGHT_EMBEDDING:-16}
+      GATEWAY_MAX_INFLIGHT_RERANK: ${GATEWAY_MAX_INFLIGHT_RERANK:-16}
+      GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE:-120}
+      GATEWAY_COLD_START_RETRY_BUDGET_SECONDS: ${GATEWAY_COLD_START_RETRY_BUDGET_SECONDS:-300}
+      GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS: ${GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS:-24}
+    ports:
+      - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+  rag-chat-redis:
+    image: redis:7-alpine
+    # This Redis is only a lease coordinator.  Chat history remains in MariaDB.
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+  rag-chat-api:
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/api.Dockerfile
+    environment:
+      # A Docker-local tunnel is still an explicit direct URL.  Production
+      # supplies this same variable with its private MariaDB endpoint.
+      DATABASE_CONNECTION_MODE: direct
+      DATABASE_URL: ${DATABASE_DOCKER_URL:?DATABASE_DOCKER_URL is required}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      RAVEN_CHAT_SITE: ${RAVEN_CHAT_SITE:?RAVEN_CHAT_SITE is required}
+      RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_CHAT_SERVICE_TOKEN:?RAVEN_CHAT_SERVICE_TOKEN is required}
+      RAVEN_CHAT_REDIS_URL: redis://rag-chat-redis:6379/0
+      RAVEN_STREAM_ENABLED: ${RAVEN_STREAM_ENABLED:-false}
+      RAVEN_STREAM_REDIS_URL: redis://rag-chat-redis:6379/3
+      RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_STREAM_SERVICE_TOKEN:-}
+      RAVEN_STREAM_SITE: ${RAVEN_CHAT_SITE:?RAVEN_CHAT_SITE is required}
+      RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: ${RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS:-420}
+      RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: ${RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS:-10}
+      RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_CHAT_MAX_INFLIGHT:-2}
+      RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_CHAT_HISTORY_LIMIT:-20}
+      RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_CHAT_HISTORY_CHAR_BUDGET:-24000}
+      RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_CHAT_MAX_NEW_TOKENS:-512}
+      RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_CHAT_LOCK_LEASE_SECONDS:-460}
+      RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_CHAT_MEMORY_TOKEN_BUDGET:-6000}
+      RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_CHAT_SUMMARY_SOURCE_LIMIT:-12}
+      RAVEN_CHAT_SUMMARY_MAX_TOKENS: ${RAVEN_CHAT_SUMMARY_MAX_TOKENS:-256}
+      RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: ${RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS:-12}
+      RAVEN_CHAT_SUMMARY_CHAR_BUDGET: ${RAVEN_CHAT_SUMMARY_CHAR_BUDGET:-9000}
+      RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAVEN_JOB_GLOBAL_QUEUE_LIMIT:-120}
+      RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAVEN_JOB_OWNER_QUEUE_LIMIT:-8}
+      RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: ${RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS:-0}
+      RAVEN_CHAT_LOCAL_ANONYMOUS_KEY: ${RAVEN_CHAT_LOCAL_ANONYMOUS_KEY:-}
+      RAVEN_CHAT_LOCAL_DOCKER_PEER: ${RAVEN_CHAT_LOCAL_DOCKER_PEER:-}
+      MODEL_GATEWAY_URL: http://gateway:8000
+      MODEL_GATEWAY_API_KEY: ${MODEL_GATEWAY_API_KEY:?MODEL_GATEWAY_API_KEY is required}
+      MEDMO_CACHE_SALT_SECRET: ${MEDMO_CACHE_SALT_SECRET:?MEDMO_CACHE_SALT_SECRET is required}
+      MEDMO_SERVED_MODEL_NAME: ${MEDMO_SERVED_MODEL_NAME:-medmo-8b-fp8}
+      MEDMO_MAX_INFLIGHT_REQUESTS: ${MEDMO_MAX_INFLIGHT_REQUESTS:-2}
+      # Analytics administration is disabled by the route layer unless both
+      # values are explicitly set.  These credentials never reach Gateway or
+      # the durable dispatcher.
+      RAVEN_ANALYTICS_ADMIN_TOKEN: ${RAVEN_ANALYTICS_ADMIN_TOKEN:-}
+      RAVEN_ANALYTICS_ADMIN_REVIEWER_USER_ID: ${RAVEN_ANALYTICS_ADMIN_REVIEWER_USER_ID:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      gateway:
+        condition: service_healthy
+      rag-chat-redis:
+        condition: service_healthy
+    ports:
+      - "${RAG_CHAT_API_BIND_ADDRESS:-127.0.0.1}:${RAG_CHAT_API_PORT:-8001}:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/v1/health/chat/ready', timeout=15).read()"]
+      interval: 30s
+      timeout: 16s
+      retries: 6
+      start_period: 20s
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+  # Durable work is claimed from MariaDB by a separate process.  It shares no
+  # in-memory queue with the API, and it is intentionally not published.
+  rag-chat-dispatcher:
+    # Opt in only after the chat-jobs migration and Raven callback secret are
+    # deployed.  The process itself validates non-empty callback settings.
+    profiles: ["raven-dispatcher"]
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/api.Dockerfile
+    command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+    environment:
+      DATABASE_CONNECTION_MODE: direct
+      DATABASE_URL: ${DATABASE_DOCKER_URL:?DATABASE_DOCKER_URL is required}
+      DB_POOL_SIZE: ${RAVEN_JOB_DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${RAVEN_JOB_DB_MAX_OVERFLOW:-0}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-30}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      RAVEN_CHAT_SITE: ${RAVEN_CHAT_SITE:?RAVEN_CHAT_SITE is required}
+      RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_CHAT_SERVICE_TOKEN:?RAVEN_CHAT_SERVICE_TOKEN is required}
+      RAVEN_CHAT_REDIS_URL: redis://rag-chat-redis:6379/0
+      RAVEN_STREAM_ENABLED: ${RAVEN_STREAM_ENABLED:-false}
+      RAVEN_STREAM_REDIS_URL: redis://rag-chat-redis:6379/3
+      RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_STREAM_SERVICE_TOKEN:-}
+      RAVEN_STREAM_SITE: ${RAVEN_CHAT_SITE:?RAVEN_CHAT_SITE is required}
+      RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: ${RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS:-420}
+      RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: ${RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS:-10}
+      RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_CHAT_MAX_INFLIGHT:-2}
+      RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_CHAT_HISTORY_LIMIT:-20}
+      RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_CHAT_HISTORY_CHAR_BUDGET:-24000}
+      RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_CHAT_MAX_NEW_TOKENS:-512}
+      RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_CHAT_LOCK_LEASE_SECONDS:-460}
+      RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_CHAT_MEMORY_TOKEN_BUDGET:-6000}
+      RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_CHAT_SUMMARY_SOURCE_LIMIT:-12}
+      RAVEN_CHAT_SUMMARY_MAX_TOKENS: ${RAVEN_CHAT_SUMMARY_MAX_TOKENS:-256}
+      RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: ${RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS:-12}
+      RAVEN_CHAT_SUMMARY_CHAR_BUDGET: ${RAVEN_CHAT_SUMMARY_CHAR_BUDGET:-9000}
+      RAVEN_JOB_GENERATION_LEASE_SECONDS: ${RAVEN_JOB_GENERATION_LEASE_SECONDS:-460}
+      RAVEN_JOB_DELIVERY_LEASE_SECONDS: ${RAVEN_JOB_DELIVERY_LEASE_SECONDS:-45}
+      RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAVEN_JOB_DISPATCH_CONCURRENCY:-2}
+      RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAVEN_JOB_GLOBAL_QUEUE_LIMIT:-120}
+      RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAVEN_JOB_OWNER_QUEUE_LIMIT:-8}
+      RAVEN_BRIDGE_CALLBACK_URL: ${RAVEN_BRIDGE_CALLBACK_URL:-}
+      RAVEN_BRIDGE_CALLBACK_TOKEN: ${RAVEN_BRIDGE_CALLBACK_TOKEN:-}
+      MODEL_GATEWAY_URL: http://gateway:8000
+      MODEL_GATEWAY_API_KEY: ${MODEL_GATEWAY_API_KEY:?MODEL_GATEWAY_API_KEY is required}
+      MEDMO_SERVED_MODEL_NAME: ${MEDMO_SERVED_MODEL_NAME:-medmo-8b-fp8}
+    depends_on:
+      gateway:
+        condition: service_healthy
+      rag-chat-redis:
+        condition: service_healthy
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+networks:
+  rag-chat-private:
+    driver: bridge

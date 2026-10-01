@@ -1,0 +1,27 @@
+# Opt-in isolated-only RFC 9421 replay store. This file is not included by the
+# normal Raven compose command, and it exposes no host port.
+services:
+  raven-service-auth-replay:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - always
+      - --save
+      - ""
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - raven-isolated-service-auth-replay:/data
+    networks: [raven-isolated]
+    restart: "no"
+
+volumes:
+  raven-isolated-service-auth-replay:
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated

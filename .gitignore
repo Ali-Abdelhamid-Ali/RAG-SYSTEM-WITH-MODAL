@@ -129,6 +129,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.docker
+root.env
 .venv
 env/
 venv/
@@ -183,3 +185,12 @@ cython_debug/
 PLAN.md
 pdf/
 pure model/
+
+# Synthetic Adminer credentials
+infrastructure/raven_isolated/.adminer.runtime.env
+# Disposable non-RAG MariaDB fixture credential (mode 0600, never committed).
+/test/.non_rag_mariadb.json
+
+# Isolated Raven RFC 9421 keyrings and replay-auth runtime inputs
+infrastructure/raven_isolated/.service-auth/
+infrastructure/raven_isolated/.auth.runtime.env

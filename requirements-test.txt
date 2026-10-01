@@ -1,0 +1,19 @@
+# CPU-only test dependencies. Do not install GPU model/weight dependencies here.
+pytest>=8,<10
+pytest-cov>=6,<8
+pytest-socket>=0.7,<1
+SQLAlchemy>=2.0,<3.0
+PyMySQL>=1.1,<2.0
+redis>=5,<7
+fastapi>=0.115,<1
+httpx>=0.28,<1
+http-message-signatures>=2.0.1,<3.0
+requests>=2.31,<3.0
+python-dotenv>=1.2,<2
+modal>=1.5.1,<2
+langgraph>=0.4,<2
+langchain-core>=0.3,<2
+langchain-text-splitters>=0.3,<2
+qdrant-client>=1.13,<1.15
+beautifulsoup4>=4.12,<5
+python-multipart>=0.0.9,<1

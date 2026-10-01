@@ -1,0 +1,14 @@
+# Explicit Bench-side portion of isolated signed-auth activation.
+# The source keys were copied into the named bridge-only volume by the
+# one-shot initializer before this overlay is used.
+services:
+  bench:
+    environment:
+      RAVEN_ISOLATED_ENABLE_SIGNED_AUTH: "1"
+    volumes:
+      - raven-isolated-bridge-auth-keys:/workspace/service-auth:ro
+
+volumes:
+  raven-isolated-bridge-auth-keys:
+    external: true
+    name: raven-isolated-api_raven-isolated-bridge-auth-keys

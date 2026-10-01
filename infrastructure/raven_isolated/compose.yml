@@ -1,0 +1,95 @@
+name: raven-isolated
+
+services:
+  mariadb:
+    # linux/arm64 manifest for the pinned MariaDB 11.8 baseline.
+    image: mariadb@sha256:d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
+    environment:
+      MARIADB_ROOT_PASSWORD: ${RAVEN_ISOLATED_MARIADB_ROOT_PASSWORD:?set in .runtime.env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+    volumes:
+      - raven-isolated-mariadb:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mariadb-admin ping -h localhost -p\"$$MARIADB_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [raven-isolated]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    networks: [raven-isolated]
+
+  adminer:
+    # Local-only inspection UI for the synthetic Raven site database.
+    image: adminer:4.8.1-standalone
+    depends_on:
+      mariadb:
+        condition: service_healthy
+    environment:
+      ADMINER_DEFAULT_SERVER: mariadb
+    ports:
+      - "127.0.0.1:18082:8080"
+    networks: [raven-isolated]
+
+  bench:
+    image: frappe/bench@sha256:134a114cc2f14a95d19c378d9e9be295c575970e420b99786a6bdb1ffcb3a877
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    env_file:
+      - .runtime.env
+    environment:
+      RAVEN_ISOLATED_SITE: raven.localhost
+      RAVEN_ISOLATED_FRAPPE_REF: f3f0c0b13c77a419487150a198fed42964e1919e
+    # Docker initializes an empty named volume as root. Fix only the bench
+    # root, then immediately drop privileges for all Frappe/Bench work.
+    user: "0:0"
+    command:
+      - bash
+      - -lc
+      - >-
+        chown frappe:frappe /home/frappe/frappe-bench &&
+        exec su -s /bin/bash frappe -c
+        'export PATH=/home/frappe/.nvm/versions/node/v24.21.0/bin:/home/frappe/.pyenv/shims:/home/frappe/.local/bin:/home/frappe/.pyenv/bin:$$PATH;
+        exec bash /workspace/bootstrap.sh'
+    working_dir: /home/frappe
+    volumes:
+      - raven-isolated-bench:/home/frappe/frappe-bench
+      - ../../.cache/raven-source:/workspace/raven-source:ro
+      - ./bootstrap.sh:/workspace/bootstrap.sh:ro
+      - ../frappe_raven_chat_bridge:/workspace/raven-chat-bridge:ro
+      - ../../scr/shared:/workspace/raven-service-auth:ro
+      - ./.api.runtime.env:/workspace/api.runtime.env:ro
+      - ../raven_frontend/apply_raven_bridge_patch.sh:/workspace/apply_raven_bridge_patch.sh:ro
+      - ../raven_frontend/patches:/workspace/patches:ro
+    ports:
+      - "127.0.0.1:18080:8000"
+      - "127.0.0.1:19000:9000"
+      - "127.0.0.1:9000:9000"
+    # Socket.IO verifies a browser sid by calling the browser origin.  The
+    # browser's loopback port is reachable from this container through the
+    # Docker host gateway; keep the site name and Host header unchanged.
+    extra_hosts:
+      - "raven.localhost:host-gateway"
+    networks:
+      raven-isolated:
+        aliases:
+          # The callback/read client can use this site-routed transport name.
+          # It resolves to this synthetic bench only inside the isolated network.
+          - raven.localhost
+          - raven-bridge
+
+volumes:
+  raven-isolated-mariadb:
+  raven-isolated-bench:
+
+networks:
+  raven-isolated:
+    name: raven-isolated

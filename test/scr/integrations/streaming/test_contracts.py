@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import pytest
+
+from scr.integrations.streaming.contracts import MIN_STREAM_FRAME_BYTES, RavenStreamSettings
+
+def test_stream_settings_reject_too_small_frame_and_uses_signed_keyring_without_legacy_bearer(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", "signed")
+    settings = RavenStreamSettings(
+        enabled=True,
+        redis_url="redis://127.0.0.1:6379/15",
+        service_token="",
+        site="stream.test",
+    )
+    settings.validate()
+    assert "redis://" not in repr(settings)
+    too_small = RavenStreamSettings(
+        enabled=True,
+        redis_url="redis://127.0.0.1:6379/15",
+        service_token="",
+        site="stream.test",
+        max_frame_bytes=MIN_STREAM_FRAME_BYTES - 1,
+    )
+    with pytest.raises(ValueError, match="frame limit"):
+        too_small.validate()
+
+
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from scr.integrations.streaming.contracts import MAX_STREAM_TEXT_BYTES, RavenStreamEvent
+
+
+def _event_payload(**overrides):
+    value = {
+        "type": "delta",
+        "seq": 1,
+        "epoch": "epoch-a",
+        "job_id": uuid4(),
+        "site": "raven.localhost",
+        "owner_user_id": "student-a",
+        "channel_id": "thread-a",
+        "question_message_id": "source-a",
+        "source_revision": 1,
+        "question_digest": "a" * 64,
+        "reply_message_id": uuid4(),
+        "state": "generating",
+        "text": "synthetic delta",
+    }
+    value.update(overrides)
+    return value
+
+
+def test_stream_event_accepts_complete_native_binding_and_rejects_unknown_or_extra_fields() -> None:
+    event = RavenStreamEvent(**_event_payload())
+    assert event.source_revision == 1
+    assert event.model_dump(mode="json")["question_message_id"] == "source-a"
+    with pytest.raises(ValidationError, match="unknown stream event type"):
+        RavenStreamEvent(**_event_payload(type="provider_debug"))
+    with pytest.raises(ValidationError):
+        RavenStreamEvent(**_event_payload(extra_claim="not allowed"))
+
+
+def test_stream_event_uses_utf8_byte_bound_and_requires_strict_native_revision_type() -> None:
+    # 30,001 Arabic characters exceed 60,000 bytes even though their character
+    # count looks smaller than the public transport budget.
+    with pytest.raises(ValidationError, match="stream text exceeds byte limit"):
+        RavenStreamEvent(**_event_payload(text="أ" * (MAX_STREAM_TEXT_BYTES // 2 + 1)))
+    # A revision is lineage, not an HTTP coercion field: booleans and strings
+    # must be rejected just as the native-source validator rejects them.
+    for invalid in (True, False, "1"):
+        with pytest.raises(ValidationError):
+            RavenStreamEvent(**_event_payload(source_revision=invalid))

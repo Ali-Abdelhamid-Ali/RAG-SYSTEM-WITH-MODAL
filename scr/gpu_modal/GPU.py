@@ -1,3 +1,5 @@
+"""Legacy decorator compatibility for the explicit Modal RPC fallback."""
+
 import modal
 
 from .config import ACTIVE, PRESETS

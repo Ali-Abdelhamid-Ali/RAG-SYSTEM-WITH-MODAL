@@ -1,0 +1,6 @@
+**
+!scr/
+!scr/observability.py
+!scr/gpu_modal/
+!scr/gpu_modal/gateway/
+!scr/gpu_modal/gateway/**

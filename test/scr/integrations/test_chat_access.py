@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from fastapi import HTTPException
+from starlette.requests import Request
+
+from scr.integrations.chat_access import resolve_chat_access
+from scr.shared.service_auth import (
+    ServicePrincipal,
+    ServicePurpose,
+)
+
+
+def _signed_request(*, principal: ServicePrincipal, chat_id, mapped_chat_id) -> Request:
+    adapter = SimpleNamespace(site="raven.localhost", chat_id_for_channel=lambda _: mapped_chat_id)
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            raven_chat_settings=SimpleNamespace(service_token="legacy-only" * 4, cursor_secret="c" * 32),
+            chat_service=SimpleNamespace(_adapter=adapter),
+            raven_chat_session_factory=lambda: None,
+            raven_service_auth_settings=SimpleNamespace(mode="signed"),
+        )
+    )
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": f"/v1/chats/{chat_id}",
+        "raw_path": f"/v1/chats/{chat_id}".encode(),
+        "query_string": b"",
+        # No Authorization header: RFC 9421 metadata requests use the signed
+        # principal carried by middleware, not a browser bearer token.
+        "headers": [(b"host", b"rag-chat-api:8080")],
+        "client": ("127.0.0.1", 1),
+        "server": ("rag-chat-api", 8080),
+        "app": app,
+        "state": {
+            "raven_service_auth_principal": principal,
+            "raven_service_auth_purpose": ServicePurpose.CHAT_METADATA.value,
+        },
+    }
+    return Request(scope)
+
+
+def test_signed_metadata_principal_without_authorization_never_falls_back_to_cookie() -> None:
+    chat_id = uuid4()
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a",
+            purpose=ServicePurpose.CHAT_METADATA,
+            site="raven.localhost",
+            owner_user_id="student-a",
+            channel_id="channel-a",
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=chat_id,
+    )
+    access = asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert access.owner_kind == "raven"
+    assert access.owner.user_id == "student-a"
+    assert access.channel_id == "channel-a"
+    assert access.cursor_secret == b"c" * 32
+
+
+def test_signed_metadata_cross_channel_locator_is_concealed() -> None:
+    chat_id = uuid4()
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a",
+            purpose=ServicePurpose.CHAT_METADATA,
+            site="raven.localhost",
+            owner_user_id="student-a",
+            channel_id="channel-a",
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=uuid4(),
+    )
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert error.value.status_code == 404
+
+
+def test_signed_access_uses_verified_owner_and_channel_claims_not_spoofable_headers() -> None:
+    chat_id = uuid4()
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a",
+            purpose=ServicePurpose.CHAT_METADATA,
+            site="raven.localhost",
+            owner_user_id="student-a",
+            channel_id="channel-a",
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=chat_id,
+    )
+    # The adapter resolves the path from signed claims. Browser/header values
+    # are not an alternate owner or channel identity path.
+    request.scope["headers"].extend(
+        [(b"x-chat-owner", b"student-b"), (b"x-raven-channel", b"thread-b")]
+    )
+
+    access = asyncio.run(resolve_chat_access(request, chat_id, state_changing=True))
+
+    assert access.owner.user_id == "student-a"
+    assert access.channel_id == "channel-a"
+
+
+def test_signed_access_fails_closed_without_the_rotation_stable_cursor_secret() -> None:
+    chat_id = uuid4()
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a",
+            purpose=ServicePurpose.CHAT_METADATA,
+            site="raven.localhost",
+            owner_user_id="student-a",
+            channel_id="channel-a",
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=chat_id,
+    )
+    request.app.state.raven_chat_settings.cursor_secret = "short"
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert error.value.status_code == 503
+    assert error.value.detail == "cursor_secret_not_configured"
+
+
+def test_local_access_is_unavailable_in_a_production_profile_without_local_runtime() -> None:
+    chat_id = uuid4()
+    app = SimpleNamespace(state=SimpleNamespace())
+    request = Request(
+        {
+            "type": "http", "method": "GET", "scheme": "http", "path": f"/v1/chats/{chat_id}",
+            "raw_path": f"/v1/chats/{chat_id}".encode(), "query_string": b"",
+            "headers": [(b"host", b"localhost")], "client": ("127.0.0.1", 1), "server": ("localhost", 80),
+            "app": app,
+        }
+    )
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert error.value.status_code == 404
+
+
+def test_explicit_local_profile_resolves_only_the_cookie_digest_after_loopback_check(monkeypatch) -> None:
+    import scr.integrations.local_dev_chat as local_dev
+
+    chat_id = uuid4()
+    calls: dict[str, object] = {}
+    settings = SimpleNamespace(cookie_key="k" * 32, trusted_docker_peer="172.20.0.2")
+    app = SimpleNamespace(state=SimpleNamespace(local_dev_analytics_session_factory=lambda: None))
+    request = Request(
+        {
+            "type": "http", "method": "GET", "scheme": "http", "path": f"/v1/chats/{chat_id}",
+            "raw_path": f"/v1/chats/{chat_id}".encode(), "query_string": b"",
+            "headers": [(b"host", b"localhost"), (b"cookie", b"raven_local_chat_session=valid")],
+            "client": ("127.0.0.1", 1), "server": ("localhost", 80), "app": app,
+        }
+    )
+    monkeypatch.setattr(local_dev, "_runtime", lambda _request: (settings, object(), object(), object()))
+    monkeypatch.setattr(
+        local_dev,
+        "_loopback_request",
+        lambda _request, **kwargs: calls.setdefault("loopback", kwargs),
+    )
+    monkeypatch.setattr(local_dev, "_digest_from_cookie", lambda value, key: (calls.setdefault("digest", (value, key)), "d" * 64)[1])
+
+    access = asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+
+    assert access.owner_kind == "local"
+    assert access.owner.digest == "d" * 64
+    assert access.cursor_secret == b"k" * 32
+    assert calls == {
+        "loopback": {"state_changing": False, "trusted_docker_peer": "172.20.0.2"},
+        "digest": ("valid", "k" * 32),
+    }
