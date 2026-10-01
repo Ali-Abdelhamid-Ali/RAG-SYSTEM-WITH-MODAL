@@ -19,6 +19,7 @@ def _assignment(path: Path, name: str):
 
 def test_migration_chain_has_one_contiguous_native_head() -> None:
     revisions = { _assignment(path, "revision"): _assignment(path, "down_revision") for path in VERSIONS.glob("*.py") }
+    assert revisions["20261004_job_correlation"] == "20261003_pre_dispatch_retry"
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

@@ -8,7 +8,7 @@ can be mistaken for durable work after an API restart.
 from __future__ import annotations
 
 import asyncio
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import logging
@@ -16,7 +16,7 @@ import math
 import os
 import time
 from functools import partial
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterator
 from uuid import UUID, uuid4
 
 import anyio
@@ -42,6 +42,7 @@ from scr.stores.access.backend_client import StudentAccessContext
 from scr.stores.access.backend_client import ChatMessage
 from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, PersistentChatMemory
 from scr.integrations.streaming import RavenStreamEvent, RavenStreamPublisher
+from scr.observability import current_correlation_context, log_metric, start_observability_span
 
 
 LOGGER = logging.getLogger("raven.job_service")
@@ -237,6 +238,8 @@ class RavenJobService:
             source.site, source.conversation_channel_id, source.message_id, source.source_revision
         )
         access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=())
+        ambient = current_correlation_context()
+        request_id = _server_request_id(ambient.get("request_id"))
 
         def accept_native() -> Any:
             self._native_state_store().ensure_state(source=source)
@@ -254,9 +257,20 @@ class RavenJobService:
                 raven_reply_message_id=None,
                 global_queue_limit=self._global_queue_limit,
                 owner_queue_limit=self._owner_queue_limit,
+                request_id=request_id,
+                trace_id=acceptance_span.trace_id,
+                traceparent=acceptance_span.traceparent,
             )
 
-        accepted = await anyio.to_thread.run_sync(accept_native)
+        # The accepted child span, rather than a caller-provided header, is
+        # the durable remote parent for dispatcher attempts after a restart.
+        with start_observability_span(
+            "job_accept",
+            traceparent=ambient.get("traceparent"),
+            request_id=request_id,
+            job_id=str(job_id),
+        ) as acceptance_span:
+            accepted = await anyio.to_thread.run_sync(accept_native)
         if getattr(accepted, "id", None) != job_id or not isinstance(getattr(accepted, "state", None), str):
             raise RavenJobServiceError("native_acceptance_invalid")
         await self._publish_preview(
@@ -1489,6 +1503,12 @@ class RavenJobDispatcher:
             await self._run_claimed_delivery(job)
 
     async def _run_claimed_generation(self, job: Any) -> None:
+        """Restore the accepted native trace before one worker attempt."""
+
+        with self._job_execution_span(job, "job_generation"):
+            await self._run_claimed_generation_in_span(job)
+
+    async def _run_claimed_generation_in_span(self, job: Any) -> None:
         claim_started = time.monotonic()
         exhausted = await self._repo_call(
             "fail_pre_dispatch_if_budget_exhausted",
@@ -1994,6 +2014,12 @@ class RavenJobDispatcher:
                 )
 
     async def _run_claimed_delivery(self, job: Any) -> None:
+        """Restore the accepted native trace before one delivery attempt."""
+
+        with self._job_execution_span(job, "job_delivery"):
+            await self._run_claimed_delivery_in_span(job)
+
+    async def _run_claimed_delivery_in_span(self, job: Any) -> None:
         claim_started = time.monotonic()
         _stage_timing(job.id, "delivery_claim", claim_started, outcome="claimed")
         try:
@@ -2160,6 +2186,44 @@ class RavenJobDispatcher:
                     return getattr(self._repository(session), method)(**kwargs)
 
         return await anyio.to_thread.run_sync(invoke)
+
+    @contextmanager
+    def _job_execution_span(self, job: Any, name: str) -> Iterator[None]:
+        """Create an attempt child from durable lineage without blocking work.
+
+        Legacy rows have no stored context.  They remain executable and get a
+        local server UUID/root span for this attempt; no historical row is
+        rewritten merely for observability.
+        """
+
+        request_id = _server_request_id(getattr(job, "request_id", None))
+        span = None
+        try:
+            span = start_observability_span(
+                name,
+                traceparent=getattr(job, "traceparent", None),
+                request_id=request_id,
+                job_id=str(job.id),
+            )
+        except Exception:
+            # Observability is additive: an SDK/exporter setup failure cannot
+            # prevent a durable worker attempt from progressing.
+            span = None
+        try:
+            yield
+        except BaseException as error:
+            if span is not None:
+                try:
+                    span.end(error)
+                except Exception:
+                    pass
+            raise
+        else:
+            if span is not None:
+                try:
+                    span.end()
+                except Exception:
+                    pass
 
     async def _worker_call(self, method: str, **kwargs: Any) -> Any:
         return await anyio.to_thread.run_sync(lambda: getattr(self._worker_store(), method)(**kwargs))
@@ -2384,7 +2448,7 @@ def _stage_timing(
     outcome: str = "completed",
     accepted_to_claim_ms: int | None = None,
 ) -> None:
-    """Emit one content-free worker timing line from a monotonic local clock.
+    """Emit one content-free worker timing event from a monotonic local clock.
 
     ``native_first_delta`` means the worker received its first answer delta;
     it is not GPU time-to-first-token.  Accepted-to-claim elapsed time is
@@ -2392,15 +2456,80 @@ def _stage_timing(
     timestamp; retries are not first-attempt queue wait.
     """
 
-    LOGGER.info(
-        "raven_job_stage job_id=%s run_id=%s stage=%s outcome=%s duration_ms=%d accepted_to_claim_ms=%s",
-        job_id,
-        run_id,
-        stage,
-        outcome,
-        max(0, int((time.monotonic() - started) * 1000)),
-        accepted_to_claim_ms,
+    phase = stage if stage in _SAFE_JOB_PHASES else "unknown"
+    if phase == "accept":
+        safe_stage = "job_accept"
+    elif phase.startswith("delivery"):
+        safe_stage = "job_delivery"
+    elif phase.startswith("preview") or phase == "native_first_delta":
+        safe_stage = "stream"
+    else:
+        safe_stage = "job_generation"
+    safe_outcome = "cancelled" if outcome == "cancelled" else (
+        "failure" if outcome in {"failed", "pre_dispatch_retry_exhausted"} else "success"
     )
+    status = {
+        "claimed": "claimed",
+        "deferred": "pending",
+        "failed": "failed",
+        "pre_dispatch_retry_exhausted": "failed",
+        "cancelled": "cancelled",
+    }.get(outcome)
+    fields: dict[str, Any] = {
+        "stage": safe_stage,
+        "job_phase": phase,
+        "job_id": str(job_id),
+        "outcome": safe_outcome,
+        "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
+    }
+    if status is not None:
+        fields["status"] = status
+    if run_id is not None:
+        fields["run_id"] = str(run_id)
+    if accepted_to_claim_ms is not None:
+        fields["queue_delay_ms"] = accepted_to_claim_ms
+    log_metric("stage_end", **fields)
+
+
+_SAFE_JOB_PHASES = frozenset(
+    {
+        "accept",
+        "claim",
+        "prepare",
+        "memory",
+        "gateway",
+        "persist",
+        "native_history",
+        "native_memory_load",
+        "native_memory_assemble",
+        "native_model_call",
+        "native_persist",
+        "native_first_delta",
+        "delivery_claim",
+        "delivery_callback",
+        "delivery_receipt",
+        "delivery",
+        "preview_snapshot_publish",
+        "preview_started_publish",
+        "preview_delta_publish",
+        "preview_generation_finished_publish",
+        "preview_committed_publish",
+        "preview_failed_publish",
+        "preview_uncertain_publish",
+    }
+)
+
+
+def _server_request_id(value: Any) -> str:
+    """Return a server-owned UUID, never a browser-selected correlation ID."""
+
+    if isinstance(value, str):
+        try:
+            if str(UUID(value)) == value:
+                return value
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return str(uuid4())
 
 
 def _accepted_to_claim_ms(job: Any, *, now: datetime | None = None) -> int | None:
@@ -2556,8 +2685,12 @@ async def run_dispatcher_from_environment() -> None:
     in-memory queue or request task.
     """
 
-    from scr.observability import configure_safe_namespace_logging
+    from scr.observability import configure_observability_identity, configure_safe_namespace_logging
 
+    configure_observability_identity(
+        service_name="rag-chat-dispatcher",
+        environment=os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower(),
+    )
     configure_safe_namespace_logging("raven.job_service")
 
     from scr.DB.config import DatabaseSettings
@@ -2642,8 +2775,12 @@ async def run_native_dispatcher_from_environment() -> None:
     returning a connection to its pool.
     """
 
-    from scr.observability import configure_safe_namespace_logging
+    from scr.observability import configure_observability_identity, configure_safe_namespace_logging
 
+    configure_observability_identity(
+        service_name="rag-chat-dispatcher",
+        environment=os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower(),
+    )
     configure_safe_namespace_logging("raven.job_service")
 
     if not _environment_bool("RAVEN_NATIVE_PERSISTENCE_ENABLED", False):

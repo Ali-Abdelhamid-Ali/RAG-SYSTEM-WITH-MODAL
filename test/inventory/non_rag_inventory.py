@@ -276,7 +276,7 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/integrations/chat_metadata_api.py:set_chat_message_feedback": "test/scr/integrations/test_chat_metadata_api.py::test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_owner_deny",
     "scr/integrations/service_auth.py:require_service_request": "test/scr/integrations/test_service_auth.py",
     "scr/shared/service_auth.py:verify_http_request": "test/scr/shared/test_service_auth.py",
-    "scr/main.py:RequestObservabilityMiddleware": "test/scr/test_main.py",
+    "scr/main.py:RequestObservabilityMiddleware": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
     "scr/main.py:_close_lifespan_resources": "test/scr/test_main.py::test_lifespan_cleanup_attempts_every_resource_after_one_close_failure",
     "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator": "test/scr/integrations/test_local_chat_orchestration.py",
     "scr/integrations/local_analytics_service.py:local_analytics_summary": "test/scr/integrations/test_local_analytics_service.py",
@@ -337,6 +337,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/test_observability.py::test_log_metric_keeps_only_allowlisted_scalar_metadata",
         "test/scr/test_observability.py::test_log_metric_redacts_untrusted_newlines_and_nested_exception",
         "test/scr/test_observability.py::test_log_metric_returns_false_when_handler_raises",
+        "test/scr/test_observability.py::test_unattributed_sql_polling_is_debug_but_active_or_failed_sql_remains_visible",
     ),
     "scr/observability.py:SafeStageTimer.begin": "test/scr/test_observability.py::test_safe_stage_timer_emits_utc_begin_and_monotonic_terminal",
     "scr/observability.py:SafeStageTimer.end": (
@@ -353,6 +354,44 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_first_byte_and_clean_terminal_totals",
         "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_error_terminal_without_stream_content_or_error_text",
         "test/scr/gpu_modal/gateway/test_app.py::test_timed_stream_logs_client_cancellation_and_releases_admission",
+    ),
+})
+
+# Monitoring mappings name only concrete assertion-backed behavior. They do
+# not claim exporter deployment, external collector delivery, or SQL tracing.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/observability.py:bind_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:reset_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:current_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
+    "scr/observability.py:ObservabilitySpan.mark_error": "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
+    "scr/observability.py:ObservabilitySpan.end": "test/scr/test_observability.py::test_optional_otel_batch_exporter_receives_real_finished_span",
+    "scr/observability.py:start_observability_span": (
+        "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
+        "test/scr/test_observability.py::test_batch_exporter_attaches_to_existing_provider_after_a_span_exists",
+    ),
+    "scr/observability.py:outbound_trace_headers": "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_adds_active_traceparent_only_after_service_headers",
+    "scr/observability.py:_JsonMetricFormatter.format": (
+        "test/scr/test_observability.py::test_json_formatter_resanitizes_a_forged_metric_sentinel",
+        "test/scr/test_observability.py::test_json_formatter_preserves_only_safe_deferred_sql_fields",
+    ),
+    "scr/observability.py:configure_observability_identity": "test/scr/test_observability.py::test_safe_namespace_logging_is_idempotent_without_root_configuration",
+    "scr/observability.py:configure_optional_otel_batch_exporter": "test/scr/test_observability.py::test_batch_exporter_attaches_to_existing_provider_after_a_span_exists",
+    "scr/observability.py:SafeStageTimer.fail": "test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing",
+    "scr/integrations/raven_chat_service.py:MedMoHttpChatClient._gateway_request": (
+        "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_uses_one_exact_utf8_json_body",
+        "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_adds_active_traceparent_only_after_service_headers",
+    ),
+    "scr/main.py:_safe_request_id": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+    "scr/main.py:RequestObservabilityMiddleware": (
+        "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+        "test/scr/test_main.py::test_pure_asgi_middleware_finishes_streaming_response_without_cross_task_context_error",
+        "test/scr/test_main.py::test_observability_span_failures_never_override_a_valid_response",
+    ),
+    "scr/main.py:RequestObservabilityMiddleware.__call__": (
+        "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
+        "test/scr/test_main.py::test_pure_asgi_middleware_records_send_failure_without_raw_exception",
+        "test/scr/test_main.py::test_observability_span_failures_never_override_a_valid_response",
     ),
 })
 

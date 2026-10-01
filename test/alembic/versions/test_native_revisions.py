@@ -38,11 +38,12 @@ def test_database_configuration_requires_mariadb_and_has_no_sensitive_echo() -> 
     assert "secret" not in str(failure.value)
 
 
-def test_native_readiness_contract_mentions_source_revision_and_current_head() -> None:
+def test_native_readiness_contract_mentions_source_revision_correlation_and_current_head() -> None:
     source = (ROOT / "scr/integrations/raven_persistence.py").read_text(encoding="utf-8")
     assert '"source_revision"' in source
     assert '"raven_source_revision"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261003_pre_dispatch_retry"' in source
+    assert '"request_id", "trace_id", "traceparent"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261004_job_correlation"' in source
 
 
 def test_source_revision_migration_follows_native_refs() -> None:

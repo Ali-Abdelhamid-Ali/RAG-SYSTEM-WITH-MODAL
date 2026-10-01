@@ -354,11 +354,9 @@ def test_signed_native_memory_routes_commit_list_expire_and_delete_against_dispo
     monkeypatch.setattr(memory_api, "resolve_chat_access", resolve)
     monkeypatch.setattr(memory_api, "configured_native_read_facade", lambda request, access: _Native())
     emitted: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        observability.logger,
-        "info",
-        lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None,
-    )
+    capture = lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None
+    monkeypatch.setattr(observability.logger, "info", capture)
+    monkeypatch.setattr(observability.logger, "error", capture)
     path = f"/v1/chats/{chat_id}/memory/facts"
     create_body = b'{"source":"native","native_source_message_id":"source-1","kind":"preference"}'
 

@@ -13,8 +13,6 @@ import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import json
-import logging
-import re
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -82,18 +80,6 @@ class _ReplayStore:
             return False
         self._keys.add(key)
         return True
-
-
-class _StageCapture(logging.Handler):
-    """Capture only the worker's content-free stage records for this test."""
-
-    def __init__(self) -> None:
-        super().__init__(level=logging.INFO)
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        if record.getMessage().startswith("raven_job_stage "):
-            self.messages.append(record.getMessage())
 
 
 class _RavenResolver:
@@ -289,16 +275,13 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
     import scr.integrations.raven_job_service as job_service
 
     app, key, dispatcher, delivery, provider, provider_calls, sessions = _app_and_runtime(migrated_native_schema)
-    capture = _StageCapture()
-    original_info = job_service.LOGGER.info
+    stage_events: list[tuple[str, dict[str, object]]] = []
 
-    def capture_worker_info(message, *args, **kwargs):
-        rendered = message % args if args else str(message)
-        if rendered.startswith("raven_job_stage "):
-            capture.messages.append(rendered)
-        return original_info(message, *args, **kwargs)
+    def capture_stage_metric(event: str, **fields: object) -> bool:
+        stage_events.append((event, fields))
+        return True
 
-    monkeypatch.setattr(job_service.LOGGER, "info", capture_worker_info)
+    monkeypatch.setattr(job_service, "log_metric", capture_stage_metric)
     try:
         body = (
             '{"owner_user_id":"synthetic.student@example.invalid","channel_id":"thread-native-flow",'
@@ -360,36 +343,46 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
             assert len(followups) == 2
             assert {followup.kind for followup in followups} == {"title", "summary"}
 
-        job_token = f"job_id={accepted_payload['job_id']}"
-        own_stage_lines = [line for line in capture.messages if job_token in line]
-        required_stages = {
-            "claim": "claimed",
-            "native_history": "completed",
-            "native_memory_load": "completed",
-            "native_memory_assemble": "completed",
-            "native_model_call": "completed",
-            "native_persist": "completed",
-            "delivery_claim": "claimed",
-            "delivery_callback": "completed",
-            "delivery_receipt": "completed",
-        }
-        positions_by_stage = {
-            stage: next(
+        job_id = accepted_payload["job_id"]
+        own_stage_events = [
+            fields
+            for event, fields in stage_events
+            if event == "stage_end" and fields.get("job_id") == job_id
+        ]
+        required_phases = (
+            "claim",
+            "native_history",
+            "native_memory_load",
+            "native_memory_assemble",
+            "native_model_call",
+            "native_persist",
+            "delivery_claim",
+            "delivery_callback",
+            "delivery_receipt",
+        )
+        positions_by_phase = {
+            phase: next(
                 (
                     index
-                    for index, line in enumerate(own_stage_lines)
-                    if f"stage={stage} " in line and f"outcome={outcome}" in line
+                    for index, fields in enumerate(own_stage_events)
+                    if fields.get("job_phase") == phase and fields.get("outcome") == "success"
                 ),
                 None,
             )
-            for stage, outcome in required_stages.items()
+            for phase in required_phases
         }
-        assert all(position is not None for position in positions_by_stage.values()), own_stage_lines
-        positions = [positions_by_stage[stage] for stage in required_stages]
+        assert all(position is not None for position in positions_by_phase.values()), own_stage_events
+        positions = [positions_by_phase[phase] for phase in required_phases]
         assert positions == sorted(positions)
-        duration_values = [int(value) for line in own_stage_lines for value in re.findall(r"duration_ms=(\d+)", line)]
-        assert len(duration_values) == len(own_stage_lines)
-        assert all(value >= 0 for value in duration_values)
+        assert all(
+            isinstance(fields.get("duration_ms"), int) and fields["duration_ms"] >= 0
+            for fields in own_stage_events
+        )
+        assert next(
+            fields for fields in own_stage_events
+            if fields.get("job_phase") == "claim" and fields.get("status") == "claimed"
+        )["outcome"] == "success"
+
 
     finally:
         asyncio.run(provider.close())

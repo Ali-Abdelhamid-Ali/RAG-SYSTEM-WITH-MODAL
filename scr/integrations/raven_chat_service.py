@@ -18,6 +18,8 @@ from uuid import UUID, uuid4, uuid5
 
 import anyio
 import httpx
+
+from scr.observability import current_correlation_context, log_metric
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
@@ -53,6 +55,8 @@ from scr.integrations.service_auth import (
     require_claims,
     require_service_request,
 )
+from scr.observability import outbound_trace_headers
+
 from scr.shared.service_auth import (
     MAX_SIGNED_BODY_BYTES,
     ServiceAuthConfigurationError,
@@ -611,6 +615,32 @@ class AsyncMedMoClient(Protocol):
     async def close(self) -> None: ...
 
 
+def _model_stage(event: str, *, stage: str, invocation: ModelInvocation | None, outcome: str | None = None, **fields: Any) -> None:
+    """Emit bounded model-path timing without prompts, bodies, URLs, or errors."""
+
+    context = current_correlation_context()
+    payload: dict[str, Any] = {"stage": stage, "provider": "gateway", **fields}
+    if invocation is not None:
+        run_id = str(invocation.run_id)
+        payload.update({"run_id": run_id, "trace_id": context.get("trace_id", run_id), "kind": invocation.kind})
+        # A summary chunk's logical request ID is a call-level identifier
+        # (``<job-id>:chunk:<n>``), not the durable job identifier.  Preserve
+        # the worker-bound job ID when available; only a standalone canonical
+        # UUID may serve as a conservative fallback.
+        if context.get("job_id"):
+            payload["job_id"] = context["job_id"]
+        elif invocation.logical_request_id is not None:
+            try:
+                payload["job_id"] = str(UUID(invocation.logical_request_id))
+            except (TypeError, ValueError, AttributeError):
+                pass
+    elif context.get("trace_id"):
+        payload["trace_id"] = context["trace_id"]
+    if outcome is not None:
+        payload["outcome"] = outcome
+    log_metric(event, **payload)
+
+
 class MedMoHttpChatClient:
     """Bounded Raven-to-gateway client.  It imports no RAG graph or Modal SDK."""
 
@@ -656,6 +686,9 @@ class MedMoHttpChatClient:
                     owner_user_id=invocation.native_ref.owner_user_id if invocation and invocation.native_ref else None,
                     channel_id=invocation.native_ref.channel_id if invocation and invocation.native_ref else None,
                 )
+                # Correlation is metadata, not an authority claim. The Gateway
+                # reads it only after this RFC 9421 request has authenticated.
+                headers.update(outbound_trace_headers())
             except (ServiceAuthConfigurationError, ServiceAuthError) as exc:
                 raise AnalyticsCaptureUnavailable("Gateway service signing is unavailable") from exc
         else:
@@ -725,10 +758,14 @@ class MedMoHttpChatClient:
         maximum_bytes: int,
     ) -> ModelAnswer:
         invocation = _with_actual_request_snapshot(invocation, payload)
+        admission_started = time.monotonic()
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as exc:
+            _model_stage("stage_failure", stage="admission", invocation=invocation, outcome="failure", duration_ms=int((time.monotonic() - admission_started) * 1000), error_class=type(exc).__name__)
             raise ChatBusyError("MedMo admission is full") from exc
+        _model_stage("stage_end", stage="admission", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - admission_started) * 1000))
+        generation_started: float | None = None
         try:
             if invocation is not None and not await self._model_run_recorder.start(invocation):
                 # The durable job dispatcher can safely requeue this as a
@@ -736,6 +773,8 @@ class MedMoHttpChatClient:
                 # intended audit record.
                 raise AnalyticsCaptureUnavailable("model analytics start is unavailable")
             started = time.monotonic()
+            generation_started = started
+            _model_stage("stage_begin", stage="generation", invocation=invocation)
             target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
             try:
                 response = await self._http.post(
@@ -764,6 +803,9 @@ class MedMoHttpChatClient:
                 )
                 raise ModelUnavailableError("MedMo is unavailable") from exc
             elapsed_ms = int((time.monotonic() - started) * 1000)
+            # ``http.post`` has already consumed the complete non-stream body.
+            # Keep this distinct from the streaming response-header milestone.
+            _model_stage("stage_end", stage="body_received", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0)
             if (
                 response.status_code in {429, 503}
                 and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
@@ -873,6 +915,7 @@ class MedMoHttpChatClient:
                 finish_reason=finish_reason,
                 usage=usage,
             )
+            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
             return ModelAnswer(
                 text=answer,
                 completion_tokens=usage.output_tokens or 0,
@@ -885,6 +928,14 @@ class MedMoHttpChatClient:
                 finish_reason=finish_reason,
                 gateway_request_id=_gateway_request_id(response),
             )
+        except asyncio.CancelledError:
+            if generation_started is not None:
+                _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - generation_started) * 1000), retry_count=0, transport_result="consumer_closed")
+            raise
+        except Exception as error:
+            if generation_started is not None:
+                _model_stage("stage_failure", stage="generation", invocation=invocation, outcome="failure", duration_ms=int((time.monotonic() - generation_started) * 1000), retry_count=0, error_class=type(error).__name__)
+            raise
         finally:
             self._slots.release()
 
@@ -904,11 +955,18 @@ class MedMoHttpChatClient:
         event.  This method never retries that POST.
         """
         invocation = _with_actual_request_snapshot(invocation, payload)
+        admission_started = time.monotonic()
         try:
             await asyncio.wait_for(self._slots.acquire(), timeout=0.05)
         except TimeoutError as exc:
+            _model_stage("stage_failure", stage="admission", invocation=invocation, outcome="failure", duration_ms=int((time.monotonic() - admission_started) * 1000), error_class=type(exc).__name__)
             raise ChatBusyError("MedMo admission is full") from exc
+        _model_stage("stage_end", stage="admission", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - admission_started) * 1000))
         started = time.monotonic()
+        generation_started: float | None = started
+        transport_bytes = 0
+        transport_chunks = 0
+        _model_stage("stage_begin", stage="generation", invocation=invocation)
         try:
             if invocation is not None and not await self._model_run_recorder.start(invocation):
                 raise AnalyticsCaptureUnavailable("model analytics start is unavailable")
@@ -916,6 +974,7 @@ class MedMoHttpChatClient:
             decoder = _SSEEventDecoder()
             text_parts: list[str] = []
             output_bytes = 0
+            first_content_logged = False
             done = False
             finish_reason: str | None = None
             returned_model: str | None = None
@@ -936,6 +995,7 @@ class MedMoHttpChatClient:
                     ) as response:
                         gateway_request_id = _gateway_request_id(response)
                         elapsed_ms = int((time.monotonic() - started) * 1000)
+                        _model_stage("stage_end", stage="upstream_headers", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, retry_count=0)
                         if (
                             response.status_code in {429, 503}
                             and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
@@ -971,6 +1031,8 @@ class MedMoHttpChatClient:
                                 )
                             raise ModelUnavailableError("MedMo rejected the request")
                         async for raw_chunk in response.aiter_bytes():
+                            transport_bytes += len(raw_chunk)
+                            transport_chunks += 1
                             for raw_event in decoder.feed(raw_chunk):
                                 if raw_event == "[DONE]":
                                     if done:
@@ -1016,6 +1078,9 @@ class MedMoHttpChatClient:
                                                 raise _SSEProtocolError("stream output exceeds the chat storage limit")
                                             # Awaiting makes callback order and backpressure explicit; only
                                             # answer text reaches the consumer, never reasoning/tool deltas.
+                                            if not first_content_logged:
+                                                first_content_logged = True
+                                                _model_stage("stage_end", stage="first_content_received", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks)
                                             await on_delta(content)
                                             text_parts.append(content)
                                 # OpenAI-compatible providers may put the final
@@ -1113,6 +1178,8 @@ class MedMoHttpChatClient:
                 finish_reason=finish_reason,
                 usage=usage,
             )
+            _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
+            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
             return ModelAnswer(
                 text="".join(text_parts),
                 completion_tokens=usage.output_tokens or 0,
@@ -1125,6 +1192,14 @@ class MedMoHttpChatClient:
                 finish_reason=finish_reason,
                 gateway_request_id=gateway_request_id,
             )
+        except asyncio.CancelledError:
+            _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, transport_result="consumer_closed")
+            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), retry_count=0, transport_result="consumer_closed")
+            raise
+        except Exception as error:
+            _model_stage("stage_failure", stage="stream_closed", invocation=invocation, outcome="failure", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, transport_result="stream_error", error_class=type(error).__name__)
+            _model_stage("stage_failure", stage="generation", invocation=invocation, outcome="failure", duration_ms=int((time.monotonic() - started) * 1000), retry_count=0, error_class=type(error).__name__)
+            raise
         finally:
             self._slots.release()
 

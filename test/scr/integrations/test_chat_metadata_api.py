@@ -366,11 +366,9 @@ def test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_own
     monkeypatch.setattr(metadata_api, "resolve_chat_access", resolve)
     monkeypatch.setattr(metadata_api, "configured_native_read_facade", lambda request, access: _Native())
     emitted: list[dict[str, object]] = []
-    monkeypatch.setattr(
-        observability.logger,
-        "info",
-        lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None,
-    )
+    capture = lambda template, encoded: emitted.append(json.loads(encoded)) if template == "rag_metric %s" else None
+    monkeypatch.setattr(observability.logger, "info", capture)
+    monkeypatch.setattr(observability.logger, "error", capture)
     event_path = f"/v1/chats/{chat_id}/events"
     feedback_path = f"/v1/chats/{chat_id}/messages/{answer_id}/feedback"
     event_id, session_id = uuid4(), uuid4()

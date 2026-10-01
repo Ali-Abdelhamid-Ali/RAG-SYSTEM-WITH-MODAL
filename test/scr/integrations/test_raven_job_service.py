@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from scr.integrations.raven_chat_service import RavenChatServiceSettings
 from scr.integrations.raven_job_contract import RavenDeliveryError, RavenDeliveryReceipt, RavenDeliveryStaleSource
 from scr.integrations.raven_job_service import (
@@ -25,6 +27,163 @@ def test_accepted_to_claim_uses_only_aware_utc_snapshots_and_a_reference_clock()
     # The repository boundary, not this logging helper, is responsible for
     # converting MariaDB's naive UTC DATETIME into the DTO contract.
     assert _accepted_to_claim_ms(SimpleNamespace(accepted_at=accepted.replace(tzinfo=None)), now=accepted) is None
+
+
+def test_native_acceptance_persists_a_server_span_not_a_source_identifier(monkeypatch) -> None:
+    """The native ledger receives only server-established root correlation."""
+
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_job_contract import deterministic_job_id
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a",
+        assigned_bot_id="bot-a",
+        site="raven.localhost",
+        conversation_channel_id="thread-a",
+        message_channel_id="thread-a",
+        source_title=None,
+        channel_created_at=now,
+        channel_last_activity_at=now,
+        last_activity_is_creation_fallback=False,
+        message_id="question-a",
+        content="Synthetic verified question",
+        message_created_at=now,
+        role="user",
+        source_key="a" * 64,
+        source_revision=1,
+    )
+    captured: dict[str, object] = {}
+
+    class Span:
+        trace_id = "0123456789abcdef0123456789abcdef"
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class Store:
+        def accept_native_answer(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(id=kwargs["job_id"], state="pending", raven_reply_message_id=None)
+
+    server_request_id = str(uuid4())
+    monkeypatch.setattr(jobs, "current_correlation_context", lambda: {"request_id": server_request_id})
+    monkeypatch.setattr(jobs, "start_observability_span", lambda *_args, **_kwargs: Span())
+    service = jobs.RavenJobService(
+        session_factory=lambda: None,
+        adapter=SimpleNamespace(site="raven.localhost"),
+        global_queue_limit=8,
+        owner_queue_limit=4,
+        native_acceptor_factory=Store,
+        native_state_store_factory=lambda: SimpleNamespace(ensure_state=lambda **_kwargs: None),
+    )
+
+    accepted = asyncio.run(service.accept_verified_raven_source(source))
+
+    assert accepted.job_id == deterministic_job_id("raven.localhost", "thread-a", "question-a", 1)
+    assert (captured["request_id"], captured["trace_id"], captured["traceparent"]) == (
+        # The source does not carry, and cannot select, these values.
+        server_request_id,
+        Span.trace_id,
+        Span.traceparent,
+    )
+    assert captured["request_id"] != source.message_id
+
+
+def test_worker_attempt_restores_durable_traceparent_and_keeps_legacy_null_rows_executable(monkeypatch) -> None:
+    """Restarted native work uses its accepted parent; old null rows get no rewrite."""
+
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    calls: list[dict[str, object]] = []
+
+    class Span:
+        def __init__(self, **fields):
+            self.fields = fields
+
+        def end(self, _error=None):
+            calls.append(self.fields)
+
+    monkeypatch.setattr(
+        jobs,
+        "start_observability_span",
+        lambda _name, **fields: Span(**fields),
+    )
+    dispatcher = jobs.RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=jobs.RavenJobRuntimeSettings(),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
+        native_only=True,
+    )
+    durable = SimpleNamespace(
+        id=uuid4(),
+        request_id="01234567-89ab-4def-8123-456789abcdef",
+        traceparent="00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+    )
+    legacy = SimpleNamespace(id=uuid4(), request_id=None, traceparent=None)
+
+    with dispatcher._job_execution_span(durable, "job_generation"):
+        pass
+    with dispatcher._job_execution_span(legacy, "job_delivery"):
+        pass
+
+    assert calls[0] == {
+        "traceparent": durable.traceparent,
+        "request_id": durable.request_id,
+        "job_id": str(durable.id),
+    }
+    assert calls[1]["traceparent"] is None
+    assert calls[1]["job_id"] == str(legacy.id)
+    assert isinstance(calls[1]["request_id"], str)
+
+
+def test_worker_stage_timing_uses_fixed_safe_observability_fields(monkeypatch) -> None:
+    """Existing worker timings retain duration without rendering arbitrary phases."""
+
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    captured: list[tuple[str, dict[str, object]]] = []
+    monotonic = iter((100.125,))
+    monkeypatch.setattr(jobs.time, "monotonic", lambda: next(monotonic))
+    monkeypatch.setattr(jobs, "log_metric", lambda event, **fields: captured.append((event, fields)) or True)
+
+    jobs._stage_timing(
+        uuid4(),
+        "untrusted\nphase",
+        100.0,
+        run_id=uuid4(),
+        outcome="failed",
+        accepted_to_claim_ms=23,
+    )
+
+    assert len(captured) == 1
+    event, fields = captured[0]
+    assert event == "stage_end"
+    assert fields["stage"] == "job_generation"
+    assert fields["job_phase"] == "unknown"
+    assert fields["outcome"] == "failure"
+    assert fields["status"] == "failed"
+    assert fields["duration_ms"] == 125
+    assert fields["queue_delay_ms"] == 23
+    assert "untrusted" not in repr(fields)
 
 
 def test_worker_factory_passes_signed_gateway_settings_to_model_client() -> None:
@@ -1482,3 +1641,63 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
         "load_native_answer_for_delivery", "record_native_delivery_receipt_and_enqueue_followups",
     ]
     assert duplicate_previews == [("committed", "delivered"), ("committed", "delivered")]
+
+
+def test_dispatcher_process_sets_fixed_observability_identity_before_native_branch(monkeypatch) -> None:
+    """A worker establishes a process identity without reading request data."""
+
+    import asyncio
+
+    import scr.integrations.raven_job_service as jobs
+    import scr.observability as observability
+
+    identities: list[dict[str, str]] = []
+
+    async def native_runner() -> None:
+        return None
+
+    monkeypatch.setenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setattr(jobs, "run_native_dispatcher_from_environment", native_runner)
+    monkeypatch.setattr(
+        observability,
+        "configure_observability_identity",
+        lambda **fields: identities.append(fields),
+    )
+
+    asyncio.run(jobs.run_dispatcher_from_environment())
+
+    assert identities == [{"service_name": "rag-chat-dispatcher", "environment": "isolated"}]
+
+
+def test_worker_span_observability_failures_never_change_worker_control_flow(monkeypatch) -> None:
+    """Span startup/end errors are telemetry-only, including after job errors."""
+
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    dispatcher = jobs.RavenJobDispatcher(
+        session_factory=lambda: nullcontext(),
+        chat_service=SimpleNamespace(),
+        delivery_client=SimpleNamespace(),
+        settings=jobs.RavenJobRuntimeSettings(),
+    )
+    job = SimpleNamespace(id=uuid4(), request_id=None, traceparent=None)
+
+    monkeypatch.setattr(jobs, "start_observability_span", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("otel")))
+    with dispatcher._job_execution_span(job, "job_generation"):
+        assert True
+
+    class BrokenSpan:
+        def end(self, _error=None):
+            raise RuntimeError("exporter")
+
+    monkeypatch.setattr(jobs, "start_observability_span", lambda *_args, **_kwargs: BrokenSpan())
+    with dispatcher._job_execution_span(job, "job_generation"):
+        assert True
+    with pytest.raises(ValueError, match="job failure"):
+        with dispatcher._job_execution_span(job, "job_generation"):
+            raise ValueError("job failure")

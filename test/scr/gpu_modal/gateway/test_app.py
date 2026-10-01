@@ -97,6 +97,120 @@ def test_gateway_health_returns_401_for_missing_or_invalid_bearer_without_reachi
     assert missing.headers["www-authenticate"] == "Bearer"
 
 
+def test_gateway_accepts_traceparent_only_after_bearer_authentication(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A caller cannot create trace context before its API key is accepted."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    created: list[tuple[str, str | None, dict[str, object]]] = []
+    ended: list[BaseException | None] = []
+
+    class _Span:
+        def end(self, error: BaseException | None = None) -> None:
+            ended.append(error)
+
+    def start(name: str, *, traceparent: str | None = None, **fields: object) -> _Span:
+        created.append((name, traceparent, fields))
+        return _Span()
+
+    monkeypatch.setattr(gateway_app, "start_observability_span", start)
+    traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+    with TestClient(create_app(_gateway_settings())) as client:
+        rejected = client.get("/health", headers={"traceparent": traceparent})
+        accepted = client.get("/health", headers={**_auth_headers(), "traceparent": traceparent})
+
+    assert rejected.status_code == 401
+    assert accepted.status_code == 200
+    assert created == [("gateway_request", traceparent, {"request_id": accepted.headers["x-request-id"]})]
+    assert ended == [None]
+
+
+def test_gateway_marks_handled_authenticated_http_failure_on_the_span(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A validation 400 is a failed request even though FastAPI handles it."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    ended: list[BaseException | None] = []
+
+    class _Span:
+        def end(self, error: BaseException | None = None) -> None:
+            ended.append(error)
+
+    monkeypatch.setattr(gateway_app, "start_observability_span", lambda *_args, **_kwargs: _Span())
+    with TestClient(create_app(_gateway_settings())) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers=_auth_headers(),
+            json={"model": "wrong-model", "messages": []},
+        )
+
+    assert response.status_code == 400
+    assert len(ended) == 1
+    assert type(ended[0]).__name__ == "_GatewayHttpFailure"
+
+
+def test_gateway_stream_keeps_authenticated_trace_context_until_transport_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The pure ASGI wrapper owns the span until the complete streaming body exits."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+    stream = _ByteStream([b"data: [DONE]\n\n"])
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=stream),
+    ])
+    ended_after_close: list[bool] = []
+    emitted: list[tuple[str, dict[str, object]]] = []
+
+    class _Span:
+        def end(self, _error: BaseException | None = None) -> None:
+            ended_after_close.append(stream.closed)
+
+    monkeypatch.setattr(gateway_app, "start_observability_span", lambda *_args, **_kwargs: _Span())
+    monkeypatch.setattr(gateway_app, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+
+    with TestClient(create_app(_gateway_settings(), transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_auth_headers(), "traceparent": traceparent},
+            json={"messages": [{"role": "user", "content": "question"}], "stream": True},
+        )
+
+    assert response.status_code == 200
+    assert response.content == b"data: [DONE]\n\n"
+    assert ended_after_close == [True]
+    assert any(event == "stage_end" and fields.get("stage") == "stream_closed" for event, fields in emitted)
+
+
+def test_gateway_stream_metrics_inherit_authenticated_trace_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Admission and stream-close records share the accepted W3C trace ID."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    trace_id = "fedcba9876543210fedcba9876543210"
+    traceparent = f"00-{trace_id}-0123456789abcdef-01"
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(gateway_app, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True)
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_ByteStream([b"data: [DONE]\n\n"])),
+    ])
+
+    with TestClient(create_app(_gateway_settings(), transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={**_auth_headers(), "traceparent": traceparent},
+            json={"messages": [{"role": "user", "content": "question"}], "stream": True},
+        )
+
+    assert response.status_code == 200
+    stages = [
+        fields for event, fields in emitted
+        if event == "stage_end" and fields.get("stage") in {"admission", "stream_closed"}
+    ]
+    assert {fields.get("stage") for fields in stages} == {"admission", "stream_closed"}
+    assert all(fields.get("trace_id") == trace_id for fields in stages)
+
+
 def test_authenticated_chat_body_limit_rejects_before_any_readiness_or_generation_dispatch() -> None:
     settings = replace(_gateway_settings(), max_request_bytes=32)
     transport = _RecordingTransport([])
@@ -308,11 +422,25 @@ def _captured_gateway_logs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return emitted
 
 
+def _captured_gateway_metrics(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]]:
+    """Capture the structured records before formatter filtering for assertions."""
+    import scr.gpu_modal.gateway.app as gateway_app
+
+    emitted: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(
+        gateway_app,
+        "log_metric",
+        lambda event, **fields: emitted.append((event, fields)) or True,
+    )
+    return emitted
+
+
 def test_timed_stream_logs_first_byte_and_clean_terminal_totals(monkeypatch: pytest.MonkeyPatch) -> None:
     """A clean upstream stream reports transport timings and byte totals only."""
     import scr.gpu_modal.gateway.app as gateway_app
 
     emitted = _captured_gateway_logs(monkeypatch)
+    metrics = _captured_gateway_metrics(monkeypatch)
     monotonic = iter((10.125, 10.750))
     monkeypatch.setattr(gateway_app.time, "perf_counter", lambda: next(monotonic))
     private_chunks = [b"data: private student text\n\n", b"data: [DONE]\n\n"]
@@ -344,6 +472,28 @@ def test_timed_stream_logs_first_byte_and_clean_terminal_totals(monkeypatch: pyt
     assert f"stream_bytes={sum(map(len, private_chunks))}" in closed
     assert "stream_chunks=2" in closed
     assert "private student text" not in "\n".join(emitted)
+    first_metric = next(
+        fields for event, fields in metrics
+        if event == "stage_end" and fields.get("stage") == "first_transport_byte"
+    )
+    closed_metric = next(
+        fields for event, fields in metrics
+        if event == "stage_end" and fields.get("stage") == "stream_closed"
+    )
+    assert first_metric == {
+        "stage": "first_transport_byte", "trace_id": "gateway-stream-success",
+        "request_id": "gateway-stream-success", "provider": "gateway",
+        "bytes_received": len(private_chunks[0]), "chunk_count": 1,
+        "outcome": "success", "duration_ms": 125,
+    }
+    assert closed_metric == {
+        "stage": "stream_closed", "trace_id": "gateway-stream-success",
+        "request_id": "gateway-stream-success", "provider": "gateway",
+        "duration_ms": 750, "bytes_received": sum(map(len, private_chunks)),
+        "chunk_count": 2, "transport_result": "closed", "error_class": None,
+        "outcome": "success",
+    }
+    assert "private student text" not in repr(metrics)
     assert stream.closed is True
 
 
@@ -352,6 +502,7 @@ def test_timed_stream_logs_error_terminal_without_stream_content_or_error_text(m
     import scr.gpu_modal.gateway.app as gateway_app
 
     emitted = _captured_gateway_logs(monkeypatch)
+    metrics = _captured_gateway_metrics(monkeypatch)
     monotonic = iter((20.020, 20.030))
     monkeypatch.setattr(gateway_app.time, "perf_counter", lambda: next(monotonic))
     stream = _ByteStream([b"data: confidential response\n\n"], error=httpx.ReadError("https://secret.invalid/?token=hidden"))
@@ -384,6 +535,18 @@ def test_timed_stream_logs_error_terminal_without_stream_content_or_error_text(m
     assert "confidential response" not in "\n".join(emitted)
     assert "secret.invalid" not in "\n".join(emitted)
     assert "token=hidden" not in "\n".join(emitted)
+    terminal = next(
+        fields for event, fields in metrics
+        if event == "stage_failure" and fields.get("stage") == "stream_closed"
+    )
+    assert terminal["request_id"] == "gateway-stream-error"
+    assert terminal["duration_ms"] == 30
+    assert terminal["transport_result"] == "stream_error"
+    assert terminal["error_class"] == "ReadError"
+    assert sum(fields.get("stage") == "stream_closed" for _, fields in metrics) == 1
+    assert "confidential response" not in repr(metrics)
+    assert "secret.invalid" not in repr(metrics)
+    assert "token=hidden" not in repr(metrics)
     assert stream.closed is True
 
 
@@ -392,6 +555,7 @@ def test_timed_stream_logs_client_cancellation_and_releases_admission(monkeypatc
     import scr.gpu_modal.gateway.app as gateway_app
 
     emitted = _captured_gateway_logs(monkeypatch)
+    metrics = _captured_gateway_metrics(monkeypatch)
     monotonic = iter((30.045,))
     monkeypatch.setattr(gateway_app.time, "perf_counter", lambda: next(monotonic))
 
@@ -432,11 +596,20 @@ def test_timed_stream_logs_client_cancellation_and_releases_admission(monkeypatc
     stream = asyncio.run(scenario())
 
     closed = next(line for line in emitted if line.startswith("gateway_stream_closed"))
-    assert "transport_result=client_cancelled" in closed
+    assert "transport_result=consumer_closed" in closed
     assert "request_id=gateway-stream-cancel" in closed
     assert "stream_elapsed_ms=45" in closed
     assert "first_raw_byte_elapsed_ms=none" in closed
     assert "stream_bytes=0" in closed
     assert "stream_chunks=0" in closed
     assert len([line for line in emitted if line.startswith("gateway_stream_closed")]) == 1
+    terminal = next(
+        fields for event, fields in metrics
+        if event == "stage_end" and fields.get("stage") == "stream_closed"
+    )
+    assert terminal["request_id"] == "gateway-stream-cancel"
+    assert terminal["duration_ms"] == 45
+    assert terminal["transport_result"] == "consumer_closed"
+    assert terminal["outcome"] == "cancelled"
+    assert sum(fields.get("stage") == "stream_closed" for _, fields in metrics) == 1
     assert stream.closed is True
