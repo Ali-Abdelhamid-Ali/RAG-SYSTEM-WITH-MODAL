@@ -7,7 +7,7 @@ import pytest
 from scr.stores.access.backend_client import StudentAccessContext
 
 
-def test_student_access_context_admin_boundary_is_exact_and_identity_is_immutable() -> None:
+def test_student_access_context_keeps_its_role_verbatim_and_identity_is_immutable() -> None:
     administrator = StudentAccessContext(
         user_id="administrator@example.invalid",
         role="admin",
@@ -24,8 +24,8 @@ def test_student_access_context_admin_boundary_is_exact_and_identity_is_immutabl
         course_offering_ids=(),
     )
 
-    assert administrator.is_admin is True
-    assert student.is_admin is False
-    assert near_match.is_admin is False
+    # ``is_admin`` (no caller) was removed on 2026-10-11; the role is stored
+    # exactly as resolved, with no normalisation of a near match.
+    assert (administrator.role, student.role, near_match.role) == ("admin", "student", "administrator")
     with pytest.raises(FrozenInstanceError):
         student.role = "admin"  # type: ignore[misc]

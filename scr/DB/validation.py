@@ -8,11 +8,8 @@ from uuid import UUID
 
 
 MAX_TEXT_BYTES = 65_535
-MAX_MODEL_NAME_LENGTH = 255
-MAX_FEEDBACK_LENGTH = 64
 MAX_DATABASE_INTEGER = 2_147_483_647
 MAX_MEMORY_FACT_BYTES = 2_048
-MAX_MEMORY_FACT_KIND_LENGTH = 32
 # Characters, not bytes: ``chats.title`` and ``user_memory_facts.display_title``
 # are ``VARCHAR(255)`` on ``utf8mb4``, so the column holds 255 *characters*.
 # A byte bound here silently halved the usable length of any non-Latin title
@@ -25,7 +22,6 @@ MAX_JOB_FAILURE_KIND_LENGTH = 64
 # Characters: every native Raven identifier column (site, channel, message) is
 # ``VARCHAR(255)`` on ``utf8mb4``.
 MAX_RAVEN_IDENTIFIER_LENGTH = 255
-VALID_MESSAGE_ROLES = frozenset({"user", "assistant", "system", "tool"})
 # Value vocabularies are declared ONCE, as a ``Literal`` (P4, 2026-10-06).  The
 # transport contracts annotate with the ``Literal`` and persistence validates
 # against the ``frozenset`` derived from it, so an API value set can never be
@@ -60,7 +56,6 @@ VALID_MESSAGE_FEEDBACK_VALUES = frozenset(get_args(MessageFeedbackValue))
 VALID_ANSWER_OUTCOMES = frozenset(get_args(AnswerOutcome))
 VALID_ANSWER_FINISH_REASONS = frozenset(get_args(AnswerFinishReason))
 VALID_ANSWER_FALLBACK_STATUSES = frozenset(get_args(AnswerFallbackStatus))
-VALID_CHAT_TITLE_SOURCES = frozenset({"default", "generated", "manual"})
 VALID_RAG_CHAT_JOB_KINDS = frozenset({"answer", "title", "summary"})
 VALID_RAG_CHAT_JOB_STATES = frozenset(
     {"pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain"}
@@ -70,12 +65,6 @@ VALID_RAG_CHAT_JOB_STATES = frozenset(
 def validate_uuid(value: UUID, name: str) -> UUID:
     if not isinstance(value, UUID):
         raise ValueError(f"{name} must be a UUID")
-    return value
-
-
-def validate_message_role(value: str) -> str:
-    if not isinstance(value, str) or value not in VALID_MESSAGE_ROLES:
-        raise ValueError("role must be one of user, assistant, system, tool")
     return value
 
 
@@ -101,18 +90,6 @@ def validate_non_negative_int(value: int | None, name: str, *, nullable: bool = 
     return value
 
 
-def validate_model_used(value: str) -> str:
-    if not isinstance(value, str) or len(value) > MAX_MODEL_NAME_LENGTH:
-        raise ValueError("model_used must be a string up to 255 characters")
-    return value
-
-
-def validate_feedback(value: str | None) -> str | None:
-    if value is not None and (not isinstance(value, str) or len(value) > MAX_FEEDBACK_LENGTH):
-        raise ValueError("feedback must be a string up to 64 characters or None")
-    return value
-
-
 def validate_chat_title(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("title must be a string")
@@ -122,10 +99,6 @@ def validate_chat_title(value: str) -> str:
     if len(normalized) > MAX_CHAT_TITLE_LENGTH:
         raise ValueError("title exceeds the allowed size")
     return normalized
-
-
-def validate_chat_title_source(value: str) -> str:
-    return validate_analytics_choice(value, "title_source", VALID_CHAT_TITLE_SOURCES)
 
 
 def validate_job_source_identifier(value: str, name: str) -> str:
@@ -170,12 +143,6 @@ def validate_raven_identifier(value: str, name: str) -> str:
         raise ValueError(
             f"{name} must be non-empty UTF-8 text no longer than {MAX_RAVEN_IDENTIFIER_LENGTH} characters"
         )
-    return value
-
-
-def validate_bool(value: bool, name: str) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"{name} must be a boolean")
     return value
 
 

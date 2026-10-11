@@ -503,20 +503,6 @@ class LibraryApiService:
         return LibraryJobAcceptance(job.id, resource.id, version.id, job.state)
 
 
-    def retry_job(self, *, actor: LibraryActor, job_id: UUID) -> LibraryJobAcceptance:
-        job = self.management.retry_job(
-            actor=actor, job_id=job_id, correlation=_library_correlation()
-        )
-        return LibraryJobAcceptance(job.id, job.resource_id, job.version_id, job.state)
-
-    def private_download(self, *, actor: LibraryActor, resource_id: UUID):
-        download = self.management.private_download(actor=actor, resource_id=resource_id)
-        content = self._runtime.original_store.read_original(
-            relative_path=download.relative_path, max_bytes=MAX_UPLOAD_BYTES
-        )
-        return download, content
-
-
     def retry_active_resource(self, *, actor: LibraryActor, resource_id: UUID) -> LibraryJobAcceptance:
         active = self.management.active_version(actor=actor, resource_id=resource_id)
         accepted = self.management.retry_index(

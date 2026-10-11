@@ -198,25 +198,32 @@ def test_a_refused_url_maps_to_the_library_routes_400_envelope_without_echoing_i
 def test_the_live_web_route_answers_a_refused_url_with_400_and_does_not_echo_it(
     runtime, stub_resolver, monkeypatch, label, url,
 ) -> None:
-    """Drive the real ``POST /v1/data/web`` route with the real service."""
+    """Drive the real ``POST /v1/admin/academic-resources/web`` route with the real service.
+
+    Moved from ``POST /v1/data/web`` when that route (no caller) was removed on
+    2026-10-11: the administrator web route is now the only HTTP caller of
+    ``stage_web``, so the front-line SSRF refusal is pinned there.
+    """
 
     from fastapi import FastAPI, Request
     from fastapi.testclient import TestClient
 
-    from scr.routes import data
+    from scr.routes import project
 
-    actor = LibraryActor("student", frozenset(), frozenset({"course/hash"}))
+    actor = LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/hash"}))
 
     async def resolve(_request: Request, *, purpose):
+        assert purpose is ServicePurpose.LIBRARY_ADMIN
         return ResolvedLibraryActor(actor=actor, runtime=runtime)
 
-    monkeypatch.setattr(data, "resolve_library_actor", resolve)
+    monkeypatch.setattr(project, "resolve_library_actor", resolve)
     app = FastAPI()
     app.state.rag_library_runtime = runtime
-    app.include_router(data.router, prefix="/v1")
+    app.include_router(project.router, prefix="/v1")
     with TestClient(app) as client:
-        response = client.post("/v1/data/web", json={
-            "course_ref": "course/hash", "url": url, "idempotency_key": f"web-route-{label}-0001",
+        response = client.post("/v1/admin/academic-resources/web", json={
+            "course_ref": "course/hash", "chapter_ref": "course/hash/chapter", "title": "Notes",
+            "url": url, "idempotency_key": f"web-route-{label}-0001",
         })
 
     assert response.status_code == 400, label

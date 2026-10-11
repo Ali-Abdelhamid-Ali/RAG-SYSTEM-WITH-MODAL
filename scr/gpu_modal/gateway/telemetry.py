@@ -6,8 +6,13 @@ Every label here comes from a closed vocabulary:
   values), never a URL;
 * ``priority`` -- ``interactive`` | ``batch``;
 * ``route`` -- ``chat`` | ``embedding`` | ``hybrid`` | ``rerank``;
-* ``reason``, ``state``, ``limit``, ``kind``, ``policy`` -- the module-level
-  tuples below;
+* ``reason`` -- ``REFUSAL_REASONS`` below, or a fallback reason the gateway
+  writes as a literal (``circuit_open`` | ``upstream_unreachable`` |
+  ``retry_deadline`` | ``not_ready``);
+* ``state`` -- a key of ``CIRCUIT_STATE_VALUE`` below;
+* ``limit`` -- ``capacity`` | ``interactive_reserve`` | ``batch_ceiling``;
+* ``kind`` -- ``prompt`` | ``completion``;
+* ``policy`` -- a member of ``ENABLED_FALLBACK_POLICIES`` (gateway config);
 * ``tenant`` -- the authenticated *service* key ID (the signed service identity
   or the hash-derived ID of a gateway API key), capped at
   ``TENANT_LABEL_LIMIT`` distinct values per process, with ``other`` beyond it.
@@ -32,11 +37,7 @@ REFUSAL_REASONS = (
     "rate_limit", "gateway_capacity", "pool_capacity", "route_capacity",
     "queue_full", "queue_timeout", "circuit_open",
 )
-CIRCUIT_STATES = ("closed", "half_open", "open")
 CIRCUIT_STATE_VALUE = {"closed": 0, "half_open": 1, "open": 2}
-CAPACITY_LIMITS = ("capacity", "interactive_reserve", "batch_ceiling")
-TOKEN_KINDS = ("prompt", "completion")
-FALLBACK_REASONS = ("circuit_open", "upstream_unreachable", "retry_deadline", "not_ready")
 NO_POOL = "none"
 TENANT_LABEL_LIMIT = 16
 TENANT_OVERFLOW = "other"

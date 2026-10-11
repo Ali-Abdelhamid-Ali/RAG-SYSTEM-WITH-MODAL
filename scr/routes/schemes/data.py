@@ -1,19 +1,6 @@
-"""Schemas for a student's private file catalog and ingestion commands."""
+"""Schemas for a student's private file catalog."""
 
-from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
-
-
-class WebIngestRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    # The isolated library binds course/idempotency metadata under its service
-    # signature.  The legacy ``chat_id`` field was removed on 2026-10-06 with
-    # the parent-catalog branch that read it; the bridge never sent it.
-    url: AnyHttpUrl
-    course_ref: str | None = Field(default=None, min_length=1, max_length=255)
-    chapter_ref: str | None = Field(default=None, min_length=1, max_length=255)
-    title: str | None = Field(default=None, min_length=1, max_length=512)
-    idempotency_key: str | None = Field(default=None, min_length=16, max_length=128)
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class PrivateFileResponse(BaseModel):

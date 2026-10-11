@@ -17,13 +17,13 @@ import json
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Response, UploadFile, status
-from fastapi.responses import JSONResponse, Response as ContentResponse
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from scr.controllers.basecontroller import BadRequest
 from scr.integrations.library_api import LibraryApiService, library_error_http, resolve_library_actor
 from scr.routes.schemes.common import JobAcceptedResponse, LibraryDeletionResponse
-from scr.routes.schemes.data import PrivateFileListResponse, WebIngestRequest
+from scr.routes.schemes.data import PrivateFileListResponse
 from scr.routes.schemes.library import LibraryNodeResponse, LibraryTreeResponse
 from scr.routes.uploads import read_upload_limited
 from scr.shared.service_auth import ServicePurpose
@@ -73,28 +73,6 @@ async def submit_document(
         )
     finally:
         await file.close()
-
-
-@router.post("/web", status_code=status.HTTP_202_ACCEPTED, response_model=JobAcceptedResponse)
-async def submit_web(request: Request, payload: WebIngestRequest) -> JobAcceptedResponse:
-    # ``stage_web`` refuses a non-public URL (``safe_web.validate_public_url``)
-    # before anything is staged; the worker re-checks it at fetch time.
-    resolved = await resolve_library_actor(request, purpose=ServicePurpose.LIBRARY)
-    if not isinstance(payload.course_ref, str) or not isinstance(payload.idempotency_key, str):
-        raise BadRequest("library course_ref and idempotency_key are required")
-    try:
-        accepted = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).stage_web,
-            actor=resolved.actor, scope="private", course_ref=payload.course_ref,
-            chapter_ref=payload.chapter_ref, title=payload.title or str(payload.url),
-            source_url=str(payload.url), idempotency_key=payload.idempotency_key,
-        )
-    except Exception as error:
-        raise library_error_http(error) from error
-    return JobAcceptedResponse(
-        job_id=str(accepted.job_id), resource_id=str(accepted.resource_id),
-        version_id=str(accepted.version_id), status=accepted.status,
-    )
 
 
 @router.get("/library/tree", response_model=LibraryTreeResponse)
@@ -169,27 +147,6 @@ async def list_my_files(
     )
 
 
-@router.get("/my-files/{file_id}/download")
-async def download_my_file(request: Request, file_id: str) -> ContentResponse:
-    if getattr(request.app.state, "rag_library_runtime", None) is None:
-        raise HTTPException(status_code=404, detail="not_found")
-    resolved = await resolve_library_actor(request, purpose=ServicePurpose.LIBRARY)
-    try:
-        download, content = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).private_download,
-            actor=resolved.actor, resource_id=_library_uuid(file_id),
-        )
-    except Exception as error:
-        raise library_error_http(error) from error
-    # The repository never exposes the storage path. Only the bounded,
-    # owner-authorized bytes and a sanitized source filename leave this route.
-    filename = download.source_name.replace('"', "_").replace("\r", "_").replace("\n", "_")
-    return ContentResponse(
-        content=content, media_type=download.source_media_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
-
-
 @router.delete(
     "/my-files/{file_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -217,30 +174,6 @@ async def delete_my_file(request: Request, file_id: str) -> Response:
         ]
     )
     return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=response.model_dump())
-
-
-@router.post(
-    "/my-files/{file_id}/reindex",
-    status_code=status.HTTP_202_ACCEPTED,
-    response_model=JobAcceptedResponse,
-)
-async def reindex_my_file(request: Request, file_id: str) -> JobAcceptedResponse:
-    resolved = await resolve_library_actor(request, purpose=ServicePurpose.LIBRARY)
-    try:
-        resource_id = _library_uuid(file_id)
-        accepted = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).retry_active_resource,
-            actor=resolved.actor,
-            resource_id=resource_id,
-        )
-    except Exception as error:
-        raise library_error_http(error) from error
-    return JobAcceptedResponse(
-        job_id=str(accepted.job_id),
-        resource_id=str(accepted.resource_id),
-        version_id=str(accepted.version_id),
-        status=accepted.status,
-    )
 
 
 def _library_uuid(value: str) -> UUID:

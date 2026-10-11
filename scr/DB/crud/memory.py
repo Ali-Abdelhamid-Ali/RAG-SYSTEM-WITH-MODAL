@@ -372,35 +372,6 @@ class ChatMemoryRepository:
             .limit(limit)
         ))
 
-    def set_native_fact_expiry(
-        self,
-        *,
-        access: StudentAccessContext,
-        site: str,
-        fact_id: UUID,
-        expires_at: datetime | None,
-    ) -> UserMemoryFact:
-        """Change expiry for one approved fact in the verified Raven site only."""
-        user_id = validate_access_user_id(access.user_id)
-        validate_uuid(fact_id, "fact_id")
-        # RavenConversationRef validates the site identifier without allowing
-        # a route caller to select another student's identity.
-        RavenConversationRef(owner_user_id=user_id, site=site, channel_id="fact-scope")
-        fact = self._session.scalar(
-            select(UserMemoryFact)
-            .where(
-                UserMemoryFact.id == fact_id,
-                UserMemoryFact.record_type == "approved_fact",
-                UserMemoryFact.user_id == user_id,
-                UserMemoryFact.raven_site == site,
-            )
-            .with_for_update()
-        )
-        if fact is None:
-            raise MemoryFactNotFound("native memory fact is not accessible")
-        fact.expires_at = self._normalize_expiry(expires_at)
-        return fact
-
     def delete_native_fact(
         self, *, access: StudentAccessContext, site: str, fact_id: UUID
     ) -> None:
@@ -418,31 +389,6 @@ class ChatMemoryRepository:
         )
         if not result.rowcount:
             raise MemoryFactNotFound("native memory fact is not accessible")
-
-    def touch_native_facts_used_in_prompt(
-        self,
-        *,
-        access: StudentAccessContext,
-        site: str,
-        fact_ids: Iterable[UUID],
-    ) -> None:
-        """Touch only same-owner, same-site facts actually rendered to a prompt."""
-        user_id = validate_access_user_id(access.user_id)
-        RavenConversationRef(owner_user_id=user_id, site=site, channel_id="fact-scope")
-        ids = list(dict.fromkeys(fact_ids))
-        for fact_id in ids:
-            validate_uuid(fact_id, "fact_id")
-        if ids:
-            self._session.execute(
-                update(UserMemoryFact)
-                .where(
-                    UserMemoryFact.id.in_(ids),
-                    UserMemoryFact.record_type == "approved_fact",
-                    UserMemoryFact.user_id == user_id,
-                    UserMemoryFact.raven_site == site,
-                )
-                .values(last_used_at=utc_now())
-            )
 
     def load_native_conversation_memory(
         self, *, access: StudentAccessContext, site: str, channel_id: str, fact_limit: int = MAX_ACTIVE_MEMORY_FACTS

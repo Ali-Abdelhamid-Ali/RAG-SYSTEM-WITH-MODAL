@@ -8,7 +8,6 @@ from scr.DB.config import (
     LOCAL_SSH_MODE,
     DatabaseConfigurationError,
     DatabaseSettings,
-    run_mode_pool_defaults,
 )
 
 # A path that cannot exist, so ``from_environment`` reads only the mapping.
@@ -100,7 +99,6 @@ def test_pool_defaults_follow_the_run_mode_and_stay_overridable() -> None:
         assert (settings.run_mode, settings.pool_size, settings.max_overflow) == (
             mode, pool_size, max_overflow
         )
-        assert run_mode_pool_defaults(supplied) == (pool_size, max_overflow)
 
     explicit = DatabaseSettings.from_environment(
         {

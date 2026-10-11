@@ -12,8 +12,7 @@ publishes the point-format facts a reader must check (``dense_point_provenance``
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -24,12 +23,10 @@ from zipfile import BadZipFile, ZipFile
 
 from langchain_core.documents import Document
 
-from scr.helper import MAX_EMBEDDING_BATCH_SIZE, MAX_UPLOAD_BYTES
-from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
+from scr.helper import MAX_UPLOAD_BYTES
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
-    MAX_HYBRID_REQUEST_BYTES,
     ModalBGEHybridEmbeddingProvider,
 )
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
@@ -109,67 +106,6 @@ class LibraryExtractedChunk:
         object.__setattr__(self, "boundary_reason", semantic.boundary_reason)
         object.__setattr__(self, "chunking", semantic.chunking)
         object.__setattr__(self, "chunking_fingerprint", semantic.chunking_fingerprint)
-
-
-def embedding_request_bytes(texts: list[str]) -> bytes:
-    """Return the exact compact UTF-8 JSON body used by the signed BGE client."""
-
-    return ModalBGEEmbeddingProvider.request_body_bytes(texts)
-
-
-def pack_embedding_batches(
-    texts: Iterable[str],
-    *,
-    max_items: int = MAX_EMBEDDING_BATCH_SIZE,
-    max_body_bytes: int = MAX_SIGNED_BODY_BYTES,
-) -> list[list[str]]:
-    """Pack chunks by count, tokens, exact signed request bytes and deadline.
-
-    Every bound comes from the dense client's published batch contract, which
-    derives from the one declared ceiling; nothing is declared here.  Byte
-    measurement matters for Arabic and other multi-byte text, and the token
-    bound matters because a chunk over the model's context would otherwise be
-    silently truncated into a vector that no longer describes the text stored
-    beside it.  A single chunk that cannot fit is rejected before a model
-    request rather than widening the shared Gateway limit or truncating source
-    material.
-    """
-
-    try:
-        return ModalBGEEmbeddingProvider.plan_batches(
-            texts, max_items=max_items, max_body_bytes=max_body_bytes
-        )
-    except ModalBGEEmbeddingProvider.BatchRefused as error:
-        raise LibraryConflict(str(error)) from error
-
-
-def hybrid_embedding_request_bytes(texts: list[str]) -> bytes:
-    """Exact hybrid request body, kept inside the existing signed envelope."""
-
-    return ModalBGEHybridEmbeddingProvider.request_body_bytes(texts)
-
-
-def pack_hybrid_embedding_batches(texts: Iterable[str]) -> list[list[str]]:
-    """Pack hybrid indexing up to whatever every declared ceiling admits.
-
-    This used to be capped at eight inputs by a number written here, while the
-    deployed hybrid service accepts sixteen.  Half of every hybrid gateway call
-    was therefore pure overhead -- and, because the cost ledger accounts per
-    HTTP call, double the paid units per ingested document.  The count now
-    comes from the hybrid client's published contract, which already takes the
-    smaller of the application ceiling and the deployed service's own.
-    """
-
-    try:
-        return ModalBGEHybridEmbeddingProvider.plan_batches(
-            texts,
-            ceilings=replace(
-                ModalBGEHybridEmbeddingProvider.batch_ceilings(),
-                max_request_bytes=min(MAX_SIGNED_BODY_BYTES, MAX_HYBRID_REQUEST_BYTES),
-            ),
-        )
-    except ModalBGEHybridEmbeddingProvider.BatchRefused as error:
-        raise LibraryConflict(str(error)) from error
 
 
 def deterministic_point_id(*, collection_name: str, version_id: UUID, chunk_index: int) -> UUID:

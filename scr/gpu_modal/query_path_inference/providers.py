@@ -94,19 +94,6 @@ class QueryEmbedding:
 
 
 @dataclass(frozen=True)
-class HybridContractObservation:
-    """Read-only same-model evidence for the existing hybrid BGE contract."""
-
-    flag_embedding_version: str
-    max_length: int
-    embedding_count: int
-    dense_dimensions: tuple[int, ...]
-    dense_l2_norms: tuple[float, ...]
-    sparse_term_counts: tuple[int, ...]
-    sparse_indices_canonical: bool
-
-
-@dataclass(frozen=True)
 class EmbeddingParityReport:
     """Measured comparison only; it deliberately contains no pass/fail cutoff."""
 
@@ -414,34 +401,6 @@ class FlagEmbeddingQueryEmbedder(LocalQueryEmbedder):
         """Compatibility accessor for a dense-only consumer during migration."""
 
         return tuple(embedding.dense for embedding in await self.embed_queries(texts))
-
-    async def observe_existing_hybrid_contract(self, texts: Sequence[str]) -> HybridContractObservation:
-        """Record same-model hybrid evidence without a second model allocation.
-
-        The deployed hybrid service uses FlagEmbedding's default-normalized
-        BGE-M3 constructor.  This probe checks that pinned default first, then
-        performs the exact local dense+sparse encode once through this provider.
-        It returns shape/norm/count metadata only, never query text or vectors.
-        """
-
-        version = _require_flag_embedding_default_normalization(
-            self._model,
-            expected_version=self._settings.flag_embedding_version,
-        )
-        embeddings = await self.embed_queries(texts)
-        return HybridContractObservation(
-            flag_embedding_version=version,
-            max_length=self._settings.embedding_max_length,
-            embedding_count=len(embeddings),
-            dense_dimensions=tuple(len(embedding.dense) for embedding in embeddings),
-            dense_l2_norms=tuple(math.sqrt(sum(value * value for value in embedding.dense)) for embedding in embeddings),
-            sparse_term_counts=tuple(len(embedding.sparse.indices) for embedding in embeddings),
-            sparse_indices_canonical=all(
-                tuple(sorted(embedding.sparse.indices)) == embedding.sparse.indices
-                and len(set(embedding.sparse.indices)) == len(embedding.sparse.indices)
-                for embedding in embeddings
-            ),
-        )
 
     async def measure_existing_hybrid_parity(self, texts: Sequence[str]) -> HybridParityReceipt:
         """Compare legacy hybrid and explicit local encodes on one BGE object.

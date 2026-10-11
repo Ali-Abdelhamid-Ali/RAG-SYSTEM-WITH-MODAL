@@ -469,29 +469,6 @@ def create_app(
         results = await _call_provider(runtime_value.reranker.score_all, query, documents)
         return JSONResponse(_rerank_response(results, model_revision=getattr(runtime_value, "reranker_revision", None)))
 
-    @app.post("/v1/cancel")
-    async def cancel_generation(request: Request) -> JSONResponse:
-        """Forward a bounded opaque request ID to SGLang's local cancel API."""
-
-        body = await _read_json_body(request, MAX_MODEL_REQUEST_BYTES)
-        if set(body) != {"request_id"} or not isinstance(body.get("request_id"), str):
-            raise HTTPException(status_code=400, detail="request_id is required")
-        request_id = body["request_id"]
-        if _REQUEST_ID.fullmatch(request_id) is None:
-            raise HTTPException(status_code=400, detail="request_id is invalid")
-        _require_runtime(request, "embedder")
-        client = cast(httpx.AsyncClient | None, request.app.state.sglang_client)
-        if client is None:
-            raise HTTPException(status_code=503, detail="local generation readiness is unavailable")
-        try:
-            async with asyncio.timeout(request.app.state.settings.llm_timeout_seconds):
-                upstream = await client.post("/abort_request", json={"rid": request_id})
-        except (TimeoutError, httpx.HTTPError):
-            raise HTTPException(status_code=503, detail="local generation is unavailable") from None
-        if upstream.status_code < 200 or upstream.status_code >= 300:
-            raise HTTPException(status_code=503, detail="local generation is unavailable")
-        return JSONResponse({"status": "accepted"})
-
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request) -> Response:
         body = await _read_json_body(request, MAX_CHAT_REQUEST_BYTES)

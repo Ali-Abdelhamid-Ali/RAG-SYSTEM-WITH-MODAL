@@ -6,12 +6,10 @@ from pydantic import ValidationError
 
 from scr.integrations.api_contracts import ApiErrorResponse
 from scr.routes.schemes.common import (
-    DeleteResponse,
     ErrorResponse,
     HealthResponse,
     JobAcceptedResponse,
     LibraryDeletionResponse,
-    MessageResponse,
 )
 
 
@@ -23,13 +21,11 @@ def test_acceptance_and_deletion_defaults_are_the_documented_states() -> None:
     first, second = LibraryDeletionResponse(), LibraryDeletionResponse()
     assert (first.status, first.jobs) == ("deletion_pending", [])
     assert first.jobs is not second.jobs
-    assert DeleteResponse().status == "deleted"
 
 
-def test_message_response_is_closed_and_the_other_envelopes_require_their_fields() -> None:
-    assert MessageResponse(status="ok").detail is None
-    with pytest.raises(ValidationError):
-        MessageResponse.model_validate({"status": "ok", "extra": "x"})
+def test_the_shared_envelopes_require_their_fields() -> None:
+    # ``DeleteResponse`` and ``MessageResponse`` (no route used either) were
+    # removed on 2026-10-11.
     # The one canonical envelope, not a second shape (P4).
     assert ErrorResponse is ApiErrorResponse
     assert ErrorResponse(error="e", detail="d").request_id is None

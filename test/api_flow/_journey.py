@@ -198,14 +198,11 @@ def library_off(ctx: JourneyContext, response: httpx.Response) -> None:
     Every library route resolves a signed library actor first, and with no
     runtime mounted that is the one canonical 503 ``library_not_configured``
     (``library_api._runtime``).  The legacy parent-catalog branches that used
-    to answer some of these paths were retired on 2026-10-06.  The single
-    exception is the private download, which answers 404 before resolving an
-    actor when no runtime is mounted (``routes/data.py``).
+    to answer some of these paths were retired on 2026-10-06.  The private
+    download, which used to answer 404 before resolving an actor, was removed
+    on 2026-10-11 (no caller), so there is no exception left.
     """
 
-    if response.request.method == "GET" and response.request.url.path.endswith("/download"):
-        refused(ctx, response, 404, detail="not_found")
-        return
     refused(ctx, response, 503, detail="library_not_configured")
 
 
@@ -295,41 +292,6 @@ def submit_document(ctx: JourneyContext) -> None:
                         filename="o.txt", content=b"outsider text"), 403)
 
 
-@step("POST", "/v1/data/web")
-def submit_web(ctx: JourneyContext) -> None:
-    payload = {"url": "https://web-source.api-flow.test/heart-failure", "course_ref": h.COURSE_REF,
-               "title": "Web reading", "idempotency_key": key("web-a")}
-    response = ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body=payload)
-    if not ctx.library:
-        library_off(ctx, response)
-        return
-    accepted = ok(response, 202)
-    exact_keys(accepted, _ACCEPTED_KEYS)
-    ctx.ids["web_job"] = accepted["job_id"]
-    # A URL with credentials is refused before anything is staged.
-    refused(ctx, ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body={
-        **payload, "url": "https://user:pw@web-source.api-flow.test/x", "idempotency_key": key("web-bad")}), 400, 422)
-    # SSRF: a URL whose host is, or resolves to, a non-public address is
-    # refused at submit time with the fixed 400 -- literal loopback, private
-    # and link-local (cloud metadata) addresses, and DNS names that point at
-    # them -- and nothing is staged for any of them.
-    before = _library_row_counts(ctx)
-    for index, url in enumerate((
-        "http://127.0.0.1/admin",
-        "http://10.20.30.40/internal",
-        "http://169.254.169.254/latest/meta-data/",
-        "http://[::1]/admin",
-        "https://loopback.api-flow.test/x",
-        "https://intranet.api-flow.test/x",
-        "https://metadata.api-flow.test/latest/meta-data/",
-    )):
-        response = ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body={
-            **payload, "url": url, "title": "SSRF probe", "idempotency_key": key(f"web-ssrf-{index}")})
-        refused(ctx, response, 400)
-        assert url not in response.text and "SSRF probe" not in response.text
-    assert _library_row_counts(ctx) == before, "a refused non-public URL staged library rows"
-
-
 def _library_row_counts(ctx: JourneyContext) -> tuple[int, ...]:
     from sqlalchemy import text
 
@@ -384,30 +346,6 @@ def delete_my_file(ctx: JourneyContext) -> None:
     assert deleted["status"] == "deletion_pending" and deleted["jobs"]
     assert {job["resource_id"] for job in deleted["jobs"]} == {doomed["resource_id"]}
     refused(ctx, ctx.api.call("DELETE", "/v1/data/my-files/not-a-uuid", purpose=LIB, owner=h.STUDENT_A), 400)
-
-
-@step("GET", "/v1/data/my-files/{file_id}/download")
-def download_my_file(ctx: JourneyContext) -> None:
-    if not ctx.library:
-        library_off(ctx, ctx.api.call("GET", f"/v1/data/my-files/{uuid4()}/download", purpose=LIB, owner=h.STUDENT_A))
-        return
-    response = ctx.api.call("GET", f"/v1/data/my-files/{ctx.ids['a_file']}/download", purpose=LIB, owner=h.STUDENT_A)
-    assert response.status_code == 200, response.text[:200]
-    assert response.content == PRIVATE_A_TEXT.encode()
-    assert response.headers["content-disposition"] == 'attachment; filename="cardiology-notes.txt"'
-    assert response.headers["content-type"].startswith("text/plain")
-    refused(ctx, ctx.api.call("GET", f"/v1/data/my-files/{ctx.ids['a_file']}/download", purpose=LIB, owner=h.STUDENT_B), 403, 404)
-
-
-@step("POST", "/v1/data/my-files/{file_id}/reindex")
-def reindex_my_file(ctx: JourneyContext) -> None:
-    if not ctx.library:
-        library_off(ctx, ctx.api.call("POST", f"/v1/data/my-files/{uuid4()}/reindex", purpose=LIB, owner=h.STUDENT_A))
-        return
-    refused(ctx, ctx.api.call("POST", f"/v1/data/my-files/{ctx.ids['a_file']}/reindex", purpose=LIB, owner=h.STUDENT_B), 403, 404)
-    accepted = ok(ctx.api.call("POST", f"/v1/data/my-files/{ctx.ids['a_file']}/reindex", purpose=LIB, owner=h.STUDENT_A), 202)
-    exact_keys(accepted, _ACCEPTED_KEYS)
-    assert accepted["resource_id"] == ctx.ids["a_file"]
 
 
 # ---------------------------------------------------------------------------
@@ -506,6 +444,7 @@ def admin_publication(ctx: JourneyContext) -> None:
     exact_keys(published, {"resource_id", "resource_type", "title", "course_offering_id", "published", "status", "created_at"},
                optional={"exam_id"})
     assert published["published"] is True and published["status"] == "published"
+    ctx.ids["pub_published"] = ctx.ids["pub_resource"]  # ask_question then requires it to be retrieved
 
 
 @step("POST", "/v1/admin/academic-resources/{resource_id}/reindex")
@@ -565,6 +504,31 @@ def admin_submit_web(ctx: JourneyContext) -> None:
         library_off(ctx, response)
         return
     exact_keys(ok(response, 202), _ACCEPTED_KEYS)
+    # Moved here from the student ``POST /v1/data/web`` step when that route
+    # (no caller) was removed on 2026-10-11: this is now the only HTTP caller
+    # of ``stage_web``.  A URL with credentials is refused before anything is
+    # staged.
+    refused(ctx, moderator(ctx, "POST", "/v1/admin/academic-resources/web", json_body={
+        **payload, "url": "https://user:pw@guideline.api-flow.test/x", "idempotency_key": key("public-web-bad")}), 400, 422)
+    # SSRF: a URL whose host is, or resolves to, a non-public address is
+    # refused at submit time with the fixed 400 -- literal loopback, private
+    # and link-local (cloud metadata) addresses, and DNS names that point at
+    # them -- and nothing is staged for any of them.
+    before = _library_row_counts(ctx)
+    for index, url in enumerate((
+        "http://127.0.0.1/admin",
+        "http://10.20.30.40/internal",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/admin",
+        "https://loopback.api-flow.test/x",
+        "https://intranet.api-flow.test/x",
+        "https://metadata.api-flow.test/latest/meta-data/",
+    )):
+        response = moderator(ctx, "POST", "/v1/admin/academic-resources/web", json_body={
+            **payload, "url": url, "title": "SSRF probe", "idempotency_key": key(f"public-web-ssrf-{index}")})
+        refused(ctx, response, 400)
+        assert url not in response.text and "SSRF probe" not in response.text
+    assert _library_row_counts(ctx) == before, "a refused non-public URL staged library rows"
 
 
 @step("GET", "/v1/admin/academic-resources/{resource_id}/versions")
@@ -594,56 +558,6 @@ def process_status(ctx: JourneyContext) -> None:
     assert status == {"job_id": ctx.ids["a_job"], "status": "completed", "subject_id": ctx.ids["a_file"],
                       "subject_type": "library_resource", "error_code": None}
     refused(ctx, ctx.api.call("GET", f"/v1/processes/{ctx.ids['a_job']}", purpose=LIB, owner=h.STUDENT_B), 403, 404)
-
-
-@step("POST", "/v1/processes/{job_id}/retry")
-def process_retry(ctx: JourneyContext) -> None:
-    if not ctx.library:
-        library_off(ctx, ctx.api.call("POST", f"/v1/processes/{uuid4()}/retry", purpose=LIB, owner=h.STUDENT_A))
-        return
-    # The web import cannot be fetched (the network guard refuses the host),
-    # so it ends failed; a completed job is not retryable.
-    web = ok(ctx.api.call("GET", f"/v1/processes/{ctx.ids['web_job']}", purpose=LIB, owner=h.STUDENT_A))
-    ctx.ids["web_job_state"] = web["status"]
-    refused(ctx, ctx.api.call("POST", f"/v1/processes/{ctx.ids['a_job']}/retry", purpose=LIB, owner=h.STUDENT_A), 409, 400)
-    refused(ctx, ctx.api.call("POST", f"/v1/processes/{ctx.ids['web_job']}/retry", purpose=LIB, owner=h.STUDENT_B), 403, 404)
-    if web["status"] == "failed":
-        retried = ok(ctx.api.call("POST", f"/v1/processes/{ctx.ids['web_job']}/retry", purpose=LIB, owner=h.STUDENT_A))
-        assert retried["subject_type"] == "library_resource" and retried["status"] in {"pending", "processing"}
-
-
-# ---------------------------------------------------------------------------
-# 2 . Retrieval
-# ---------------------------------------------------------------------------
-
-
-@step("POST", "/v1/nlp/search")
-def nlp_search(ctx: JourneyContext) -> None:
-    query = {"course_ref": h.COURSE_REF, "query": "diuretics relieve congestion heart failure",
-             "chapter_refs": [h.CHAPTER], "limit": 10}
-    if ctx.library:
-        query["private_resource_ids"] = [ctx.ids["a_file"]]
-    response = ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A, json_body=query)
-    if not ctx.library:
-        library_off(ctx, response)
-        return
-    items = ok(response)["items"]
-    assert items, "retrieval over indexed, authorized sources returned nothing"
-    resources = {item["resource_id"] for item in items}
-    assert resources <= {ctx.ids["a_file"], ctx.ids["pub_resource"]}, "a hit came from an unselected source"
-    assert ctx.ids["b_file"] not in resources
-    assert {ctx.ids["a_file"], ctx.ids["pub_resource"]} <= resources
-    for item in items:
-        assert "owner_user_id" not in item
-        assert item["score_basis"] == "raw_dense_cosine" and -1.0 <= item["score"] <= 1.0
-        assert "BRAVO-SEVEN" not in item["text"]
-    scores = [item["score"] for item in items]
-    assert scores == sorted(scores, reverse=True), "hits are not ranked by score"
-    # Someone else's private resource id is refused, not silently ignored.
-    refused(ctx, ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A,
-                              json_body={**query, "private_resource_ids": [ctx.ids["b_file"]]}), 403, 404)
-    refused(ctx, ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A,
-                              json_body={**query, "limit": 51}), 422)
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +592,17 @@ def reply_body(owner: str, channel: str, reply: str) -> dict:
 @step("POST", "/v1/raven/jobs")
 def ask_question(ctx: JourneyContext) -> None:
     payload = job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A, message_id=ctx.ids["q_a"], question=QUESTION_A, selection=True)
+    if ctx.library:
+        # Someone else's private resource id is refused, not silently ignored,
+        # and nothing durable is accepted for it.  Moved here from the
+        # retrieval-only ``POST /v1/nlp/search`` step when that route (no
+        # caller) was removed on 2026-10-11; the selection is authorized before
+        # the job is accepted (``resolve_native_library_selection``).
+        foreign = {**payload, "library_selection": {**payload["library_selection"],
+                                                    "private_resource_ids": [ctx.ids["b_file"]]}}
+        refused(ctx, jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=CHANNEL_A), 403, 404)
+        refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"]),
+                          owner=h.STUDENT_A, channel=CHANNEL_A), 404)
     response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
     accepted = ok(response, 202)
     exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
@@ -707,6 +632,38 @@ def ask_question(ctx: JourneyContext) -> None:
         prompt = json.dumps([r for r in ctx.gateway.chat_requests if r.get("request_id")], ensure_ascii=False)
         assert "BRAVO-SEVEN" not in prompt, "student B's private note reached A's model prompt"
         assert "Loop diuretics relieve congestion" in prompt, "A's selected private evidence never reached the prompt"
+        # Retrieval drew only on authorized sources: A's selected private file
+        # and, once the moderator has published it (``admin_publication``),
+        # the public resource in the selected chapter -- which must then be
+        # retrieved too.  This positive check was the ``POST /v1/nlp/search``
+        # step's (``{a_file, pub_resource} <= resources``) until that route
+        # (no caller) was removed on 2026-10-11; the citations checks below
+        # only bound the titles from above.  Partial journeys (test_40,
+        # test_90) ask before anything is published.
+        published = ctx.ids.get("pub_published")
+        expected = {(ctx.ids["a_file"], "private")} | ({(published, "public")} if published else set())
+        retrieved = _retrieved_resources(ctx, ctx.ids["q_a"])
+        assert {resource for resource, _scope in retrieved} <= {resource for resource, _scope in expected}, \
+            f"a hit came from an unselected or unpublished source: {retrieved}"
+        assert expected <= retrieved, f"an authorized source was not retrieved: {expected - retrieved}"
+        if published:
+            assert "Diuretics relieve congestion and breathlessness" in prompt, \
+                "the published public guideline in the selected chapter never reached the prompt"
+
+
+def _retrieved_resources(ctx: JourneyContext, question_message_id: str) -> set[tuple[str, str]]:
+    """``(resource id, scope)`` of every ``retrieval_results`` row recorded for one question."""
+
+    from sqlalchemy import select
+
+    from scr.DB.models.retrieval_result import RetrievalResult
+
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        rows = session.execute(
+            select(RetrievalResult.rag_library_resource_id, RetrievalResult.rag_library_scope)
+            .where(RetrievalResult.raven_query_message_id == question_message_id)
+        ).all()
+    return {(str(UUID(str(resource))), scope) for resource, scope in rows if resource is not None}
 
 
 _STATUS_KEYS = {"job_id", "status", "updated_at", "terminal"}
@@ -938,10 +895,19 @@ def memory_approve(ctx: JourneyContext) -> None:
     # refuses it as an invalid fact rather than reading anything.
     refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
                       json_body={"source": "legacy", "source_message_id": str(uuid4())}), 422)
+    # The expiry is set at approval, the only live way to give a fact one
+    # since ``PATCH .../memory/facts/{fact_id}`` (no caller) was removed on
+    # 2026-10-11.  A past expiry is refused.
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+                      json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference",
+                                 "expires_at": "2001-01-01T00:00:00Z"}), 422)
+    expires = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
     fact = ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
-                   json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference"}))
+                   json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference",
+                              "expires_at": expires.isoformat()}))
     exact_keys(fact, _FACT_KEYS)
     assert fact["source"] == "native" and fact["content"] == QUESTION_A
+    assert datetime.fromisoformat(fact["expires_at"].replace("Z", "+00:00")) == expires
     assert fact["native_source"] == {"site": h.SITE, "conversation_channel_id": CHANNEL_A, "message_id": ctx.ids["q_a"]}
     ctx.ids["fact"] = fact["fact_id"]
     listed = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts")))["facts"]
@@ -955,19 +921,6 @@ def memory_approve(ctx: JourneyContext) -> None:
     # B never sees A's fact.
     b_facts = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_B, "/memory/facts"), owner=h.STUDENT_B, channel=CHANNEL_B))["facts"]
     assert ctx.ids["fact"] not in {item["fact_id"] for item in b_facts}
-
-
-@step("PATCH", "/v1/chats/{chat_id}/memory/facts/{fact_id}")
-def memory_expiry(ctx: JourneyContext) -> None:
-    expires = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
-    fact = ok(meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"),
-                   json_body={"expires_at": expires.isoformat()}))
-    assert fact["fact_id"] == ctx.ids["fact"] and fact["expires_at"] is not None
-    assert datetime.fromisoformat(fact["expires_at"].replace("Z", "+00:00")) == expires
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"),
-                      json_body={"expires_at": "2001-01-01T00:00:00Z"}), 422)
-    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_B, f"/memory/facts/{ctx.ids['fact']}"), owner=h.STUDENT_B,
-                      channel=CHANNEL_B, json_body={"expires_at": None}), 404)
 
 
 @step("DELETE", "/v1/chats/{chat_id}/memory/facts/{fact_id}")

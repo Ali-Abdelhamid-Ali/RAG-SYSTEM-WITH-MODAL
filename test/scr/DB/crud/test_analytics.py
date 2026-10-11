@@ -164,11 +164,14 @@ def test_native_aggregates_are_owner_scoped_across_distinct_verified_channels(mi
             second_rows = analytics.aggregate_owned_chat_metrics(
                 owner=second, start_at=window_start, end_at=window_end, limit=10
             )
-            first_buckets = analytics.aggregate_owned_activity_buckets(
-                owner=first, start_at=window_start, end_at=window_end, limit=10
+            # The live activity report reads event buckets through
+            # ``aggregate_activity_peaks``; each owner must see only its own
+            # single event and session.
+            first_buckets = analytics.aggregate_activity_peaks(
+                owner=first, start_at=window_start, end_at=window_end, granularity="hour", limit=10
             )
-            second_buckets = analytics.aggregate_owned_activity_buckets(
-                owner=second, start_at=window_start, end_at=window_end, limit=10
+            second_buckets = analytics.aggregate_activity_peaks(
+                owner=second, start_at=window_start, end_at=window_end, granularity="hour", limit=10
             )
 
         assert (
@@ -187,6 +190,8 @@ def test_native_aggregates_are_owner_scoped_across_distinct_verified_channels(mi
         ]
         assert sum(bucket.event_count for bucket in first_buckets) == 1
         assert sum(bucket.event_count for bucket in second_buckets) == 1
+        assert sum(bucket.active_sessions for bucket in first_buckets) == 1
+        assert sum(bucket.active_sessions for bucket in second_buckets) == 1
     finally:
         # This is the exact temporary ERP parent created above. Its FK cascade
         # removes only this test's second-owner rows before the shared fixture

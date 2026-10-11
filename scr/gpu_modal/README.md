@@ -5,47 +5,55 @@ CPU-only FastAPI gateway run through Docker Desktop on a Mac.
 
 | Directory | Model | Deployment |
 | --- | --- | --- |
-| `query_path_inference` | **live**: MedMO + BGE-M3 + BGE-reranker co-resident in one replica (`rag-query-path-inference`) | see its own `README.md` |
-| `medmo_8b_fp8_inference` | `prepare` only: fills the `medmo-model` Volume the live app mounts | no serving app |
-| `bge_m3_embedding_inference` | `BAAI/bge-m3` via SGLang | L4 by default |
-| `bge_reranker_v2_m3_inference` | `BAAI/bge-reranker-v2-m3` via SGLang | L4 by default |
+| `query_path_inference` | **live**: MedMO + BGE-M3 + BGE-reranker co-resident in one replica (`rag-query-path-inference`); serves `/v1/chat/completions`, `/v1/embeddings`, `/v1/hybrid/embeddings` and `/v1/rerank` | see its own `README.md` |
+| `bge_m3_hybrid_inference`, `bge_reranker_v2_m3_inference` | pinned model provenance only (`model_provenance.py`) | no serving app |
 | `gateway` | OpenAI-compatible proxy | Docker on the Mac; no GPU |
+| `prepare2.py`, `prepare2_modal.py` | prepares the Volumes and deploys `rag-query-path-inference` | the only supported deploy path |
 
 The standalone `medmo-8b-fp8-inference` app and the legacy `gpu_function`
 presets were removed on 2026-10-06; `docs/modal-retired-gpu-profiles.md`
-records their profiles. The separate BGE apps are needed only for deployments
-that do not use `rag-query-path-inference`.
+records their profiles. The separate BGE serving apps (embedding, hybrid,
+reranker), the per-app `prepare.py` scripts and `shared/modal_config.py` were
+deleted on 2026-10-11 (the unused-code pass): one app serves every model, and
+`prepare2` replaced the per-app preparation. Their copies are under
+`.cache/deleted-archive-20261005/unused-code-pass-20261011/` and in git history.
 
 Modal supplies the NVIDIA driver and GPU. Do not install CUDA or NVIDIA drivers
 on the Mac. The Docker Compose file launches only the gateway and does not
 declare an NVIDIA runtime.
 
-## Prepare and deploy a model
+## Prepare and deploy
 
-Install and authenticate the Modal CLI once, then prepare only the model needed:
-
-```bash
-modal run -m scr.gpu_modal.medmo_8b_fp8_inference.prepare
-modal run -m scr.gpu_modal.bge_m3_embedding_inference.prepare
-modal run -m scr.gpu_modal.bge_reranker_v2_m3_inference.prepare
-```
-
-Deploying contacts Modal and can incur cost; check `CLAUDE.md` §2 and run
-`tools/check_modal_runtime_cost.py` first. Each command produces a separate
-HTTPS URL in Modal. The live generation app is the first one:
+Preparation and deployment are one command, `prepare2`. It fills the
+`medmo-model` and `rag-models` Volumes at pinned revisions, deploys
+`rag-query-path-inference` with scale-to-zero overrides, and writes the
+endpoint URLs and the Modal proxy token to the two generated runtime env files
+the gateway loads (`infrastructure/raven_isolated/api.compose.yml`). Read the
+plan first; it contacts nothing:
 
 ```bash
-modal deploy -m scr.gpu_modal.query_path_inference.deployment
-modal deploy -m scr.gpu_modal.bge_m3_embedding_inference.modal_app
-modal deploy -m scr.gpu_modal.bge_reranker_v2_m3_inference.modal_app
+python -m scr.gpu_modal.prepare2 plan
 ```
 
-Copy the Modal URLs and secrets into the repository `.env`:
+Running it contacts Modal and can incur cost; check `CLAUDE.md` §2 and run
+`tools/check_modal_runtime_cost.py` first:
+
+```bash
+python -m scr.gpu_modal.prepare2 run --yes
+```
+
+Do not run `modal deploy` on `query_path_inference/deployment.py` by hand: the
+code defaults keep a warm L4 floor, and only `prepare2` passes the
+scale-to-zero overrides (`CLAUDE.md` §2.3).
+
+The gateway reads these settings (`prepare2` generates the URLs and token; the
+four model URLs all name the one app):
 
 ```dotenv
 MEDMO_SERVER_URL=https://<rag-query-path-inference-url>
-BGE_SERVER_URL=https://<embedding-modal-url>
-RERANKER_SERVER_URL=https://<reranker-modal-url>
+BGE_SERVER_URL=https://<rag-query-path-inference-url>
+HYBRID_BGE_SERVER_URL=https://<rag-query-path-inference-url>
+RERANKER_SERVER_URL=https://<rag-query-path-inference-url>
 MODAL_PROXY_TOKEN=<modal-proxy-token>
 GATEWAY_API_KEY=<long-random-client-key>
 ```

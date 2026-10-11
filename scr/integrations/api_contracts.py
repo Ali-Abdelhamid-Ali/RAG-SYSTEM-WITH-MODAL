@@ -93,19 +93,6 @@ class MemoryFactCreatePayload(BaseModel):
         raise ValueError("memory approval requires a native source locator")
 
 
-class MemoryFactExpiryPatch(BaseModel):
-    """Set a future expiry, or explicitly clear it with JSON null."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    expires_at: datetime | None
-
-    @field_validator("expires_at")
-    @classmethod
-    def future_or_clear_expiry(cls, value: datetime | None) -> datetime | None:
-        return _future_expiry(value)
-
-
 class NativeMemoryFactSourceResponse(BaseModel):
     site: str = Field(min_length=1, max_length=255)
     conversation_channel_id: str = Field(min_length=1, max_length=255)

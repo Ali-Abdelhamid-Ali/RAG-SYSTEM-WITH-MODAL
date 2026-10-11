@@ -389,18 +389,6 @@ def ensure_assistant() -> dict[str, str]:
     }
 
 
-@frappe.whitelist(methods=["POST"])
-def provision_current_student_bot() -> dict[str, str]:
-    """Compatibility name for clients that have not moved to ensure_assistant."""
-
-    return ensure_assistant()
-
-
-def _current_student() -> tuple[str, str]:
-    user = _authenticated_student_user()
-    return user, _current_student_raven_user(user)
-
-
 def _authenticated_student_user() -> str:
     user = getattr(frappe.session, "user", None)
     if not isinstance(user, str) or not user or user in {"Guest", "Administrator"}:

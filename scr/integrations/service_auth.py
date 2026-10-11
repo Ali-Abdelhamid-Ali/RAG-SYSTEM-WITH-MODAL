@@ -31,8 +31,6 @@ from scr.shared.service_auth import (
 )
 
 
-SERVICE_AUTH_PATH_PREFIXES = ("/v1/raven/", "/v1/chats", "/v1/data/", "/v1/processes/", "/v1/admin/")
-
 # The ``error`` field of the canonical envelope for a status that carries no
 # domain-specific code.  A fixed vocabulary keyed on the status alone, so the
 # field can never carry anything from the request.
@@ -482,7 +480,7 @@ def _route_policy(scope) -> _RoutePolicy | None:
             allow_owner_without_channel=True,
             maximum_bytes=signed_body_limit(ServicePurpose.LIBRARY_ADMIN),
         )
-    if path == "/v1/nlp/search" or path.startswith("/v1/data/") or path.startswith("/v1/processes/"):
+    if path.startswith("/v1/data/") or path.startswith("/v1/processes/"):
         return _RoutePolicy(
             ServicePurpose.LIBRARY,
             False,

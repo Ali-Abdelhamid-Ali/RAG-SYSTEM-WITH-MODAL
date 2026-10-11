@@ -78,7 +78,6 @@ external_user_table = Table(
     external_user_metadata,
     Column("name", ERP_USER_NAME, primary_key=True),
 )
-external_user_name = external_user_table.c.name
 
 
 def ensure_standard_user_name_contract(contract: ExternalUserNameContract) -> None:

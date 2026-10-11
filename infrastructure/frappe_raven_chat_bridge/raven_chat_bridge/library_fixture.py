@@ -139,7 +139,6 @@ COHORT_SIZE = 6
 COHORT_USER_PREFIX = "rag-library-cohort-20261001-student"
 COHORT_MODERATOR = "rag-library-cohort-20261001-moderator@example.invalid"
 COHORT_PROGRAM = "rag-library-fixture-program"
-COHORT_SEMESTER = "rag-library-fixture-semester"
 COHORT_COURSE = "rag-library-fixture-course"
 
 

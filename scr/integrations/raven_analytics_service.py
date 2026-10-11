@@ -116,11 +116,6 @@ class RavenTrainingExportRequest(BaseModel):
     limit: int = Field(default=99, ge=1, le=99)
 
 
-BRIDGE_ANALYTICS_ERRORS = {
-    401: {"model": ApiErrorResponse, "description": "Missing or invalid Raven bridge bearer token."},
-    404: {"model": ApiErrorResponse, "description": "The chat is absent or outside the authorized owner scope."},
-    422: {"model": ApiErrorResponse, "description": "Shared-app validation, safe domain, or standalone FastAPI validation envelope."},
-}
 ADMIN_ANALYTICS_ERRORS = {
     401: {"model": ApiErrorResponse, "description": "Missing or invalid analytics administration service credential."},
     404: {"model": ApiErrorResponse, "description": "Administration is disabled or the requested resource is not available."},

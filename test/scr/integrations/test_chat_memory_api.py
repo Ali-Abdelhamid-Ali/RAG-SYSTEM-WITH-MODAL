@@ -358,7 +358,14 @@ def test_signed_native_memory_routes_commit_list_expire_and_delete_against_dispo
     monkeypatch.setattr(observability.logger, "info", capture)
     monkeypatch.setattr(observability.logger, "error", capture)
     path = f"/v1/chats/{chat_id}/memory/facts"
-    create_body = b'{"source":"native","native_source_message_id":"source-1","kind":"preference"}'
+    # The expiry is set at approval: ``PATCH .../memory/facts/{fact_id}`` (no
+    # caller) was removed on 2026-10-11, so creation is the only live way to
+    # give a fact an expiry, and it is asserted on the created fact below.
+    future = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+    create_body = (
+        '{"source":"native","native_source_message_id":"source-1","kind":"preference",'
+        f'"expires_at":"{future}"}}'
+    ).encode()
 
     def signed(*, method: str, path: str, body: bytes, owner: str, nonce: str) -> dict[str, str]:
         return sign_http_request(
@@ -369,16 +376,10 @@ def test_signed_native_memory_routes_commit_list_expire_and_delete_against_dispo
             key=key, owner_user_id=owner, channel_id=channel_id, nonce=nonce,
         )
 
-    future = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
     with TestClient(app, base_url="http://rag-chat-api:8080", raise_server_exceptions=False) as client:
         created = client.post(path, content=create_body, headers=signed(method="POST", path=path, body=create_body, owner=owner_id, nonce="a" * 24))
         fact_id = created.json()["fact_id"]
         listed = client.get(path, headers=signed(method="GET", path=path, body=b"", owner=owner_id, nonce="b" * 24))
-        patch_body = (f'{{"expires_at":"{future}"}}').encode()
-        patched = client.patch(
-            f"{path}/{fact_id}", content=patch_body,
-            headers=signed(method="PATCH", path=f"{path}/{fact_id}", body=patch_body, owner=owner_id, nonce="c" * 24),
-        )
         rejected = client.post(path, content=create_body, headers=signed(method="POST", path=path, body=create_body, owner=other_id, nonce="d" * 24))
         deleted = client.delete(
             f"{path}/{fact_id}",
@@ -387,16 +388,17 @@ def test_signed_native_memory_routes_commit_list_expire_and_delete_against_dispo
         after_delete = client.get(path, headers=signed(method="GET", path=path, body=b"", owner=owner_id, nonce="f" * 24))
 
     assert created.status_code == 200
-    assert listed.status_code == patched.status_code == 200
+    assert listed.status_code == 200
     assert created.json()["content"] == "Synthetic student preference."
+    assert created.json()["expires_at"] is not None
     assert listed.json()["facts"][0]["fact_id"] == fact_id
-    assert patched.json()["expires_at"] is not None
+    assert listed.json()["facts"][0]["expires_at"] is not None
     assert rejected.status_code == 404
     assert deleted.json() == {"status": "deleted"}
     assert after_delete.json() == {"facts": []}
     with factory() as session:
         assert session.scalar(select(func.count()).select_from(UserMemoryFact)) == 0
-    assert sum(item["event"] == "stage_end" and item["stage"] == "memory_write" for item in emitted) == 3
+    assert sum(item["event"] == "stage_end" and item["stage"] == "memory_write" for item in emitted) == 2
     assert any(
         item["event"] == "stage_failure"
         and item["stage"] == "memory_write"

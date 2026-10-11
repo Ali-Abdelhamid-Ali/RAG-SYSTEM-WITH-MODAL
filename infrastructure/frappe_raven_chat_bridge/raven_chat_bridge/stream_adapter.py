@@ -124,19 +124,6 @@ def configured_relay(*, connector) -> RavenStreamRelay:
 
 
 @frappe.whitelist(methods=["POST"])
-def subscribe_stream(channel_id: str, question_message_id: str) -> dict[str, str]:
-    """Register one active native question without exposing the FastAPI WS to a browser."""
-    user = _session_student()
-    _identifier(channel_id, "Raven channel")
-    _identifier(question_message_id, "Raven message")
-    subscription = _derived_subscription(user=user, channel_id=channel_id, question_message_id=question_message_id)
-    send_control_subscription(_control_socket_path(), subscription)
-    # This only confirms local relay registration. It never means a model call,
-    # generation, or final Raven message exists.
-    return {"status": "requested", "job_id": subscription.job_id}
-
-
-@frappe.whitelist(methods=["POST"])
 def subscribe_active_streams(channel_id: str) -> dict[str, object]:
     """Auto-register recent active questions for a native thread open/send.
 

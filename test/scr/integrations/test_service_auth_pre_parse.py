@@ -517,7 +517,6 @@ CHAT_OPERATIONS = (
     ("PATCH", f"/v1/chats/{UUID_A}/messages/m-1/feedback"),
     ("GET", f"/v1/chats/{UUID_A}/memory/facts"),
     ("POST", f"/v1/chats/{UUID_A}/memory/facts"),
-    ("PATCH", f"/v1/chats/{UUID_A}/memory/facts/{UUID_A}"),
     ("DELETE", f"/v1/chats/{UUID_A}/memory/facts/{UUID_A}"),
     # The bare collection path has no route any more; it is still the family.
     ("POST", "/v1/chats"),
@@ -736,8 +735,7 @@ def test_the_gap_as_it_was_and_as_it_is(monkeypatch: pytest.MonkeyPatch) -> None
 
 INTERCEPTED_SAMPLES = (
     *(("POST", path) for path in JOBS_PATHS),
-    ("POST", "/v1/nlp/search"),
-    ("POST", "/v1/data/web"),
+    ("POST", "/v1/data/documents"),
     ("GET", f"/v1/processes/{UUID_A}"),
     ("POST", "/v1/admin/academic-resources"),
     ("POST", "/v1/admin/analytics/report"),

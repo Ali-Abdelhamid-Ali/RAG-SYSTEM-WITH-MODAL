@@ -13,7 +13,7 @@ Embedding batching was declared in four incompatible places:
   ``paid_call_guard``, making it the one embedding route that could spend
   budget without the fail-closed ledger seeing it.
 * ``stores/library/pipeline.py`` hardcoded ``8`` for the hybrid profile even
-  though the deployed hybrid service accepts ``MAX_INPUTS = 16``, so the paid
+  though the hybrid ceiling was ``MAX_INPUTS = 16``, so the paid
   hybrid path issued twice the gateway calls it needed to.  The semantic
   ingestion pair (``stores/library/semantic_ingestion.py`` and
   ``stores/documents/semantic_chunker.py``) restated the same ``8`` -- the
@@ -35,7 +35,7 @@ always wins.  They are independent, and which one binds depends on the text:
 
 1. **Count** -- ``MAX_EMBEDDING_BATCH_TEXTS``, re-exported from
    ``scr.helper.MAX_EMBEDDING_BATCH_SIZE``.  This module adds no second count.
-   The deployed hybrid service enforces a lower count of its own
+   The hybrid route declares a lower count of its own
    (``HYBRID_SERVICE_MAX_INPUTS``), and the lower of the two is used.
 
 2. **Tokens** -- ``MAX_EMBEDDING_TOKENS_PER_TEXT`` is BGE-M3's own context,
@@ -52,7 +52,7 @@ always wins.  They are independent, and which one binds depends on the text:
 3. **Request bytes** -- ``MAX_EMBEDDING_REQUEST_BYTES`` is the signed service
    envelope ``scr.shared.service_auth.MAX_SIGNED_BODY_BYTES`` (96 KiB).  It is
    far below the gateway's own 10 MiB ``GATEWAY_MAX_REQUEST_BYTES`` and below
-   the hybrid service's 256 KiB, so on both paid paths the *signing* envelope is
+   the query service's 256 KiB, so on both paid paths the *signing* envelope is
    the smallest byte ceiling and it is the one that binds.  Bytes are measured
    on the exact compact UTF-8 body that is signed, never estimated, because for
    Arabic an estimate is wrong by a large factor.
@@ -170,8 +170,8 @@ MAX_EMBEDDING_TOKENS_PER_TEXT = _integer("BGE_MAX_LENGTH", 8_192)
 # derived from the byte envelope and never tightens it.
 #
 # GPU peak memory would be the ceiling that could justify tightening this --
-# the deployed dense server runs SGLang with ``--chunked-prefill-size -1``, so a
-# whole batch prefills at once and its total tokens do bound the working set.
+# the query service encodes a whole batch at once, so its total tokens do bound
+# the working set.
 # That coefficient cannot be measured from this repository without issuing a
 # paid Modal call, and none was issued, so it is left overridable rather than
 # guessed: an operator with a recorded OOM sets ``MAX_EMBEDDING_BATCH_TOKENS``.
@@ -237,11 +237,13 @@ MIN_EMBEDDING_TOKENS_PER_SECOND = _integer("MIN_EMBEDDING_TOKENS_PER_SECOND", 1_
 EMBEDDING_RETRY_MAX_DEPTH = _integer("EMBEDDING_RETRY_MAX_DEPTH", 3, minimum=0)
 
 # --------------------------------------------------------------------------
-# Ceilings enforced by the separately deployed hybrid service.  These mirror
-# ``scr/gpu_modal/bge_m3_hybrid_inference/http_server.py``, which this process
-# must not import (it pulls a web server into the API image).  A repository test
-# parses that module and asserts the mirror is exact, so drift fails a test
-# instead of producing gateway 400s under load.
+# Ceilings for the hybrid route.  ``/v1/hybrid/embeddings`` is served by the
+# separately deployed query service (``scr/gpu_modal/query_path_inference``),
+# which this process must not import (it pulls a web server into the API image).
+# A repository test parses that service's ``max_inputs`` and
+# ``MAX_MODEL_REQUEST_BYTES`` and asserts these never exceed them, so drift
+# fails a test instead of producing gateway 400s under load.  The character
+# ceiling has no serving counterpart; it only ever makes a batch smaller.
 # --------------------------------------------------------------------------
 HYBRID_SERVICE_MAX_INPUTS = 16
 HYBRID_SERVICE_MAX_REQUEST_BYTES = 256 * 1024
@@ -333,12 +335,12 @@ def dense_gateway_ceilings(
 def hybrid_gateway_ceilings(
     *, request_timeout_seconds: float = MAX_EMBEDDING_REQUEST_TIMEOUT_SECONDS
 ) -> EmbeddingBatchCeilings:
-    """Ceilings for ``/v1/hybrid/embeddings``, bounded by the deployed service.
+    """Ceilings for ``/v1/hybrid/embeddings``, inside the deployed service's own.
 
-    The hybrid service refuses more than ``HYBRID_SERVICE_MAX_INPUTS`` inputs
-    and more than ``HYBRID_SERVICE_MAX_TEXT_CHARACTERS`` characters per request,
-    so those win over the application-wide count ceiling.  Its 256 KiB body
-    limit does not win, because the signing envelope is smaller.
+    The route sends at most ``HYBRID_SERVICE_MAX_INPUTS`` inputs and
+    ``HYBRID_SERVICE_MAX_TEXT_CHARACTERS`` characters per request, so those win
+    over the application-wide count ceiling.  The service's 256 KiB body limit
+    does not win, because the signing envelope is smaller.
     """
 
     return EmbeddingBatchCeilings(

@@ -9,15 +9,15 @@
 > and the reranker on one L4) with `min_containers=0` and a 300-second idle
 > scale-down, and writes the endpoint URLs and the proxy token to two
 > gitignored, mode-0600 files the gateway loads after `.gateway.runtime.env`.
-> Do not run the per-model `*/prepare.py` jobs on a new account.
+> The per-model `*/prepare.py` jobs it replaced were deleted on 2026-10-11.
 
 > **Which generation app is live.** The deployed generation service is
 > **`rag-query-path-inference`** (`scr/gpu_modal/query_path_inference/`), a
 > co-resident app that runs MedMO through SGLang alongside local BGE-M3 and
 > BGE-reranker instances in one replica. The separate
 > **`medmo-8b-fp8-inference`** app it replaced was **retired and its code
-> removed on 2026-10-06** (only its weight-preparation step remains); its
-> serving profile, including the old `MEDMO_*` deployment table, is recorded in
+> removed on 2026-10-06** (its weight-preparation step followed on 2026-10-11,
+> replaced by `prepare2`); its serving profile, including the old `MEDMO_*` deployment table, is recorded in
 > `docs/modal-retired-gpu-profiles.md`. The live app's own settings are in
 > `scr/gpu_modal/query_path_inference/README.md`, and its prompt-budget
 > consequences in `scr/prompt_budget.py`.
@@ -32,11 +32,12 @@
 > app runs bare SGLang and exposes only `/health`; and the served model name
 > differs (`rag-query-medmo` versus `medmo-8b-fp8`).
 
-This project deploys each model as an authenticated Modal HTTP Server. MedMO
-uses SGLang 0.5.19 on CUDA 12.9; BGE-M3 and BGE-reranker-v2-m3 keep their native FlagEmbedding
-runtimes so their embedding and ranking behaviour is unchanged. They share the
-same Server lifecycle: validated capacity settings, a local `/health` check
-before a replica accepts traffic, and graceful process-group shutdown. The API
+This project deploys one authenticated Modal HTTP Server, `rag-query-path-inference`,
+that serves every model from one replica. MedMO uses SGLang 0.5.19 on CUDA 12.9;
+BGE-M3 and BGE-reranker-v2-m3 run in-process through their native FlagEmbedding
+runtimes so their embedding and ranking behaviour is unchanged. The Server has
+validated capacity settings, a local readiness check before a replica accepts
+traffic, and graceful process-group shutdown. The API
 reaches models only over HTTP through the gateway (`MODEL_GATEWAY_URL`); the
 legacy `*_TRANSPORT=rpc` fallback and its Modal RPC providers have been removed.
 
@@ -71,57 +72,50 @@ the reviewed API image ships, and adds only the Modal SDK on top. Run it on
 **CPython 3.12**, the single target for CI, the images and the local `.venv`
 (`scr/pyproject.toml` records that contract). Modal Servers
 require **Modal SDK 1.5.1 or newer**. This repository bounds it below 2.0.
-The GPU runtimes — `torch`, `torchao`, `FlagEmbedding`, `qwen_vl_utils` and
-`huggingface_hub` — are deliberately absent from that file. They are imported
-only inside remote container functions, and the inline `modal.Image` specs in
-`scr/gpu_modal/*/prepare.py` and the `scr/gpu_modal/*/Dockerfile` files install
-them in the remote images; `scr/pyproject.toml` lists them as optional extras
-for reference. Local tests and importing the deployment module do not start
-GPU containers.
-The preparation and deployment commands below contact Modal and can incur costs;
-run them only when ready to perform the GPU smoke test.
+The GPU runtimes — `torch`, `FlagEmbedding` and `huggingface_hub` — are
+deliberately absent from that file. They are imported only inside remote
+container functions and the GPU service image, which install them:
+`huggingface_hub` (plus `torch`, `transformers`, `llmcompressor` and
+`accelerate` for quantization) through the inline `modal.Image` specs in
+`scr/gpu_modal/prepare2_modal.py`, from `DOWNLOAD_PACKAGES` and
+`QUANTIZE_PACKAGES` in `scr/gpu_modal/prepare2.py`; `FlagEmbedding` through
+`scr/gpu_modal/query_path_inference/Dockerfile`, whose SGLang base image
+already carries `torch`. Nothing installs `torchao` any more, and
+`qwen_vl_utils` has no importer: it survives only as the `local-gpu-legacy`
+extra in `scr/pyproject.toml`, for reference. Local tests and importing the
+deployment module do not start GPU containers.
+The preparation and deployment command below contacts Modal and can incur costs;
+run it only when ready to perform the GPU smoke test.
 
-The `medmo-model` Volume must already contain `MedMO-8B-FP8/config.json` and the
-complete checkpoint. The inference apps do not create empty model volumes or
+The `medmo-model` Volume must contain `MedMO-8B-FP8/config.json` and the
+complete checkpoint, and the `rag-models` Volume the pinned BGE-M3 and
+reranker snapshots. The serving app does not create empty model volumes or
 download missing weights automatically. Startup checks every shard listed in a
 weight index and rejects missing or empty files. This verifies completeness, not
-checkpoint correctness or compatibility. Preparation is now independent per
-model:
+checkpoint correctness or compatibility. `prepare2` fills both Volumes at pinned
+revisions and then deploys the app, in one command (`plan` first; it contacts
+nothing):
 
 ```bash
-modal run -m scr.gpu_modal.medmo_8b_fp8_inference.prepare
-modal run -m scr.gpu_modal.bge_m3_embedding_inference.prepare
-modal run -m scr.gpu_modal.bge_reranker_v2_m3_inference.prepare
+python -m scr.gpu_modal.prepare2 plan
+python -m scr.gpu_modal.prepare2 run --yes
 ```
 
-These preparation steps populate the shared `medmo-model` Volume, which the
-live `rag-query-path-inference` app mounts at `/weights/medmo` (alongside a
-`rag-models` Volume for its co-resident BGE weights), so it reads
-`/weights/medmo/MedMO-8B-FP8`. Preparing weights is therefore still required;
-it is only the `medmo-8b-fp8-inference` *serving app* that is retired and
-removed.
-`query_path_inference` has no `prepare` module of its own — it validates the
-pinned BGE and reranker revisions and the SHA-256 of its `model_contract.json`
-at startup instead.
+The live `rag-query-path-inference` app mounts `medmo-model` at `/weights/medmo`
+(so it reads `/weights/medmo/MedMO-8B-FP8`) and `rag-models` for its
+co-resident BGE weights. It validates the pinned BGE and reranker revisions and
+the SHA-256 of its `model_contract.json` at startup.
 
-To serve any prepared model, run its matching deploy command from the repository
-root. The live generation app is the first one; it is the command the retained
-handoff receipt records:
+Deploy only through `prepare2`. It passes the scale-to-zero overrides
+(`min_containers=0`, a 300-second idle scale-down); a hand-run
+`modal deploy -m scr.gpu_modal.query_path_inference.deployment` takes the code
+defaults, which keep a warm L4 floor (`CLAUDE.md` §2.3).
 
-```bash
-modal deploy -m scr.gpu_modal.query_path_inference.deployment
-modal deploy -m scr.gpu_modal.bge_m3_embedding_inference.modal_app
-modal deploy -m scr.gpu_modal.bge_reranker_v2_m3_inference.modal_app
-```
-
-`rag-query-path-inference` serves generation, embedding and reranking from one
-replica, so the separate BGE apps above are needed only for deployments that do
-not use it.
-
-The standalone `medmo-8b-fp8-inference` app can no longer be deployed from this
-repository: its `modal_app.py`, `config.py` and `Dockerfile` were removed.
-`tools/check_modal_runtime_cost.py` still warns if an app with that description
-ever appears deployed on Modal.
+The per-model preparation jobs, the separate BGE embedding, hybrid and reranker
+serving apps and the standalone `medmo-8b-fp8-inference` app can no longer be
+run from this repository: their code was removed (the MedMO app on 2026-10-06,
+the rest on 2026-10-11). `tools/check_modal_runtime_cost.py` still warns if an
+app with the retired MedMO description ever appears deployed on Modal.
 
 The local deployment process reads `.env`; exported environment variables take
 precedence. Deployment settings are explicitly forwarded to remote containers
@@ -135,9 +129,9 @@ the proxy token belong to the **gateway** only; the API, dispatcher and worker
 receive `MODEL_GATEWAY_URL` instead (`docs/env-contract.md` §1):
 
 ```text
-MEDMO_SERVER_URL=<the deployed Modal Server base URL>        # gateway
-BGE_SERVER_URL=<the BGE embedding Server base URL>           # gateway
-RERANKER_SERVER_URL=<the reranker Server base URL>           # gateway
+MEDMO_SERVER_URL=<the query Server base URL>                 # gateway
+BGE_SERVER_URL=<the same query Server base URL>              # gateway
+RERANKER_SERVER_URL=<the same query Server base URL>         # gateway
 HYBRID_BGE_SERVER_URL=<the same query Server base URL>       # gateway; served after its startup self-check
 MODAL_PROXY_TOKEN=<Modal workspace proxy token>              # gateway
 ```
@@ -161,13 +155,11 @@ read by nothing now; their former defaults are recorded in
 matter: the API's prompt budget still reads that name —
 `scr/prompt_budget.py`.)
 
-The separate BGE services use capacity fields with model-specific prefixes:
-`BGE_SERVER_*` and `RERANKER_SERVER_*` (for example,
-`BGE_SERVER_GPU=L4`, `BGE_SERVER_MAX_CONTAINERS=2`). Defaults are one L4 GPU,
-4 CPU cores, 16 GiB RAM, a target concurrency of one, up to two replicas, and
-scale-to-zero. `BGE_MAX_LENGTH` controls BGE-M3 encoding length. Each BGE
-process deliberately admits one inference at a time; raise concurrency only
-after a measured batching and GPU-memory test.
+The separate BGE services' `BGE_SERVER_*` and `RERANKER_SERVER_*` capacity
+fields left with those services on 2026-10-11 and are read by nothing now. The
+co-resident BGE models are bounded by the live app's own `RAG_QUERY_*` settings
+(`scr/gpu_modal/query_path_inference/config.py`); `BGE_MAX_LENGTH` is the API's
+embedding-length ceiling (`scr/stores/embeddings/batching.py`).
 
 Raise any replica cap only after measurements and budget review. A new replica
 starts with an empty conversation prefix cache; adding GPUs can temporarily lower

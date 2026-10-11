@@ -5,7 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Iterable
 
-from ..schemas.raven_provenance import RavenConversationRef, RavenMessageRef
+from ..schemas.raven_provenance import RavenMessageRef
 
 
 class RavenProvenanceError(ValueError):
@@ -24,15 +24,6 @@ def canonical_raven_provenance_key(*, record_type: str, values: Iterable[str]) -
         raw = value.encode("utf-8")
         encoded.append(len(raw).to_bytes(4, "big") + raw)
     return sha256(b"".join(encoded)).hexdigest()
-
-
-def validate_native_conversation(*, reference: RavenConversationRef, provenance_key: str, record_type: str, identity: str) -> None:
-    expected = canonical_raven_provenance_key(
-        record_type=record_type,
-        values=(reference.owner_user_id, reference.site, reference.channel_id, identity),
-    )
-    if provenance_key != expected:
-        raise RavenProvenanceError("native Raven provenance key does not match its exact fields")
 
 
 def validate_native_message(*, reference: RavenMessageRef, provenance_key: str, record_type: str, identity: str) -> None:

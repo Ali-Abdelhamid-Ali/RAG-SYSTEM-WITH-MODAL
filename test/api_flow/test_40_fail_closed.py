@@ -13,6 +13,7 @@ import anyio
 import pytest
 from sqlalchemy import text
 
+from scr.integrations.raven_job_contract import FAILURE_NOTICE_LIBRARY
 from scr.model_cost_ledger import LEDGER_PATH_ENV
 from scr.shared.service_auth import ServicePurpose
 
@@ -68,19 +69,46 @@ def test_without_a_ledger_ingestion_spends_nothing_and_stays_retryable(db, start
     assert process.json()["error_code"] in {None, "paid_budget_unavailable"}
 
 
-def test_retrieval_refuses_with_503_when_the_ledger_is_withdrawn(db, start_api, monkeypatch):
+def test_retrieval_fails_the_job_closed_when_the_ledger_is_withdrawn(db, start_api, monkeypatch):
+    """A library question asked after the ledger is withdrawn never reaches a model.
+
+    Moved on 2026-10-11 from the retrieval-only ``POST /v1/nlp/search`` (no
+    caller; it answered 503 ``library_unavailable``) to the answer path, the
+    only live retrieval caller.  The ingestion ran under a ledger; the ledger
+    is then withdrawn, and a question with a library selection is accepted,
+    its retrieval embedding is refused before dispatch, and the job fails
+    closed as ``library_context_unavailable``: no embedding and no answer
+    request reach the gateway, and the thread gets only the closed library
+    failure notice, never an answer.
+    """
+
     api = start_api("native+library", workers=True)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
     monkeypatch.delenv(LEDGER_PATH_ENV)
     before = _gateway_calls(api)
-    response = api.call("POST", "/v1/nlp/search", purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_A, json_body={
-        "course_ref": h.COURSE_REF, "query": "diuretics congestion", "private_resource_ids": [ctx.ids["a_file"]],
-    })
-    payload = j.refused(ctx, response, 503)
-    assert payload == j.envelope_of(response, error="service_unavailable", detail="library_unavailable")
+    chat_before = len(api.world.gateway.chat_requests)
+    embeddings_before = len(api.world.gateway.embedding_inputs)
+    accepted = j.jobs(ctx, "/v1/raven/jobs", j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A,
+                                                        message_id=ctx.ids["q_a"], question=j.QUESTION_A, selection=True),
+                      owner=h.STUDENT_A, channel=j.CHANNEL_A)
+    assert accepted.status_code == 202, accepted.text
+    api.settle()
+    with api.app.state.raven_chat_session_factory() as session:
+        state, failure = session.execute(text(
+            "SELECT state, failure_kind FROM rag_chat_jobs WHERE kind = 'answer' AND question_message_id = :m"
+        ), {"m": ctx.ids["q_a"]}).one()
+    assert (state, failure) == ("failed", "library_context_unavailable")
+    status = j.jobs(ctx, "/v1/raven/jobs/status", j.status_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["q_a"]),
+                    owner=h.STUDENT_A, channel=j.CHANNEL_A)
+    assert status.status_code == 200 and status.json()["status"] == "failed"
     assert _gateway_calls(api) == before, "a refused paid call still reached the gateway"
+    assert len(api.world.gateway.chat_requests) == chat_before
+    assert len(api.world.gateway.embedding_inputs) == embeddings_before
+    replies = [d["reply"] for d in api.world.bridge.deliveries if d["question_message_id"] == ctx.ids["q_a"]]
+    assert replies == [FAILURE_NOTICE_LIBRARY]
 
 
 def test_a_dispatcher_told_to_run_the_retired_legacy_mode_refuses_to_start(start_api, monkeypatch):

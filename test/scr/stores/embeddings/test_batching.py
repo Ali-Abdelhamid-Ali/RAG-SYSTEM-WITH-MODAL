@@ -230,7 +230,7 @@ def test_the_semantic_chunking_pair_declares_no_batch_number_and_derives_the_wid
 
     ``semantic_ingestion`` built the policy with ``batch_size=8`` and
     ``semantic_chunker`` both defaulted *and hard-capped* it at 8, against a
-    deployed hybrid service that accepts 16 inputs per request.  That halved
+    hybrid ceiling of 16 inputs per request.  That halved
     the width of every semantic-profile embedding call, so the profile issued
     twice the gateway calls -- and twice the ledger units -- one request would
     have covered.  The cap had to go first, because it would have refused the
@@ -298,23 +298,57 @@ def _mirrored_constants(path: Path) -> dict[str, int]:
     return found
 
 
-def test_the_mirrored_serving_ceilings_have_not_drifted_from_the_deployed_services() -> None:
-    """A mirror is only safe while a test proves it is exact.
+def _settings_field_defaults(path: Path, class_name: str) -> dict[str, int]:
+    """Read a pydantic settings class's integer ``Field(default, ...)`` values without importing it."""
 
-    ``scr/gpu_modal`` is deployed separately and must not be imported into the
-    API image, so three of its limits are mirrored in ``batching``.  Parsing
-    the real module means drift fails here instead of producing gateway 400s
-    the first time a wide batch is sent under load.
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: dict[str, int] = {}
+    for node in tree.body:
+        if not (isinstance(node, ast.ClassDef) and node.name == class_name):
+            continue
+        for item in node.body:
+            if not (isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)):
+                continue
+            value = item.value
+            if (
+                isinstance(value, ast.Call)
+                and isinstance(value.func, ast.Name)
+                and value.func.id == "Field"
+                and value.args
+                and isinstance(value.args[0], ast.Constant)
+                and isinstance(value.args[0].value, int)
+                and not isinstance(value.args[0].value, bool)
+            ):
+                found[item.target.id] = value.args[0].value
+    return found
+
+
+def test_the_hybrid_route_ceilings_fit_inside_the_live_query_service() -> None:
+    """The client may only send what the one deployed service accepts.
+
+    ``/v1/embeddings`` and ``/v1/hybrid/embeddings`` are served by
+    ``rag-query-path-inference`` (``scr/gpu_modal/query_path_inference``).  It
+    is deployed separately and must not be imported into the API image, so its
+    limits are read here by parsing the real sources.  Drift that would let the
+    client build a batch the service refuses fails this test instead of
+    producing gateway 400s the first time a wide batch is sent under load.
     """
 
-    served = _mirrored_constants(
-        SOURCE_ROOT / "gpu_modal" / "bge_m3_hybrid_inference" / "http_server.py"
-    )
-    assert served["MAX_INPUTS"] == HYBRID_SERVICE_MAX_INPUTS
-    assert served["MAX_REQUEST_BYTES"] == HYBRID_SERVICE_MAX_REQUEST_BYTES
-    assert served["MAX_TEXT_CHARACTERS"] == HYBRID_SERVICE_MAX_TEXT_CHARACTERS
-    # BGE-M3's own context, the ``max_length`` the service truncates at.
-    assert served["MAX_LENGTH"] == MAX_EMBEDDING_TOKENS_PER_TEXT
+    serving_root = SOURCE_ROOT / "gpu_modal" / "query_path_inference"
+    settings = _settings_field_defaults(serving_root / "config.py", "QueryPathSettings")
+    served = _mirrored_constants(serving_root / "http_server.py")
+
+    # Both embedding routes refuse more than ``max_inputs`` texts per request.
+    assert HYBRID_SERVICE_MAX_INPUTS <= settings["max_inputs"]
+    assert hybrid_gateway_ceilings().max_texts <= settings["max_inputs"]
+    # Both routes read the body through ``MAX_MODEL_REQUEST_BYTES``.
+    assert HYBRID_SERVICE_MAX_REQUEST_BYTES == served["MAX_MODEL_REQUEST_BYTES"]
+    assert hybrid_gateway_ceilings().max_request_bytes <= served["MAX_MODEL_REQUEST_BYTES"]
+    # The service rejects (never truncates) a query above ``embedding_max_length``.
+    assert settings["embedding_max_length"] == MAX_EMBEDDING_TOKENS_PER_TEXT
+    # ``HYBRID_SERVICE_MAX_TEXT_CHARACTERS`` has no serving counterpart: the
+    # live service bounds a request by bytes and tokens only, so the character
+    # ceiling is a client-side bound that can only make a batch smaller.
 
     # The gateway's request deadline is the other value that cannot be
     # imported.
@@ -546,7 +580,7 @@ def test_declared_ceilings_reject_a_configuration_outside_the_one_source() -> No
 
 
 def test_the_hybrid_route_also_respects_the_services_total_character_ceiling() -> None:
-    """The deployed hybrid service caps characters per request, not just count."""
+    """The hybrid route caps characters per request, not just count."""
 
     ceilings = hybrid_gateway_ceilings()
     assert ceilings.max_total_characters == HYBRID_SERVICE_MAX_TEXT_CHARACTERS
@@ -560,6 +594,71 @@ def test_the_hybrid_route_also_respects_the_services_total_character_ceiling() -
     )
     plan = plan_embedding_batches(_items(["abcd", "efgh", "ijkl"]), ceilings=narrow, body_bytes=_body_bytes)
     assert [len(batch) for batch in plan] == [2, 1]
+
+
+# ---------------------------------------------------------------------------
+# Moved from test_pipeline.py on 2026-10-11, when ``pipeline.pack_embedding_batches``
+# and ``pack_hybrid_embedding_batches`` (thin wrappers with no production caller)
+# were deleted.  The properties they pinned belong to the planner the live index
+# path uses (``LibraryIndexPipeline._embed_chunks`` -> ``batched_by_identifier``
+# -> ``plan_embedding_batches``), measured with each route's real signed body.
+# ---------------------------------------------------------------------------
+
+
+def test_the_dense_route_packs_by_exact_utf8_request_bytes_not_character_count() -> None:
+    # Arabic letters occupy multiple UTF-8 bytes; two values fit separately but
+    # exceed this deliberately small body budget when serialized together.
+    arabic = "أ" * 50
+    single_size = ModalBGEEmbeddingProvider.request_body_size([arabic])
+    double_size = ModalBGEEmbeddingProvider.request_body_size([arabic, arabic])
+    assert single_size < double_size
+    ceilings = replace(dense_gateway_ceilings(), max_texts=64, max_request_bytes=single_size)
+
+    plan = plan_embedding_batches(
+        _items([arabic, arabic]), ceilings=ceilings, body_bytes=ModalBGEEmbeddingProvider.request_body_size
+    )
+
+    assert [[item.text for item in batch] for batch in plan] == [[arabic], [arabic]]
+
+
+def test_the_dense_route_refuses_one_chunk_that_cannot_fit_before_any_dispatch() -> None:
+    ceilings = replace(dense_gateway_ceilings(), max_request_bytes=32)
+    with pytest.raises(ModalBGEEmbeddingProvider.BatchRefused, match="one extracted chunk"):
+        plan_embedding_batches(
+            _items(["أ" * 100]), ceilings=ceilings, body_bytes=ModalBGEEmbeddingProvider.request_body_size
+        )
+
+
+def test_the_dense_route_preserves_order_under_the_count_cap() -> None:
+    ceilings = replace(dense_gateway_ceilings(), max_texts=2)
+    plan = plan_embedding_batches(
+        _items(["one", "two", "three"]), ceilings=ceilings, body_bytes=ModalBGEEmbeddingProvider.request_body_size
+    )
+    assert [[item.text for item in batch] for batch in plan] == [["one", "two"], ["three"]]
+
+
+@pytest.mark.parametrize("value", ["", "   ", 7])
+def test_the_planner_refuses_invalid_chunk_text(value) -> None:
+    with pytest.raises(ModalBGEEmbeddingProvider.BatchRefused, match="chunk text"):
+        plan_embedding_batches(
+            [EmbeddingItem("c0", value)],
+            ceilings=dense_gateway_ceilings(),
+            body_bytes=ModalBGEEmbeddingProvider.request_body_size,
+        )
+
+
+def test_the_hybrid_route_enforces_signed_bytes_as_well_as_its_count() -> None:
+    texts = ["نص " * 20] * 9
+    limit = ModalBGEHybridEmbeddingProvider.request_body_size(texts[:2])
+    ceilings = replace(ModalBGEHybridEmbeddingProvider.batch_ceilings(), max_request_bytes=limit)
+
+    plan = ModalBGEHybridEmbeddingProvider.plan_batches(texts, ceilings=ceilings)
+
+    assert list(map(len, plan)) == [2, 2, 2, 2, 1]
+    assert [text for batch in plan for text in batch] == texts
+    assert all(ModalBGEHybridEmbeddingProvider.request_body_size(batch) <= limit for batch in plan)
+    with pytest.raises(ModalBGEHybridEmbeddingProvider.BatchRefused, match="one extracted chunk"):
+        ModalBGEHybridEmbeddingProvider.plan_batches(["نص " * 1000], ceilings=ceilings)
 
 
 # ---------------------------------------------------------------------------

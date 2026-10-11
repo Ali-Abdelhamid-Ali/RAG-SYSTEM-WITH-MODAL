@@ -38,8 +38,15 @@ langchain-experimental==0.4.2
 #                     the operator to install the extras at deployment time.
 #                     Declared as `local-unstructured` in scr/pyproject.toml.
 #
-# GPU runtimes (torch, torchao, FlagEmbedding, qwen_vl_utils, huggingface_hub)
-# are NOT installed here. They are imported only inside remote Modal container
-# functions and GPU service images, and are installed by the inline Modal image
-# specs in scr/gpu_modal/*/prepare.py and by scr/gpu_modal/*/Dockerfile. They
-# are documented as optional extras in scr/pyproject.toml.
+# GPU runtimes (torch, FlagEmbedding, huggingface_hub) are NOT installed here.
+# They are imported only inside remote Modal container functions and the GPU
+# service image, and are installed there:
+#   - huggingface_hub (and torch, transformers, llmcompressor, accelerate for
+#     quantization): the inline Modal image specs in scr/gpu_modal/prepare2_modal.py,
+#     from the package lists DOWNLOAD_PACKAGES and QUANTIZE_PACKAGES declared in
+#     scr/gpu_modal/prepare2.py;
+#   - FlagEmbedding (torch comes with the base image):
+#     scr/gpu_modal/query_path_inference/Dockerfile.
+# Nothing installs torchao since 2026-10-11 (the per-app prepare.py scripts that
+# did were deleted), and qwen_vl_utils has no importer (the `local-gpu-legacy`
+# extra in scr/pyproject.toml, kept for reference only).

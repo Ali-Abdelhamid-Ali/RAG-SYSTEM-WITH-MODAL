@@ -63,14 +63,17 @@ def test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied(m
 
     other = StudentAccessContext("synthetic.reviewer@example.invalid", "student", ())
     with Session(migrated_native_schema) as session:
+        # The expiry is set at approval (the PATCH that changed it later was
+        # removed on 2026-10-11); another owner cannot mutate the fact.
         with pytest.raises(MemoryFactNotFound, match="not accessible"):
-            ChatMemoryRepository(session).set_native_fact_expiry(
-                access=other, site=source.site, fact_id=fact_id, expires_at=None
+            ChatMemoryRepository(session).delete_native_fact(
+                access=other, site=source.site, fact_id=fact_id
             )
         session.rollback()
     with Session(migrated_native_schema) as session:
         stored = session.get(type(first), fact_id)
         assert stored is not None
+        assert stored.expires_at == expiry.replace(tzinfo=None)
         assert (stored.record_type, stored.user_id, stored.raven_site, stored.raven_channel_id, stored.content) == (
             "approved_fact", access.user_id, source.site, source.channel_id, "synthetic preference"
         )
@@ -93,12 +96,15 @@ def test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fen
     expiry = datetime.now(UTC) + timedelta(days=1)
     with Session(migrated_native_schema) as session:
         repository = ChatMemoryRepository(session)
-        repository.add_native_approved_fact(
+        # The expiry is given at approval, the only live writer of it since
+        # ``set_native_fact_expiry`` (no caller) was removed on 2026-10-11.
+        assert repository.add_native_approved_fact(
             access=access,
             fact_id=fact_id,
             source=source,
             content="Synthetic approved preference.",
-        )
+            expires_at=expiry,
+        ).id == fact_id
         state = repository.ensure_native_conversation_state(
             access=access,
             state_id=state_id,
@@ -106,8 +112,9 @@ def test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fen
             channel_id=channel,
             enable_default_title=True,
         )
-        assert repository.set_native_fact_expiry(access=access, site=site, fact_id=fact_id, expires_at=expiry).id == fact_id
-        repository.touch_native_facts_used_in_prompt(access=access, site=site, fact_ids=(fact_id, fact_id))
+        # The site-scoped ``touch_native_facts_used_in_prompt`` (no caller) was removed on
+        # 2026-10-11; the dispatcher touches rendered facts through ``touch_facts_used_in_prompt``.
+        repository.touch_facts_used_in_prompt(access=access, fact_ids=(fact_id, fact_id))
         assert repository.set_native_title_if_not_manual(
             access=access, site=site, channel_id=channel, title="Generated title", title_source="generated"
         ) is True
@@ -158,12 +165,11 @@ def test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fen
             access=access, site=site, channel_id=channel, title="Automatic overwrite", title_source="generated"
         ) is False
         with pytest.raises(MemoryFactNotFound, match="not accessible"):
-            repository.set_native_fact_expiry(access=other, site=site, fact_id=fact_id, expires_at=None)
+            repository.delete_native_fact(access=other, site=site, fact_id=fact_id)
         session.rollback()
 
     with Session(migrated_native_schema) as session:
         repository = ChatMemoryRepository(session)
-        repository.set_native_fact_expiry(access=access, site=site, fact_id=fact_id, expires_at=None)
         repository.delete_native_fact(access=access, site=site, fact_id=fact_id)
         session.commit()
     with Session(migrated_native_schema) as session:

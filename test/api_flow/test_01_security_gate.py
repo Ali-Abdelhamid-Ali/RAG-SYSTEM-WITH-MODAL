@@ -48,7 +48,7 @@ def purpose_for(path: str) -> ServicePurpose | None:
         return ServicePurpose.JOBS
     if path.startswith("/v1/admin/academic-resources"):
         return ServicePurpose.LIBRARY_ADMIN
-    if path == "/v1/nlp/search" or path.startswith(("/v1/data/", "/v1/processes/")):
+    if path.startswith(("/v1/data/", "/v1/processes/")):
         return ServicePurpose.LIBRARY
     if path.startswith("/v1/admin/"):
         return ServicePurpose.ADMIN
@@ -72,7 +72,7 @@ def concrete(path: str) -> str:
 def _rendered(api) -> list[tuple[str, str]]:
     schema = api.call("GET", "/openapi.json").json()
     operations = s.operations(schema)
-    s.assert_scan_matched_something(operations, minimum=45)
+    s.assert_scan_matched_something(operations, minimum=43)
     return operations
 
 
@@ -82,9 +82,10 @@ def _signed_operations(api) -> list[tuple[str, str, ServicePurpose]]:
         for method, path in _rendered(api)
         if (purpose := purpose_for(path)) is not None
     ]
-    # 44 signed operations in every profile (measured); the guard keeps a
-    # sweep that silently matched nothing from passing.
-    s.assert_scan_matched_something(operations, minimum=40)
+    # 39 signed operations in every profile (measured 2026-10-11, after the
+    # unused-code pass removed six; 45 before it); the guard keeps a sweep
+    # that silently matched nothing from passing.
+    s.assert_scan_matched_something(operations, minimum=39)
     return operations
 
 

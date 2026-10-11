@@ -11,9 +11,7 @@ from functools import partial
 from typing import Any, Protocol, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.store.memory import InMemoryStore
 
 from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER, truncate_to_token_budget
 from scr.stores.access import ChatMessage, StudentAccessContext
@@ -47,23 +45,6 @@ class AssembledChatMemory:
 
     messages: list[ChatMessage]
     used_fact_ids: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class MemoryResources:
-    """Explicit development-only resources retained for the RAG sandbox path."""
-
-    checkpointer: MemorySaver
-    store: InMemoryStore
-
-
-def create_memory_resources() -> MemoryResources:
-    """Create process-local resources only for ``use_development_memory=True``."""
-    return MemoryResources(checkpointer=MemorySaver(), store=InMemoryStore())
-
-
-def preference_namespace(user_id: str) -> tuple[str, str]:
-    return (user_id, "preferences")
 
 
 class TrustedRetrievalAdapter(Protocol):

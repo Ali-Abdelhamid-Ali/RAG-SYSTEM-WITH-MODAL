@@ -241,17 +241,6 @@ class LibraryPrivateResourcePage:
     next_cursor: tuple[datetime, UUID] | None
 
 
-@dataclass(frozen=True, slots=True)
-class LibraryPrivateDownload:
-    """Internal application-service authorization; never serialize its path."""
-
-    resource_id: UUID
-    version_id: UUID
-    relative_path: str
-    source_name: str
-    source_media_type: str
-
-
 def validate_relative_original_path(value: str) -> str:
     """Accept only a normalized relative storage path, never a host path."""
 

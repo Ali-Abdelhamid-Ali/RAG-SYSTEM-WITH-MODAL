@@ -62,24 +62,6 @@ def default_query_model_paths() -> QueryModelPaths:
     )
 
 
-def local_hybrid_parity_ready(settings: QueryPathSettings) -> bool:
-    """Accept file-backed local hybrid routing only with pinned measured evidence."""
-
-    path = settings.local_query_hybrid_parity_receipt_path
-    expected_sha256 = settings.local_query_hybrid_parity_receipt_sha256
-    if path is None or expected_sha256 is None:
-        return False
-    try:
-        raw = Path(path).read_bytes()
-        if len(raw) > 16_384:
-            return False
-        receipt = json.loads(raw)
-        canonical = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
-        return False
-    return hashlib.sha256(canonical).hexdigest() == expected_sha256 and validate_hybrid_parity_receipt(settings, receipt)
-
-
 def validate_hybrid_parity_receipt(settings: QueryPathSettings, receipt: object) -> bool:
     """Validate only safe, measured same-model hybrid-parity metadata.
 

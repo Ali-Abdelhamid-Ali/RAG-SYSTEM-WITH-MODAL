@@ -292,12 +292,6 @@ class ReplayStore(Protocol):
     async def consume(self, *, key: str, ttl_seconds: int) -> bool: ...
 
 
-class DurableReplayStore(ReplayStore, Protocol):
-    """A replay store whose deployment configuration has been checked."""
-
-    async def verify_durable_configuration(self) -> None: ...
-
-
 class RedisReplayStore:
     """Dedicated Redis replay namespace; startup verifies AOF and noeviction."""
 

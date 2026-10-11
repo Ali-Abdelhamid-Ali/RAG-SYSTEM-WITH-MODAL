@@ -310,7 +310,6 @@ def test_lifespan_fails_closed_and_closes_the_replay_client_when_durability_chec
         ("/v1/chats/11111111-1111-1111-1111-111111111111/memory/facts", ServicePurpose.CHAT_METADATA, True, True),
         ("/v1/data/documents", ServicePurpose.LIBRARY, True, False),
         ("/v1/processes/library-job", ServicePurpose.LIBRARY, True, False),
-        ("/v1/nlp/search", ServicePurpose.LIBRARY, True, False),
         ("/v1/admin/academic-resources", ServicePurpose.LIBRARY_ADMIN, True, False),
         ("/v1/admin/analytics/report", ServicePurpose.ADMIN, False, False),
     ],

@@ -464,10 +464,13 @@ def test_a_mid_stream_transport_error_is_reported_to_the_pool_breaker() -> None:
 _POOL_LABEL = re.compile(r"^(none|(chat|embedding|hybrid|rerank)(\+(chat|embedding|hybrid|rerank))*)$")
 _CLOSED = {
     "priority": {"interactive", "batch"},
-    "reason": set(telemetry.REFUSAL_REASONS) | set(telemetry.FALLBACK_REASONS),
-    "state": set(telemetry.CIRCUIT_STATES),
-    "limit": set(telemetry.CAPACITY_LIMITS),
-    "kind": set(telemetry.TOKEN_KINDS),
+    # Refusals are checked against ``REFUSAL_REASONS`` in production; the four
+    # fallback reasons and the limit/kind values are literals at their call
+    # sites, so the closed sets are spelled out here.
+    "reason": set(telemetry.REFUSAL_REASONS) | {"circuit_open", "upstream_unreachable", "retry_deadline", "not_ready"},
+    "state": set(telemetry.CIRCUIT_STATE_VALUE),
+    "limit": {"capacity", "interactive_reserve", "batch_ceiling"},
+    "kind": {"prompt", "completion"},
     "policy": set(ENABLED_FALLBACK_POLICIES),
     "route": {"chat", "embedding", "hybrid", "rerank", "unmatched", "/healthz", "/readyz", "/metrics", "/health",
               "/v1/models", "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/hybrid/embeddings"},

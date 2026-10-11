@@ -1,6 +1,6 @@
 """Shared HTTP-only Pydantic schemas."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 # One error envelope (P4, 2026-10-06).  This module used to declare its own
 # ``ErrorResponse`` (``error: str`` required, ``detail: str`` only), a second
@@ -17,17 +17,6 @@ class JobAcceptedResponse(BaseModel):
     file_id: str | None = None
     resource_id: str | None = None
     version_id: str | None = None
-
-
-class DeleteResponse(BaseModel):
-    status: str = "deleted"
-
-
-class MessageResponse(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: str
-    detail: str | None = None
 
 
 class HealthResponse(BaseModel):

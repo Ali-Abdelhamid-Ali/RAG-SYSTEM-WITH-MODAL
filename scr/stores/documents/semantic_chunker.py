@@ -28,7 +28,7 @@ _VALID_BREAKPOINT_TYPES = frozenset({"percentile", "standard_deviation", "interq
 # This splitter embeds its sentence windows through the signed hybrid gateway,
 # so its batch width and per-text token bound are that transport's declared
 # ceilings -- not numbers of this module's own.  They were hardcoded here as 8
-# and 8192 while the deployed hybrid service accepts 16 inputs per request, so
+# and 8192 while the hybrid route's declared ceiling is 16 inputs per request, so
 # the semantic ingestion profile issued twice the gateway calls, and twice the
 # ledger units, that one request would have covered.  The single declared
 # ceiling lives in ``scr.stores.embeddings.batching``; a repository test parses

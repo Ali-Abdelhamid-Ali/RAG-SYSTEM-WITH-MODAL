@@ -395,18 +395,33 @@ def test_otel_parent_is_reconstructed_without_recording_exception_text() -> None
     assert observability.validate_traceparent("00-" + "0" * 32 + "-" + "1" * 16 + "-01") is None
 
 
-def test_optional_otel_batch_exporter_receives_real_finished_span() -> None:
+def test_a_real_finished_span_reaches_a_span_processor_with_its_error_status() -> None:
+    """A span ends for real and keeps its error status, without exception text.
+
+    ``configure_optional_otel_batch_exporter`` (no production caller) was removed
+    on 2026-10-11, so the processor is installed here, on the SDK provider that
+    ``start_observability_span`` itself put in place.
+    """
+
     from opentelemetry import trace
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
+    with observability.start_observability_span("http_request"):
+        provider = trace.get_tracer_provider()
+    assert hasattr(provider, "add_span_processor")
     exporter = InMemorySpanExporter()
-    assert observability.configure_optional_otel_batch_exporter(service_name="raven-api", exporter=exporter)
+    provider.add_span_processor(BatchSpanProcessor(exporter))
     with observability.start_observability_span("job_generation", job_id="job-otel-1") as span:
         span.mark_error(RuntimeError("private provider response"))
-    assert trace.get_tracer_provider().force_flush(timeout_millis=1_000)
+    # The provider installed by the first span is kept, not replaced.
+    assert trace.get_tracer_provider() is provider
+    assert provider.force_flush(timeout_millis=1_000)
     finished = exporter.get_finished_spans()
     assert finished and finished[-1].name == "job_generation"
     assert finished[-1].status.is_ok is False
+    assert finished[-1].attributes.get("error.class") == "RuntimeError"
+    assert "private provider response" not in repr(finished[-1].to_json())
 
 
 def test_stage_timer_inherits_ambient_trace_and_retains_begin_identity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,22 +438,6 @@ def test_stage_timer_inherits_ambient_trace_and_retains_begin_identity(monkeypat
     assert emitted[1]["trace_id"] == "b" * 32
     assert emitted[1]["job_id"] == "job-ambient1"
     assert emitted[1]["sql_operation"] == "select"
-
-
-def test_batch_exporter_attaches_to_existing_provider_after_a_span_exists() -> None:
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
-    with observability.start_observability_span("http_request"):
-        provider = trace.get_tracer_provider()
-    exporter = InMemorySpanExporter()
-    assert observability.configure_optional_otel_batch_exporter(service_name="raven-api", exporter=exporter)
-    assert observability.configure_optional_otel_batch_exporter(service_name="raven-api", exporter=exporter)
-    assert trace.get_tracer_provider() is provider
-    with observability.start_observability_span("job_delivery"):
-        pass
-    assert provider.force_flush(timeout_millis=1_000)
-    assert any(span.name == "job_delivery" for span in exporter.get_finished_spans())
 
 
 def test_log_metric_uses_error_level_for_failure_without_exception_message(monkeypatch: pytest.MonkeyPatch) -> None:

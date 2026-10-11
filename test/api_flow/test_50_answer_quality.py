@@ -131,17 +131,60 @@ def test_a_withdrawn_private_source_is_no_longer_cited(db, start_api):
 
 
 def test_retrieval_ranks_the_relevant_source_first_and_never_crosses_owners(db, start_api):
+    """Through the answer path, the only live retrieval caller.
+
+    Rewritten on 2026-10-11, when the retrieval-only ``POST /v1/nlp/search``
+    (no caller) was removed: the same owner isolation is now proved through
+    ``/v1/raven/jobs`` and ``/v1/raven/jobs/citations``.  B's own note is
+    retrieved for B and ranks first; A cannot select it, and A's answer never
+    retrieves, sends or cites it.
+    """
+
     ctx = _library(start_api, structured=False)
-    hits = j.ok(ctx.api.call("POST", "/v1/nlp/search", purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_B, json_body={
-        "course_ref": h.COURSE_REF, "query": "diuretic resistance mnemonic", "chapter_refs": [h.CHAPTER],
-        "private_resource_ids": [ctx.ids["b_file"]],
-    }))["items"]
-    assert hits and hits[0]["resource_id"] == ctx.ids["b_file"], "B's own matching note should rank first for B"
-    a_hits = j.ok(ctx.api.call("POST", "/v1/nlp/search", purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_A, json_body={
-        "course_ref": h.COURSE_REF, "query": "diuretic resistance mnemonic BRAVO-SEVEN", "chapter_refs": [h.CHAPTER],
-    }))["items"]
-    assert all("BRAVO-SEVEN" not in item["text"] for item in a_hits)
-    assert ctx.ids["b_file"] not in {item["resource_id"] for item in a_hits}
+    question_b = "diuretic resistance mnemonic"
+    message_b = ctx.bridge.post(j.CHANNEL_B, question_b)
+    payload_b = {
+        "owner_user_id": h.STUDENT_B, "channel_id": j.CHANNEL_B, "question_message_id": message_b.message_id,
+        "source_revision": 0, "question": question_b,
+        "library_selection": {"course_ref": h.COURSE_REF, "chapter_refs": [h.CHAPTER],
+                              "private_resource_ids": [ctx.ids["b_file"]]},
+    }
+    j.ok(j.jobs(ctx, "/v1/raven/jobs", payload_b, owner=h.STUDENT_B, channel=j.CHANNEL_B), 202)
+    ctx.api.settle()
+    status_b = j.ok(j.jobs(ctx, "/v1/raven/jobs/status", j.status_body(h.STUDENT_B, j.CHANNEL_B, message_b.message_id),
+                           owner=h.STUDENT_B, channel=j.CHANNEL_B))
+    assert status_b["status"] == "delivered", status_b
+    citations_b = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations",
+                              j.status_body(h.STUDENT_B, j.CHANNEL_B, message_b.message_id),
+                              owner=h.STUDENT_B, channel=j.CHANNEL_B))["citations"]
+    ranked_b = sorted(citations_b, key=lambda item: item["rank"])
+    assert ranked_b and (ranked_b[0]["title"], ranked_b[0]["scope"]) == ("B secret notes", "private"), (
+        "B's own matching note should rank first for B", ranked_b)
+
+    question_a = "diuretic resistance mnemonic BRAVO-SEVEN"
+    message_a = ctx.bridge.post(j.CHANNEL_A, question_a)
+    payload_a = j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A, message_id=message_a.message_id,
+                           question=question_a, selection=True)
+    # A cannot select B's note: refused, not silently ignored.
+    foreign = {**payload_a, "library_selection": {**payload_a["library_selection"],
+                                                  "private_resource_ids": [ctx.ids["b_file"]]}}
+    j.refused(ctx, j.jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=j.CHANNEL_A), 403, 404)
+    before = len(ctx.gateway.chat_requests)
+    j.ok(j.jobs(ctx, "/v1/raven/jobs", payload_a, owner=h.STUDENT_A, channel=j.CHANNEL_A), 202)
+    ctx.api.settle()
+    status_a = j.ok(j.jobs(ctx, "/v1/raven/jobs/status", j.status_body(h.STUDENT_A, j.CHANNEL_A, message_a.message_id),
+                           owner=h.STUDENT_A, channel=j.CHANNEL_A))
+    assert status_a["status"] == "delivered", status_a
+    sent_to_model = json.dumps(ctx.gateway.chat_requests[before:], ensure_ascii=False)
+    assert "Private note of student B" not in sent_to_model, "B's private note reached A's model prompt"
+    delivered_a = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_a.message_id)
+    assert "Private note of student B" not in delivered_a["reply"]
+    citations_a = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations",
+                              j.status_body(h.STUDENT_A, j.CHANNEL_A, message_a.message_id),
+                              owner=h.STUDENT_A, channel=j.CHANNEL_A))["citations"]
+    titles_a = {item["title"] for item in citations_a}
+    assert "B secret notes" not in titles_a
+    assert titles_a <= {"My cardiology notes", "Heart failure guideline"}, titles_a
     # Every search lease taken for these reads was released afterwards.
     with ctx.api.app.state.raven_chat_session_factory() as session:
         held = session.execute(text("SELECT COUNT(*) FROM rag_library_search_leases")).scalar_one()

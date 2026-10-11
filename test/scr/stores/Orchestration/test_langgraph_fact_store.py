@@ -62,11 +62,14 @@ def store(factory, *, owner=OWNER, site="synthetic.test", channel="thread-a"):
     return NativeApprovedFactStore(factory, access=owner, site=site, channel_id=channel)
 
 
-def approve(factory, *, owner=OWNER, site="synthetic.test", content="Use concise explanations.", fact_id=None):
+def approve(
+    factory, *, owner=OWNER, site="synthetic.test", content="Use concise explanations.", fact_id=None,
+    expires_at=None,
+):
     fact_id = fact_id or uuid4()
     with factory() as session, session.begin():
         ChatMemoryRepository(session).add_native_approved_fact(
-            access=owner, fact_id=fact_id, content=content,
+            access=owner, fact_id=fact_id, content=content, expires_at=expires_at,
             source=RavenMessageRef(owner_user_id=owner.user_id, site=site,
                 channel_id="thread-a", message_id=f"source-{fact_id.hex}"),
         )
@@ -74,7 +77,10 @@ def approve(factory, *, owner=OWNER, site="synthetic.test", content="Use concise
 
 
 def lifecycle(factory):
-    fact_id = approve(factory)
+    # The expiry is given at approval, the only live writer of it since
+    # ``set_native_fact_expiry`` (no caller) was removed on 2026-10-11.
+    expiry = datetime.now(UTC) + timedelta(days=1)
+    fact_id = approve(factory, expires_at=expiry)
     approve(factory, owner=OTHER, content="Another student's fact.")
     approve(factory, site="another.test", content="Another site's fact.")
     first = store(factory)
@@ -89,19 +95,11 @@ def lifecycle(factory):
     assert isinstance(first.get(first.namespace, str(fact_id)), Item)
     assert store(factory, owner=OTHER).get(store(factory, owner=OTHER).namespace, str(fact_id)) is None
     assert store(factory, site="another.test").get(store(factory, site="another.test").namespace, str(fact_id)) is None
-    expiry = datetime.now(UTC) + timedelta(days=1)
-    with factory() as session, session.begin():
-        ChatMemoryRepository(session).set_native_fact_expiry(
-            access=OWNER, site=first.site, fact_id=fact_id,
-            expires_at=expiry,
-        )
     with patch("scr.DB.crud.memory.utc_now", return_value=(expiry + timedelta(seconds=1)).replace(tzinfo=None)):
         assert second.search(second.namespace) == []
         assert second.get(second.namespace, str(fact_id)) is None
-    with factory() as session, session.begin():
-        ChatMemoryRepository(session).set_native_fact_expiry(
-            access=OWNER, site=first.site, fact_id=fact_id, expires_at=None,
-        )
+    # Back before the expiry the same row is visible again: the filter is the
+    # read-time clock, not a deletion.
     assert first.get(first.namespace, str(fact_id)) is not None
     with factory() as session, session.begin():
         ChatMemoryRepository(session).delete_native_fact(access=OWNER, site=first.site, fact_id=fact_id)

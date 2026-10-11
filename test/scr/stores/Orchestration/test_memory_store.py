@@ -21,8 +21,6 @@ from scr.stores.Orchestration.memory_store import (
     ApprovedMemoryFact,
     PersistentChatMemory,
     SQLChatMemoryOrchestrator,
-    create_memory_resources,
-    preference_namespace,
 )
 from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
 
@@ -99,7 +97,6 @@ def test_native_memory_load_owner_expiry_order_and_prompt_assembly(migrated_nati
 
     assert [fact.id for fact in memory.facts] == [ids["current"], ids["earlier"]]
     assert {fact.content for fact in memory.facts} == {"Prefers concise explanations.", "Studies medicine."}
-    assert preference_namespace(owner.user_id) == (owner.user_id, "preferences")
 
     question = "What should I remember for this patient?"
     persistent = PersistentChatMemory(
@@ -159,15 +156,9 @@ def test_memory_assembly_keeps_question_when_optional_context_exceeds_budget() -
     assert assembled.used_fact_ids == ()
 
 
-def test_memory_store_resources_and_constructor_keep_development_state_explicit() -> None:
-    resources = create_memory_resources()
-
-    # These resources are explicitly process-local for the development-only
-    # graph path; the Raven SQL path never relies on them for durable state.
-    assert resources.checkpointer is not None
-    assert resources.store is not None
-    assert preference_namespace("student-a") == ("student-a", "preferences")
-
+def test_memory_orchestrator_refuses_a_non_positive_token_budget() -> None:
+    # ``create_memory_resources``/``MemoryResources``/``preference_namespace``
+    # (development-only, no caller) were removed on 2026-10-11.
     with pytest.raises(ValueError, match="token budget"):
         SQLChatMemoryOrchestrator(token_budget=0)
 

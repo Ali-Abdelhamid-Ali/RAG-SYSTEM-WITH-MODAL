@@ -52,12 +52,6 @@ _RUN_MODE_POOL_DEFAULTS: dict[str, tuple[int, int]] = {
 _RUN_MODES = frozenset(_RUN_MODE_POOL_DEFAULTS)
 
 
-def run_mode_pool_defaults(run_mode: str | None) -> tuple[int, int]:
-    """Return the ``(pool_size, max_overflow)`` baseline for one run mode."""
-
-    return _RUN_MODE_POOL_DEFAULTS[_normalized_run_mode(run_mode)]
-
-
 @dataclass(frozen=True)
 class DatabaseSettings:
     """Validated settings used only when an engine is explicitly requested.

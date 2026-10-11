@@ -145,7 +145,7 @@ not-dispatched` — requeue-safe, the graceful outcome), `upstream_error` (other
 5xx — ambiguous), `client_error`. TTFT is measured to the first content-bearing
 SSE event and inter-token latency as gaps between content events — the same
 definitions as the gateway's own histograms
-(`scr/gpu_modal/gateway/telemetry.py:151-167,239-245`).
+(`scr/gpu_modal/gateway/telemetry.py:152-168,240-246`).
 
 ## Running one, once approved
 

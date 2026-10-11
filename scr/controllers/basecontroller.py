@@ -31,16 +31,6 @@ class Forbidden(DomainError):
     error_code = "forbidden"
 
 
-class NotFound(DomainError):
-    status_code = 404
-    error_code = "not_found"
-
-
-class Conflict(DomainError):
-    status_code = 409
-    error_code = "conflict"
-
-
 class DependencyUnavailable(DomainError):
     status_code = 503
     error_code = "dependency_unavailable"

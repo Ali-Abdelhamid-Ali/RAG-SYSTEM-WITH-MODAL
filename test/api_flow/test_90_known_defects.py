@@ -265,7 +265,7 @@ def test_no_runtime_renders_the_retired_local_development_operations(start_api, 
     api = start_api(label, ledger=False)
     schema = api.call("GET", "/openapi.json").json()
     operations = set(s.operations(schema))
-    s.assert_scan_matched_something(operations, minimum=45)
+    s.assert_scan_matched_something(operations, minimum=43)
     assert not {
         ("POST", "/v1/local/session"), ("POST", "/v1/chats"), ("POST", "/v1/chats/{chat_id}/messages"),
         ("GET", "/v1/analytics/summary"),

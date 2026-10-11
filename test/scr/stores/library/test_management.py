@@ -87,17 +87,18 @@ def _service(factory):
     return LibraryManagementService(factory)
 
 
-def _active_public(factory, actor):
+def _active_public(factory, actor, *, chapter_ref: str | None = None, title: str = "Course guide",
+                   original: str = "original"):
     with factory.begin() as session:
         repository = LibraryRepository(session)
         resource = repository.create_resource(
             actor=actor,
-            draft=ResourceDraft("public", COURSE, None, "Course guide", _digest("original"), "academic_ephemeral"),
+            draft=ResourceDraft("public", COURSE, chapter_ref, title, _digest(original), "academic_ephemeral"),
         )
         version = repository.stage_source_version(
             actor=actor,
             resource_id=resource.id,
-            draft=SourceVersionDraft("academic/r/v/guide.txt", _digest("original"), "guide.txt", "text/plain"),
+            draft=SourceVersionDraft("academic/r/v/guide.txt", _digest(original), "guide.txt", "text/plain"),
         )
         job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
         claim = repository.claim_next_job(lease_seconds=30)
@@ -360,6 +361,99 @@ def test_search_rejects_unavailable_selected_ids_instead_of_silently_falling_bac
             holder="request-private",
             chapter_refs=frozenset(),
             private_resource_ids=frozenset({resource_id}),
+        )
+
+
+def _local_chapter(factory, alias: str) -> None:
+    with factory.begin() as session:
+        course = session.query(RagLibraryNode).filter_by(local_alias="course:anatomy-101").one()
+        session.add(RagLibraryNode(
+            source_system="local", source_id=alias, source_context=COURSE, local_alias=alias, kind="chapter",
+            title=alias, parent_id=course.id, course_ref=COURSE,
+        ))
+
+
+def _active_private(factory, actor, *, title: str):
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        resource = repository.create_resource(
+            actor=actor, draft=ResourceDraft("private", COURSE, None, title, _digest(title), "private"),
+        )
+        version = repository.stage_source_version(
+            actor=actor, resource_id=resource.id,
+            draft=SourceVersionDraft("private/r/v/notes.txt", _digest(title), "notes.txt", "text/plain"),
+        )
+        job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+        claim = repository.claim_next_job(lease_seconds=30)
+        assert claim is not None and claim.id == job.id
+        repository.record_extracted_text(job_id=job.id, lease_fence=claim.lease_fence,
+                                         draft=VersionDraft(f"{title} text", _digest(f"{title} text")))
+        repository.verify_claimed_index(job_id=job.id, lease_fence=claim.lease_fence,
+                                        indexed_text_digest=_digest(f"{title} text"))
+        repository.complete_job(job_id=job.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(f"{title} text"))
+        return resource.id, version.id
+
+
+def test_search_leases_published_public_sources_of_the_selected_chapter_beside_the_selected_private_one(
+        session_factory, actors):
+    """The retrieval scope of an answer, pinned positively and negatively.
+
+    A student who selects a chapter is searched over every *published* public
+    resource of that chapter, and over their own selected private resource --
+    nothing else: not a draft (unpublished) public resource of the same
+    chapter, not a published one of an unselected chapter or of no chapter.
+    This positive half was proved over HTTP by the ``POST /v1/nlp/search``
+    journey step until that route (no caller) was removed on 2026-10-11; the
+    answer path reaches the same method through ``retrieval_context``.
+    """
+
+    moderator, student = actors["moderator"], actors["student"]
+    _local_chapter(session_factory, "chapter:week-1")
+    _local_chapter(session_factory, "chapter:week-2")
+    published, published_version = _active_public(
+        session_factory, moderator, chapter_ref="chapter:week-1", title="Published guide", original="published")
+    draft, _ = _active_public(session_factory, moderator, chapter_ref="chapter:week-1", title="Draft guide", original="draft")
+    other_chapter, _ = _active_public(
+        session_factory, moderator, chapter_ref="chapter:week-2", title="Week 2 guide", original="week-2")
+    no_chapter, _ = _active_public(session_factory, moderator, title="Course-wide guide", original="course-wide")
+    private, private_version = _active_private(session_factory, student, title="Selected notes")
+    service = _service(session_factory)
+    assert service.unpublish_public_resource(actor=moderator, resource_id=draft).publication_state == "draft"
+    # Unpublishing also clears the active version, which the candidate loop
+    # skips on its own.  Point the draft back at its indexed version so this
+    # row is excluded only by the ``publication_state == "published"`` filter
+    # (mutation-checked: dropping that filter fails this test).
+    with session_factory.begin() as session:
+        draft_row = session.get(RagLibraryResource, draft)
+        draft_row.active_version_id = session.query(RagLibraryVersion.id).filter_by(resource_id=draft).scalar()
+        assert draft_row.publication_state == "draft" and draft_row.active_version_id is not None
+
+    candidates = service.acquire_search_candidates(
+        actor=student, course_ref=COURSE, holder="request-scope",
+        chapter_refs=frozenset({"chapter:week-1"}), private_resource_ids=frozenset({private}),
+    )
+
+    assert {(item.resource_id, item.version_id, item.scope, item.chapter_ref) for item in candidates} == {
+        (published, published_version, "public", "chapter:week-1"),
+        (private, private_version, "private", None),
+    }
+    assert not {draft, other_chapter, no_chapter} & {item.resource_id for item in candidates}
+    assert all(item.lease.holder == "request-scope" for item in candidates)
+    for item in candidates:
+        service.release_search_candidate(lease_id=item.lease.id, holder="request-scope")
+
+    # The chapter alone still yields the published public source; another
+    # student cannot ride along on this student's private selection.
+    public_only = service.acquire_search_candidates(
+        actor=actors["other"], course_ref=COURSE, holder="request-other",
+        chapter_refs=frozenset({"chapter:week-1"}), private_resource_ids=frozenset(),
+    )
+    assert [item.resource_id for item in public_only] == [published]
+    service.release_search_candidate(lease_id=public_only[0].lease.id, holder="request-other")
+    with pytest.raises(LibraryAccessDenied):
+        service.acquire_search_candidates(
+            actor=actors["other"], course_ref=COURSE, holder="request-foreign",
+            chapter_refs=frozenset({"chapter:week-1"}), private_resource_ids=frozenset({private}),
         )
 
 

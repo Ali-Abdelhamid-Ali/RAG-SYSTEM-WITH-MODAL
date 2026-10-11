@@ -162,10 +162,8 @@ def test_detect_rejects_unknown_requested_kind_and_private_web_targets() -> None
 
     with pytest.raises(ValueError, match="Unsupported input kind"):
         router.detect(source="notes.txt", requested_kind="made-up")
-    with pytest.raises(ValueError, match="Local"):
-        router.validate_public_http_url("http://localhost/private")
-    with pytest.raises(ValueError, match="absolute"):
-        router.validate_public_http_url("file:///tmp/notes.txt")
+    # ``validate_public_http_url`` (no caller) was removed on 2026-10-11; the
+    # private-target refusals are the safe_web policy, pinned in test_safe_web.py.
 
 
 def test_text_web_and_docx_loaders_stop_at_the_extraction_bound(

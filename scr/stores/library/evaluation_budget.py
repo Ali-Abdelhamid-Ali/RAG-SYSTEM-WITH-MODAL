@@ -89,16 +89,6 @@ def reserve_configured_answer(*, attempt_id: str, policy_digest: str) -> None:
         reserve_answer(Path(configured), attempt_id=attempt_id, policy_digest=policy_digest)
 
 
-def require_configured_budget() -> Path:
-    """Live entrypoints must require the global cap, even without the wrapper."""
-    value = os.environ.get("RAVEN_EVALUATION_BUDGET_PATH", "").strip()
-    if not value:
-        raise BudgetRefused("a global answer budget is required")
-    path = Path(value)
-    if path.is_symlink() or (path.exists() and (not path.is_file() or path.stat().st_mode & 0o077)):
-        raise BudgetRefused("budget must be a private regular file")
-    return path
-
 # Explicitly approved v2 allocations are separate files. Never rewrite or reset
 # historical v1 ledgers. Money below is an operational estimate, not a bill cap.
 V2_CATEGORIES = {'answer': 60, 'auxiliary': 6, 'embedding': 100, 'rerank': 120}
