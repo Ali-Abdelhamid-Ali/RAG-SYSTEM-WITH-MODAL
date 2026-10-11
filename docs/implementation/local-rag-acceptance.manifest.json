@@ -1,0 +1,12 @@
+{
+  "environment": "isolated-local",
+  "budget_path": ".cache/rag-acceptance-budget.json",
+  "stages": [
+    {"name": "contracts", "command": ["python", "-m", "pytest", "-q"], "timeout_seconds": 1800, "mutates_data": false, "calls_paid_service": false},
+    {"name": "models", "command": ["python", "-c", "pass"], "run": false, "skip_reason": "GPU and paid-model evaluation are intentionally outside offline CI.", "timeout_seconds": 60, "mutates_data": false, "calls_paid_service": false},
+    {"name": "raven", "command": ["python", "-c", "pass"], "run": false, "skip_reason": "Live Raven/Bench acceptance requires separately configured isolated services.", "timeout_seconds": 60, "mutates_data": false, "calls_paid_service": false},
+    {"name": "quality", "command": ["python", "-c", "pass"], "run": false, "skip_reason": "Paid quality evaluation and user-requested OCR quality validation are explicitly outside this offline acceptance round.", "timeout_seconds": 60, "mutates_data": false, "calls_paid_service": false},
+    {"name": "report", "command": ["python", "-c", "pass"], "run": false, "skip_reason": "The runner result and CI artifact are the offline receipt.", "timeout_seconds": 60, "mutates_data": false, "calls_paid_service": false}
+  ],
+  "cleanup_command": ["python", "-c", "pass"]
+}

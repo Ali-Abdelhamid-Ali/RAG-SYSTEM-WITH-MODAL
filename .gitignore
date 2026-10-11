@@ -214,6 +214,8 @@ output/
 
 # Runtime env files (generated, may contain secrets)
 *.runtime.env
+# ...and any copy or backup of one (`.api.runtime.env.bak`, `.x.runtime.env.tmp`).
+*.runtime.env.*
 
 # Editor-local settings (commit .vscode/settings.json.example instead)
 .vscode/settings.json
@@ -225,20 +227,46 @@ output/
 # Personal Claude Code settings (holds the LangSmith tracing key). Never commit.
 /.claude/settings.local.json
 
+# Claude Code agent worktrees: full checkouts made by workflow agents. Never commit.
+/.claude/worktrees/
+
 # Manual Modal experiment (public unauthenticated endpoint). Never commit.
 /test_gpu/
-
-# Personal medical image (patient name and ID visible). Not source; whether
-# it is ever committed is the owner's decision, so it stays out by default.
-/docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg
 
 # Import-graph tool caches (grimp / import-linter); also self-ignored.
 .grimp_cache/
 .import_linter_cache/
-docs/*
+
+# Local-only notes and editor state, kept out of git by the owner's decision.
 .vscode/*
 CLAUDE.md
 claude-code-system-design-prompt.md
 CHANGELOG.md
 CONTRIBUTING.md
 for test.txt
+
+# --- docs/ ---------------------------------------------------------------
+# docs/ holds local working notes and stays ignored as a whole, EXCEPT the
+# files that a test, a workflow, the Makefile or
+# .github/scripts/check_workflows.py reads by path: without them a clean clone
+# fails `make check-workflows`, `make acceptance`,
+# test/tools/test_run_rag_acceptance.py and test/scr/gpu_modal/test_prepare2.py
+# (plan item M3.2). Git cannot re-include a file whose parent directory is
+# excluded, so each parent directory is re-included and its other entries are
+# excluded again. Add a line here only together with the code that reads the
+# file; test/boundaries/test_tracked_inputs.py pins this list to the docs paths
+# the code names, in both directions.
+/docs/*
+!/docs/modal-warm-floor-tradeoff.md
+!/docs/implementation/
+/docs/implementation/*
+!/docs/implementation/local-rag-acceptance.manifest.json
+!/docs/implementation/unified-rag-plan.md
+!/docs/process/
+/docs/process/*
+!/docs/process/branch-protection.md
+
+# Personal medical image (patient name and ID visible). Not source; whether
+# it is ever committed is the owner's decision, so it stays out by default,
+# and stays out even if docs/attachments/ is ever re-included above.
+/docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg
