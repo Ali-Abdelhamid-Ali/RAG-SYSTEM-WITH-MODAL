@@ -28,7 +28,9 @@ x-native-runtime: &native-runtime
   RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_ISOLATED_MAX_INFLIGHT:-2}
   RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_ISOLATED_HISTORY_LIMIT:-20}
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_ISOLATED_HISTORY_CHAR_BUDGET:-24000}
-  RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-2000}
+  # 1..MAX_ANSWER_TOKENS (scr/prompt_budget.py, 512); a larger default stopped
+  # the API at startup.  Pinned by test/infrastructure/raven_isolated/test_api_compose.py.
+  RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-512}
   RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_ISOLATED_LOCK_LEASE_SECONDS:-460}
   RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_ISOLATED_MEMORY_TOKEN_BUDGET:-6000}
   RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_ISOLATED_SUMMARY_SOURCE_LIMIT:-12}
@@ -47,7 +49,6 @@ x-native-runtime: &native-runtime
   # resolves only on the synthetic Raven network to the sibling container.
   MODEL_GATEWAY_URL: http://raven-isolated-gateway:8000
   MODEL_GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set the isolated API gateway key}
-  MEDMO_CACHE_SALT_SECRET: ${RAVEN_ISOLATED_CACHE_SALT_SECRET:?set a synthetic cache salt}
   MEDMO_SERVED_MODEL_NAME: ${RAVEN_ISOLATED_MEDMO_MODEL:-medmo-8b-fp8}
 
 x-native-image: &native-image
@@ -79,6 +80,16 @@ services:
     # injected separately so the demo cannot accept the shared Gateway key.
     env_file:
       - .gateway.runtime.env
+      # Generated for the active Modal account by
+      # `python -m scr.gpu_modal.prepare2 run`: the upstream URLs, then the
+      # proxy token (both mode 0600, gitignored as *.runtime.env).  Listed last
+      # so they override the same names in .gateway.runtime.env; optional so
+      # the stack still starts before the first prepare2 run.  The long
+      # `path`/`required` form needs Docker Compose 2.24 or later.
+      - path: .modal-endpoints.runtime.env
+        required: false
+      - path: .modal-proxy-token.runtime.env
+        required: false
     environment:
       GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
       GATEWAY_API_KEYS: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
@@ -95,7 +106,28 @@ services:
   raven-isolated-api:
     <<: *native-image
     environment: *native-runtime
+    # Serving cost ledger (scr/model_cost_ledger.py).  The optional env file
+    # holds only RAVEN_MODEL_COST_LEDGER_PATH, an absolute path under
+    # /run/raven-serving-ledger; the gitignored host directory holds the
+    # approved envelope and the state file the guard writes beside it.  The
+    # API and the dispatcher share that one state file, so they spend one cap.
+    # Without the env file the variable is unset and every paid call refuses
+    # (fail closed); there is no other way to switch the guard.
+    env_file: &serving-ledger-env
+      - path: .serving-ledger.runtime.env
+        required: false
+    volumes: &serving-ledger-volume
+      - ../../.cache/serving-ledger:/run/raven-serving-ledger
     logging: *isolated-service-logging
+    # Process liveness only. Chat dependency/schema readiness is verified
+    # separately at /v1/health/chat/ready; the deferred aggregate RAG probe
+    # is intentionally not a GPU-free container health signal.
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/v1/health/chat/live', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
     ports:
       - "127.0.0.1:18081:8080"
     restart: "no"
@@ -112,6 +144,47 @@ services:
     <<: *native-image
     command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
     environment: *native-runtime
+    env_file: *serving-ledger-env
+    volumes: *serving-ledger-volume
+    logging: *isolated-service-logging
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+
+  # Explicit isolated-library profile. It is not started by ordinary API
+  # commands; library.activate.compose.yml separately enables the API routes.
+  raven-library-worker:
+    <<: *native-image
+    profiles: ["library"]
+    command: ["python", "-m", "scr.stores.library.worker"]
+    environment:
+      <<: *native-runtime
+      RAG_LIBRARY_ENABLED: "true"
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      RAVEN_LIBRARY_JOB_POLL_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_POLL_SECONDS:-1}
+      RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_EMBEDDING_TIMEOUT_SECONDS:-660}
+      RAVEN_LIBRARY_JOB_LEASE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_LEASE_SECONDS:-720}
+      # Identity for the library path is resolved over one signed HTTP call to
+      # the bridge; nothing here reads Frappe's database.  The URL is
+      # validated at startup -- it must be exactly the whitelisted method
+      # path, over HTTPS or the private `raven-bridge` service, with no
+      # credentials, query or fragment -- so a wrong value is a startup error
+      # rather than a signature failure on a student's first request.  The
+      # Host a signature binds still comes from RAVEN_BRIDGE_CALLBACK_HOST
+      # above, shared with the job callback client so the two outbound clients
+      # cannot disagree.  The bridge method does not exist yet: until it ships
+      # the resolver fails closed with 503 and the library path is
+      # unavailable.  CACHE_SECONDS (0..300, 0 disables) bounds how long a
+      # just-revoked identity can still resolve; TIMEOUT_SECONDS (0..15)
+      # bounds the latency one resolution adds.  Failures and denials are
+      # never cached.
+      RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
+      RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
+      RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+    volumes:
+      - raven-isolated-library-originals:/var/lib/raven-library/originals
     logging: *isolated-service-logging
     restart: "no"
     depends_on:
@@ -124,7 +197,21 @@ services:
     <<: *native-image
     profiles: ["migrate"]
     command: ["alembic", "upgrade", "head"]
-    environment: *native-runtime
+    environment:
+      <<: *native-runtime
+      # Revision 20261002 drops the retired, empty legacy `chats`/`messages`
+      # projections and raises unless this is exactly "1" (and native
+      # persistence is on, which *native-runtime sets).  Without it a fresh
+      # `alembic upgrade head` stops at 20261001.  It is needed only by a run
+      # whose upgrade path crosses 20261002 (a fresh database, or one still
+      # below it) and is inert on every other run, because Alembic never
+      # re-runs an applied revision.  Setting it unconditionally is safe: the
+      # revision refuses, before any DDL, if either table holds a row, if any
+      # retained legacy reference column is non-null, if the foreign-key graph
+      # differs from the 14 reviewed edges, or if a retained trigger mentions
+      # either table; it drops only those 14 FKs and the two empty tables.  Set
+      # on this one-shot service only -- no long-running service reads it.
+      RAVEN_LEGACY_PROJECTION_RETIRE: "1"
     restart: "no"
 
 networks:
@@ -135,3 +222,7 @@ networks:
     external: true
     # Discovered local Gateway network; override only for another isolated host.
     name: ${RAVEN_ISOLATED_GATEWAY_NETWORK:-gpu_modal_rag-chat-private}
+
+volumes:
+  raven-isolated-library-originals:
+    name: raven-isolated-library-originals

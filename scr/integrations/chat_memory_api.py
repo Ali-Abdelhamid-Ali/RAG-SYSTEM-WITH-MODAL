@@ -1,8 +1,10 @@
-"""Canonical explicit-memory transport for local cookies and the Raven bridge.
+"""Canonical explicit-memory transport for the Raven bridge.
 
 The request body never identifies an owner or supplies durable fact content.
-Native Raven branches obtain source text only from the configured server-side
-resolver and remain unavailable if that resolver is absent.
+Source text comes only from the configured server-side native resolver, and
+every route is unavailable (503) if that resolver is absent.  The legacy
+projection arm and its local-cookie caller were retired with the non-native
+persistence mode.
 """
 
 from __future__ import annotations
@@ -29,15 +31,14 @@ from scr.integrations.chat_api import document_chat_access_headers
 from scr.integrations.chat_resources import configured_native_read_facade
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.observability import SafeStageTimer
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 
 
 router = APIRouter()
 _MEMORY_NAMESPACE = UUID("3c2aabfe-1f48-5ff2-9b31-5c1dd0a00cd8")
-_SECURITY = [{"LocalAnonymousCookie": []}, {"RavenServiceSignature": []}]
+_SECURITY = [{"RavenServiceSignature": []}]
 _ERRORS = {
-    401: {"model": ApiErrorResponse, "description": "The local cookie or Raven bridge authority is missing or invalid."},
-    403: {"model": ApiErrorResponse, "description": "Loopback Origin validation failed."},
+    401: {"model": ApiErrorResponse, "description": "The Raven bridge authority is missing or invalid."},
     404: {"model": ApiErrorResponse, "description": "The chat, source message, or fact is absent or outside the resolved owner scope."},
     422: {"model": ApiErrorResponse, "description": "The source is not an owned user message, or the expiry is invalid."},
     503: {"model": ApiErrorResponse, "description": "The required chat runtime is not configured."},
@@ -84,20 +85,13 @@ async def list_facts(chat_id: UUID, request: Request) -> dict[str, list[dict[str
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
     def read() -> list[dict[str, Any]]:
-        from scr.DB.crud.chat_resources import OwnedChatResourceRepository
         from scr.DB.crud.memory import ChatMemoryRepository
 
         with access.session_factory() as session:
-            if native is not None:
-                owner, site, channel_id = _native_context(access, native)
-                facts = ChatMemoryRepository(session).list_active_native_facts(
-                    access=owner, site=site, channel_id=channel_id, limit=24
-                )
-            else:
-                # Facts intentionally span one owner’s chats, but the path
-                # itself must still name a real owned legacy chat first.
-                OwnedChatResourceRepository(session).get_header(owner=access.owner, chat_id=access.chat_id)
-                facts = ChatMemoryRepository(session).list_active_facts(access=access.owner, limit=24)
+            owner, site, channel_id = _native_context(access, native)
+            facts = ChatMemoryRepository(session).list_active_native_facts(
+                access=owner, site=site, channel_id=channel_id, limit=24
+            )
             return [_fact_response(fact) for fact in facts]
 
     try:
@@ -146,37 +140,25 @@ async def approve_fact(
         with access.session_factory() as session:
             with session.begin():
                 memory = ChatMemoryRepository(session)
-                if native is not None:
-                    owner, site, channel_id = _native_context(access, native)
-                    if payload.source != "native":
-                        raise ValueError("native Raven memory requires a native source locator")
-                    source = native.resolve_verified_message(
-                        access=owner,
-                        channel_id=channel_id,
-                        message_id=payload.native_source_message_id,
-                        expected_role="user",
-                    )
-                    reference = _native_source_ref(source)
-                    fact = memory.add_native_approved_fact(
-                        access=owner,
-                        fact_id=_native_fact_id(reference, payload.kind),
-                        source=reference,
-                        content=source.content,
-                        kind=payload.kind,
-                        expires_at=payload.expires_at,
-                    )
-                else:
-                    if payload.source != "legacy":
-                        raise ValueError("legacy memory requires a projected source locator")
-                    fact = memory.add_approved_fact_from_source(
-                        access=access.owner,
-                        fact_id=_fact_id(access.owner, access.chat_id, payload.source_message_id, payload.kind),
-                        source_chat_id=access.chat_id,
-                        source_message_id=payload.source_message_id,
-                        approved_by_user_id=(None if hasattr(access.owner, "digest") else access.owner.user_id),
-                        kind=payload.kind,
-                        expires_at=payload.expires_at,
-                    )
+                owner, site, channel_id = _native_context(access, native)
+                if payload.source != "native":
+                    # A ``legacy`` locator names a retired projection row.
+                    raise ValueError("native Raven memory requires a native source locator")
+                source = native.resolve_verified_message(
+                    access=owner,
+                    channel_id=channel_id,
+                    message_id=payload.native_source_message_id,
+                    expected_role="user",
+                )
+                reference = _native_source_ref(source)
+                fact = memory.add_native_approved_fact(
+                    access=owner,
+                    fact_id=_native_fact_id(reference, payload.kind),
+                    source=reference,
+                    content=source.content,
+                    kind=payload.kind,
+                    expires_at=payload.expires_at,
+                )
                 return _fact_response(fact)
 
     try:
@@ -231,22 +213,15 @@ async def set_fact_expiry(
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
     def write() -> dict[str, Any]:
-        from scr.DB.crud.chat_resources import OwnedChatResourceRepository
         from scr.DB.crud.memory import ChatMemoryRepository
 
         with access.session_factory() as session:
             with session.begin():
                 memory = ChatMemoryRepository(session)
-                if native is not None:
-                    owner, site, channel_id = _native_context(access, native)
-                    fact = memory.set_native_fact_expiry(
-                        access=owner, site=site, fact_id=fact_id, expires_at=payload.expires_at
-                    )
-                else:
-                    OwnedChatResourceRepository(session).get_header(owner=access.owner, chat_id=access.chat_id)
-                    fact = memory.set_fact_expiry(
-                        access=access.owner, fact_id=fact_id, expires_at=payload.expires_at
-                    )
+                owner, site, channel_id = _native_context(access, native)
+                fact = memory.set_native_fact_expiry(
+                    access=owner, site=site, fact_id=fact_id, expires_at=payload.expires_at
+                )
                 return _fact_response(fact)
 
     try:
@@ -294,18 +269,13 @@ async def delete_fact(chat_id: UUID, fact_id: UUID, request: Request) -> dict[st
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
     def write() -> None:
-        from scr.DB.crud.chat_resources import OwnedChatResourceRepository
         from scr.DB.crud.memory import ChatMemoryRepository
 
         with access.session_factory() as session:
             with session.begin():
                 memory = ChatMemoryRepository(session)
-                if native is not None:
-                    owner, site, channel_id = _native_context(access, native)
-                    memory.delete_native_fact(access=owner, site=site, fact_id=fact_id)
-                else:
-                    OwnedChatResourceRepository(session).get_header(owner=access.owner, chat_id=access.chat_id)
-                    memory.delete_fact(access=access.owner, fact_id=fact_id)
+                owner, site, channel_id = _native_context(access, native)
+                memory.delete_native_fact(access=owner, site=site, fact_id=fact_id)
 
     try:
         await anyio.to_thread.run_sync(write)
@@ -333,16 +303,6 @@ def install_chat_memory_routes(app: Any) -> None:
     app.include_router(router)
 
 
-def _fact_id(owner: Any, chat_id: UUID, source_message_id: UUID, kind: str) -> UUID:
-    """Stable approval identity makes a repeated button press idempotent."""
-
-    if hasattr(owner, "digest"):
-        owner_key = f"dev:{owner.digest}"
-    else:
-        owner_key = f"erp:{owner.user_id}"
-    return uuid5(_MEMORY_NAMESPACE, f"{owner_key}:{chat_id}:{source_message_id}:{kind}")
-
-
 def _native_fact_id(source: RavenMessageRef, kind: str) -> UUID:
     """Idempotency is anchored to a resolver-proven native source, never a UUID projection."""
 
@@ -353,21 +313,25 @@ def _native_fact_id(source: RavenMessageRef, kind: str) -> UUID:
 
 
 def _fact_response(fact: Any) -> dict[str, Any]:
-    native = fact.source_chat_id is None and fact.source_message_id is None
+    """Serialise one native fact; a projected-lineage row cannot reach here.
+
+    Every route reads through a query scoped by ``raven_site``, and the
+    ``user_memory_facts`` lineage CHECK requires ``raven_site IS NULL`` on a
+    projected (``source_chat_id``) row, so such a row is never selected.  The
+    ``"legacy"`` arm that used to build one is gone: ``MemoryFactResponse``
+    accepts only ``source="native"`` and would have refused it with a 500.
+    """
+
     return {
-        "source": "native" if native else "legacy",
+        "source": "native",
         "fact_id": fact.id,
-        "source_chat_id": None if native else fact.source_chat_id,
-        "source_message_id": None if native else fact.source_message_id,
-        "native_source": (
-            {
-                "site": fact.raven_site,
-                "conversation_channel_id": fact.raven_channel_id,
-                "message_id": fact.raven_source_message_id,
-            }
-            if native
-            else None
-        ),
+        "source_chat_id": None,
+        "source_message_id": None,
+        "native_source": {
+            "site": fact.raven_site,
+            "conversation_channel_id": fact.raven_channel_id,
+            "message_id": fact.raven_source_message_id,
+        },
         "kind": fact.kind,
         "content": fact.content,
         "approved_at": _rfc3339(fact.approved_at),

@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 import scr.integrations.chat_metadata_api as metadata_api
-import scr.DB.crud.native_analytics as native_analytics
+import scr.DB.crud.conversation_activity as conversation_activity
+from scr.DB.crud.answer_read_model import AnswerReadModel
 from scr.integrations.service_auth import SignedServiceAuthMiddleware
 from scr.integrations.chat_access import ResolvedChatAccess
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
@@ -34,7 +35,7 @@ def test_unsigned_bridge_feedback_is_rejected_before_the_route_can_open_a_reposi
     app.state.raven_service_auth_replay_store = object()
     app.state.raven_chat_settings = type("Settings", (), {"site": "raven.localhost", "service_token": "x" * 32})()
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    metadata_api.install_chat_metadata_routes(app)
+    metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
 
     async def forbidden_resolver(*args, **kwargs):
         raise AssertionError("metadata route reached before service authentication")
@@ -67,7 +68,7 @@ def test_signed_native_event_and_feedback_use_only_resolver_proven_references(mo
     app.state.raven_service_auth_replay_store = _Replay()
     app.state.raven_chat_settings = type("Settings", (), {"site": "raven.localhost", "service_token": "x" * 32})()
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    metadata_api.install_chat_metadata_routes(app)
+    metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
     access = ResolvedChatAccess(
         chat_id=chat_id,
         owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
@@ -100,13 +101,14 @@ def test_signed_native_event_and_feedback_use_only_resolver_proven_references(mo
             writes.append("event")
             return "recorded", uuid4()
 
-        def set_feedback(self, *, source, payload):
+        def set_feedback(self, *, source, payload, delivered_answers):
+            assert isinstance(delivered_answers, AnswerReadModel)
             assert source.message_id == "assistant-source"
             writes.append("feedback")
 
     monkeypatch.setattr(metadata_api, "resolve_chat_access", _resolve)
     monkeypatch.setattr(metadata_api, "configured_native_read_facade", lambda request, access: _Native())
-    monkeypatch.setattr(native_analytics, "NativeAnalyticsRepository", _Repository)
+    monkeypatch.setattr(metadata_api, "NativeConversationActivityRepository", _Repository)
     event_body = ('{"event_id":"%s","ui_session_id":"%s","event_type":"open"}' % (uuid4(), uuid4())).encode()
     feedback_body = b'{"feedback":"like"}'
 
@@ -173,7 +175,7 @@ def test_signed_native_feedback_denial_is_404_while_missing_reader_is_503(monkey
     app.state.raven_service_auth_replay_store = _Replay()
     app.state.raven_chat_settings = type("Settings", (), {"site": "raven.localhost", "service_token": "x" * 32})()
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    metadata_api.install_chat_metadata_routes(app)
+    metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
     access = ResolvedChatAccess(
         chat_id=chat_id,
         owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
@@ -326,7 +328,7 @@ def test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_own
     app.state.raven_service_auth_replay_store = _Replay()
     app.state.raven_chat_settings = type("Settings", (), {"site": "synthetic.test", "service_token": "x" * 32})()
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    metadata_api.install_chat_metadata_routes(app)
+    metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
 
     def access_for(owner_id: str) -> ResolvedChatAccess:
         return ResolvedChatAccess(
@@ -413,3 +415,237 @@ def test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_own
         for item in emitted
     )
     assert answer not in json.dumps(emitted)
+
+
+# The event and feedback writers moved from ``analytics`` to ``conversation``
+# (ق-ل, 2026-10-11).  This module is the one whose clock the event writer
+# reads; the scripted run below pins every response the routes gave before the
+# move (it passed unchanged against the pre-move writers), including the 409,
+# 429 and 404 arms the test above does not reach.  Re-verified on MariaDB on
+# 2026-10-11 against a scratch copy with the pre-move files overlaid, with only
+# ``install_chat_metadata_routes(app)`` and the clock module adapted to the old
+# API: ``.cache/deleted-archive-20261005/m2-analytics-finish-20261011/evidence/
+# test_zz_before_equality.py``.
+_EVENT_WRITER_MODULE = conversation_activity
+
+
+@pytest.mark.non_rag_mariadb
+def test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move(
+    monkeypatch,
+    migrated_native_schema,
+) -> None:
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from sqlalchemy import select
+    from sqlalchemy.orm import sessionmaker
+
+    from scr.DB.models import ChatEvent, MessageFeedback, RagChatJob
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    frozen = datetime(2026, 3, 1, 10, 0, 7, tzinfo=UTC)
+    monkeypatch.setattr(_EVENT_WRITER_MODULE, "utc_now", lambda: frozen)
+    chat_id = uuid4()
+    owner_id = "golden.metadata@example.invalid"
+    channel_id = "golden-metadata-channel"
+    site = "golden.test"
+    answers = {
+        # message id -> (job state, stored answer, content the reader returns)
+        "answer-delivered": ("delivered", "Delivered answer", "Delivered answer"),
+        "answer-undelivered": ("answered", "Pending answer", "Pending answer"),
+        "answer-edited": ("delivered", "Original answer", "Edited answer"),
+    }
+    factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+    with factory() as session:
+        for index, (message_id, (state, stored, _shown)) in enumerate(answers.items(), start=1):
+            question = f"golden metadata question {index}"
+            session.add(RagChatJob(
+                id=uuid4(), job_key=sha256(f"golden-metadata-{index}".encode()).hexdigest(), kind="answer",
+                owner_user_id=owner_id, site=site, channel_id=channel_id,
+                question_message_id=f"question-{index}", source_revision=1, question=question,
+                question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=message_id,
+                answer_content=stored, answer_content_digest=sha256(stored.encode()).hexdigest(),
+                state=state, completed_at=frozen,
+            ))
+        session.commit()
+
+    key = ServiceKey(key_id="metadata-a", purpose=ServicePurpose.CHAT_METADATA, site=site, secret=b"m" * 32)
+    app = FastAPI()
+    app.state.raven_service_auth_settings = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="rag-chat-api:8080", keys=(key,),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+
+    class _Replay:
+        async def consume(self, *, key: str, ttl_seconds: int) -> bool:
+            return True
+
+    app.state.raven_service_auth_replay_store = _Replay()
+    app.state.raven_chat_settings = type("Settings", (), {"site": site, "service_token": "x" * 32})()
+    app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
+    metadata_api.install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
+    access = ResolvedChatAccess(
+        chat_id=chat_id,
+        owner=StudentAccessContext(user_id=owner_id, role="student", course_offering_ids=()),
+        owner_kind="raven", site=site, channel_id=channel_id,
+        session_factory=factory, cursor_secret=b"c" * 32,
+    )
+
+    async def resolve(request, resolved_chat_id, *, state_changing):
+        return access
+
+    class _Native:
+        def conversation_reference(self, *, access, channel_id):
+            return type("Conversation", (), {
+                "owner_user_id": access.user_id, "site": site, "conversation_channel_id": channel_id,
+            })()
+
+        def resolve_message(self, *, access, channel_id, message_id, expected_role):
+            shown = answers[message_id][2]
+            return VerifiedRavenSource(
+                owner_user_id=owner_id, assigned_bot_id="golden-bot", site=site,
+                conversation_channel_id=channel_id, message_channel_id=channel_id,
+                source_title=None, channel_created_at=frozen, channel_last_activity_at=frozen,
+                last_activity_is_creation_fallback=False, message_id=message_id, content=shown,
+                message_created_at=frozen, role="assistant", source_key=sha256(message_id.encode()).hexdigest(),
+                source_revision=1,
+            )
+
+    monkeypatch.setattr(metadata_api, "resolve_chat_access", resolve)
+    monkeypatch.setattr(metadata_api, "configured_native_read_facade", lambda request, access: _Native())
+    nonces = iter(f"{index:024d}" for index in range(1, 100))
+
+    def call(client, method: str, path: str, body: bytes):
+        headers = sign_http_request(
+            ServiceAuthRequest(
+                method=method, scheme="http", authority="rag-chat-api:8080", path=path, query="",
+                headers={"content-type": "application/json"}, body=body,
+            ),
+            key=key, owner_user_id=owner_id, channel_id=channel_id, nonce=next(nonces),
+        )
+        response = client.request(method, path, content=body, headers=headers)
+        return (response.status_code, response.json(), response.headers.get("retry-after"))
+
+    def event(event_id, session_id, event_type: str) -> bytes:
+        return f'{{"event_id":"{event_id}","ui_session_id":"{session_id}","event_type":"{event_type}"}}'.encode()
+
+    event_path = f"/v1/chats/{chat_id}/events"
+    sessions = [uuid4() for _ in range(9)]
+    first_event = uuid4()
+    results = []
+    with TestClient(app, base_url="http://rag-chat-api:8080", raise_server_exceptions=False) as client:
+        results.append(call(client, "POST", event_path, event(first_event, sessions[0], "focus")))
+        results.append(call(client, "POST", event_path, event(first_event, sessions[0], "focus")))
+        # The same event ID cannot be replayed with different immutable data.
+        results.append(call(client, "POST", event_path, event(first_event, sessions[0], "blur")))
+        # A fresh ID for the same session/type/bucket is the same allowance.
+        results.append(call(client, "POST", event_path, event(uuid4(), sessions[0], "focus")))
+        # Seven more sessions fill the eight-event bucket; the ninth is refused.
+        for session_id in sessions[1:8]:
+            results.append(call(client, "POST", event_path, event(uuid4(), session_id, "open")))
+        results.append(call(client, "POST", event_path, event(uuid4(), sessions[8], "open")))
+        results.append(call(client, "POST", event_path, event(uuid4(), sessions[8], "nonsense")))
+        for message_id, body in (
+            ("answer-delivered", b'{"feedback":"like","reason_code":"accurate","detail":"Golden detail"}'),
+            ("answer-delivered", b'{"feedback":"dislike","reason_code":"incorrect","suggested_answer":"Golden fix"}'),
+            ("answer-undelivered", b'{"feedback":"like"}'),
+            ("answer-edited", b'{"feedback":"like"}'),
+            ("answer-delivered", b'{"feedback":"invalid"}'),
+            ("answer-undelivered", b'{"feedback":null}'),
+        ):
+            results.append(call(client, "PATCH", f"/v1/chats/{chat_id}/messages/{message_id}/feedback", body))
+    with factory() as session:
+        stored_events = sorted(
+            (str(row.ui_session_id), row.event_type, row.bucket_started_at.isoformat())
+            for row in session.scalars(select(ChatEvent))
+        )
+        stored_feedback = [
+            (row.raven_message_id, row.feedback, row.reason_code, row.detail, row.suggested_answer)
+            for row in session.scalars(select(MessageFeedback))
+        ]
+
+    session_index = {str(value): index for index, value in enumerate(sessions)}
+    assert results == [
+        (200, {"status": "recorded"}, None),
+        (200, {"status": "deduplicated"}, None),
+        (409, {"detail": "native_event_conflict"}, None),
+        (200, {"status": "deduplicated"}, None),
+        *[(200, {"status": "recorded"}, None)] * 7,
+        (429, {"detail": "event_rate_limited"}, "15"),
+        (422, results[12][1], None),
+        (200, {"status": "updated"}, None),
+        (200, {"status": "updated"}, None),
+        (404, {"detail": "not_found"}, None),
+        (404, {"detail": "not_found"}, None),
+        (422, results[17][1], None),
+        (404, {"detail": "not_found"}, None),
+    ]
+    # Pydantic rejects the invalid payloads before any writer runs.
+    assert {item["loc"][-1] for item in results[12][1]["detail"]} == {"event_type"}
+    assert {item["loc"][-1] for item in results[17][1]["detail"]} == {"feedback"}
+    assert sorted((session_index[s], t, b) for s, t, b in stored_events) == sorted(
+        [(0, "focus", "2026-03-01T10:00:00")] + [(index, "open", "2026-03-01T10:00:00") for index in range(1, 8)]
+    )
+    assert stored_feedback == [("answer-delivered", "dislike", "incorrect", None, "Golden fix")]
+
+
+def test_feedback_without_an_installed_delivered_answer_verifier_fails_closed_as_503(monkeypatch) -> None:
+    """The composition root always installs ``answering``'s verifier; a missing one is an outage."""
+
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+
+    from scr.integrations.api_contracts import MessageFeedbackPayload
+
+    chat_id = uuid4()
+    access = ResolvedChatAccess(
+        chat_id=chat_id,
+        owner=StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
+        owner_kind="raven", site="raven.localhost", channel_id="channel-a",
+        session_factory=lambda: pytest.fail("no session may open without the verifier"), cursor_secret=b"c" * 32,
+    )
+
+    async def resolve(*args, **kwargs):
+        return access
+
+    monkeypatch.setattr(metadata_api, "resolve_chat_access", resolve)
+    monkeypatch.setattr(metadata_api, "configured_native_read_facade", lambda request, access: object())
+    for installed in (None, "not-callable"):
+        request = SimpleNamespace(
+            state=SimpleNamespace(request_id="trace_12345678"),
+            app=SimpleNamespace(state=SimpleNamespace(chat_metadata_delivered_answers=installed)),
+        )
+        with pytest.raises(HTTPException) as refused:
+            asyncio.run(metadata_api.set_chat_message_feedback(
+                chat_id, "answer-a", MessageFeedbackPayload(feedback="like"), request,
+            ))
+        assert (refused.value.status_code, refused.value.detail) == (503, "native_read_not_configured")
+
+
+def test_a_committed_open_hands_only_identifiers_to_the_wake_hook_and_never_fails_the_route() -> None:
+    """Wake-on-open (first-question fixes, 2026-10-11).
+
+    The hook receives the three identifiers the event already committed and
+    nothing else; a missing hook is a no-op, and a failing hook cannot turn
+    the recorded event into an error.
+    """
+
+    from types import SimpleNamespace
+
+    from scr.DB.schemas.raven_provenance import RavenConversationRef
+    from scr.integrations.chat_metadata_api import _notify_conversation_opened
+
+    reference = RavenConversationRef(owner_user_id="student-a", site="raven.localhost", channel_id="thread-a")
+    seen: list[dict] = []
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chat_conversation_opened=lambda **kw: seen.append(kw))))
+    _notify_conversation_opened(request, reference)
+    assert seen == [{"owner_user_id": "student-a", "site": "raven.localhost", "channel_id": "thread-a"}]
+
+    _notify_conversation_opened(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())), reference)
+
+    def broken(**_kwargs):
+        raise RuntimeError("wake failed")
+
+    _notify_conversation_opened(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chat_conversation_opened=broken))), reference)

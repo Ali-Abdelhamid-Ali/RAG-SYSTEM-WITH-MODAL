@@ -1,0 +1,157 @@
+"""Render the isolated Compose defaults through the code's own validators.
+
+``RAVEN_CHAT_MAX_NEW_TOKENS`` once defaulted to 2000 here while
+``RavenChatServiceSettings.validate`` accepts only ``1..MAX_ANSWER_TOKENS``
+(512), so a stack started with the defaults refused to boot.  These tests read
+the Compose files, substitute every ``${NAME:-default}`` with its default (and
+a synthetic placeholder for each ``${NAME:?...}`` the operator must supply),
+then run the very settings classes the containers run at startup.  A default
+the code rejects fails here instead of at ``docker compose up``.
+
+Nothing here reads a runtime env file, opens a socket or imports a module that
+dispatches a paid call.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+import pytest
+import yaml
+
+from scr.DB.config import DatabaseSettings
+from scr.integrations.raven_chat_service import RavenChatServiceSettings
+from scr.integrations.raven_job_service import RavenJobRuntimeSettings
+from scr.integrations.streaming.contracts import RavenStreamSettings
+from scr.prompt_budget import MAX_ANSWER_TOKENS
+from scr.stores.library.worker import LibraryWorkerRuntimeSettings
+
+
+_ISOLATED = Path(__file__).parents[3] / "infrastructure" / "raven_isolated"
+_API_COMPOSE = _ISOLATED / "api.compose.yml"
+_EVALUATION_COMPOSE = _ISOLATED / "evaluation.compose.yml"
+
+_SUBSTITUTION = re.compile(r"\$\{(?P<name>[A-Z0-9_]+)(?:(?P<op>:-|:\?)(?P<arg>[^}]*))?\}")
+
+# Synthetic stand-ins for the values Compose refuses to default.  None is a
+# real credential; each only has the shape the validator demands.
+_REQUIRED_PLACEHOLDERS = {
+    "RAVEN_ISOLATED_DATABASE_URL": "mysql+pymysql://synthetic:synthetic@mariadb:3306/synthetic_site",
+    "RAVEN_ISOLATED_CHAT_SERVICE_TOKEN": "s" * 48,
+    "RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN": "c" * 48,
+    "RAVEN_ISOLATED_STREAM_TOKEN": "t" * 48,
+    "RAVEN_ISOLATED_GATEWAY_API_KEY": "g" * 48,
+    "RAVEN_ISOLATED_LIBRARY_QDRANT_URL": "http://raven-library-qdrant:6333",
+}
+
+
+def _render(value: object) -> str:
+    """Resolve Compose interpolation exactly as an unset operator variable would."""
+
+    def substitute(match: re.Match[str]) -> str:
+        name, operator, argument = match.group("name"), match.group("op"), match.group("arg")
+        if operator == ":-":
+            return argument
+        if operator == ":?":
+            assert name in _REQUIRED_PLACEHOLDERS, f"add a synthetic placeholder for required {name}"
+            return _REQUIRED_PLACEHOLDERS[name]
+        raise AssertionError(f"{name} has no default; an unset value would render empty")
+
+    return _SUBSTITUTION.sub(substitute, str(value))
+
+
+def _rendered_environment(environment: dict[str, object]) -> dict[str, str]:
+    return {name: _render(value) for name, value in environment.items()}
+
+
+def _apply(monkeypatch: pytest.MonkeyPatch, environment: dict[str, str]) -> None:
+    # Start from a clean slate for every variable a validator below reads, so a
+    # developer's shell cannot make a broken default pass.
+    for name in (
+        "RAVEN_EVALUATION_BUDGET_V2_ENABLED",
+        "RAVEN_CHAT_GATEWAY_KEY_ID",
+        "RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID",
+        "RAVEN_SERVICE_AUTH_MODE",
+        "RAG_RUN_MODE",
+        "RAVEN_LIBRARY_INGEST_EMBEDDING_MIN_INTERVAL_SECONDS",
+        "RAVEN_LIBRARY_ALLOWED_JOB_IDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+
+
+def _api_payload() -> dict:
+    return yaml.safe_load(_API_COMPOSE.read_text(encoding="utf-8"))
+
+
+def test_the_native_runtime_defaults_pass_every_startup_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    environment = _rendered_environment(_api_payload()["x-native-runtime"])
+    _apply(monkeypatch, environment)
+
+    chat = RavenChatServiceSettings.from_environment()
+    jobs = RavenJobRuntimeSettings.from_environment()
+    # The dispatcher's own cross-check (raven_job_service.run_native_dispatcher_from_environment).
+    assert jobs.generation_lease_seconds > chat.request_timeout_seconds + 5
+    DatabaseSettings.from_environment(environment, env_file="/nonexistent/.env")
+    RavenStreamSettings.from_environment()
+
+
+def test_the_max_new_tokens_default_is_the_code_default_and_within_the_answer_reservation() -> None:
+    rendered = _render(_api_payload()["x-native-runtime"]["RAVEN_CHAT_MAX_NEW_TOKENS"])
+    assert int(rendered) == RavenChatServiceSettings.max_new_tokens == MAX_ANSWER_TOKENS
+
+
+def test_the_library_worker_defaults_pass_its_startup_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = _api_payload()
+    worker = payload["services"]["raven-library-worker"]["environment"]
+    environment = _rendered_environment({**payload["x-native-runtime"], **{k: v for k, v in worker.items() if k != "<<"}})
+    _apply(monkeypatch, environment)
+    LibraryWorkerRuntimeSettings.from_environment()
+
+
+def test_the_evaluation_runner_defaults_pass_the_chat_validator(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = yaml.safe_load(_EVALUATION_COMPOSE.read_text(encoding="utf-8"))
+    runner = payload["services"]["raven-library-evaluation"]["environment"]
+    _apply(monkeypatch, _rendered_environment(runner))
+    RavenChatServiceSettings.from_environment()
+
+
+@pytest.mark.parametrize("compose_file", sorted(_ISOLATED.glob("*.yml")), ids=lambda path: path.name)
+def test_no_isolated_compose_file_renders_an_answer_budget_the_api_refuses(compose_file: Path) -> None:
+    text = compose_file.read_text(encoding="utf-8")
+    for match in re.finditer(r"^\s*RAVEN_CHAT_MAX_NEW_TOKENS:\s*(?P<value>.+?)\s*$", text, re.MULTILINE):
+        rendered = _render(match.group("value").strip().strip('"'))
+        assert 1 <= int(rendered) <= MAX_ANSWER_TOKENS, (compose_file.name, rendered)
+
+
+def test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_file() -> None:
+    services = _api_payload()["services"]
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+        service = services[name]
+        assert service["env_file"] == [{"path": ".serving-ledger.runtime.env", "required": False}]
+        assert "../../.cache/serving-ledger:/run/raven-serving-ledger" in service["volumes"]
+        # The path never appears as a literal environment value, so the guard
+        # stays unconfigured -- and refuses -- unless the operator writes the file.
+        assert "RAVEN_MODEL_COST_LEDGER_PATH" not in service["environment"]
+    for name in ("raven-isolated-gateway", "raven-library-worker", "raven-isolated-migrate"):
+        assert ".serving-ledger.runtime.env" not in str(services[name].get("env_file", ""))
+
+
+def test_the_gateway_healthcheck_is_local_and_shallow_and_never_probes_modal() -> None:
+    """Docker polls the gateway every 10 s; that poll must not wake a scale-to-zero Modal app.
+
+    ``/healthz`` answers from the gateway process alone.  ``/readyz`` would be
+    shallow too at the code default, but the healthcheck must not depend on
+    an env file nobody here may read, so it never names ``/readyz`` at all.
+    """
+
+    gateway = _api_payload()["services"]["raven-isolated-gateway"]
+    test = gateway["healthcheck"]["test"]
+    rendered = " ".join(str(part) for part in test)
+    assert "http://127.0.0.1:8000/healthz" in rendered
+    assert "/readyz" not in rendered and "probe" not in rendered
+    # No isolated compose file turns plain /readyz into an upstream probe.
+    for compose_file in sorted(_ISOLATED.glob("*.compose.yml")) + [_ISOLATED / "compose.yml"]:
+        text = compose_file.read_text(encoding="utf-8")
+        assert "GATEWAY_READYZ_PROBE_UPSTREAMS" not in text, compose_file.name

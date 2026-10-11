@@ -1,48 +1,40 @@
-"""Public generation schemas; identity and history never come from the client."""
+"""Public library-search schemas; identity and history never come from the client."""
 
-from typing import Any
+from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from scr.helper import MAX_IMAGE_BYTES
+from pydantic import BaseModel, ConfigDict, Field
 
 
-class GenerateRequest(BaseModel):
+class LibrarySearchRequest(BaseModel):
+    """Explicitly selected, actor-authorized versions for retrieval-only search."""
+
     model_config = ConfigDict(extra="forbid")
 
-    chat_id: str = Field(min_length=1, max_length=128)
-    text: str | None = Field(default=None, max_length=20_000)
-    # The small allowance accommodates the optional data:image/...;base64, header.
-    image_base64: str | None = Field(default=None, max_length=4 * ((MAX_IMAGE_BYTES + 2) // 3) + 128)
-    image_filename: str | None = Field(default=None, max_length=255)
-    include_private_uploads: bool = True
-    private_file_ids: list[str] | None = Field(default=None, max_length=100)
-
-    @field_validator("private_file_ids")
-    @classmethod
-    def selected_files_must_be_unique(cls, value: list[str] | None) -> list[str] | None:
-        if value is None:
-            return value
-        if not value or any(not file_id.strip() or len(file_id) > 128 for file_id in value):
-            raise ValueError("private_file_ids must contain non-empty ids of at most 128 characters")
-        if len(set(value)) != len(value):
-            raise ValueError("private_file_ids must not contain duplicates")
-        return value
-
-    @model_validator(mode="after")
-    def require_text_or_image(self) -> "GenerateRequest":
-        if not (self.text and self.text.strip()) and not self.image_base64:
-            raise ValueError("Provide text, image_base64, or both")
-        return self
+    course_ref: str = Field(min_length=1, max_length=255)
+    query: str = Field(min_length=1, max_length=2_000)
+    chapter_refs: list[str] = Field(default_factory=list, max_length=50)
+    private_resource_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    limit: int = Field(default=20, ge=1, le=50)
 
 
-class GenerateResponse(BaseModel):
-    answer: str
-    chat_id: str
-    used_rag: bool
-    retrieved_sources: list[dict[str, Any]] = Field(default_factory=list)
-    private_chunks: int = 0
-    material_chunks: int = 0
-    exam_chunks: int = 0
-    selected_full_files: list[str] = Field(default_factory=list)
-    omitted_selected_files: list[str] = Field(default_factory=list)
+class LibrarySearchHitResponse(BaseModel):
+    """One verified hit with raw vector and ranking evidence kept distinct."""
+
+    resource_id: UUID
+    version_id: UUID
+    # Dense is nullable for a valid sparse-only hybrid hit.  It is never an
+    # RRF ordering score.
+    score: float | None
+    sparse_score: float | None = None
+    fused_rank_score: float | None = None
+    score_basis: Literal["raw_dense_cosine", "rrf-v1"]
+    collection_policy_version: Literal["qdrant-v1", "hybrid-v1"]
+    collection_name: str
+    chunk_index: int
+    page: int | None = None
+    text: str
+
+
+class LibrarySearchResponse(BaseModel):
+    items: list[LibrarySearchHitResponse] = Field(default_factory=list)

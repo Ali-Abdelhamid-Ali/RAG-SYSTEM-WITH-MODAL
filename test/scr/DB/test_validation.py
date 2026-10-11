@@ -123,8 +123,45 @@ def test_validate_bool_rejects_integer_lookalikes() -> None:
 
 def test_validate_access_user_id_enforces_erp_key_limit() -> None:
     assert validate_access_user_id("student@example.invalid") == "student@example.invalid"
+    # 140 characters exactly is the column width, so it must be accepted.
+    assert validate_access_user_id("s" * 140) == "s" * 140
     with pytest.raises(ValueError, match="access.user_id"):
         validate_access_user_id("x" * 141)
+
+
+def test_validate_access_user_id_rejects_forms_the_dropped_foreign_key_used_to_catch() -> None:
+    """The identity column is now checked here or nowhere.
+
+    Until the database separation, a value this function accepted was still
+    checked by a foreign key onto ``tabUser.name``, and an unknown or malformed
+    one came back as InnoDB ``1452``.  That key is gone, so whatever gets past
+    here is stored.
+
+    ``utf8mb4_unicode_ci`` ignores trailing spaces, so a stored ``"student "``
+    is the *same* identity as ``"student"`` to every index and ``WHERE`` clause
+    on the column, and a *different* string to Python -- which would let an
+    owner-scoped query and an owner-scoped unique constraint disagree about who
+    owns a row.  Control characters are rejected for the same class of reason:
+    they survive the round trip and make two distinct stored identities
+    indistinguishable to anyone reading an audit row.
+    """
+
+    for rejected in (
+        "student@example.invalid ",
+        " student@example.invalid",
+        "student\t@example.invalid",
+        "student @example.invalid",
+        "student\x00@example.invalid",
+        "student\n",
+        "   ",
+    ):
+        with pytest.raises(ValueError, match="access.user_id"):
+            validate_access_user_id(rejected)
+
+    # A non-Latin identity of full column length is still accepted: the bound
+    # counts characters, as ``VARCHAR(140)`` does, not UTF-8 bytes.
+    arabic = "ط" * 140
+    assert validate_access_user_id(arabic) == arabic
 
 
 def test_validate_analytics_identifier_distinguishes_nullable_from_required() -> None:
@@ -137,3 +174,29 @@ def test_validate_bounded_identifier_enforces_per_field_ceiling() -> None:
     assert validate_bounded_identifier("accurate", "reason", 64) == "accurate"
     with pytest.raises(ValueError, match="reason"):
         validate_bounded_identifier("x" * 65, "reason", 64)
+
+
+def test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters() -> None:
+    from scr.DB.schemas.raven_provenance import RavenMessageRef
+    from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_raven_identifier
+
+    assert MAX_RAVEN_IDENTIFIER_LENGTH == 255
+    three_byte = "ﻻ"  # ARABIC LIGATURE LAM WITH ALEF, three UTF-8 bytes
+    assert len(three_byte.encode("utf-8")) == 3
+    accepted = ["m-1", three_byte * 85, three_byte * 86, three_byte * 255, "a b"]
+    refused = ["", " m", "m ", "m\x01", "m\n1", three_byte * 256, None, 7]
+    for value in accepted:
+        assert validate_raven_identifier(value, "message_id") == value
+    for value in refused:
+        with pytest.raises(ValueError):
+            validate_raven_identifier(value, "message_id")
+
+    # One rule, not two: the provenance schema accepts exactly the same set.
+    def schema_accepts(value) -> bool:
+        try:
+            RavenMessageRef(owner_user_id="student-a", site="raven.localhost", channel_id="c-1", message_id=value)
+        except ValueError:
+            return False
+        return True
+
+    assert {repr(value) for value in accepted + refused if schema_accepts(value)} == {repr(value) for value in accepted}

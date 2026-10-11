@@ -57,7 +57,12 @@ if text and string.len(text) > tonumber(ARGV[6]) then
   return redis.error_reply('raven cumulative stream text exceeds limit')
 end
 
-local snapshot = event
+-- Lua tables are references: `local snapshot = event` would alias the one
+-- table, so the snapshot rewrite below would retype every stream record as
+-- 'snapshot' and replace a delta's own fragment with the cumulative text.
+-- Copy it, so the XADD record keeps the event's own type and text.
+local snapshot = {}
+for key, value in pairs(event) do snapshot[key] = value end
 local state = event['state'] or event['type']
 snapshot['type'] = 'snapshot'
 snapshot['state'] = state

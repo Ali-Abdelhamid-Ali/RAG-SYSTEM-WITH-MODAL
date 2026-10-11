@@ -1,0 +1,10 @@
+# Reviewed gitleaks findings to ignore, one fingerprint per line
+# (`<commit>:<path>:<rule>:<line>`, as gitleaks prints it). Used by
+# .github/workflows/secret-scan.yml and `make secret-scan`.
+#
+# Empty on purpose. On 2026-10-11 the whole history (5 commits) and every
+# untracked or modified file that a commit series would add (697 candidates)
+# scanned clean with .github/gitleaks.toml, so no fingerprint is needed.
+# Prefer a narrow regex in gitleaks.toml (it survives line moves) over a
+# fingerprint here, and never ignore a finding that is a real credential:
+# rotate it and rewrite history instead.

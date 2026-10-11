@@ -1,13 +1,7 @@
-"""Modal deployment helpers; pure configuration imports need no Modal SDK."""
+"""Separately deployed Modal model services and the model gateway.
 
-from .config import PRESETS
-
-__all__ = ["gpu_function", "PRESETS"]
-
-
-def __getattr__(name):
-    if name == "gpu_function":
-        from .GPU import gpu_function
-
-        return gpu_function
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+A package marker only: importing it imports nothing, so pure-configuration
+modules below it stay importable without the Modal SDK.  The legacy
+``gpu_function`` decorator and its ``PRESETS`` table were removed on
+2026-10-06; ``docs/modal-retired-gpu-profiles.md`` records the profiles.
+"""

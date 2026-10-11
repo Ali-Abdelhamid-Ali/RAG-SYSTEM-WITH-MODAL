@@ -2,25 +2,64 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
 import json
-import os
 from typing import Literal
-from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 
+from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_access_user_id, validate_raven_identifier
 from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
+from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
 from scr.shared.service_auth import ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
 
 
 MAX_QUESTION_CHARS = 12_000
 MAX_REPLY_BYTES = 65_535
-CALLBACK_TOKEN_HEADER = "X-Raven-Callback-Token"
 JobStatus = Literal["pending", "processing", "generating", "answered", "delivering", "delivered", "failed", "uncertain"]
+
+
+class RavenLibrarySelectionRequest(BaseModel):
+    """Untrusted bridge selection identifiers, resolved server-side before use."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_ref: StrictStr | None = Field(default=None, pattern=r"^course/[0-9a-f]{64}$")
+    chapter_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
+    private_resource_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    courses: list["RavenLibraryCourseSelectionRequest"] = Field(default_factory=list, max_length=8)
+
+    @field_validator("chapter_refs")
+    @classmethod
+    def _chapter_refs_are_bounded_catalog_aliases(cls, values: list[str]) -> list[str]:
+        for value in values:
+            if not value or len(value) > 255 or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in value):
+                raise ValueError("chapter_refs must contain bounded catalog aliases")
+        return values
+
+    @model_validator(mode="after")
+    def _exactly_one_selection_shape(self) -> "RavenLibrarySelectionRequest":
+        if self.courses:
+            if self.course_ref is not None or self.chapter_refs or self.private_resource_ids:
+                raise ValueError("courses requires exclusive course entries")
+        elif self.course_ref is None:
+            raise ValueError("course_ref is required")
+        return self
+
+
+class RavenLibraryCourseSelectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    course_ref: StrictStr = Field(pattern=r"^course/[0-9a-f]{64}$")
+    chapter_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
+    private_resource_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+    @field_validator("chapter_refs")
+    @classmethod
+    def _chapter_refs_are_bounded_catalog_aliases(cls, values: list[str]) -> list[str]:
+        return RavenLibrarySelectionRequest._chapter_refs_are_bounded_catalog_aliases(values)
 
 
 class RavenJobRequest(BaseModel):
@@ -31,12 +70,39 @@ class RavenJobRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     owner_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    question_message_id: str = Field(min_length=1, max_length=255)
+    channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+    question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
     # Assigned exclusively by the trusted Raven bridge.  Legacy clients keep
     # revision zero and therefore retain their original UUID5 identities.
     source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
     question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    # IDs only: API resolves current actor/catalog ownership before freezing a
+    # NativeLibrarySelection into the durable native job.
+    library_selection: RavenLibrarySelectionRequest | None = None
+    # An opaque Raven Image message ID only.  FastAPI resolves immutable File
+    # evidence over native-read; it never accepts browser bytes or a URL here.
+    image_attachment_id: StrictStr | None = Field(default=None, min_length=1, max_length=255)
+
+    # The repository's own validators, imported rather than restated, so a
+    # locator this contract accepts is one the job and provenance stores accept.
+    @field_validator("owner_user_id")
+    @classmethod
+    def _repository_bounded_owner(cls, value: str) -> str:
+        return validate_access_user_id(value)
+
+    @field_validator("channel_id", "question_message_id")
+    @classmethod
+    def _repository_bounded_identifier(cls, value: str, info) -> str:
+        return validate_raven_identifier(value, info.field_name)
+
+    @model_validator(mode="after")
+    def _image_requires_an_explicit_library_scope(self) -> "RavenJobRequest":
+        if self.image_attachment_id is not None:
+            if self.library_selection is None:
+                raise ValueError("an image attachment requires an explicit library selection")
+            if any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in self.image_attachment_id):
+                raise ValueError("image_attachment_id is invalid")
+        return self
 
 
 class RavenJobAccepted(BaseModel):
@@ -93,6 +159,27 @@ class GatewayAdmissionRejected(RuntimeError):
 
 class RavenDeliveryStaleSource(RavenDeliveryTerminal):
     """Raven's verified source text changed after this durable job was accepted."""
+
+
+#: The only text a failed answer ever delivers to Raven (first-question fixes,
+#: 2026-10-11).  It is a closed vocabulary chosen by failure class: it carries
+#: no internal detail (no failure kind, identifier, provider or exception) and
+#: no student text, and it is deterministic per job, so a callback retry
+#: delivers byte-identical text and the bridge's idempotent insert accepts it.
+FAILURE_NOTICE_GENERAL = "عذرًا، تعذّر إكمال الإجابة عن هذا السؤال. يُرجى إعادة إرساله بعد قليل."
+FAILURE_NOTICE_LIBRARY = (
+    "عذرًا، تعذّر الوصول إلى المواد الدراسية المحددة للإجابة عن هذا السؤال. "
+    "يُرجى إعادة المحاولة بعد قليل أو اختيار مواد أخرى."
+)
+FAILURE_NOTICE_TEXTS = frozenset({FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY})
+
+
+def failure_notice_text(failure_kind: str | None) -> str:
+    """Choose the student-facing failure notice for one terminal failure kind."""
+
+    if isinstance(failure_kind, str) and failure_kind.startswith("library_context"):
+        return FAILURE_NOTICE_LIBRARY
+    return FAILURE_NOTICE_GENERAL
 
 
 def canonical_question_digest(question: str) -> str:
@@ -159,61 +246,6 @@ def _stable_uuid(
         RAVEN_PERSISTENCE_NAMESPACE,
         json.dumps(values, ensure_ascii=False, separators=(",", ":")),
     )
-
-
-@dataclass(frozen=True)
-class RavenDeliverySettings:
-    callback_url: str
-    callback_token: str = field(repr=False)
-    connect_timeout_seconds: float = 10.0
-    request_timeout_seconds: float = 30.0
-    # Optional Frappe site routing for a private Compose transport.  It is
-    # deployment configuration, never a request-controlled header.
-    callback_host: str | None = None
-
-    @classmethod
-    def from_environment(cls) -> "RavenDeliverySettings":
-        value = os.getenv("RAVEN_BRIDGE_CALLBACK_URL", "").strip()
-        token = os.getenv("RAVEN_BRIDGE_CALLBACK_TOKEN", "").strip()
-        callback_host = _configured_callback_host(os.getenv("RAVEN_BRIDGE_CALLBACK_HOST", ""))
-        if len(token) < 32 or any(character in token for character in "\r\n"):
-            raise ValueError("RAVEN_BRIDGE_CALLBACK_TOKEN must contain at least 32 characters")
-        parsed = urlsplit(value)
-        # A callback destination is deployment configuration, never a request
-        # field.  Private HTTP is restricted to the dedicated Compose service.
-        if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.hostname:
-            raise ValueError("RAVEN_BRIDGE_CALLBACK_URL is invalid")
-        if parsed.scheme == "https":
-            pass
-        elif parsed.scheme == "http" and parsed.hostname == "raven-bridge":
-            pass
-        else:
-            raise ValueError("RAVEN_BRIDGE_CALLBACK_URL must be HTTPS or the private raven-bridge service")
-        return cls(callback_url=value.rstrip("/"), callback_token=token, callback_host=callback_host)
-
-
-def _configured_callback_host(value: str) -> str | None:
-    candidate = value.strip()
-    if not candidate:
-        return None
-    # RFC Host is deliberately constrained here: no scheme, path, credentials,
-    # query, whitespace, or controls can reach an upstream proxy.
-    parsed = urlsplit("//" + candidate)
-    if (
-        not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.path
-        or parsed.query
-        or parsed.fragment
-        or any(character.isspace() or ord(character) < 32 for character in candidate)
-    ):
-        raise ValueError("RAVEN_BRIDGE_CALLBACK_HOST is invalid")
-    try:
-        _ = parsed.port
-    except ValueError:
-        raise ValueError("RAVEN_BRIDGE_CALLBACK_HOST is invalid") from None
-    return candidate
 
 
 class RavenBridgeDeliveryClient:

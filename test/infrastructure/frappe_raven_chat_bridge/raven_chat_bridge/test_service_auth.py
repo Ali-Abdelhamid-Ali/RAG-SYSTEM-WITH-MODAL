@@ -43,6 +43,7 @@ def _adapter(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
         "raven_service_auth_replay_redis_url": "redis://replay:6379/0",
         "raven_service_auth_allow_insecure_same_host_http": True,
         "raven_service_auth_outbound_keyring_file": str(tmp_path / "outbound.json"),
+        "raven_service_auth_library_keyring_file": str(tmp_path / "library.json"),
         "raven_service_auth_result_keyring_file": str(tmp_path / "result.json"),
         "raven_service_auth_read_keyring_file": str(tmp_path / "read.json"),
         "raven_service_auth_stream_keyring_file": str(tmp_path / "stream.json"),
@@ -86,6 +87,31 @@ def test_signed_outbound_uses_exact_unicode_bytes_and_hides_replay_url(monkeypat
     assert wire.content == body
     assert wire.headers["signature"] == headers["Signature"]
 
+
+
+def test_library_signature_uses_its_separate_purpose_keyring(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    _keyring(tmp_path / "library.json", purpose="library")
+
+    headers = adapter.signed_headers(
+        method="POST", url="http://rag-chat-api:8080/v1/data/documents",
+        purpose=adapter.service_purpose("library"), site="raven.localhost",
+        owner_user_id="student@example.invalid", channel_id="student-thread", body=b"fixture",
+    )
+
+    assert headers["x-raven-purpose"] == "library"
+    assert "Signature" in headers
+
+
+def test_missing_library_keyring_fails_closed_before_bridge_request(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+
+    with pytest.raises(adapter.BridgeServiceAuthError):
+        adapter.signed_headers(
+            method="POST", url="http://rag-chat-api:8080/v1/data/documents",
+            purpose=adapter.service_purpose("library"), site="raven.localhost",
+            owner_user_id="student@example.invalid", channel_id="student-thread", body=b"fixture",
+        )
 
 def test_callback_unicode_claims_compare_as_utf8_and_replay_outage_is_distinct(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -156,3 +182,199 @@ def test_plain_websocket_is_rejected_before_stream_signing_outside_isolated_mode
 
     with pytest.raises(adapter.BridgeServiceAuthError, match="unencrypted"):
         adapter.signed_stream_headers(stream_url="ws://rag-chat-api:8080/v1/raven/stream", site="raven.localhost")
+
+
+# --- owner-only verification: identity resolution has no channel -----------
+
+
+_IDENTITY_PATH = "/api/method/raven_chat_bridge.native_reader.library_identity"
+
+
+class _IdentityRequest(_Request):
+    path = _IDENTITY_PATH
+
+    def get_data(self, *, cache: bool) -> bytes:
+        assert cache
+        return b'{"owner_user_id":"student@example.invalid"}'
+
+
+class _Replay:
+    async def consume(self, **_kwargs) -> bool:
+        return True
+
+
+def _recorded_verifier(core, monkeypatch: pytest.MonkeyPatch, principal) -> dict:
+    """Capture the exact flags the bridge hands the shared verifier."""
+
+    seen: dict = {}
+
+    async def verify(_request, **kwargs):
+        seen.update(kwargs)
+        return principal
+
+    monkeypatch.setattr(core, "verify_http_request", verify)
+    monkeypatch.setattr(core.RedisReplayStore, "from_url", staticmethod(lambda _url: _Store()))
+    return seen
+
+
+class _Store:
+    async def close(self) -> None:
+        return None
+
+
+def test_owner_only_verification_requires_the_owner_claim_and_refuses_a_channel_claim(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """What owner-only relaxes, and what it must not.
+
+    Only the channel requirement changes, and it changes to "absent" rather
+    than "unchecked": ``require_owner`` keeps an absent owner claim a
+    verification failure instead of an empty-string match, and a signature
+    that does carry a channel claim is refused here, so a channel-scoped
+    signature cannot be presented at the channel-less method.
+    """
+
+    adapter = _adapter(monkeypatch, tmp_path)
+    adapter.frappe.request = _IdentityRequest()
+    core = adapter._core()
+    _keyring(tmp_path / "read.json", purpose="native-read")
+
+    def principal(*, owner: str | None, channel: str | None):
+        return core.ServicePrincipal(
+            key_id="read-key", purpose=core.ServicePurpose.NATIVE_READ,
+            site="raven.localhost", owner_user_id=owner, channel_id=channel,
+        )
+
+    seen = _recorded_verifier(core, monkeypatch, principal(owner="student@example.invalid", channel=None))
+    accepted = adapter.verify_frappe_request(
+        purpose=core.ServicePurpose.NATIVE_READ, owner_user_id="student@example.invalid",
+    )
+    assert accepted.owner_user_id == "student@example.invalid"
+    assert accepted.channel_id is None
+    # The owner claim stays mandatory at the verifier, not merely compared
+    # afterwards: `require_owner_channel=False` alone would also admit a
+    # request carrying no owner claim at all.
+    assert seen["require_owner_channel"] is False
+    assert seen["require_owner"] is True
+    assert seen["allow_owner_without_channel"] is True
+    assert seen["purpose"] is core.ServicePurpose.NATIVE_READ
+    assert seen["expected_site"] == "raven.localhost"
+
+    # A signature that carries a channel claim is not an owner-only signature.
+    _recorded_verifier(core, monkeypatch, principal(owner="student@example.invalid", channel="thread"))
+    with pytest.raises(adapter.BridgeServiceAuthError):
+        adapter.verify_frappe_request(
+            purpose=core.ServicePurpose.NATIVE_READ, owner_user_id="student@example.invalid",
+        )
+
+    # A mismatched owner claim is refused; so is an absent one.
+    for owner in ("someone-else@example.invalid", None):
+        _recorded_verifier(core, monkeypatch, principal(owner=owner, channel=None))
+        with pytest.raises(adapter.BridgeServiceAuthError):
+            adapter.verify_frappe_request(
+                purpose=core.ServicePurpose.NATIVE_READ, owner_user_id="student@example.invalid",
+            )
+
+    # And an empty owner argument can never match an absent claim.
+    _recorded_verifier(core, monkeypatch, principal(owner=None, channel=None))
+    with pytest.raises(adapter.BridgeServiceAuthError):
+        adapter.verify_frappe_request(purpose=core.ServicePurpose.NATIVE_READ, owner_user_id="")
+
+
+def test_channel_requiring_verification_is_unchanged_for_the_six_reader_methods(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The default stays strict, so the existing six cannot be relaxed."""
+
+    adapter = _adapter(monkeypatch, tmp_path)
+    core = adapter._core()
+    _keyring(tmp_path / "read.json", purpose="native-read")
+    principal = core.ServicePrincipal(
+        key_id="read-key", purpose=core.ServicePurpose.NATIVE_READ, site="raven.localhost",
+        owner_user_id="student@example.invalid", channel_id="native-thread",
+    )
+
+    seen = _recorded_verifier(core, monkeypatch, principal)
+    assert adapter.verify_frappe_request(
+        purpose=core.ServicePurpose.NATIVE_READ, owner_user_id="student@example.invalid",
+        channel_id="native-thread",
+    ).channel_id == "native-thread"
+    assert seen["require_owner_channel"] is True
+    assert seen["require_owner"] is False
+    assert seen["allow_owner_without_channel"] is False
+
+    # An exact channel match is still required, so a channel-less signature
+    # cannot be presented at one of the six either.
+    for channel in ("another-thread", None):
+        _recorded_verifier(
+            core, monkeypatch,
+            core.ServicePrincipal(
+                key_id="read-key", purpose=core.ServicePurpose.NATIVE_READ, site="raven.localhost",
+                owner_user_id="student@example.invalid", channel_id=channel,
+            ),
+        )
+        with pytest.raises(adapter.BridgeServiceAuthError):
+            adapter.verify_frappe_request(
+                purpose=core.ServicePurpose.NATIVE_READ,
+                owner_user_id="student@example.invalid", channel_id="native-thread",
+            )
+
+
+def test_owner_only_signature_still_covers_the_body_digest_and_the_request_target(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """End to end against the real signer: a variant that skipped a check would pass.
+
+    This signs and verifies a genuine owner-only RFC 9421 envelope with no
+    stubbed verifier, then breaks one covered component at a time.
+    """
+
+    import asyncio
+
+    adapter = _adapter(monkeypatch, tmp_path)
+    core = adapter._core()
+    _keyring(tmp_path / "read.json", purpose="native-read")
+    settings = adapter._settings(str(tmp_path / "read.json"), "raven.localhost")
+    body = b'{"owner_user_id":"student@example.invalid"}'
+    headers = core.sign_http_request(
+        core.ServiceAuthRequest(
+            method="POST", scheme="http", authority="raven.localhost",
+            path=_IDENTITY_PATH, query="", headers={}, body=body,
+        ),
+        key=settings.signing_key(purpose=core.ServicePurpose.NATIVE_READ, site="raven.localhost"),
+        owner_user_id="student@example.invalid", channel_id=None, nonce="n" * 24,
+    )
+
+    def verify(*, request_headers=None, request_body=None, path=_IDENTITY_PATH):
+        request = core.ServiceAuthRequest(
+            method="POST", scheme="http", authority="raven.localhost", path=path, query="",
+            headers=dict(headers if request_headers is None else request_headers),
+            body=body if request_body is None else request_body,
+        )
+        return asyncio.run(core.verify_http_request(
+            request, settings=settings, purpose=core.ServicePurpose.NATIVE_READ,
+            expected_site="raven.localhost", replay_store=_Replay(),
+            require_owner_channel=False, require_owner=True, allow_owner_without_channel=True,
+        ))
+
+    principal = verify()
+    assert principal.owner_user_id == "student@example.invalid"
+    assert principal.channel_id is None
+
+    # The body digest is covered: the one request parameter cannot change.
+    with pytest.raises(core.ServiceAuthError):
+        verify(request_body=b'{"owner_user_id":"someone-else@example.invalid"}')
+    # The request target is covered: the envelope is bound to this method.
+    with pytest.raises(core.ServiceAuthError):
+        verify(path="/api/method/raven_chat_bridge.native_reader.resolve_native_source")
+    # The owner claim is covered and required: stripping it fails, and so does
+    # substituting a different owner under the same signature.
+    stripped = {
+        name: value for name, value in headers.items() if name.lower() != core.OWNER_HEADER
+    }
+    with pytest.raises(core.ServiceAuthError):
+        verify(request_headers=stripped)
+    substituted = dict(headers)
+    substituted[core.OWNER_HEADER] = "someone-else@example.invalid"
+    with pytest.raises(core.ServiceAuthError):
+        verify(request_headers=substituted)

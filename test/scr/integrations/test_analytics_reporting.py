@@ -11,9 +11,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.crud.analytics import AnalyticsRepository
-from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-from scr.DB.schemas.analytics import ModelRunFinish, ModelRunStart
-from scr.DB.schemas.native_analytics import NativeChatEventCreate
+from scr.DB.crud.conversation_activity import NativeConversationActivityRepository
+from scr.DB.crud.model_runs import ModelRunRepository
+from scr.DB.schemas.conversation_activity import NativeChatEventCreate
+from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
 from scr.DB.schemas.raven_provenance import RavenConversationRef, RavenMessageRef
 from scr.integrations.analytics_reporting import AnalyticsReportService
 from scr.integrations.api_contracts import AnalyticsSummaryResponse
@@ -52,7 +53,7 @@ def _seed_native_answer_with_run(
         message_id=source_id,
     )
     run_id = uuid4()
-    analytics = AnalyticsRepository(session)
+    analytics = ModelRunRepository(session)
     analytics.start_model_run(
         owner=access,
         payload=ModelRunStart(
@@ -86,7 +87,7 @@ def _seed_native_answer_with_run(
         native_source_revision=source_revision,
         payload=ModelRunFinish(**finish),
     )
-    NativeAnalyticsRepository(session).record_event(
+    NativeConversationActivityRepository(session).record_event(
         reference=RavenConversationRef(
             owner_user_id=access.user_id,
             site=site,
@@ -240,13 +241,14 @@ def test_summary_rejects_invalid_window_owner_scope_and_limit_without_opening_a_
         asyncio.run(service.summary(start_at=now, end_at=now, limit=1))
     with pytest.raises(ValueError, match="31 days"):
         asyncio.run(service.summary(start_at=now - timedelta(days=32), end_at=now, limit=1))
-    with pytest.raises(ValueError, match="only one owner"):
+    # The development-session owner scope was removed with the retired
+    # local-anonymous chat; the service no longer accepts it at all.
+    with pytest.raises(TypeError):
         asyncio.run(
             service.summary(
                 start_at=now - timedelta(minutes=1),
                 end_at=now,
                 limit=1,
-                owner_user_id="synthetic.student@example.invalid",
                 dev_session_digest="a" * 64,
             )
         )
@@ -262,3 +264,156 @@ def test_summary_rejects_out_of_range_peak_limit_in_native_repository(migrated_n
     service = AnalyticsReportService(session_factory=sessionmaker(bind=migrated_native_schema))
     with pytest.raises(ValueError, match="limit"):
         asyncio.run(service.summary(start_at=now - timedelta(minutes=1), end_at=now + timedelta(minutes=1), limit=limit))
+
+
+# ---------------------------------------------------------------------------
+# Golden report: the analytics read model split (ق-ل, 2026-10-11)
+# ---------------------------------------------------------------------------
+#
+# ``crud/analytics.py`` used to join ``answering``'s ``rag_chat_jobs`` and
+# ``model_runs`` tables directly.  Since the split it reads them only through
+# the read model ``answering`` publishes (``scr/DB/crud/answer_read_model.py``).
+# The expected documents below were produced by the PRE-split repository on
+# the same fixed rows, so this test proves the report a caller receives did not
+# change.  Every row is inserted directly, with fixed timestamps, so the data
+# does not depend on any writer that moved in the same change.
+
+_GOLDEN_START = datetime(2026, 3, 1, tzinfo=UTC)
+_GOLDEN_END = datetime(2026, 3, 8, tzinfo=UTC)
+_GOLDEN_A = "golden.report.a@example.invalid"
+_GOLDEN_B = "golden.report.b@example.invalid"
+
+
+def _golden_key(*parts: object) -> str:
+    return sha256("|".join(str(part) for part in parts).encode("utf-8")).hexdigest()
+
+
+def _seed_golden_report_rows(session: Session) -> None:
+    from uuid import UUID
+
+    from scr.DB.models import ChatEvent, ModelRun, RagChatJob
+
+    def at(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
+        return datetime(2026, 3, day, hour, minute, second)
+
+    sessions = {name: UUID(int=index) for index, name in enumerate(("s1", "s2", "s3", "s4", "s5"), start=1)}
+    events = (
+        # owner A, golden.test/ch-1: a 300 s pair, an unmatched focus, a 480 s pair.
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "open", at(1, 10)),
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "focus", at(1, 10, 0, 5)),
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "blur", at(1, 10, 5, 5)),
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "focus", at(1, 10, 10)),
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "focus", at(1, 10, 12)),
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "close", at(1, 10, 20)),
+        # owner A, golden.test/ch-2: a trailing unmatched focus.
+        (_GOLDEN_A, "golden.test", "ch-2", "s2", "open", at(2, 14)),
+        (_GOLDEN_A, "golden.test", "ch-2", "s2", "focus", at(2, 14, 1)),
+        # owner A, other.test/ch-1: same channel name on another site.
+        (_GOLDEN_A, "other.test", "ch-1", "s3", "open", at(3, 9)),
+        # owner A, outside the window.
+        (_GOLDEN_A, "golden.test", "ch-1", "s1", "open", at(9, 9)),
+        # owner B: a focus whose blur is beyond the 4 h bound (unmatched).
+        (_GOLDEN_B, "golden.test", "ch-9", "s4", "open", at(1, 10, 30)),
+        (_GOLDEN_B, "golden.test", "ch-9", "s4", "focus", at(1, 10, 31)),
+        (_GOLDEN_B, "golden.test", "ch-9", "s4", "blur", at(1, 15)),
+        (_GOLDEN_B, "golden.test", "ch-9", "s5", "open", at(1, 10, 40)),
+    )
+    for index, (owner, site, channel, ui_session, event_type, received) in enumerate(events, start=1):
+        session.add(ChatEvent(
+            id=UUID(int=1000 + index), chat_id=None, raven_owner_user_id=owner, raven_site=site,
+            raven_channel_id=channel, raven_provenance_key=_golden_key("event", index),
+            ui_session_id=sessions[ui_session], event_type=event_type,
+            bucket_started_at=received.replace(second=(received.second // 15) * 15), received_at=received,
+        ))
+
+    jobs = (
+        (_GOLDEN_A, "golden.test", "ch-1", "answer", at(1, 10, 1)),
+        (_GOLDEN_A, "golden.test", "ch-1", "answer", at(1, 11)),
+        # A conversation that only the job ledger knows about.
+        (_GOLDEN_A, "golden.test", "ch-3", "answer", at(4, 8)),
+        (_GOLDEN_A, "golden.test", "ch-1", "answer", at(9, 8)),  # outside the window
+        (_GOLDEN_A, "golden.test", "ch-1", "title", at(1, 12)),  # not a question
+        (_GOLDEN_B, "golden.test", "ch-9", "answer", at(1, 10, 35)),
+    )
+    for index, (owner, site, channel, kind, accepted) in enumerate(jobs, start=1):
+        question = f"golden question {index}"
+        session.add(RagChatJob(
+            id=UUID(int=2000 + index), job_key=_golden_key("job", index), kind=kind, owner_user_id=owner,
+            site=site, channel_id=channel, question_message_id=f"golden-question-{index}",
+            source_revision=1, question=question, question_digest=sha256(question.encode()).hexdigest(),
+            state="delivered" if kind == "answer" else "queued", accepted_at=accepted, available_at=accepted,
+            updated_at=accepted,
+        ))
+
+    runs = (
+        # owner, site, channel, outcome, usage_source, (in, out, total), latency, started
+        (_GOLDEN_A, "golden.test", "ch-1", "succeeded", "upstream_reported", (10, 20, 30), 100, at(1, 10, 2)),
+        (_GOLDEN_A, "golden.test", "ch-1", "failed", None, (None, None, None), None, at(1, 11, 1)),
+        # A conversation that only model telemetry knows about.
+        (_GOLDEN_A, "golden.test", "ch-4", "uncertain", "unavailable", (None, None, None), 250, at(5, 7)),
+        (_GOLDEN_A, "golden.test", "ch-4", "started", None, (None, None, None), None, at(5, 7, 5)),
+        (_GOLDEN_A, "golden.test", "ch-1", "cancelled", "gateway_reported", (1, 2, 3), 50, at(6, 23, 59)),
+        (_GOLDEN_A, "golden.test", "ch-1", "succeeded", "upstream_reported", (7, 7, 14), 9, at(9, 1)),  # outside
+        (_GOLDEN_B, "golden.test", "ch-9", "succeeded", "upstream_reported", (5, 5, 10), 70, at(1, 10, 36)),
+    )
+    for index, (owner, site, channel, outcome, usage_source, usage, latency, started) in enumerate(runs, start=1):
+        session.add(ModelRun(
+            id=UUID(int=3000 + index), chat_id=None, raven_owner_user_id=owner, raven_site=site,
+            raven_channel_id=channel, raven_triggering_message_id=f"golden-trigger-{index}",
+            raven_source_revision=1, raven_provenance_key=_golden_key("run", index),
+            logical_request_id=str(UUID(int=4000 + index)), invocation_kind="answer", outcome=outcome,
+            provider="golden-provider", configured_model="golden-model", started_at=started,
+            completed_at=None if outcome == "started" else started, latency_ms=latency,
+            input_tokens=usage[0], output_tokens=usage[1], total_tokens=usage[2], usage_source=usage_source,
+        ))
+
+
+def _golden_reports(engine) -> dict[str, object]:
+    from scr.DB.crud.ownership import DevSessionOwner
+
+    with Session(engine) as session:
+        _seed_golden_report_rows(session)
+        session.commit()
+    service = AnalyticsReportService(session_factory=sessionmaker(bind=engine))
+    reports: dict[str, object] = {}
+    for label, owner, limit in (
+        ("all_owners", None, 24),
+        ("owner_a", _GOLDEN_A, 24),
+        ("owner_a_limit_2", _GOLDEN_A, 2),
+        ("owner_b", _GOLDEN_B, 24),
+        ("unknown_owner", "golden.report.nobody@example.invalid", 24),
+    ):
+        report = asyncio.run(service.summary(
+            start_at=_GOLDEN_START, end_at=_GOLDEN_END, limit=limit, owner_user_id=owner,
+        ))
+        # The serialized response model is the boundary a caller sees.
+        reports[label] = AnalyticsSummaryResponse.model_validate(report).model_dump(mode="json")
+    dev_owner = DevSessionOwner("d" * 64)
+    with Session(engine) as session:
+        repository = AnalyticsRepository(session)
+        summary = repository.aggregate_summary(owner=dev_owner, start_at=_GOLDEN_START, end_at=_GOLDEN_END)
+        metrics = repository.aggregate_owned_chat_metrics(
+            owner=dev_owner, start_at=_GOLDEN_START, end_at=_GOLDEN_END, limit=24,
+        )
+    reports["dev_session_owner"] = {
+        "question_count": summary.question_count,
+        "model_run_count": summary.model_run_count,
+        "event_count": summary.event_count,
+        "chat_metrics": len(metrics),
+    }
+    return reports
+
+
+@pytest.mark.non_rag_mariadb
+def test_report_documents_are_byte_identical_to_the_pre_split_repository(migrated_native_schema) -> None:
+    import json
+
+    from pathlib import Path
+
+    reports = _golden_reports(migrated_native_schema)
+    rendered = json.dumps(reports, sort_keys=True, indent=1) + "\n"
+    golden = Path(__file__).with_name("analytics_report_golden.json").read_text(encoding="utf-8")
+    # Anti-vacuity: the fixture exercises every report section with non-zero data.
+    assert reports["owner_a"]["chats"] and reports["all_owners"]["peak_hours"]
+    assert reports["owner_a"]["model_runs"]["count"] == 5 and reports["all_owners"]["questions"] == 4
+    assert rendered == golden

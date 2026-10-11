@@ -1,0 +1,434 @@
+"""Trusted native-Raven library-selection snapshots.
+
+The HTTP adapter constructs this only after resolving the current server-side
+LibraryActor and its grants.  The job ledger stores its canonical JSON and
+digest so a queued answer can never be redirected by later browser state.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import re
+from uuid import UUID
+
+from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINISH_REASONS, VALID_ANSWER_OUTCOMES
+from scr.integrations.raven_multimodal import NativeImageAttachmentReference
+
+
+_COURSE_REF = re.compile(r"^course/[0-9a-f]{64}$")
+_MAX_SELECTION_ITEMS = 50
+_MAX_SELECTION_COURSES = 8
+_MAX_IMAGE_REFERENCES = 1
+# Declared once in ``scr/DB/validation.py`` (P4, 2026-10-06).
+_ANSWER_OUTCOMES = VALID_ANSWER_OUTCOMES
+_CITATION_STATUSES = frozenset({"valid", "missing", "unknown_stripped", "unknown_stripped_overflow", "not_applicable"})
+_THRESHOLD_STATUSES = frozenset({"not_configured", "configured", "evaluated", "not_applicable"})
+_POST_PROCESSING_STATUSES = frozenset({
+    "vector_baseline", "reranked", "reranker_fallback", "vector_neighbors", "reranker_fallback_neighbors",
+    "neighbor_fallback", "reranked_neighbor_fallback", "reranker_fallback_neighbor_fallback", "not_applicable",
+})
+_QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable"})
+_FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
+_PROMPT_VERSIONS = frozenset({
+    "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
+    "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-image-observation-v1",
+})
+_OBSERVATION_KINDS = frozenset({"visual_observation"})
+
+
+def _course_ref(value: str) -> str:
+    if not isinstance(value, str) or not _COURSE_REF.fullmatch(value):
+        raise ValueError("library course_ref is not a canonical academic course reference")
+    return value
+
+
+def _chapter_aliases(values: tuple[str, ...] | list[str], *, name: str) -> tuple[str, ...]:
+    if not isinstance(values, (tuple, list)) or len(values) > _MAX_SELECTION_ITEMS:
+        raise ValueError(f"{name} must contain at most {_MAX_SELECTION_ITEMS} aliases")
+    normalized: set[str] = set()
+    for value in values:
+        if (
+            not isinstance(value, str)
+            or not value
+            or len(value) > 255
+            or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in value)
+        ):
+            raise ValueError(f"{name} must contain bounded catalog aliases")
+        normalized.add(value)
+    return tuple(sorted(normalized))
+
+
+def _resource_ids(values: tuple[str | UUID, ...] | list[str | UUID], *, name: str) -> tuple[str, ...]:
+    if not isinstance(values, (tuple, list)) or len(values) > _MAX_SELECTION_ITEMS:
+        raise ValueError(f"{name} must contain at most {_MAX_SELECTION_ITEMS} UUIDs")
+    normalized: set[str] = set()
+    for value in values:
+        try:
+            parsed = value if isinstance(value, UUID) else UUID(value)
+        except (TypeError, ValueError, AttributeError):
+            raise ValueError(f"{name} must contain UUIDs") from None
+        normalized.add(str(parsed))
+    return tuple(sorted(normalized))
+
+
+def _images(values: tuple[NativeImageAttachmentReference, ...] | list[NativeImageAttachmentReference]) -> tuple[NativeImageAttachmentReference, ...]:
+    if not isinstance(values, (tuple, list)) or len(values) > _MAX_IMAGE_REFERENCES:
+        raise ValueError(f"images must contain at most {_MAX_IMAGE_REFERENCES} verified references")
+    if not all(isinstance(value, NativeImageAttachmentReference) for value in values):
+        raise ValueError("images must contain verified attachment references")
+    ordered = tuple(sorted(values, key=lambda value: value.attachment_id))
+    if len({value.attachment_id for value in ordered}) != len(ordered):
+        raise ValueError("images must not repeat an attachment")
+    return ordered
+
+
+def _image_from_payload(value: object) -> NativeImageAttachmentReference:
+    if not isinstance(value, dict) or set(value) != {
+        "attachment_id", "byte_size", "media_type", "server_handle", "sha256", "source_message_id", "source_revision",
+    }:
+        raise ValueError("image reference is invalid")
+    try:
+        return NativeImageAttachmentReference(**value)
+    except (TypeError, ValueError) as error:
+        raise ValueError("image reference is invalid") from error
+
+
+@dataclass(frozen=True, slots=True)
+class NativeLibraryCourseSelection:
+    """One bounded course entry in a v2 native-library snapshot."""
+
+    course_ref: str
+    chapter_refs: tuple[str, ...] = ()
+    private_resource_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "course_ref", _course_ref(self.course_ref))
+        object.__setattr__(self, "chapter_refs", _chapter_aliases(self.chapter_refs, name="chapter_refs"))
+        object.__setattr__(self, "private_resource_ids", _resource_ids(self.private_resource_ids, name="private_resource_ids"))
+
+    @classmethod
+    def from_values(
+        cls, *, course_ref: str, chapter_refs: tuple[str, ...] | list[str] = (),
+        private_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
+    ) -> "NativeLibraryCourseSelection":
+        return cls(course_ref, _chapter_aliases(chapter_refs, name="chapter_refs"), _resource_ids(private_resource_ids, name="private_resource_ids"))
+
+    @property
+    def canonical_payload(self) -> dict[str, object]:
+        return {
+            "chapter_refs": list(self.chapter_refs),
+            "course_ref": self.course_ref,
+            "private_resource_ids": list(self.private_resource_ids),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class NativeLibrarySelection:
+    """Immutable, server-authorized sources for one native answer request.
+
+    Empty chapter/private lists are valid: they deliberately produce a
+    no-context answer path rather than expanding retrieval to an entire
+    course.  A selection itself always has exactly one canonical course.
+    """
+
+    course_ref: str
+    chapter_refs: tuple[str, ...] = ()
+    private_resource_ids: tuple[str, ...] = ()
+    images: tuple[NativeImageAttachmentReference, ...] = ()
+    # A nonempty value is a v2 snapshot.  The legacy fields deliberately
+    # remain so pre-v2 canonical JSON and its SHA-256 digest are unchanged.
+    course_selections: tuple[NativeLibraryCourseSelection, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.course_selections:
+            if len(self.course_selections) > _MAX_SELECTION_COURSES:
+                raise ValueError(f"course_selections must contain at most {_MAX_SELECTION_COURSES} courses")
+            if not all(isinstance(value, NativeLibraryCourseSelection) for value in self.course_selections):
+                raise ValueError("course_selections must contain validated course selections")
+            ordered = tuple(sorted(self.course_selections, key=lambda value: value.course_ref))
+            if len({value.course_ref for value in ordered}) != len(ordered):
+                raise ValueError("course_selections must not repeat a course")
+            if sum(len(value.chapter_refs) + len(value.private_resource_ids) for value in ordered) > _MAX_SELECTION_ITEMS:
+                raise ValueError(f"course_selections must contain at most {_MAX_SELECTION_ITEMS} source entries")
+            # v2 has one unambiguous representation.  Do not let a caller
+            # smuggle duplicate legacy fields into its durable digest.
+            if self.course_ref or self.chapter_refs or self.private_resource_ids:
+                raise ValueError("v2 library selection must not include legacy course fields")
+            object.__setattr__(self, "course_selections", ordered)
+        else:
+            object.__setattr__(self, "course_ref", _course_ref(self.course_ref))
+        if not self.course_selections:
+            object.__setattr__(self, "chapter_refs", _chapter_aliases(self.chapter_refs, name="chapter_refs"))
+            object.__setattr__(self, "private_resource_ids", _resource_ids(self.private_resource_ids, name="private_resource_ids"))
+        object.__setattr__(self, "images", _images(self.images))
+        if len(self.canonical_json.encode("utf-8")) > 16_384:
+            raise ValueError("library selection JSON exceeds the durable snapshot limit")
+
+    @classmethod
+    def from_values(
+        cls,
+        *,
+        course_ref: str,
+        chapter_refs: tuple[str, ...] | list[str] = (),
+        private_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
+        images: tuple[NativeImageAttachmentReference, ...] | list[NativeImageAttachmentReference] = (),
+    ) -> "NativeLibrarySelection":
+        return cls(
+            course_ref=course_ref,
+            chapter_refs=_chapter_aliases(chapter_refs, name="chapter_refs"),
+            private_resource_ids=_resource_ids(private_resource_ids, name="private_resource_ids"),
+            images=_images(images),
+        )
+
+    @classmethod
+    def from_course_selections(
+        cls, *, course_selections: tuple[NativeLibraryCourseSelection, ...] | list[NativeLibraryCourseSelection],
+        images: tuple[NativeImageAttachmentReference, ...] | list[NativeImageAttachmentReference] = (),
+    ) -> "NativeLibrarySelection":
+        values = tuple(course_selections)
+        if not values:
+            raise ValueError("v2 library selection requires at least one course")
+        return cls(course_ref="", images=_images(images), course_selections=values)
+
+    @property
+    def course_entries(self) -> tuple[NativeLibraryCourseSelection, ...]:
+        if self.course_selections:
+            return self.course_selections
+        return (NativeLibraryCourseSelection(self.course_ref, self.chapter_refs, self.private_resource_ids),)
+
+    @property
+    def scope_canonical_json(self) -> str:
+        """Stable conversation scope: selected material, never question image."""
+        if not self.course_selections:
+            return json.dumps(self.course_entries[0].canonical_payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        return json.dumps({"courses": [entry.canonical_payload for entry in self.course_entries], "format": "native-library-selection-v2"}, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+
+    @property
+    def scope_digest(self) -> str:
+        return sha256(self.scope_canonical_json.encode("utf-8")).hexdigest()
+
+    @property
+    def canonical_json(self) -> str:
+        if self.course_selections:
+            payload: dict[str, object] = {
+                "courses": [entry.canonical_payload for entry in self.course_selections],
+                "format": "native-library-selection-v2",
+            }
+            if self.images:
+                payload["images"] = [json.loads(value.canonical_json) for value in self.images]
+            return json.dumps(payload, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+        payload = {
+            "chapter_refs": list(self.chapter_refs),
+            "course_ref": self.course_ref,
+            "private_resource_ids": list(self.private_resource_ids),
+        }
+        # Keep the prior canonical shape when no image is selected so durable
+        # pre-image snapshots retain their digest and remain executable.
+        if self.images:
+            payload["images"] = [json.loads(value.canonical_json) for value in self.images]
+        return json.dumps(
+            payload,
+            ensure_ascii=True,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
+    @property
+    def digest(self) -> str:
+        return sha256(self.canonical_json.encode("utf-8")).hexdigest()
+
+    @classmethod
+    def from_canonical_json(cls, value: str) -> "NativeLibrarySelection":
+        if not isinstance(value, str) or len(value.encode("utf-8")) > 16_384:
+            raise ValueError("library selection JSON is invalid")
+        try:
+            payload = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raise ValueError("library selection JSON is invalid") from None
+        if not isinstance(payload, dict):
+            raise ValueError("library selection JSON has an invalid shape")
+        if set(payload) in ({"format", "courses"}, {"format", "courses", "images"}):
+            if payload.get("format") != "native-library-selection-v2" or not isinstance(payload.get("courses"), list):
+                raise ValueError("library selection JSON has an invalid shape")
+            try:
+                selection = cls.from_course_selections(
+                    course_selections=tuple(NativeLibraryCourseSelection.from_values(**item) for item in payload["courses"]),
+                    images=tuple(_image_from_payload(item) for item in payload.get("images", ())),
+                )
+            except (TypeError, ValueError):
+                raise ValueError("library selection JSON has an invalid shape") from None
+            if selection.canonical_json != value:
+                raise ValueError("library selection JSON is not canonical")
+            return selection
+        if set(payload) not in ({
+            "course_ref", "chapter_refs", "private_resource_ids",
+        }, {
+            "course_ref", "chapter_refs", "private_resource_ids", "images",
+        }):
+            raise ValueError("library selection JSON has an invalid shape")
+        selection = cls.from_values(
+            course_ref=payload["course_ref"],
+            chapter_refs=payload["chapter_refs"],
+            private_resource_ids=payload["private_resource_ids"],
+            images=tuple(_image_from_payload(item) for item in payload.get("images", ())),
+        )
+        if selection.canonical_json != value:
+            raise ValueError("library selection JSON is not canonical")
+        return selection
+
+
+@dataclass(frozen=True, slots=True)
+class NativeAnswerDecision:
+    """Small server-derived terminal quality snapshot for a native answer.
+
+    The snapshot intentionally excludes source IDs, text, URLs, request data,
+    and model messages. Exact source provenance stays in ``retrieval_results``.
+    """
+
+    outcome: str
+    finish_reason: str | None
+    citation_status: str
+    valid_citation_count: int
+    unknown_citation_count: int
+    source_count: int
+    threshold_status: str
+    post_processing_status: str
+    query_status: str
+    fallback_status: str
+    prompt_version: str
+    cited_sentence_count: int = 0
+    answer_sentence_count: int = 0
+    sentence_count_overflow: bool = False
+    # Present only when the service, after validating the provider's structured
+    # output in the verified image-only branch, classifies it as a limited
+    # observation.  It is never a browser or model metadata field.
+    observation_kind: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.outcome not in _ANSWER_OUTCOMES:
+            raise ValueError("native answer outcome is invalid")
+        if self.citation_status not in _CITATION_STATUSES:
+            raise ValueError("native answer citation status is invalid")
+        if self.threshold_status not in _THRESHOLD_STATUSES:
+            raise ValueError("native answer threshold status is invalid")
+        if self.post_processing_status not in _POST_PROCESSING_STATUSES:
+            raise ValueError("native answer post-processing status is invalid")
+        if self.query_status not in _QUERY_STATUSES:
+            raise ValueError("native answer query status is invalid")
+        if self.fallback_status not in _FALLBACK_STATUSES:
+            raise ValueError("native answer fallback status is invalid")
+        if self.prompt_version not in _PROMPT_VERSIONS:
+            raise ValueError("native answer prompt version is invalid")
+        if self.finish_reason is not None and self.finish_reason not in VALID_ANSWER_FINISH_REASONS:
+            raise ValueError("native answer finish reason is invalid")
+        for value, name in (
+            (self.valid_citation_count, "valid citation count"),
+            (self.unknown_citation_count, "unknown citation count"),
+            (self.source_count, "source count"),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 20:
+                raise ValueError(f"native answer {name} is invalid")
+        for value, name in (
+            (self.cited_sentence_count, "cited sentence count"),
+            (self.answer_sentence_count, "answer sentence count"),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 255:
+                raise ValueError(f"native answer {name} is invalid")
+        if not isinstance(self.sentence_count_overflow, bool):
+            raise ValueError("native answer sentence count overflow is invalid")
+        if self.observation_kind is not None and (
+            not isinstance(self.observation_kind, str) or self.observation_kind not in _OBSERVATION_KINDS
+        ):
+            raise ValueError("native answer observation kind is invalid")
+        if self.cited_sentence_count > self.answer_sentence_count:
+            raise ValueError("native answer cited sentence count exceeds answer sentence count")
+        if self.outcome in {"no_context", "clarification"} and (
+            self.finish_reason is not None
+            or self.citation_status != "not_applicable"
+            or self.valid_citation_count != 0
+            or self.unknown_citation_count != 0
+            or self.source_count != 0
+            or self.fallback_status != self.outcome
+            or self.cited_sentence_count != 0
+            or self.answer_sentence_count != 0
+            or self.sentence_count_overflow
+        ):
+            raise ValueError("no-context native answer decision is invalid")
+        if self.outcome == "model":
+            if self.citation_status == "not_applicable" and (
+                self.source_count != 0 or self.valid_citation_count != 0 or self.unknown_citation_count != 0
+            ):
+                raise ValueError("not-applicable citation decision is invalid")
+            if self.citation_status == "missing" and (
+                self.source_count == 0 or self.valid_citation_count != 0 or self.unknown_citation_count != 0
+            ):
+                raise ValueError("missing citation decision is invalid")
+            if self.citation_status == "valid" and (
+                self.source_count == 0 or self.valid_citation_count == 0 or self.unknown_citation_count != 0
+            ):
+                raise ValueError("valid citation decision is invalid")
+            if self.citation_status in {"unknown_stripped", "unknown_stripped_overflow"} and (
+                self.source_count == 0 or self.unknown_citation_count == 0
+            ):
+                raise ValueError("unknown citation decision is invalid")
+            if self.citation_status == "unknown_stripped_overflow" and self.unknown_citation_count != 20:
+                raise ValueError("overflow citation decision is invalid")
+        if self.observation_kind is not None and (
+            self.outcome != "model"
+            or self.citation_status != "not_applicable"
+            or self.source_count != 0
+            or self.valid_citation_count != 0
+            or self.unknown_citation_count != 0
+            or self.prompt_version != "raven-native-image-observation-v1"
+        ):
+            raise ValueError("native visual observation decision is invalid")
+
+    @property
+    def canonical_json(self) -> str:
+        value = {
+            "citation_status": self.citation_status,
+            "cited_sentence_count": self.cited_sentence_count,
+            "fallback_status": self.fallback_status,
+            "finish_reason": self.finish_reason,
+            "outcome": self.outcome,
+            "post_processing_status": self.post_processing_status,
+            "prompt_version": self.prompt_version,
+            "query_status": self.query_status,
+            "answer_sentence_count": self.answer_sentence_count,
+            "sentence_count_overflow": self.sentence_count_overflow,
+            "source_count": self.source_count,
+            "threshold_status": self.threshold_status,
+            "unknown_citation_count": self.unknown_citation_count,
+            "valid_citation_count": self.valid_citation_count,
+        }
+        if self.observation_kind is not None:
+            value["observation_kind"] = self.observation_kind
+        return json.dumps(
+            value,
+            ensure_ascii=True, separators=(",", ":"), sort_keys=True,
+        )
+
+    @classmethod
+    def from_canonical_json(cls, value: str) -> "NativeAnswerDecision":
+        if not isinstance(value, str) or len(value.encode("utf-8")) > 1_024:
+            raise ValueError("native answer decision JSON is invalid")
+        try:
+            payload = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raise ValueError("native answer decision JSON is invalid") from None
+        expected = {
+            "outcome", "finish_reason", "citation_status", "valid_citation_count", "unknown_citation_count", "source_count",
+            "threshold_status", "post_processing_status", "query_status", "fallback_status", "prompt_version",
+            "cited_sentence_count", "answer_sentence_count", "sentence_count_overflow",
+        }
+        if not isinstance(payload, dict) or set(payload) not in (expected, expected | {"observation_kind"}):
+            raise ValueError("native answer decision JSON has an invalid shape")
+        try:
+            decision = cls(**payload)
+        except (TypeError, ValueError) as error:
+            raise ValueError("native answer decision JSON is invalid") from error
+        if decision.canonical_json != value:
+            raise ValueError("native answer decision JSON is not canonical")
+        return decision

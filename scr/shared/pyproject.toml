@@ -4,9 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "raven-service-auth"
-version = "0.1.0"
+version = "0.1.1"
 description = "Shared RFC 9421 service-authentication protocol for Raven"
-requires-python = ">=3.11"
+# Floor only, with no `<3.13` upper bound on purpose. This distribution is
+# pip-installed into the Frappe bench virtualenv by
+# `infrastructure/raven_isolated/bootstrap.sh`, and that env is created by
+# `bench init` from whatever `python3` the digest-pinned `frappe/bench` image
+# puts on PATH (currently 3.14.7 via pyenv) -- an interpreter this repository
+# does not control. A hard upper bound there makes `pip install` fail outright
+# and breaks bootstrap. The 3.12 floor is still enforced for CI and every app
+# image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
+# nothing installs.
+requires-python = ">=3.12"
 dependencies = [
   "http-message-signatures>=2.0.1,<3.0",
   "requests>=2.31,<3.0",

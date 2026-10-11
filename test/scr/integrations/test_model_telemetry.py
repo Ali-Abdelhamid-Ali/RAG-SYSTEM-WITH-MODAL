@@ -15,6 +15,7 @@ from sqlalchemy.orm import sessionmaker
 from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.models.base import utc_now
 from scr.DB.models import ModelRun
+from scr.DB.schemas.native_library import NativeAnswerDecision
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.integrations.model_telemetry import (
     ModelInvocation,
@@ -25,6 +26,15 @@ from scr.integrations.model_telemetry import (
     SQLAlchemyModelRunRecorder,
 )
 from scr.stores.access.backend_client import StudentAccessContext
+
+
+def _native_model_decision() -> NativeAnswerDecision:
+    return NativeAnswerDecision(
+        outcome="model", finish_reason="stop", citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0, threshold_status="not_applicable",
+        post_processing_status="not_applicable", query_status="not_applicable",
+        fallback_status="none", prompt_version="raven-native-answer-v1",
+    )
 
 
 def _native_invocation() -> ModelInvocation:
@@ -50,10 +60,26 @@ def _native_invocation() -> ModelInvocation:
     )
 
 
+def test_a_native_invocation_refuses_a_projected_message_uuid_and_has_no_answer_slot() -> None:
+    """``triggering_message_id`` stays only because ``write`` persists it; a native
+    run may never carry one.  ``answer_message_id`` had no caller and is gone."""
+
+    with pytest.raises(ValueError, match="cannot carry legacy message UUIDs"):
+        replace(_native_invocation(), triggering_message_id=uuid4())
+    with pytest.raises(TypeError):
+        replace(_native_invocation(), answer_message_id=uuid4())
+
+
 @pytest.mark.non_rag_mariadb
-def test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transactions(
+def test_recorder_start_and_finish_commit_in_separate_transactions(
     migrated_native_schema,
 ) -> None:
+    """``start`` and ``finish`` persist the run; neither binds an answer.
+
+    The callback-time ``bind_native_answer`` step this test used to exercise had
+    no caller and was removed on 2026-10-06; a native answer is bound only by
+    ``reconcile_native_answer`` (tested below) after a confirmed receipt.
+    """
     invocation = _native_invocation()
     factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
     recorder = SQLAlchemyModelRunRecorder(factory)
@@ -76,14 +102,6 @@ def test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transac
             ),
         )
     ) is True
-    answer = RavenMessageRef(
-        owner_user_id=invocation.native_ref.owner_user_id,  # type: ignore[union-attr]
-        site=invocation.native_ref.site,  # type: ignore[union-attr]
-        channel_id=invocation.native_ref.channel_id,  # type: ignore[union-attr]
-        message_id=f"answer-{uuid4().hex}",
-    )
-    assert asyncio.run(recorder.bind_native_answer(invocation, answer)) is True
-
     with factory() as session:
         stored = session.scalar(select(ModelRun).where(ModelRun.id == invocation.run_id))
         assert stored is not None
@@ -95,7 +113,7 @@ def test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transac
             stored.total_tokens,
             stored.usage_source,
             stored.finish_reason,
-        ) == ("succeeded", 1, answer.message_id, 14, 7, "upstream_reported", "stop")
+        ) == ("succeeded", 1, None, 14, 7, "upstream_reported", "stop")
 
 
 class _UnavailableFactory:
@@ -208,6 +226,7 @@ def test_confirmed_native_receipt_reconciles_the_succeeded_run_without_a_second_
             lease_fence=job.lease_fence,
             access=invocation.owner,
             content="Synthetic durable answer",
+            answer_decision=_native_model_decision(),
         )
         session.commit()
 
@@ -286,6 +305,7 @@ def _persist_native_answer_job(
             lease_fence=1,
             access=owner,
             content="Synthetic durable native answer",
+            answer_decision=_native_model_decision(),
         )
         if delivered:
             job.state = "delivering"
@@ -414,3 +434,63 @@ def test_reconcile_scan_skips_bound_native_run_and_repairs_following_delivered_r
         assert [run.raven_answer_message_id for run in bound] == [
             answer.message_id for _invocation, answer in entries
         ]
+
+
+@pytest.mark.non_rag_mariadb
+def test_reconcile_scan_does_not_starve_delivered_job_behind_more_than_one_hundred_dangling_runs(
+    migrated_native_schema,
+) -> None:
+    """DB eligibility excludes dangling runs before the bounded repair limit."""
+    factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+    owner = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    recorder = SQLAlchemyModelRunRecorder(factory)
+
+    # These succeeded receipts have no durable job. They must not consume the
+    # scanner's first 100 rows indefinitely while a delivered answer waits.
+    for _ in range(101):
+        stale_job_id = uuid4()
+        stale_source = RavenMessageRef(
+            owner_user_id=owner.user_id,
+            site=f"synthetic-dangling-{stale_job_id.hex}.test",
+            channel_id=f"thread-{stale_job_id.hex}",
+            message_id=f"question-{stale_job_id.hex}",
+        )
+        stale = _succeeded_native_invocation(owner=owner, source=stale_source, job_id=stale_job_id)
+        assert asyncio.run(recorder.start(stale)) is True
+        assert asyncio.run(recorder.finish(stale, ModelInvocationFinish(outcome="succeeded", latency_ms=1))) is True
+
+    job_id = uuid4()
+    source = RavenMessageRef(
+        owner_user_id=owner.user_id,
+        site=f"synthetic-eligible-{job_id.hex}.test",
+        channel_id=f"thread-{job_id.hex}",
+        message_id=f"question-{job_id.hex}",
+    )
+    answer = RavenMessageRef(
+        owner_user_id=owner.user_id,
+        site=source.site,
+        channel_id=source.channel_id,
+        message_id=f"answer-{job_id.hex}",
+    )
+    _persist_native_answer_job(factory, owner=owner, source=source, job_id=job_id, reply_id=answer.message_id, delivered=True)
+    conflicting_source = RavenMessageRef(
+        owner_user_id=owner.user_id,
+        site=f"synthetic-conflict-{job_id.hex}.test",
+        channel_id=f"thread-conflict-{job_id.hex}",
+        message_id=f"question-conflict-{job_id.hex}",
+    )
+    conflicting = _succeeded_native_invocation(owner=owner, source=conflicting_source, job_id=job_id)
+    assert asyncio.run(recorder.start(conflicting)) is True
+    assert asyncio.run(recorder.finish(conflicting, ModelInvocationFinish(outcome="succeeded", latency_ms=1))) is True
+    eligible = _succeeded_native_invocation(owner=owner, source=source, job_id=job_id)
+    assert asyncio.run(recorder.start(eligible)) is True
+    assert asyncio.run(recorder.finish(eligible, ModelInvocationFinish(outcome="succeeded", latency_ms=1))) is True
+
+    assert asyncio.run(recorder.reconcile_raven_answer_binds(limit=1)) == 1
+    with factory() as session:
+        repaired = session.get(ModelRun, eligible.run_id)
+        mismatched = session.get(ModelRun, conflicting.run_id)
+        assert repaired is not None
+        assert repaired.raven_answer_message_id == answer.message_id
+        assert mismatched is not None
+        assert mismatched.raven_answer_message_id is None

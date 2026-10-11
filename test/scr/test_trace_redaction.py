@@ -1,0 +1,568 @@
+"""Mirror test for ``scr/trace_redaction.py`` -- the outbound-trace boundary.
+
+Every assertion about leakage checks **bytes**, not keys: the whole redacted
+trace is serialised (keys and values, ASCII-escaped and raw UTF-8) and each
+sensitive string -- and each of its words -- must be absent.  The mutation
+tests at the bottom neutralise the boundary in several ways and prove the same
+checks then fail, so the checks are not vacuous.
+"""
+
+from __future__ import annotations
+
+from dataclasses import fields as dataclass_fields
+from datetime import UTC, datetime, timedelta
+import json
+import os
+from pathlib import Path
+import re
+from uuid import UUID, uuid4
+
+import pytest
+
+import scr.trace_redaction as redaction
+from scr.trace_redaction import (
+    FULL,
+    FULL_TEXT_FIELDS,
+    IDENTIFIER_FIELDS,
+    IDENTIFIERS_ONLY,
+    RawSpan,
+    RawTrace,
+    RedactedSpan,
+    RedactedTrace,
+    TraceConfigurationRefused,
+    TraceExportSettings,
+    TraceRedactor,
+    canonical_erp_user_name,
+    classify_trace_endpoint,
+)
+
+KEY = b"k" * 32
+OTHER_KEY = b"z" * 32
+TRACE_ID = "0123456789abcdef0123456789abcdef"
+
+# Real-looking student data.  None of it may leave in ``identifiers_only``.
+QUESTION = "What are the causes of iron deficiency anaemia in a 4 year old child?"
+ANSWER = "Inadequate dietary iron, chronic blood loss and malabsorption are the main causes [1]."
+FILE_NAME = "Cardiology_Lecture_07_Heart_Failure.pdf"
+ARABIC = "ما هي أسباب فقر الدم عند الأطفال؟"
+STUDENT = "ahmed.hassan@student.university.edu"
+CHANNEL = "ahmed.hassan@student.university.edu _ rag-assistant"
+MESSAGE_ID = "q7r9t2kd1m"
+SITE = "lms.medschool.example"
+SENSITIVE = (QUESTION, ANSWER, FILE_NAME, ARABIC, STUDENT, CHANNEL, MESSAGE_ID, SITE)
+
+
+def _words(text: str) -> set[str]:
+    """Every word of four or more characters, Arabic included."""
+    return {word for word in re.findall(r"\w{4,}", text) if not word.isdigit()}
+
+
+def _jsonable(item: object) -> object:
+    from collections.abc import Mapping
+
+    return dict(item) if isinstance(item, Mapping) else str(item)
+
+
+def serialised(trace: RedactedTrace) -> tuple[str, str]:
+    """The whole exported payload, raw UTF-8 and ASCII-escaped."""
+
+    payload = {
+        "trace_id": trace.trace_id,
+        "mode": trace.mode,
+        "spans": [
+            {
+                "name": span.name,
+                "span_id": span.span_id,
+                "parent_span_id": span.parent_span_id,
+                "start": span.start_time_utc,
+                "end": span.end_time_utc,
+                "attributes": {key: value for key, value in span.attributes.items()},
+            }
+            for span in trace.spans
+        ],
+    }
+    return (
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, default=_jsonable),
+        json.dumps(payload, ensure_ascii=True, sort_keys=True, default=_jsonable),
+    )
+
+
+def _values_only(trace: RedactedTrace) -> str:
+    """Every exported value (not the schema's own key names), for word checks."""
+
+    values: list[object] = [trace.trace_id]
+    for span in trace.spans:
+        values += [span.name, span.span_id, span.parent_span_id, span.start_time_utc, span.end_time_utc]
+        values += list(span.attributes.values())
+    return json.dumps(values, ensure_ascii=False, default=_jsonable)
+
+
+def assert_no_student_bytes(trace: RedactedTrace | None) -> None:
+    assert trace is not None, "the boundary produced no trace at all, so it proves nothing"
+    raw, escaped = serialised(trace)
+    raw_bytes = raw.encode("utf-8")
+    values = _values_only(trace)
+    values_escaped = json.dumps(json.loads(values), ensure_ascii=True)
+    for secret in SENSITIVE:
+        assert secret not in raw and secret not in escaped, secret
+        assert secret.encode("utf-8") not in raw_bytes, secret
+        escaped_secret = json.dumps(secret, ensure_ascii=True)[1:-1]
+        assert escaped_secret not in escaped, secret
+        for word in _words(secret):
+            assert word not in values, (secret, word)
+            assert json.dumps(word, ensure_ascii=True)[1:-1] not in values_escaped, (secret, word)
+
+
+def hostile_attributes() -> dict[str, object]:
+    """Student data under every plausible key, allowed and unknown alike."""
+
+    return {
+        # unknown keys -- must be dropped
+        "question": QUESTION, "answer": ANSWER, "content": ARABIC, "title": FILE_NAME,
+        "source_name": FILE_NAME, "chunk_id": FILE_NAME, "document_id": FILE_NAME, "detail": ARABIC,
+        "raven_owner_user_id": STUDENT, "owner_user_id": STUDENT, "channel_id": CHANNEL,
+        "question_message_id": MESSAGE_ID, "site": SITE, "error_code": "anaemia", "error_class": "Anaemia",
+        # allowed keys fed the wrong kind of value -- must be dropped
+        "job_id": FILE_NAME, "run_id": MESSAGE_ID, "request_id": "anaemia_question", "source_id": FILE_NAME,
+        "resource_id": FILE_NAME, "version_id": ARABIC, "span_id": "anaemia00anaemia",
+        "configured_model": FILE_NAME, "returned_model": ARABIC, "prompt_version": QUESTION,
+        "job_kind": QUESTION, "job_state": ARABIC, "kind": "anaemia", "provider": FILE_NAME,
+        "outcome": ANSWER, "finish_reason": ARABIC, "feedback": ARABIC, "library_scope": FILE_NAME,
+        "job_failure_kind": QUESTION, "run_failure_kind": ARABIC, "score_basis": FILE_NAME,
+        "input_tokens": QUESTION, "latency_ms": ARABIC, "vector_score": FILE_NAME, "refused": QUESTION,
+        "trace_id": QUESTION, "question_text": QUESTION, "answer_text": ANSWER,
+        "prompt_messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER}],
+        # pseudonymised keys -- the raw value must never appear
+        "student_user_id": STUDENT,
+        "conversation_ref": (SITE, CHANNEL),
+        "question_ref": (SITE, CHANNEL, MESSAGE_ID, 1),
+        # legitimate identifiers -- these must survive
+        "evidence_selected": 3, "valid_citation_count": 2, "total_tokens": 512, "answer_outcome": "model",
+    }
+
+
+def hostile_trace(**root_extra: object) -> RawTrace:
+    started = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+    return RawTrace(
+        trace_id=TRACE_ID,
+        spans=(
+            RawSpan("job", "1" * 16, None, started, started + timedelta(seconds=3), {**hostile_attributes(), **root_extra}),
+            RawSpan("model_run", "2" * 16, "1" * 16, started, started + timedelta(seconds=2), hostile_attributes()),
+            RawSpan("evidence", "3" * 16, "2" * 16, started, started, hostile_attributes()),
+            # structural garbage: unknown span name, bad id, orphan parent
+            RawSpan(QUESTION, "4" * 16, "1" * 16, None, None, hostile_attributes()),
+            RawSpan("evidence", FILE_NAME, "1" * 16, None, None, hostile_attributes()),
+            RawSpan("evidence", "5" * 16, "f" * 16, None, None, hostile_attributes()),
+        ),
+    )
+
+
+def redactor(mode: str = IDENTIFIERS_ONLY, key: bytes = KEY) -> TraceRedactor:
+    return TraceRedactor(mode=mode, pseudonym_key=key)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# identifiers_only carries no student bytes
+# ---------------------------------------------------------------------------
+
+
+def test_identifiers_only_exports_no_byte_of_question_answer_file_name_or_arabic_text() -> None:
+    trace = redactor().redact_trace(hostile_trace())
+
+    assert_no_student_bytes(trace)
+    assert trace is not None
+    assert [span.name for span in trace.spans] == ["job", "model_run", "evidence"]
+    root = dict(trace.root.attributes)
+    # Only typed survivors, and the anti-vacuity check: something did survive.
+    assert root["evidence_selected"] == 3
+    assert root["valid_citation_count"] == 2
+    assert root["total_tokens"] == 512
+    assert root["answer_outcome"] == "model"
+    assert set(root) == {
+        "evidence_selected", "valid_citation_count", "total_tokens", "answer_outcome",
+        "student_pseudonym", "conversation_pseudonym", "question_pseudonym",
+    }
+    for key in ("student_pseudonym", "conversation_pseudonym", "question_pseudonym"):
+        assert re.fullmatch(r"[0-9a-f]{32}", root[key])
+
+
+def test_every_string_that_survives_is_a_uuid_hex_timestamp_or_closed_vocabulary_value() -> None:
+    job_id, run_id = uuid4(), uuid4()
+    started = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
+    trace = redactor().redact_trace(RawTrace(TRACE_ID, (
+        RawSpan("job", "1" * 16, None, started, None, {
+            "job_id": job_id, "job_kind": "answer", "job_state": "delivered", "trace_id": TRACE_ID,
+            "student_user_id": STUDENT,
+        }),
+        RawSpan("model_run", "2" * 16, "1" * 16, started, started, {
+            "run_id": str(run_id), "configured_model": "rag-query-medmo", "prompt_version": "raven-native-library-answer-v4",
+            "run_outcome": "succeeded", "usage_source": "upstream_reported", "provider": "gateway",
+        }),
+    )))
+    assert trace is not None
+    vocabulary_strings = set()
+    for values in redaction._ENUMS.values():
+        vocabulary_strings |= values
+    for span in trace.spans:
+        for key, value in span.attributes.items():
+            if not isinstance(value, str):
+                continue
+            assert (
+                re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value)
+                or re.fullmatch(r"[0-9a-f]{16}|[0-9a-f]{32}", value)
+                or value in vocabulary_strings
+                or value in {"gateway", "success", "failure", "cancelled", "stop", "length", "answer"}
+            ), (key, value)
+    assert trace.root.attributes["job_id"] == str(job_id)
+    assert trace.spans[1].attributes["run_id"] == str(run_id)
+    assert trace.root.start_time_utc == "2026-10-06T09:00:00.000Z"
+
+
+def test_unknown_fields_are_dropped_even_when_their_value_is_harmless() -> None:
+    assert redactor().redact_attributes({"brand_new_field": 1, "questions_per_hour": 5, "selected_rank": 2}) == {
+        "selected_rank": 2
+    }
+
+
+def test_a_naive_or_non_datetime_timestamp_is_not_exported() -> None:
+    trace = redactor().redact_trace(RawTrace(TRACE_ID, (
+        RawSpan("job", "1" * 16, None, datetime(2026, 10, 6), QUESTION, {}),  # type: ignore[arg-type]
+    )))
+    assert trace is not None
+    assert trace.root.start_time_utc is None and trace.root.end_time_utc is None
+
+
+def test_a_trace_without_a_job_root_or_with_a_bad_trace_id_is_refused_whole() -> None:
+    span = RawSpan("job", "1" * 16, None, None, None, {})
+    assert redactor().redact_trace(RawTrace(QUESTION, (span,))) is None
+    assert redactor().redact_trace(RawTrace("0" * 32, (span,))) is None
+    assert redactor().redact_trace(RawTrace(TRACE_ID, (RawSpan("model_run", "1" * 16, None, None, None, {}),))) is None
+    assert redactor().redact_trace(RawTrace(TRACE_ID, ())) is None
+
+
+def test_redacted_payload_types_cannot_be_built_outside_the_boundary() -> None:
+    with pytest.raises(TypeError):
+        RedactedSpan("job", "1" * 16, None, None, None, {"question_text": QUESTION})
+    with pytest.raises(TypeError):
+        RedactedTrace(TRACE_ID, IDENTIFIERS_ONLY, ())
+
+
+# ---------------------------------------------------------------------------
+# full mode
+# ---------------------------------------------------------------------------
+
+
+def test_full_mode_adds_only_the_closed_text_keys_and_still_pseudonymises_identity() -> None:
+    trace = redactor(FULL).redact_trace(hostile_trace())
+    assert trace is not None and trace.mode == FULL
+    root = dict(trace.root.attributes)
+    assert root["question_text"] == QUESTION
+    assert root["answer_text"] == ANSWER
+    assert [dict(item) for item in root["prompt_messages"]] == [
+        {"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER},
+    ]
+    raw, _ = serialised(trace)
+    for secret in (STUDENT, CHANNEL, MESSAGE_ID, FILE_NAME, SITE):
+        assert secret not in raw, secret
+    assert set(FULL_TEXT_FIELDS) == {"question_text", "answer_text", "prompt_messages"}
+    assert set(FULL_TEXT_FIELDS).isdisjoint(IDENTIFIER_FIELDS)
+
+
+def test_full_mode_rejects_a_malformed_prompt_message_list() -> None:
+    result = redactor(FULL).redact_attributes({"prompt_messages": [{"role": "tool", "content": QUESTION}]})
+    assert result == {}
+
+
+# ---------------------------------------------------------------------------
+# configuration refuses startup
+# ---------------------------------------------------------------------------
+
+
+def _key_file(tmp_path: Path, content: bytes = KEY + b"\n", mode: int = 0o600) -> str:
+    path = tmp_path / "trace-key"
+    path.write_bytes(content)
+    path.chmod(mode)
+    return str(path)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://api.smith.langchain.com",
+        "https://eu.api.smith.langchain.com/otel",
+        "https://smith.langchain.com",
+        "https://langsmith.com",
+        "https://traces.example.org",
+        "https://8.8.8.8",
+        "https://169.254.169.254",
+    ],
+)
+def test_full_mode_with_a_cloud_endpoint_refuses_startup(endpoint: str, tmp_path: Path) -> None:
+    environ = {
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full", "RAG_TRACE_ENDPOINT": endpoint,
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    }
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(environ)
+    # Refused even while tracing is disabled: the combination is loud the day
+    # it is written, not the day someone enables export.
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment({**environ, "RAG_TRACE_EXPORT_ENABLED": "false"})
+
+
+def test_a_self_hosted_declaration_cannot_turn_a_hosted_saas_domain_into_ours(tmp_path: Path) -> None:
+    assert classify_trace_endpoint("https://api.smith.langchain.com", self_hosted_declared=True) == "cloud"
+    with pytest.raises(TraceConfigurationRefused):
+        TraceExportSettings.from_environment({
+            "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full",
+            "RAG_TRACE_ENDPOINT": "https://api.smith.langchain.com", "RAG_TRACE_ENDPOINT_SELF_HOSTED": "true",
+            "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+        })
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "declared", "expected"),
+    [
+        ("http://localhost:1984", False, "self_hosted"),
+        ("http://127.0.0.1:1984", False, "self_hosted"),
+        ("http://[::1]:1984", False, "self_hosted"),
+        ("http://10.0.4.7", False, "self_hosted"),
+        ("http://192.168.1.20", False, "self_hosted"),
+        ("https://langsmith.internal.university.example", False, "cloud"),
+        ("https://langsmith.internal.university.example", True, "self_hosted"),
+        ("https://api.smith.langchain.com", False, "cloud"),
+        ("http://169.254.169.254", True, "cloud"),
+    ],
+)
+def test_endpoint_classification_is_conservative(endpoint: str, declared: bool, expected: str) -> None:
+    assert classify_trace_endpoint(endpoint, self_hosted_declared=declared) == expected
+
+
+def test_full_mode_with_a_declared_self_hosted_endpoint_starts(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full",
+        "RAG_TRACE_ENDPOINT": "https://langsmith.internal.university.example",
+        "RAG_TRACE_ENDPOINT_SELF_HOSTED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.mode == FULL and settings.endpoint_class == "self_hosted"
+
+
+def test_identifiers_only_is_the_default_and_may_use_a_cloud_endpoint(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "https://api.smith.langchain.com",
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.mode == IDENTIFIERS_ONLY and settings.endpoint_class == "cloud"
+
+
+def test_tracing_is_disabled_by_default_and_reads_no_key_file() -> None:
+    settings = TraceExportSettings.from_environment({"RAG_TRACE_PSEUDONYM_KEY_FILE": "/nonexistent/never-read"})
+    assert settings.enabled is False and settings.mode == IDENTIFIERS_ONLY and settings.pseudonym_key == b""
+
+
+@pytest.mark.parametrize(
+    ("environ", "message"),
+    [
+        ({"RAG_TRACE_EXPORT_ENABLED": "yes"}, "RAG_TRACE_EXPORT_ENABLED"),
+        ({"RAG_TRACE_REDACTION_MODE": "everything"}, "RAG_TRACE_REDACTION_MODE"),
+        ({"RAG_TRACE_EXPORT_ENABLED": "true"}, "RAG_TRACE_ENDPOINT"),
+        ({"RAG_TRACE_ENDPOINT": "https://user:secret@traces.example.org"}, "credentials"),
+        ({"RAG_TRACE_ENDPOINT": "https://traces.example.org/?token=abc"}, "query"),
+        ({"RAG_TRACE_ENDPOINT": "ftp://traces.example.org"}, "http"),
+        ({"RAG_TRACE_ENDPOINT": "http://traces.example.org"}, "https"),
+        ({"RAG_TRACE_QUEUE_CAPACITY": "0"}, "RAG_TRACE_QUEUE_CAPACITY"),
+        ({"RAG_TRACE_QUEUE_CAPACITY": "-5"}, "RAG_TRACE_QUEUE_CAPACITY"),
+        ({"RAG_TRACE_MAX_AGE_SECONDS": "nan"}, "RAG_TRACE_MAX_AGE_SECONDS"),
+    ],
+)
+def test_malformed_configuration_refuses_startup(environ: dict[str, str], message: str) -> None:
+    with pytest.raises((TraceConfigurationRefused, RuntimeError), match=message):
+        TraceExportSettings.from_environment(environ)
+
+
+@pytest.mark.parametrize(
+    ("content", "mode"),
+    [(b"short", 0o600), (KEY, 0o644), (b"", 0o600), (b"x" * 5000, 0o600)],
+)
+def test_an_unsafe_or_wrong_size_key_file_refuses_startup(tmp_path: Path, content: bytes, mode: int) -> None:
+    with pytest.raises(TraceConfigurationRefused, match="RAG_TRACE_PSEUDONYM_KEY_FILE"):
+        TraceExportSettings.from_environment({
+            "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+            "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path, content, mode),
+        })
+
+
+def test_a_symlinked_key_file_refuses_startup(tmp_path: Path) -> None:
+    target = Path(_key_file(tmp_path))
+    link = tmp_path / "link"
+    os.symlink(target, link)
+    with pytest.raises(TraceConfigurationRefused):
+        TraceExportSettings.from_environment({
+            "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+            "RAG_TRACE_PSEUDONYM_KEY_FILE": str(link),
+        })
+
+
+def test_the_key_is_never_rendered_by_settings_or_redactor(tmp_path: Path) -> None:
+    secret = b"S3cr3t-pseudonym-key-material-0123456789"
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path, secret),
+    })
+    assert settings.pseudonym_key == secret
+    rendered = repr(settings) + str(settings) + repr(TraceRedactor.from_settings(settings))
+    rendered += repr(redaction._PseudonymKey(secret))
+    assert "S3cr3t" not in rendered and "pseudonym-key-material" not in rendered
+    assert str(len(secret)) not in repr(settings)
+
+
+# ---------------------------------------------------------------------------
+# pseudonyms
+# ---------------------------------------------------------------------------
+
+
+def test_pseudonyms_are_stable_keyed_and_domain_separated() -> None:
+    first, again = redactor().student_pseudonym(STUDENT), redactor().student_pseudonym(STUDENT)
+    assert first == again and first is not None and re.fullmatch(r"[0-9a-f]{32}", first)
+    assert redactor(key=OTHER_KEY).student_pseudonym(STUDENT) != first
+    assert redactor().student_pseudonym("other.student@student.university.edu") != first
+    attributes = redactor().redact_attributes({"student_user_id": STUDENT, "conversation_ref": (STUDENT,)})
+    # The same text in two roles never collides: the HMAC domain differs.
+    assert attributes["student_pseudonym"] != attributes["conversation_pseudonym"]
+
+
+def test_trailing_space_gives_one_pseudonym_exactly_as_the_collation_compares() -> None:
+    """``utf8mb4_unicode_ci`` ignores trailing spaces (CLAUDE.md §5.6)."""
+
+    one = redactor().student_pseudonym("student")
+    assert one is not None
+    assert redactor().student_pseudonym("student ") == one
+    assert redactor().student_pseudonym("student   ") == one
+    assert redactor().redact_attributes({"student_user_id": "student "}) == {"student_pseudonym": one}
+    conversation = redactor().redact_attributes({"conversation_ref": (SITE, "thread-a")})
+    assert redactor().redact_attributes({"conversation_ref": (SITE, "thread-a ")}) == conversation
+
+
+@pytest.mark.parametrize("refused", [" student", "student\t", "stu dent", "", "x" * 141, "student\n", 7, None])
+def test_names_the_identity_layer_refuses_get_no_pseudonym(refused: object) -> None:
+    assert canonical_erp_user_name(refused) is None
+    assert redactor().student_pseudonym(refused) is None
+    assert redactor().redact_attributes({"student_user_id": refused}) == {}
+
+
+def test_canonicalisation_is_the_identity_layers_own_rule() -> None:
+    from scr.DB.validation import validate_access_user_id
+
+    for value in ("student", "طالب@جامعة.edu", "a.b-c_d@x.y"):
+        assert canonical_erp_user_name(value) == validate_access_user_id(value)
+
+
+# ---------------------------------------------------------------------------
+# one policy: the trace vocabulary only narrows scr/observability.py
+# ---------------------------------------------------------------------------
+
+
+def test_every_key_the_logging_policy_knows_is_validated_by_it_first() -> None:
+    import scr.observability as observability
+
+    for key, kind in IDENTIFIER_FIELDS.items():
+        if key in observability._SAFE_FIELDS:
+            assert kind.startswith("obs"), f"{key} bypasses scr/observability.py's policy"
+        else:
+            assert not kind.startswith("obs"), key
+
+
+def test_a_value_the_logging_policy_rejects_is_never_exported(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert redactor().redact_attributes({"latency_ms": 5}) == {"latency_ms": 5}
+    monkeypatch.setattr(redaction, "safe_field_value", lambda _key, _value: None)
+    assert redactor().redact_attributes({"latency_ms": 5, "job_id": str(uuid4())}) == {}
+
+
+def test_mirrored_vocabularies_cover_their_sources() -> None:
+    import scr.DB.schemas.native_library as native_library
+    import scr.observability as observability
+
+    assert native_library._ANSWER_OUTCOMES <= redaction._ANSWER_OUTCOMES
+    assert native_library._CITATION_STATUSES <= redaction._CITATION_STATUSES
+    assert native_library._PROMPT_VERSIONS <= redaction._PROMPT_VERSIONS
+    assert observability._FINITE_VALUES["failure_kind"] <= redaction._TRACE_FAILURE_KINDS
+    assert observability._FINITE_VALUES["model"] - {"unknown"} <= redaction._MODEL_NAMES
+
+
+def test_trace_vocabulary_values_hold_no_free_text() -> None:
+    for name, values in redaction._ENUMS.items():
+        for value in values:
+            assert re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,63}", value), (name, value)
+
+
+# ---------------------------------------------------------------------------
+# mutation checks: neutralise the boundary, the leak checks must fail
+# ---------------------------------------------------------------------------
+
+
+def _identity_redact_attributes(self: TraceRedactor, attributes):  # noqa: ANN001
+    return dict(attributes)
+
+
+def _accept_everything_as_text(self: TraceRedactor, key: str, kind: str, value: object):  # noqa: ANN001
+    return value if isinstance(value, (str, int, float, bool)) else None
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    ["redact_attributes_is_identity", "every_kind_accepts_text", "fields_include_full_text", "pseudonym_is_raw"],
+)
+def test_neutralising_the_redactor_makes_the_leak_checks_fail(mutation: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    boundary = redactor()
+    if mutation == "redact_attributes_is_identity":
+        monkeypatch.setattr(TraceRedactor, "redact_attributes", _identity_redact_attributes)
+    elif mutation == "every_kind_accepts_text":
+        monkeypatch.setattr(TraceRedactor, "_value", _accept_everything_as_text)
+    elif mutation == "fields_include_full_text":
+        boundary._fields = {**IDENTIFIER_FIELDS, **FULL_TEXT_FIELDS}
+    elif mutation == "pseudonym_is_raw":
+        monkeypatch.setattr(TraceRedactor, "_pseudonym", lambda self, key, value: (key, str(value)))
+    trace = boundary.redact_trace(hostile_trace())
+    with pytest.raises(AssertionError):
+        assert_no_student_bytes(trace)
+
+
+def test_removing_the_cloud_refusal_makes_the_refusal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    original = TraceExportSettings.__post_init__
+
+    def without_cloud_rule(self: TraceExportSettings) -> None:
+        object.__setattr__(self, "endpoint_class", "self_hosted")
+        original(self)
+
+    monkeypatch.setattr(TraceExportSettings, "__post_init__", without_cloud_rule)
+    with pytest.raises(pytest.fail.Exception):
+        test_full_mode_with_a_cloud_endpoint_refuses_startup("https://api.smith.langchain.com", tmp_path)
+
+
+def test_dropping_trailing_space_canonicalisation_makes_the_pseudonym_test_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(redaction, "canonical_erp_user_name", lambda value: value if isinstance(value, str) and value else None)
+    with pytest.raises(AssertionError):
+        test_trailing_space_gives_one_pseudonym_exactly_as_the_collation_compares()
+
+
+def test_the_settings_dataclass_declares_no_field_that_could_carry_text() -> None:
+    names = {item.name for item in dataclass_fields(TraceExportSettings)}
+    assert names == {
+        "enabled", "mode", "endpoint", "endpoint_class", "queue_capacity", "max_age_seconds", "pseudonym_key",
+    }
+    assert isinstance(UUID(int=1), UUID)
+
+
+def test_the_public_logging_policy_view_drops_rather_than_placeholders() -> None:
+    """``scr.observability.safe_field_value`` -- the seam this boundary reuses."""
+
+    from scr.observability import safe_field_value
+
+    assert safe_field_value("latency_ms", 12) == 12
+    assert safe_field_value("latency_ms", -1) is None
+    assert safe_field_value("model", "medmo") == "medmo"
+    assert safe_field_value("model", QUESTION) is None, "a [redacted] placeholder must not be forwarded"
+    assert safe_field_value("job_id", FILE_NAME) == FILE_NAME, "the logging policy alone accepts id-shaped text ..."
+    assert redactor().redact_attributes({"job_id": FILE_NAME}) == {}, "... which is why the trace narrows it to a UUID"
+    assert safe_field_value("question", QUESTION) is None
+    assert safe_field_value(7, 7) is None  # type: ignore[arg-type]

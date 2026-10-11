@@ -2,20 +2,58 @@
 
 from __future__ import annotations
 
+import json
+import math
 import os
+from dataclasses import dataclass
 
 import httpx
+
+from scr.model_cost_ledger import paid_call_guard
+from scr.observability import outbound_trace_headers
+from scr.shared.service_auth import (
+    ServiceAuthConfigurationError,
+    ServiceAuthError,
+    ServiceAuthSettings,
+    ServicePurpose,
+    legacy_development_mode_enabled,
+    sign_service_request,
+)
 
 from ..reranker_interface import RerankerInterface
 
 
+@dataclass(frozen=True, slots=True)
+class RerankerScoreResult:
+    """One response's scores and optional gateway-declared model revision."""
+
+    scores: tuple[float, ...]
+    model_revision: str | None
+
+
 class ModalBGEReranker(RerankerInterface):
-    def __init__(self, *, http_client: httpx.Client | None = None):
-        self.gateway_url = os.getenv("MODEL_GATEWAY_URL", "").strip().rstrip("/")
+    def __init__(
+        self,
+        *,
+        http_client: httpx.Client | None = None,
+        service_auth_settings: ServiceAuthSettings | None = None,
+        request_timeout_seconds: float = 120,
+        gateway_url: str | None = None,
+    ):
+        if (
+            not isinstance(request_timeout_seconds, (int, float))
+            or isinstance(request_timeout_seconds, bool)
+            or not math.isfinite(float(request_timeout_seconds))
+            or not 1 <= float(request_timeout_seconds) <= 120
+        ):
+            raise ValueError("reranker request timeout must be between 1 and 120 seconds")
+        self.gateway_url = (gateway_url if gateway_url is not None else os.getenv("MODEL_GATEWAY_URL", "")).strip().rstrip("/")
         self.gateway_api_key = os.getenv("MODEL_GATEWAY_API_KEY", "").strip()
         self._owns_http_client = http_client is None
+        self._service_auth_settings = service_auth_settings
         self._http = http_client or httpx.Client(
-            follow_redirects=False, timeout=httpx.Timeout(120, connect=10, pool=5)
+            follow_redirects=False,
+            timeout=httpx.Timeout(float(request_timeout_seconds), connect=min(10, float(request_timeout_seconds)), pool=5),
         )
 
     def _validate_gateway(self) -> None:
@@ -25,37 +63,108 @@ class ModalBGEReranker(RerankerInterface):
             raise RuntimeError("MODEL_GATEWAY_URL is invalid") from None
         if url.scheme not in {"http", "https"} or not url.host or url.userinfo or url.query or url.fragment:
             raise RuntimeError("MODEL_GATEWAY_URL must be an HTTP(S) base URL without credentials, query or fragment")
-        if not self.gateway_api_key or any(character in self.gateway_api_key for character in "\r\n"):
-            raise RuntimeError("MODEL_GATEWAY_API_KEY is required")
+
+    def validate_configuration(self) -> None:
+        """Validate URL and service-auth material without dispatching a rerank."""
+
+        self._validate_gateway()
+        self._gateway_request({"model": "bge-reranker-v2-m3", "query": "configured", "documents": ["configured"]})
 
     def close(self) -> None:
         if self._owns_http_client:
             self._http.close()
 
+    def _gateway_request(self, payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
+        """Serialize once and authenticate the exact bytes sent to the gateway."""
+
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        settings = self._service_auth_settings or ServiceAuthSettings.from_environment()
+        if settings.mode == "signed":
+            site = os.getenv("RAVEN_CHAT_SITE", "").strip()
+            if not site:
+                raise RuntimeError("RAVEN_CHAT_SITE is required for signed reranker gateway requests")
+            # A configured primary is mandatory only when the keyring has
+            # more than one eligible Gateway principal.  With exactly one,
+            # leaving this unset preserves the legacy single-principal path;
+            # ServiceAuthSettings then selects that unique key itself.
+            key_id = os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip() or None
+            try:
+                return body, sign_service_request(
+                    settings=settings,
+                    purpose=ServicePurpose.GATEWAY,
+                    site=site,
+                    method="POST",
+                    transport_url=f"{self.gateway_url}/v1/rerank",
+                    body=body,
+                    owner_user_id=None,
+                    channel_id=None,
+                    key_id=key_id,
+                )
+            except (ServiceAuthConfigurationError, ServiceAuthError) as error:
+                raise RuntimeError("Reranker gateway signing is unavailable") from error
+        if not legacy_development_mode_enabled():
+            raise RuntimeError("Reranker gateway service authentication is not configured")
+        if not self.gateway_api_key or any(character in self.gateway_api_key for character in "\r\n"):
+            raise RuntimeError("MODEL_GATEWAY_API_KEY is required in development mode")
+        return body, {"Authorization": f"Bearer {self.gateway_api_key}", "content-type": "application/json"}
+
     def score(self, query: str, documents: list[str]) -> list[float]:
+        return list(self.score_with_provenance(query, documents).scores)
+
+    def score_with_provenance(self, query: str, documents: list[str]) -> RerankerScoreResult:
         if not documents:
-            return []
+            return RerankerScoreResult((), None)
         self._validate_gateway()
+        # Reserve before the paid dispatch and settle after it. With no ledger
+        # configured, or an exhausted or expired one, this refuses with a typed
+        # ``PaidCallRefused`` and no request is ever built or sent.
+        with paid_call_guard("rerank"):
+            return self._score_within_budget(query, documents)
+
+    def _score_within_budget(self, query: str, documents: list[str]) -> RerankerScoreResult:
+        response: httpx.Response | None = None
         try:
-            response = self._http.post(
-                f"{self.gateway_url}/v1/rerank",
-                json={"model": "bge-reranker-v2-m3", "query": query, "documents": documents},
-                headers={"Authorization": f"Bearer {self.gateway_api_key}"},
+            body, headers = self._gateway_request(
+                {"model": "bge-reranker-v2-m3", "query": query, "documents": documents}
             )
+            headers = {**headers, **outbound_trace_headers()}
+            response = self._http.post(f"{self.gateway_url}/v1/rerank", content=body, headers=headers)
         except httpx.HTTPError as error:
             raise RuntimeError("Reranker gateway is unreachable") from error
         try:
             if response.status_code != 200:
                 raise RuntimeError(f"Reranker gateway request failed with status {response.status_code}")
             payload = response.json()
-            data = payload if isinstance(payload, list) else payload.get("data") or payload.get("results")
+            if isinstance(payload, list):
+                data = payload
+            elif isinstance(payload, dict):
+                data = payload.get("data") or payload.get("results")
+            else:
+                raise ValueError("missing rerank results")
             if not isinstance(data, list):
                 raise ValueError("missing rerank results")
-            scores = [item.get("relevance_score", item.get("score")) for item in sorted(data, key=lambda item: item["index"])]
-            if len(scores) != len(documents) or any(not isinstance(score, (int, float)) for score in scores):
+            if not all(isinstance(item, dict) and type(item.get("index")) is int for item in data):
+                raise ValueError("invalid rerank indexes")
+            indexed = sorted(data, key=lambda item: item["index"])
+            indexes = [item["index"] for item in indexed]
+            scores = [item.get("relevance_score", item.get("score")) for item in indexed]
+            try:
+                finite_scores = [math.isfinite(float(score)) for score in scores]
+            except (TypeError, ValueError, OverflowError):
+                finite_scores = []
+            if (
+                indexes != list(range(len(documents)))
+                or len(scores) != len(documents)
+                or any(not isinstance(score, (int, float)) or isinstance(score, bool) for score in scores)
+                or len(finite_scores) != len(scores) or not all(finite_scores)
+            ):
                 raise ValueError("unexpected reranker score count")
-            return [float(score) for score in scores]
+            revision = payload.get("model_revision") if isinstance(payload, dict) else None
+            if not (isinstance(revision, str) and len(revision) == 40 and all(char in "0123456789abcdef" for char in revision)):
+                revision = None
+            return RerankerScoreResult(tuple(float(score) for score in scores), revision)
         except (KeyError, TypeError, ValueError) as error:
             raise RuntimeError("Reranker gateway response is invalid") from error
         finally:
-            response.close()
+            if response is not None:
+                response.close()

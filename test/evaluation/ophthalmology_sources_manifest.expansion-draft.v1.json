@@ -1,0 +1,75 @@
+{
+  "manifest_version": "ophthalmology-sources-expansion-draft-v1",
+  "status": "draft_not_frozen",
+  "purpose": "Source-only candidate expansion. No validation questions, indexing or clinical endorsement.",
+  "sources": [
+    {
+      "id": "nei_vision_after_50_2019",
+      "title": "Taking Care of Your Vision After 50",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "original_url": "https://www.nei.nih.gov/sites/default/files/2019-06/Taking-Care-Your-Vision-After-50.pdf",
+      "landing_page_url": "https://www.nei.nih.gov/about/education-and-outreach/outreach-materials/taking-care-your-vision-after-50",
+      "source_path_date": "2019-06",
+      "accessed_at": "2026-10-04",
+      "local_path": "test/evaluation/sources/nei-vision-after-50.pdf",
+      "language": "en",
+      "format": "application/pdf",
+      "bytes": 694712,
+      "sha256": "d3123394bfe4c3a10695fb0593c63048c46bbb935336c44f96e3469ea870bdca",
+      "page_count": 3,
+      "text_readability_check": {
+        "reader": "pypdf.PdfReader",
+        "nonempty_pages": 3,
+        "raw_page_text_sha256": [
+          "028d39e5095815b45c52382cb5bef22dec39731261598b3ad97603b760271e75",
+          "c4a6cc0f9bd712b90586e595e4a856738614003271cf281c1543a92cd9a7515a",
+          "1d65ceae83633ad8aad20b81432fc7e74d5f11b324c62d1e385bcb7820b3b694"
+        ],
+        "canonical_page_text_sha256": [
+          "028d39e5095815b45c52382cb5bef22dec39731261598b3ad97603b760271e75",
+          "f2df2a42da6338fc541624d223742f3aaef55e7a4334a5b2f253792f7fa51270",
+          "6e505482c6f1e2c6e0e0bb50448edf7a31dea2d8fc6a1e40160ff33b0e76f4e6"
+        ]
+      },
+      "license": {
+        "classification": "NEI informational-text public-domain presumption; graphics and logos not cleared for standalone reuse",
+        "evidence_url": "https://www.nei.nih.gov/web-policies/copyright-policy",
+        "evidence_summary": "Most government-prepared text may be copied with NEI/NIH acknowledgement. Photos/graphics require separate rights review; no image fixture authorized.",
+        "asset_notice_check": "Five rendered pages inspected; no contradictory text rights notice seen. Informational text fidelity only; dated content not current clinical endorsement."
+      }
+    },
+    {
+      "id": "nei_diabetes_glossary_2019",
+      "title": "Diabetes and Healthy Eyes: Glossary",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "original_url": "https://www.nei.nih.gov/sites/default/files/2019-05/AppendixK.pdf",
+      "landing_page_url": "https://www.nei.nih.gov/about/education-and-outreach/diabetic-eye-disease-resources/diabetes-and-healthy-eyes-toolkit",
+      "source_path_date": "2019-05",
+      "accessed_at": "2026-10-04",
+      "local_path": "test/evaluation/sources/nei-diabetes-glossary.pdf",
+      "language": "en",
+      "format": "application/pdf",
+      "bytes": 154491,
+      "sha256": "21bf8d1ad1bf8dd9567e0cd0aee169967717d4bced09238b60346c7f814c4e4c",
+      "page_count": 2,
+      "text_readability_check": {
+        "reader": "pypdf.PdfReader",
+        "nonempty_pages": 2,
+        "raw_page_text_sha256": [
+          "d52b94dda82048e87fec59fb00d740a515d780e5f815e3fa62a3b66d01326871",
+          "fae530195f0d7f9b36a68c6210097c198fa0f85e803119380689400c46c4d213"
+        ],
+        "canonical_page_text_sha256": [
+          "d52b94dda82048e87fec59fb00d740a515d780e5f815e3fa62a3b66d01326871",
+          "2eaefe93e509d94e4238df39ca2d6d6c8595eb1e304e65b52bccc279b13d6ce4"
+        ]
+      },
+      "license": {
+        "classification": "NEI informational-text public-domain presumption; graphics and logos not cleared for standalone reuse",
+        "evidence_url": "https://www.nei.nih.gov/web-policies/copyright-policy",
+        "evidence_summary": "Most government-prepared text may be copied with NEI/NIH acknowledgement. Photos/graphics require separate rights review; no image fixture authorized.",
+        "asset_notice_check": "Five rendered pages inspected; no contradictory text rights notice seen. Informational text fidelity only; dated content not current clinical endorsement."
+      }
+    }
+  ]
+}

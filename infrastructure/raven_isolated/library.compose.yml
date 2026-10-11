@@ -1,0 +1,35 @@
+# Isolated RAG-library vector store.  It joins only the synthetic Raven network
+# and owns a distinct volume; it never reuses the legacy rag_* collections.
+name: raven-isolated-library
+
+services:
+  raven-isolated-qdrant:
+    image: qdrant/qdrant:v1.13.6
+    restart: "no"
+    networks:
+      raven-isolated:
+        aliases: [raven-library-qdrant]
+    volumes:
+      - raven-isolated-library-qdrant-data:/qdrant/storage
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          IFS= read -r status <&3;
+          status=$$(printf "%s" "$$status" | tr -d "\\r");
+          test "$$status" = "HTTP/1.1 200 OK"'
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+volumes:
+  raven-isolated-library-qdrant-data:
+    name: raven-isolated-library-qdrant-data
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated

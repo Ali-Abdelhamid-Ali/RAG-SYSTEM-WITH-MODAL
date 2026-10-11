@@ -1,20 +1,35 @@
 """Canonical owner-scoped event and feedback endpoints.
 
-Both supported callers resolve through ``chat_access`` before this router opens a
+The bridge caller resolves through ``chat_access`` before this router opens a
 short database transaction.  A browser never supplies an owner or Raven
 channel in a request body.  Native Raven writes use only a configured,
-server-side source resolver; they never fall back to legacy Chat/Message UUIDs.
+server-side source resolver; the legacy Chat/Message UUID arm was retired with
+the non-native persistence mode.
+
+The writers are the ``conversation`` slice's own
+(``scr/DB/crud/conversation_activity.py``, since 2026-10-11).  Feedback also
+needs proof that the reply is a delivered native answer, which ``answering``
+owns; the composition root passes that slice's verifier to
+``install_chat_metadata_routes``, so this module never imports ``answering``.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from scr.DB.crud.conversation_activity import (
+    ConversationActivityConflict,
+    ConversationActivityNotFound,
+    ConversationActivityRateLimited,
+    DeliveredAnswerVerifier,
+    NativeConversationActivityRepository,
+)
+from scr.DB.schemas.conversation_activity import NativeChatEventCreate, NativeMessageFeedbackUpsert
 from scr.integrations.api_contracts import (
     AnalyticsReceipt,
     ApiErrorResponse,
@@ -27,19 +42,31 @@ from scr.integrations.chat_resources import configured_native_read_facade
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.observability import SafeStageTimer
 from scr.DB.schemas.raven_provenance import RavenConversationRef
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 
 
 router = APIRouter()
 
 _CANONICAL_ERRORS = {
-    401: {"model": ApiErrorResponse, "description": "The local cookie or Raven bridge authority is missing or invalid."},
-    403: {"model": ApiErrorResponse, "description": "Loopback Origin validation failed."},
+    401: {"model": ApiErrorResponse, "description": "The Raven bridge authority is missing or invalid."},
     404: {"model": ApiErrorResponse, "description": "The chat or message is absent or outside the resolved owner scope."},
     422: {"model": ApiErrorResponse, "description": "Shared-app validation, safe domain, or standalone FastAPI validation envelope."},
     503: {"model": ApiErrorResponse, "description": "The required chat runtime is not configured."},
 }
-_CANONICAL_SECURITY = [{"LocalAnonymousCookie": []}, {"RavenServiceSignature": []}]
+_CANONICAL_SECURITY = [{"RavenServiceSignature": []}]
+
+
+def _configured_delivered_answers(request: Request) -> Callable[[Any], DeliveredAnswerVerifier]:
+    """Return the installed delivered-answer verifier factory, or refuse.
+
+    ``install_chat_metadata_routes`` always installs it; a missing one is a
+    composition fault, answered like a missing native reader (503).
+    """
+
+    factory = getattr(request.app.state, "chat_metadata_delivered_answers", None)
+    if not callable(factory):
+        raise RuntimeError("delivered-answer verifier is not configured")
+    return factory
 
 
 def _native_conversation_reference(access: Any, facade: Any) -> RavenConversationRef:
@@ -85,30 +112,19 @@ async def record_chat_event(
         timer.fail(exc)
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
+    opened: list[RavenConversationRef] = []
+
     def write() -> dict[str, str]:
-        if native is not None:
-            from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-            from scr.DB.schemas.native_analytics import NativeChatEventCreate
-
-            reference = _native_conversation_reference(access, native)
-            with access.session_factory() as session:
-                with session.begin():
-                    status, _ = NativeAnalyticsRepository(session).record_event(
-                        reference=reference,
-                        payload=NativeChatEventCreate(**payload.model_dump()),
-                    )
-                    return {"status": status}
-
-        from scr.DB.crud.analytics import AnalyticsRepository
-        from scr.DB.schemas.analytics import ChatEventCreate
-
+        reference = _native_conversation_reference(access, native)
         with access.session_factory() as session:
             with session.begin():
-                receipt = AnalyticsRepository(session).record_chat_event(
-                    owner=access.owner,
-                    payload=ChatEventCreate(chat_id=access.chat_id, **payload.model_dump()),
+                status, _ = NativeConversationActivityRepository(session).record_event(
+                    reference=reference,
+                    payload=NativeChatEventCreate(**payload.model_dump()),
                 )
-                return {"status": receipt.status}
+        if status == "recorded" and payload.event_type == "open":
+            opened.append(reference)
+        return {"status": status}
 
     try:
         response = await anyio.to_thread.run_sync(write)
@@ -127,18 +143,37 @@ async def record_chat_event(
         raise HTTPException(status_code=404, detail="not_found") from exc
     except Exception as exc:
         timer.fail(exc)
-        from scr.DB.crud.analytics import AnalyticsRateLimited
-        from scr.DB.crud.native_analytics import NativeAnalyticsConflict, NativeAnalyticsRateLimited
-
-        if isinstance(exc, (AnalyticsRateLimited, NativeAnalyticsRateLimited)):
+        if isinstance(exc, ConversationActivityRateLimited):
             raise HTTPException(status_code=429, detail="event_rate_limited", headers={"Retry-After": "15"}) from exc
-        if isinstance(exc, NativeAnalyticsConflict):
+        if isinstance(exc, ConversationActivityConflict):
             raise HTTPException(status_code=409, detail="native_event_conflict") from exc
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=422, detail="invalid_event") from exc
         raise
     timer.end()
+    if opened:
+        _notify_conversation_opened(request, opened[0])
     return response
+
+
+def _notify_conversation_opened(request: Request, reference: RavenConversationRef) -> None:
+    """Hand a committed chat ``open`` to the composition root's hook, if any.
+
+    The hook is the model wake-on-open (first-question fixes, 2026-10-11):
+    it receives only the owner/site/channel identifiers the event already
+    committed, never a body, title or message.  It is installed by the
+    composition root, so this slice imports nothing for it, and it can never
+    change this route's response: it must not block, and any error is
+    swallowed here.
+    """
+
+    hook = getattr(request.app.state, "chat_conversation_opened", None)
+    if not callable(hook):
+        return
+    try:
+        hook(owner_user_id=reference.owner_user_id, site=reference.site, channel_id=reference.channel_id)
+    except Exception:  # noqa: BLE001 - a wake is best-effort and never a route failure
+        return
 
 
 @router.patch(
@@ -161,47 +196,26 @@ async def set_chat_message_feedback(
     timer = SafeStageTimer.begin("metadata_feedback", trace_id=getattr(request.state, "request_id", None))
     try:
         native = configured_native_read_facade(request, access=access)
+        delivered_answers = _configured_delivered_answers(request)
     except RuntimeError as exc:
         timer.fail(exc)
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
     def write() -> None:
-        if native is not None:
-            from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-            from scr.DB.schemas.native_analytics import NativeMessageFeedbackUpsert
-
-            if access.owner_kind != "raven" or not isinstance(access.owner, StudentAccessContext) or not access.channel_id:
-                raise PermissionError("native Raven feedback requires bridge access")
-            source = native.resolve_message(
-                access=access.owner,
-                channel_id=access.channel_id,
-                message_id=message_id,
-                expected_role="assistant",
-            )
-            with access.session_factory() as session:
-                with session.begin():
-                    NativeAnalyticsRepository(session).set_feedback(
-                        source=source,
-                        payload=NativeMessageFeedbackUpsert(**payload.model_dump()),
-                    )
-            return
-
-        try:
-            legacy_message_id = UUID(message_id)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("invalid legacy message id") from exc
-        from scr.DB.crud.analytics import AnalyticsRepository
-        from scr.DB.schemas.analytics import MessageFeedbackUpsert
-
+        if access.owner_kind != "raven" or not isinstance(access.owner, StudentAccessContext) or not access.channel_id:
+            raise PermissionError("native Raven feedback requires bridge access")
+        source = native.resolve_message(
+            access=access.owner,
+            channel_id=access.channel_id,
+            message_id=message_id,
+            expected_role="assistant",
+        )
         with access.session_factory() as session:
             with session.begin():
-                AnalyticsRepository(session).set_message_feedback(
-                    owner=access.owner,
-                    payload=MessageFeedbackUpsert(
-                        chat_id=access.chat_id,
-                        message_id=legacy_message_id,
-                        **payload.model_dump(),
-                    ),
+                NativeConversationActivityRepository(session).set_feedback(
+                    source=source,
+                    payload=NativeMessageFeedbackUpsert(**payload.model_dump()),
+                    delivered_answers=delivered_answers(session),
                 )
 
     try:
@@ -221,11 +235,9 @@ async def set_chat_message_feedback(
         raise HTTPException(status_code=404, detail="not_found") from exc
     except Exception as exc:
         timer.fail(exc)
-        from scr.DB.crud.native_analytics import NativeAnalyticsConflict, NativeAnalyticsNotFound
-
-        if isinstance(exc, (NativeAnalyticsNotFound,)):
+        if isinstance(exc, (ConversationActivityNotFound,)):
             raise HTTPException(status_code=404, detail="not_found") from exc
-        if isinstance(exc, NativeAnalyticsConflict):
+        if isinstance(exc, ConversationActivityConflict):
             raise HTTPException(status_code=409, detail="native_feedback_conflict") from exc
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=422, detail="invalid_feedback") from exc
@@ -234,5 +246,15 @@ async def set_chat_message_feedback(
     return {"status": "updated"}
 
 
-def install_chat_metadata_routes(app: Any) -> None:
+def install_chat_metadata_routes(
+    app: Any, *, delivered_answers: Callable[[Any], DeliveredAnswerVerifier]
+) -> None:
+    """Mount the event and feedback routes.
+
+    ``delivered_answers`` builds, for one database session, the verifier the
+    feedback writer needs; the composition root passes ``answering``'s
+    ``AnswerReadModel``.
+    """
+
+    app.state.chat_metadata_delivered_answers = delivered_answers
     app.include_router(router)

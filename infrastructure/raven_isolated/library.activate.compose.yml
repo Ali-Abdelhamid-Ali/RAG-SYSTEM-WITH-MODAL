@@ -1,0 +1,129 @@
+# Explicit local-library activation. Combine only with api.compose.yml and
+# auth.activate.compose.yml after the separate Qdrant project is healthy.
+# This file creates no model service, database, or replay service.
+services:
+  # Docker creates a new named volume as root.  The API and worker deliberately
+  # run as UID 10001, so prepare only this isolated originals volume before
+  # either service can stage a document.  This has no network, database,
+  # keyring, or model responsibility.
+  raven-library-originals-init:
+    image: alpine:3.20
+    profiles: ["library"]
+    user: "0:0"
+    network_mode: "none"
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        install -d -o 10001 -g 10001 -m 0700
+        /var/lib/raven-library/originals/private
+        /var/lib/raven-library/originals/academic
+        && chown 10001:10001 /var/lib/raven-library/originals
+        && chmod 0700 /var/lib/raven-library/originals
+    volumes:
+      - raven-isolated-library-originals:/var/lib/raven-library/originals
+
+  # Deterministic boot order for the vector store.  The API's readiness check
+  # (``LibraryQdrantStore.verify_ready``) is read-only and refuses until every
+  # collection and payload index exists, and before 2026-10-11 only the
+  # worker's own startup created them -- an API started before the worker
+  # refused every library request.  This one-shot step runs the same
+  # idempotent, non-destructive ``provision`` (create-if-absent, then
+  # validate; no delete or recreate path) and exits; the API, the dispatcher
+  # and the worker start only after it completed successfully.  It opens no
+  # database, embedder or model connection and spends nothing.
+  raven-library-qdrant-init:
+    image: raven-isolated-api:latest
+    build:
+      context: ../..
+      dockerfile: infrastructure/raven_isolated/api.Dockerfile
+    profiles: ["library"]
+    command: ["python", "-m", "scr.stores.library.worker", "--provision-qdrant"]
+    environment:
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
+    restart: "no"
+    networks:
+      raven-isolated: {}
+
+  raven-isolated-api:
+    environment:
+      RAG_LIBRARY_ENABLED: "true"
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      # Hybrid is the default (the user's decision ق-غ, 2026-10-11).  The
+      # server-owned profile router keeps dense versions available while the
+      # hybrid port is enabled.  It never accepts a client profile and mixed
+      # selections fail before provider I/O.
+      RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
+      # The immutable version records this server-selected profile at upload
+      # time.  The worker later consumes that durable value; it must not infer
+      # a profile from its own environment.  New uploads are indexed hybrid.
+      RAVEN_LIBRARY_INGEST_INDEX_PROFILE: ${RAVEN_LIBRARY_INGEST_INDEX_PROFILE:-hybrid-v1}
+      # Identity for the library path is resolved over one signed HTTP call to
+      # the bridge; nothing here reads Frappe's database.  The URL is
+      # validated at startup -- it must be exactly the whitelisted method
+      # path, over HTTPS or the private `raven-bridge` service, with no
+      # credentials, query or fragment -- so a wrong value is a startup error
+      # rather than a signature failure on a student's first request.  The
+      # Host a signature binds still comes from RAVEN_BRIDGE_CALLBACK_HOST
+      # above, shared with the job callback client so the two outbound clients
+      # cannot disagree.  The bridge method does not exist yet: until it ships
+      # the resolver fails closed with 503 and the library path is
+      # unavailable.  CACHE_SECONDS (0..300, 0 disables) bounds how long a
+      # just-revoked identity can still resolve; TIMEOUT_SECONDS (0..15)
+      # bounds the latency one resolution adds.  Failures and denials are
+      # never cached.
+      RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
+      RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
+      RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+    volumes:
+      - raven-isolated-library-originals:/var/lib/raven-library/originals
+    depends_on:
+      raven-library-originals-init:
+        condition: service_completed_successfully
+      raven-library-qdrant-init:
+        condition: service_completed_successfully
+
+  # The durable native dispatcher composes selected-source retrieval before
+  # any MedMo call. It needs the explicit library gate and isolated Qdrant
+  # endpoint, while auth.activate.compose.yml continues to supply its keyring.
+  rag-chat-native-dispatcher:
+    environment:
+      RAG_LIBRARY_ENABLED: "true"
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
+      # Same validated-at-startup identity call as the API; see
+      # api.compose.yml for the full rule.  The bridge method does not
+      # exist yet, so the library path stays unavailable (503) until it
+      # ships.
+      RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
+      RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
+      RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+    depends_on:
+      raven-library-qdrant-init:
+        condition: service_completed_successfully
+
+  raven-library-worker:
+    environment:
+      # Same validated-at-startup identity call as the API; see
+      # api.compose.yml for the full rule.  The bridge method does not
+      # exist yet, so the library path stays unavailable (503) until it
+      # ships.
+      RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
+      RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
+      RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: rag-chat-api:8080
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/api-runtime.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+      RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
+    volumes:
+      - raven-isolated-api-auth-keys:/run/service-auth:ro
+    depends_on:
+      raven-library-originals-init:
+        condition: service_completed_successfully
+      raven-library-qdrant-init:
+        condition: service_completed_successfully

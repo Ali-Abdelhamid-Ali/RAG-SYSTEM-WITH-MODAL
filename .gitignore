@@ -181,7 +181,6 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
-...............................................
 PLAN.md
 pdf/
 pure model/
@@ -194,3 +193,52 @@ infrastructure/raven_isolated/.adminer.runtime.env
 # Isolated Raven RFC 9421 keyrings and replay-auth runtime inputs
 infrastructure/raven_isolated/.service-auth/
 infrastructure/raven_isolated/.auth.runtime.env
+
+# Node / JS dependencies
+node_modules/
+
+# Local build-input caches under .cache/ (already covered by `.cache` above;
+# listed explicitly because these two are REQUIRED INPUTS, not throwaway
+# artifacts, and a clean clone has neither):
+#   .cache/raven-source         -> tools/dev/fetch_raven_source.sh        (needs network)
+#   .cache/raven-offline-wheels -> tools/dev/build_raven_offline_wheels.sh (no network)
+.cache/
+
+
+# Scratch and generated output directories
+tmp/
+output/
+
+# macOS Finder metadata
+.DS_Store
+
+# Runtime env files (generated, may contain secrets)
+*.runtime.env
+
+# Editor-local settings (commit .vscode/settings.json.example instead)
+.vscode/settings.json
+
+# Local operator notes holding plaintext credentials. Never commit.
+# The filename ends in a space, which .gitignore drops unless escaped.
+/start system.md\ 
+
+# Personal Claude Code settings (holds the LangSmith tracing key). Never commit.
+/.claude/settings.local.json
+
+# Manual Modal experiment (public unauthenticated endpoint). Never commit.
+/test_gpu/
+
+# Personal medical image (patient name and ID visible). Not source; whether
+# it is ever committed is the owner's decision, so it stays out by default.
+/docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg
+
+# Import-graph tool caches (grimp / import-linter); also self-ignored.
+.grimp_cache/
+.import_linter_cache/
+docs/*
+.vscode/*
+CLAUDE.md
+claude-code-system-design-prompt.md
+CHANGELOG.md
+CONTRIBUTING.md
+for test.txt

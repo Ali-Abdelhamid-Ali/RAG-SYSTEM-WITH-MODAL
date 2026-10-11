@@ -7,7 +7,16 @@ import os
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+
+from scr.DB.validation import (
+    VALID_ANSWER_FALLBACK_STATUSES,
+    VALID_ANSWER_FINISH_REASONS,
+    VALID_ANSWER_OUTCOMES,
+    AnswerFallbackStatus,
+    AnswerFinishReason,
+    AnswerOutcome,
+)
 
 
 STREAM_VERSION = 1
@@ -17,6 +26,11 @@ STREAM_VERSION = 1
 MAX_STREAM_TEXT_BYTES = 60_000
 MIN_STREAM_FRAME_BYTES = 131_072
 EVENT_TYPES = frozenset({"snapshot", "gap", "started", "delta", "generation_finished", "committed", "failed", "uncertain"})
+# Declared once in ``scr/DB/validation.py`` (P4); these names are kept for the
+# validators below.
+_ANSWER_OUTCOMES = VALID_ANSWER_OUTCOMES
+_FINISH_REASONS = VALID_ANSWER_FINISH_REASONS
+_FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 
 
 class RavenStreamEvent(BaseModel):
@@ -38,6 +52,15 @@ class RavenStreamEvent(BaseModel):
     # remains the authority for its state.
     state: str | None = Field(default=None, max_length=32)
     text: str | None = Field(default=None, max_length=MAX_STREAM_TEXT_BYTES)
+    # Terminal answer metadata is a tiny server-derived projection of the
+    # durable answer-decision snapshot.  It never carries a prompt, source,
+    # score, URL, or opaque durable identifier.
+    answer_outcome: AnswerOutcome | None = None
+    finish_reason: AnswerFinishReason | None = None
+    fallback_status: AnswerFallbackStatus | None = None
+    # Service-derived only. A visual observation is valid exclusively for the
+    # verified-image, no-textual-source completion branch.
+    observation_kind: Literal["visual_observation"] | None = None
 
     @field_validator("type")
     @classmethod
@@ -52,6 +75,30 @@ class RavenStreamEvent(BaseModel):
         if value is not None and len(value.encode("utf-8")) > MAX_STREAM_TEXT_BYTES:
             raise ValueError("stream text exceeds byte limit")
         return value
+
+    @model_validator(mode="after")
+    def terminal_answer_metadata_is_complete_and_applicable(self) -> "RavenStreamEvent":
+        values = (self.answer_outcome, self.finish_reason, self.fallback_status)
+        if self.observation_kind is not None and (
+            self.type not in {"generation_finished", "snapshot"}
+            or self.answer_outcome != "model"
+            or self.finish_reason not in _FINISH_REASONS
+            or self.fallback_status in {"no_context", "clarification"}
+        ):
+            raise ValueError("visual observation terminal metadata is invalid")
+        if all(value is None for value in values):
+            return self
+        if self.type not in {"generation_finished", "snapshot"}:
+            raise ValueError("terminal answer metadata is only valid on a terminal preview")
+        if self.answer_outcome not in _ANSWER_OUTCOMES or self.fallback_status not in _FALLBACK_STATUSES:
+            raise ValueError("terminal answer metadata is invalid")
+        if self.answer_outcome in {"no_context", "clarification"}:
+            if self.finish_reason is not None or self.fallback_status != self.answer_outcome:
+                raise ValueError("no-context terminal metadata is invalid")
+            return self
+        if self.finish_reason not in _FINISH_REASONS or self.fallback_status in {"no_context", "clarification"}:
+            raise ValueError("model terminal metadata is invalid")
+        return self
 
 
 @dataclass(frozen=True)

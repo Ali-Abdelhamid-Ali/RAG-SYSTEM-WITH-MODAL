@@ -1,0 +1,1308 @@
+"""Bounded local document extraction helpers.
+
+The helpers here intentionally extract text only.  They do not classify images
+or make medical inferences.  OCR is opt-in at runtime and fails explicitly if
+the local engine, renderer, or configured language data is unavailable.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import selectors
+import signal
+import shutil
+import subprocess
+import tempfile
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from math import isfinite
+from pathlib import Path
+from time import monotonic
+from typing import Mapping
+from zipfile import BadZipFile, ZipFile
+
+from langchain_core.documents import Document
+
+from scr.helper import MAX_DOCUMENT_SOURCE_BYTES, MAX_EXTRACTED_CHARACTERS, MAX_PDF_PAGES
+
+
+MAX_OFFICE_ARCHIVE_MEMBERS = 2_000
+MAX_OFFICE_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+MAX_OFFICE_COMPRESSION_RATIO = 100
+MAX_OCR_PAGE_PIXELS = 20_000_000
+MAX_OCR_RENDERED_BYTES = 50 * 1024 * 1024
+OCR_COMMAND_TIMEOUT_SECONDS = 60
+try:
+    OCR_DOCUMENT_TIMEOUT_SECONDS = int(os.getenv("RAG_OCR_DOCUMENT_TIMEOUT_SECONDS", "300"))
+except ValueError as error:  # pragma: no cover - import-time settings validation
+    raise RuntimeError("RAG_OCR_DOCUMENT_TIMEOUT_SECONDS must be an integer") from error
+if not 1 <= OCR_DOCUMENT_TIMEOUT_SECONDS <= 600:
+    raise RuntimeError("RAG_OCR_DOCUMENT_TIMEOUT_SECONDS must be 1..600")
+MAX_PPTX_SHAPE_NODES = 10_000
+MAX_PPTX_GROUP_DEPTH = 20
+
+
+class DocumentExtractionUnavailable(RuntimeError):
+    """A deployment capability is absent; a worker may retry after repair."""
+
+
+class DocumentExtractionRejected(ValueError):
+    """An input violates a deterministic parser/resource contract."""
+
+    _SAFE_CODES = frozenset({
+        "extraction_rejected",
+        "extraction_invalid_document",
+        "extraction_unsupported_content",
+        "extraction_resource_limit",
+        "extraction_timeout",
+        "extraction_quality_uncertain",
+    })
+
+    def __init__(self, message: str, *, code: str = "extraction_rejected") -> None:
+        super().__init__(message)
+        # Worker status is user-visible. Preserve a finite classification, not
+        # a parser exception, path, command, or source content.
+        self.code = code if code in self._SAFE_CODES else "extraction_rejected"
+
+
+def _require_regular_bounded_file(path: Path) -> None:
+    try:
+        stat = path.stat()
+    except OSError as error:
+        raise DocumentExtractionRejected("document source is unavailable", code="extraction_invalid_document") from error
+    if not path.is_file() or stat.st_size <= 0:
+        raise DocumentExtractionRejected("document source is invalid", code="extraction_invalid_document")
+    if stat.st_size > MAX_DOCUMENT_SOURCE_BYTES:
+        raise DocumentExtractionRejected("document source exceeds MAX_DOCUMENT_SOURCE_BYTES", code="extraction_resource_limit")
+
+
+def _validate_office_archive(*, path: Path, document_kind: str, required_member: str) -> None:
+    """Read ZIP metadata only; never extract untrusted archive paths."""
+
+    try:
+        with ZipFile(path) as archive:
+            members = archive.infolist()
+            names = {member.filename for member in members}
+            if (
+                not members
+                or len(members) > MAX_OFFICE_ARCHIVE_MEMBERS
+                or "[Content_Types].xml" not in names
+                or required_member not in names
+            ):
+                raise DocumentExtractionRejected(f"{document_kind} archive structure is invalid", code="extraction_invalid_document")
+            uncompressed = 0
+            for member in members:
+                if member.flag_bits & 0x1:
+                    raise DocumentExtractionRejected(f"encrypted {document_kind} is unsupported", code="extraction_unsupported_content")
+                if member.file_size < 0 or member.compress_size < 0:
+                    raise DocumentExtractionRejected(f"{document_kind} archive metadata is invalid", code="extraction_invalid_document")
+                uncompressed += member.file_size
+                if uncompressed > MAX_OFFICE_UNCOMPRESSED_BYTES:
+                    raise DocumentExtractionRejected(f"{document_kind} archive is too large to extract", code="extraction_resource_limit")
+                if member.file_size and not member.compress_size:
+                    raise DocumentExtractionRejected(f"{document_kind} archive compression metadata is invalid", code="extraction_invalid_document")
+                if member.compress_size and member.file_size / member.compress_size > MAX_OFFICE_COMPRESSION_RATIO:
+                    raise DocumentExtractionRejected(f"{document_kind} archive compression ratio is unsafe", code="extraction_resource_limit")
+    except DocumentExtractionRejected:
+        raise
+    except (BadZipFile, OSError) as error:
+        raise DocumentExtractionRejected(f"{document_kind} archive is invalid", code="extraction_invalid_document") from error
+
+
+def validate_docx_archive(source: str) -> None:
+    """Fence Word ZIP metadata before a third-party DOCX loader can expand it."""
+
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    _validate_office_archive(path=path, document_kind="DOCX", required_member="word/document.xml")
+
+
+class _DocxNumbering:
+    """Conservative decimal/Unicode-bullet resolver; unsupported lists fail closed."""
+
+    namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+    def __init__(self, numbering, styles):
+        self.numbers = {} if numbering is None else {n.get(self.namespace + "numId"): n for n in numbering.findall(self.namespace + "num")}
+        self.abstracts = {} if numbering is None else {n.get(self.namespace + "abstractNumId"): n for n in numbering.findall(self.namespace + "abstractNum")}
+        self.styles = {} if styles is None else {n.get(self.namespace + "styleId"): n for n in styles.findall(self.namespace + "style")}
+        self.default_style = next((key for key, node in self.styles.items()
+            if node.get(self.namespace + "type") == "paragraph" and node.get(self.namespace + "default") in {"1", "true", "on"}), None)
+        self.counts: dict[str, dict[int, int]] = {}
+
+    def reject(self):
+        raise DocumentExtractionRejected("DOCX numbering definition is unsupported", code="extraction_unsupported_content")
+
+    def value(self, node, tag, default=None):
+        child = None if node is None else node.find(self.namespace + tag)
+        return default if child is None else child.get(self.namespace + "val", default)
+
+    def prefix(self, paragraph):
+        ns = self.namespace
+        props = paragraph.find(ns + "pPr")
+        numbering = None if props is None else props.find(ns + "numPr")
+        direct_numbering = numbering is not None
+        style_id = self.value(props, "pStyle", self.default_style)
+        # Partial direct numbering plus style inheritance needs the complete
+        # OOXML style/level association cascade. Do not silently substitute 0.
+        if numbering is not None and self.value(numbering, "numId") != "0" and style_id and self.value(numbering, "ilvl") is None:
+            self.reject()
+        seen = set()
+        while numbering is None and style_id:
+            if style_id in seen:
+                self.reject()
+            seen.add(style_id)
+            style = self.styles.get(style_id)
+            if style is None:
+                break
+            style_props = style.find(ns + "pPr")
+            numbering = None if style_props is None else style_props.find(ns + "numPr")
+            style_id = self.value(style, "basedOn")
+        if numbering is None:
+            return ""
+        number_id = self.value(numbering, "numId")
+        if number_id == "0":
+            return ""
+        try:
+            level = int(self.value(numbering, "ilvl", "0"))
+            if not 0 <= level <= 8:
+                self.reject()
+            num = self.numbers.get(number_id)
+            abstract = self.abstracts.get(self.value(num, "abstractNumId"))
+            if abstract is None or self.value(abstract, "numStyleLink") is not None or self.value(abstract, "styleLink") is not None:
+                self.reject()
+            if any(key.endswith("}restartNumberingAfterBreak") for key in abstract.attrib):
+                self.reject()
+            levels = {int(n.get(ns + "ilvl")): n for n in abstract.findall(ns + "lvl")}
+            if not direct_numbering:
+                associated = [index for index, node in levels.items() if self.value(node, "pStyle") in seen]
+                # OOXML paragraph-style numbering uses lvl/pStyle association;
+                # a style's ilvl is not a reliable replacement for that binding.
+                if len(associated) != 1:
+                    self.reject()
+                level = associated[0]
+            starts = {}
+            for index, definition in levels.items():
+                if not 0 <= index <= 8:
+                    self.reject()
+                if any(definition.find(ns + tag) is not None for tag in ("lvlRestart", "isLgl", "legacy", "lvlPicBulletId")):
+                    self.reject()
+                starts[index] = int(self.value(definition, "start"))
+                if not 0 <= starts[index] <= 1_000_000:
+                    self.reject()
+            for override in num.findall(ns + "lvlOverride"):
+                if override.find(ns + "lvl") is not None:
+                    self.reject()
+                index = int(override.get(ns + "ilvl"))
+                if index not in levels:
+                    self.reject()
+                starts[index] = int(self.value(override, "startOverride"))
+                if not 0 <= starts[index] <= 1_000_000:
+                    self.reject()
+            definition = levels[level]
+            fmt = self.value(definition, "numFmt")
+            pattern = self.value(definition, "lvlText")
+            if fmt == "bullet":
+                run_props = definition.find(ns + "rPr")
+                if run_props is not None and run_props.find(ns + "rFonts") is not None:
+                    # Font-specific glyph maps are not Unicode semantics.
+                    self.reject()
+                if pattern not in {"•", "◦", "▪", "–", "-"}:
+                    self.reject()
+                return pattern + " "
+            if fmt != "decimal" or not pattern:
+                self.reject()
+            import re
+            references = [int(x) - 1 for x in re.findall(r"%([1-9])", pattern)]
+            if not references or any(x > level or x not in levels or self.value(levels[x], "numFmt") != "decimal" for x in references):
+                self.reject()
+            if "%" in re.sub(r"%[1-9]", "", pattern):
+                self.reject()
+            counts = self.counts.setdefault(number_id, {})
+            if any(reference < level and reference not in counts for reference in references):
+                # No invented parent number when a nested list begins first.
+                self.reject()
+            counts[level] = counts.get(level, starts[level] - 1) + 1
+            for index in list(counts):
+                if index > level:
+                    del counts[index]
+            rendered = re.sub(r"%([1-9])", lambda m: str(counts.get(int(m[1]) - 1, starts[int(m[1]) - 1])), pattern)
+            return rendered + " "
+        except (TypeError, ValueError, KeyError):
+            self.reject()
+
+
+def load_docx_documents(source: str) -> list[Document]:
+    """Retain paragraph/table order without inventing physical Word pages.
+
+    Simple table rows use tabs for columns, including blank columns. Merged
+    or nested tables need a richer representation and are rejected explicitly.
+    """
+    from lxml import etree
+
+    validate_docx_archive(source)
+    namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+    parts: list[str] = []
+    characters = 0
+
+    def append(text: str) -> None:
+        nonlocal characters
+        characters += len(text) + 1
+        if characters > MAX_EXTRACTED_CHARACTERS:
+            raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+        parts.append(text)
+
+    def paragraph(element) -> str:
+        fragments = []
+        for child in element.iter():
+            if child.tag == namespace + "t":
+                fragments.append(child.text or "")
+            elif child.tag == namespace + "tab":
+                fragments.append("\t")
+            elif child.tag in {namespace + "br", namespace + "cr"}:
+                fragments.append("\n")
+            elif child.tag == namespace + "noBreakHyphen":
+                fragments.append("\u2011")
+            elif child.tag == namespace + "softHyphen":
+                fragments.append("\u00ad")
+        return numbering.prefix(element) + "".join(fragments)
+
+    try:
+        with ZipFile(source) as archive:
+            names = archive.namelist()
+            def parse_part(name):
+                parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+                element = etree.fromstring(archive.read(name), parser=parser)
+                if element.getroottree().docinfo.doctype:
+                    raise DocumentExtractionRejected("DOCX XML declarations are unsupported", code="extraction_unsupported_content")
+                return element
+            numbering = _DocxNumbering(
+                parse_part("word/numbering.xml") if "word/numbering.xml" in names else None,
+                parse_part("word/styles.xml") if "word/styles.xml" in names else None,
+            )
+            # Resolve only section-referenced internal parts. ZIP filenames
+            # alone are not evidence a header/footer belongs to this document.
+            document_root = parse_part("word/document.xml")
+            document_body = document_root.find(namespace + "body")
+            if document_body is None:
+                raise DocumentExtractionRejected("DOCX body is missing", code="extraction_invalid_document")
+            relationship_ns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+            reference_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+            relationships = {}
+            if "word/_rels/document.xml.rels" in names:
+                for relation in parse_part("word/_rels/document.xml.rels"):
+                    if relation.tag == relationship_ns + "Relationship":
+                        key = relation.get("Id")
+                        if key in relationships:
+                            raise DocumentExtractionRejected("DOCX relationships are ambiguous", code="extraction_invalid_document")
+                        relationships[key] = relation
+            stories = []
+            section_blocks = []
+            inherited = {}
+            included_parts = set()
+            def section(properties):
+                nonlocal section_blocks
+                for kind in ("header", "footer"):
+                    references = [] if properties is None else properties.findall(namespace + kind + "Reference")
+                    if len(references) > 1 or any(ref.get(namespace + "type", "default") != "default" for ref in references):
+                        raise DocumentExtractionRejected("DOCX conditional header/footer layout is unsupported", code="extraction_unsupported_content")
+                    if references:
+                        relation = relationships.get(references[0].get(reference_ns + "id"))
+                        expected = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/" + kind
+                        if relation is None or relation.get("Type") != expected or relation.get("TargetMode", "Internal") != "Internal":
+                            raise DocumentExtractionRejected("DOCX header/footer relationship is unsupported", code="extraction_unsupported_content")
+                        import posixpath
+                        target = relation.get("Target", "")
+                        resolved = posixpath.normpath(posixpath.join("word", target))
+                        if not target or "\\" in target or resolved not in names or not resolved.startswith("word/") or not resolved.endswith(".xml"):
+                            raise DocumentExtractionRejected("DOCX header/footer target is invalid", code="extraction_invalid_document")
+                        inherited[kind] = resolved
+                header, footer = inherited.get("header"), inherited.get("footer")
+                if header and header not in included_parts:
+                    stories.append((header, parse_part(header), None))
+                    included_parts.add(header)
+                stories.append(("word/document.xml", document_root, tuple(section_blocks)))
+                if footer and footer not in included_parts:
+                    stories.append((footer, parse_part(footer), None))
+                    included_parts.add(footer)
+                section_blocks = []
+            for block in document_body:
+                if block.tag == namespace + "sectPr":
+                    section(block)
+                else:
+                    section_blocks.append(block)
+                    props = block.find(namespace + "pPr") if block.tag == namespace + "p" else None
+                    boundary = None if props is None else props.find(namespace + "sectPr")
+                    if boundary is not None:
+                        section(boundary)
+            if section_blocks:
+                section(None)
+            body_counts = {}
+            validated_stories = set()
+            for name, root, selected_blocks in stories:
+                # Body numbering continues across sections. Distinct header/
+                # footer stories never advance the body's list counters.
+                numbering.counts = body_counts if name == "word/document.xml" else {}
+                unsupported = {
+                    "drawing", "pict", "object", "txbxContent", "altChunk",
+                    "footnoteReference", "endnoteReference", "del", "ins", "sdt",
+                    "sym", "moveFrom", "moveTo", "vanish", "customXml",
+                    "fldSimple", "fldChar", "instrText",
+                }
+                unsupported_tags = {namespace + tag for tag in unsupported}
+                math_namespace = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+                unsupported_tags.update({math_namespace + "oMath", math_namespace + "oMathPara"})
+                unsupported_tags.add("{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent")
+                if name not in validated_stories and any(node.tag in unsupported_tags for node in root.iter()):
+                    raise DocumentExtractionRejected("DOCX contains unsupported embedded or revision content", code="extraction_unsupported_content")
+                validated_stories.add(name)
+                body = root.find(namespace + "body") if name == "word/document.xml" else root
+                if body is None:
+                    raise DocumentExtractionRejected("DOCX body is missing", code="extraction_invalid_document")
+                for block in (selected_blocks if selected_blocks is not None else body):
+                    if block.tag == namespace + "p":
+                        append(paragraph(block))
+                    elif block.tag == namespace + "tbl":
+                        if any(node.tag in {namespace + "gridSpan", namespace + "vMerge", namespace + "hMerge", namespace + "gridBefore", namespace + "gridAfter"} for node in block.iter()) or len(list(block.iter(namespace + "tbl"))) != 1:
+                            raise DocumentExtractionRejected("DOCX merged or nested tables are unsupported", code="extraction_unsupported_content")
+                        for row in block.findall(namespace + "tr"):
+                            cells = ["\n".join(paragraph(p) for p in cell.findall(namespace + "p")) for cell in row.findall(namespace + "tc")]
+                            append("\t".join(cells))
+                    elif block.tag != namespace + "sectPr":
+                        raise DocumentExtractionRejected("DOCX block structure is unsupported", code="extraction_unsupported_content")
+    except DocumentExtractionRejected:
+        raise
+    except (etree.XMLSyntaxError, BadZipFile, KeyError, OSError) as error:
+        raise DocumentExtractionRejected("DOCX could not be parsed safely", code="extraction_invalid_document") from error
+    text = "\n".join(parts).strip("\r\n")
+    if not text.strip():
+        raise DocumentExtractionRejected("DOCX did not contain indexable text", code="extraction_invalid_document")
+    return [Document(page_content=text, metadata={"source": source, "extraction_policy": "docx-ordered-tables-v2"})]
+
+
+def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0) -> None:
+    """Collect supported text shapes; reject visual-only slide content."""
+
+    if depth > MAX_PPTX_GROUP_DEPTH:
+        raise DocumentExtractionRejected("PPTX shape nesting is unsafe", code="extraction_resource_limit")
+    nodes[0] += 1
+    if nodes[0] > MAX_PPTX_SHAPE_NODES:
+        raise DocumentExtractionRejected("PPTX contains too many shapes", code="extraction_resource_limit")
+
+    if getattr(shape, "has_table", False):
+        for row in shape.table.rows:
+            # Keep cell positions (including blanks) and row boundaries. A
+            # flat list can attach a dose or negation to the wrong heading.
+            cells = [cell.text.strip() for cell in row.cells]
+            if any(cells):
+                parts.append("\t".join(cells))
+    if getattr(shape, "has_text_frame", False):
+        text = shape.text.strip()
+        if text:
+            parts.append(text)
+    nested = getattr(shape, "shapes", None)
+    if nested is not None:
+        for child in nested:
+            _shape_text(child, parts, nodes=nodes, depth=depth + 1)
+        return
+    if not getattr(shape, "has_table", False) and not getattr(shape, "has_text_frame", False):
+        raise DocumentExtractionRejected("PPTX contains unsupported non-text slide content", code="extraction_unsupported_content")
+
+
+def load_pptx_documents(source: str) -> list[Document]:
+    """Extract visible text per slide from a safely bounded PPTX container."""
+
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    _validate_office_archive(path=path, document_kind="PPTX", required_member="ppt/presentation.xml")
+    try:
+        from pptx import Presentation
+    except ImportError as error:  # pragma: no cover - exercised via import boundary in minimal images
+        raise DocumentExtractionUnavailable("PPTX support requires python-pptx") from error
+    try:
+        presentation = Presentation(str(path))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise DocumentExtractionRejected("PPTX could not be parsed safely", code="extraction_invalid_document") from error
+    if len(presentation.slides) > MAX_PDF_PAGES:
+        raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+
+    documents: list[Document] = []
+    characters = 0
+    for slide_index, slide in enumerate(presentation.slides):
+        parts: list[str] = []
+        nodes = [0]
+        for shape in slide.shapes:
+            _shape_text(shape, parts, nodes=nodes)
+        text = "\n".join(parts).strip("\r\n ")
+        # Blank slides contain no omitted content. Slides containing visual or
+        # embedded objects were rejected above rather than reported as partial
+        # text extraction.
+        if not text:
+            continue
+        characters += len(text)
+        if characters > MAX_EXTRACTED_CHARACTERS:
+            raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+        documents.append(
+            Document(
+                page_content=text,
+                metadata={"source": str(path), "page": slide_index, "slide": slide_index},
+            )
+        )
+    if not documents:
+        raise DocumentExtractionRejected("PPTX did not contain indexable text", code="extraction_invalid_document")
+    return documents
+
+
+@dataclass(frozen=True, slots=True)
+class OcrCapabilities:
+    renderer: str
+    tesseract: str
+    languages: tuple[str, ...]
+
+
+def _configured_languages() -> tuple[str, ...]:
+    raw = os.getenv("RAG_OCR_LANGUAGES", "eng+ara")
+    languages = tuple(part.strip() for part in raw.split("+") if part.strip())
+    if not languages or any(not language.isascii() or not language.replace("_", "").isalnum() for language in languages):
+        raise DocumentExtractionUnavailable("OCR language configuration is invalid")
+    return languages
+
+
+def require_ocr_capabilities() -> OcrCapabilities:
+    """Validate commands and language data before any scan rendering begins."""
+
+    renderer = shutil.which(os.getenv("RAG_OCR_RENDERER", "pdftoppm"))
+    tesseract = shutil.which(os.getenv("RAG_OCR_TESSERACT", "tesseract"))
+    if renderer is None or tesseract is None:
+        raise DocumentExtractionUnavailable(
+            "Scanned PDF OCR requires local pdftoppm and tesseract capabilities"
+        )
+    languages = _configured_languages()
+    try:
+        result = subprocess.run(
+            [tesseract, "--list-langs"],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=OCR_COMMAND_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise DocumentExtractionUnavailable("Tesseract OCR capability check failed") from error
+    available = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    missing = set(languages) - available
+    if missing:
+        raise DocumentExtractionUnavailable("Configured Tesseract OCR language data is unavailable")
+    return OcrCapabilities(renderer=renderer, tesseract=tesseract, languages=languages)
+
+
+def _page_pixels(page, *, dpi: int = 200) -> int:
+    box = page.mediabox
+    width = max(0.0, float(box.width))
+    height = max(0.0, float(box.height))
+    pixels = int((width * dpi / 72) * (height * dpi / 72))
+    if pixels <= 0 or pixels > MAX_OCR_PAGE_PIXELS:
+        raise DocumentExtractionRejected("PDF OCR page exceeds pixel safety limit", code="extraction_resource_limit")
+    return pixels
+
+
+def _run_checked(command: list[str], *, timeout: int, failure: str) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DocumentExtractionUnavailable("PDF OCR capability became unavailable") from error
+    except subprocess.CalledProcessError as error:
+        raise DocumentExtractionRejected(failure) from error
+
+
+def _ocr_command_timeout(*, started_at: float) -> int:
+    remaining = OCR_DOCUMENT_TIMEOUT_SECONDS - (monotonic() - started_at)
+    if remaining <= 0:
+        raise DocumentExtractionRejected("PDF OCR exceeded document timeout", code="extraction_timeout")
+    return max(1, min(OCR_COMMAND_TIMEOUT_SECONDS, int(remaining)))
+
+
+from .pdf_quality_policy import (
+    PDF_ARABIC_QUALITY_POLICY, PDF_QUALITY_TIMEOUT_SECONDS, PDF_QUALITY_MAX_OUTPUT_BYTES,
+    ARABIC_LETTER_PATTERN, NUMERIC_LEXEME_PATTERN, NEGATION_LEXEME_PATTERN,
+)
+_ARABIC_LETTER = re.compile(ARABIC_LETTER_PATTERN)
+_NUMERIC_LEXEME = re.compile(NUMERIC_LEXEME_PATTERN)
+_NEGATION_LEXEME = re.compile(NEGATION_LEXEME_PATTERN)
+
+
+def _quality_uncertain():
+    return DocumentExtractionRejected("PDF text extraction requires review", code="extraction_quality_uncertain")
+
+
+def _bounded_pdf_comparison(command: list[str], *, deadline: float, max_bytes: int) -> bytes:
+    """Drain a fixed local command with hard output/deadline caps; never log text."""
+    if max_bytes < 1 or monotonic() >= deadline:
+        raise _quality_uncertain()
+    process = None
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        assert process.stdout is not None
+        output = bytearray()
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while True:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise _quality_uncertain()
+                if not selector.select(timeout=remaining):
+                    raise _quality_uncertain()
+                block = os.read(process.stdout.fileno(), min(65536, max_bytes - len(output) + 1))
+                if not block:
+                    break
+                output.extend(block)
+                if len(output) > max_bytes:
+                    raise _quality_uncertain()
+        if process.wait(timeout=max(0.001, deadline - monotonic())) != 0:
+            raise _quality_uncertain()
+        return bytes(output)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise _quality_uncertain() from error
+    finally:
+        if process is not None:
+            # Also terminate descendants retaining stdout after their parent
+            # exits; a deadline must release the actual local parser work.
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            if process.stdout is not None:
+                process.stdout.close()
+
+
+def _check_arabic_pdf_quality(path: Path, texts: list[str], *, deadline: float) -> None:
+    """A disagreement gate, never an assertion that agreeing engines are correct.
+
+    Compare exact ordered lexemes: no Arabic spelling/digit normalization or
+    correction. Raw alternatives stay in memory only; originals use the normal
+    staged source retention. Applies to newly extracted text PDFs, not indexes.
+    """
+    sensitive = [(index, text) for index, text in enumerate(texts)
+                 if _ARABIC_LETTER.search(text) and (_NUMERIC_LEXEME.search(text) or _NEGATION_LEXEME.search(text))]
+    if not sensitive:
+        return
+    executable = shutil.which("pdftotext")
+    if executable is None:
+        raise _quality_uncertain()
+    remaining_bytes = PDF_QUALITY_MAX_OUTPUT_BYTES
+    for index, text in sensitive:
+        raw = _bounded_pdf_comparison([executable, "-enc", "UTF-8", "-f", str(index + 1), "-l", str(index + 1), str(path.resolve()), "-"],
+                                      deadline=deadline, max_bytes=remaining_bytes)
+        remaining_bytes -= len(raw)
+        try:
+            compared = raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise _quality_uncertain() from error
+        if (_NUMERIC_LEXEME.findall(text) != _NUMERIC_LEXEME.findall(compared)
+                or _NEGATION_LEXEME.findall(text) != _NEGATION_LEXEME.findall(compared)):
+            raise _quality_uncertain()
+
+
+def _decorative_pdf_full_page_fill(page: object, reader: object) -> bool:
+    """Recognize one deliberately narrow kind of textless decorative page.
+
+    A textless page normally needs OCR.  The sole exception is a page whose
+    entire content stream paints exactly one untransformed device-RGB
+    rectangle over its MediaBox.  That admits intentionally solid versos
+    without silently dropping a scan, image, diagram, crop, clip, or text.
+    Returning ``False`` on every parsing ambiguity keeps the OCR policy
+    fail-closed.
+    """
+
+    try:
+        from pypdf.generic import ContentStream
+
+        # A crop, rotation, annotation, or any other page-level surface can
+        # make an apparently simple content stream visually meaningful.
+        # Standard print boxes are accepted only when identical to MediaBox;
+        # PieceInfo/Tabs are non-rendering producer metadata.  Everything
+        # else, including /Annots and transparency groups, stays OCR-bound.
+        allowed_page_keys = {
+            "/Type", "/Parent", "/Resources", "/MediaBox", "/Contents",
+            "/CropBox", "/ArtBox", "/BleedBox", "/TrimBox", "/Rotate", "/Tabs", "/PieceInfo",
+        }
+        if set(page.keys()) - allowed_page_keys:
+            return False
+        media_box = page.mediabox
+        bounds = tuple(_finite_pdf_number(value) for value in (media_box.left, media_box.bottom, media_box.right, media_box.top))
+        if any(value is None for value in bounds):
+            return False
+        if any(
+            not _same_pdf_box(page.get(key), bounds)
+            for key in ("/CropBox", "/ArtBox", "/BleedBox", "/TrimBox")
+            if page.get(key) is not None
+        ) or _finite_pdf_number(page.get("/Rotate", 0)) != 0:
+            return False
+        resources = page.get("/Resources")
+        resources = resources.get_object() if hasattr(resources, "get_object") else resources
+        if not isinstance(resources, Mapping) or set(resources) - {"/ExtGState"}:
+            return False
+        ext_states = resources.get("/ExtGState", {})
+        ext_states = ext_states.get_object() if hasattr(ext_states, "get_object") else ext_states
+        if not isinstance(ext_states, Mapping) or len(ext_states) > 1:
+            return False
+        stream = page.get_contents()
+        if stream is None:
+            return False
+        operations = ContentStream(stream, reader).operations
+        if len(operations) not in {3, 4}:
+            return False
+        colour, rectangle, fill = operations[0], operations[-2], operations[-1]
+        if colour[1] != b"rg" or rectangle[1] != b"re" or fill[1] not in {b"f", b"f*"}:
+            return False
+        if fill[0] or len(colour[0]) != 3 or len(rectangle[0]) != 4:
+            return False
+        components = tuple(_finite_pdf_number(value) for value in colour[0])
+        if any(value is None or value < 0 or value > 1 for value in components):
+            return False
+        if len(operations) == 4:
+            state_operands, state_operator = operations[1]
+            if state_operator != b"gs" or len(state_operands) != 1:
+                return False
+            state_name = str(state_operands[0])
+            if state_name not in ext_states or not _neutral_pdf_graphics_state(ext_states[state_name]):
+                return False
+        elif ext_states:
+            return False
+        rectangle_values = tuple(_finite_pdf_number(value) for value in rectangle[0])
+        if any(value is None for value in rectangle_values):
+            return False
+        left, bottom, right, top = bounds
+        x, y, width, height = rectangle_values
+        return right > left and top > bottom and _same_pdf_number(x, left) and _same_pdf_number(y, bottom) and _same_pdf_number(width, right - left) and _same_pdf_number(height, top - bottom)
+    except Exception:
+        return False
+
+
+def _finite_pdf_number(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return numeric if isfinite(numeric) else None
+
+
+def _same_pdf_number(left: float, right: float) -> bool:
+    # PDF coordinate precision is decimal, so this is an exact-geometry
+    # comparison with only a small parser-representation tolerance.
+    return abs(left - right) <= 1e-6
+
+
+def _same_pdf_box(value: object, bounds: tuple[float | None, ...]) -> bool:
+    try:
+        values = tuple(_finite_pdf_number(item) for item in value)
+    except TypeError:
+        return False
+    return len(values) == 4 and all(
+        item is not None and expected is not None and _same_pdf_number(item, expected)
+        for item, expected in zip(values, bounds, strict=True)
+    )
+
+
+def _neutral_pdf_graphics_state(value: object) -> bool:
+    value = value.get_object() if hasattr(value, "get_object") else value
+    if not isinstance(value, Mapping):
+        return False
+    allowed = {"/Type", "/AIS", "/BM", "/CA", "/OP", "/OPM", "/SA", "/SMask", "/ca", "/op"}
+    if set(value) - allowed:
+        return False
+    return (
+        str(value.get("/Type", "/ExtGState")) == "/ExtGState"
+        and _pdf_boolean(value.get("/AIS", False), expected=False)
+        and str(value.get("/BM", "/Normal")) == "/Normal"
+        and _finite_pdf_number(value.get("/CA", 1)) == 1
+        and _pdf_boolean(value.get("/OP", False), expected=False)
+        and value.get("/OPM", 1) == 1
+        and _pdf_boolean(value.get("/SA", True), expected=True)
+        and str(value.get("/SMask", "/None")) == "/None"
+        and _finite_pdf_number(value.get("/ca", 1)) == 1
+        and _pdf_boolean(value.get("/op", False), expected=False)
+    )
+
+
+def _pdf_boolean(value: object, *, expected: bool) -> bool:
+    """Accept pypdf's BooleanObject without truthiness coercion."""
+
+    try:
+        from pypdf.generic import BooleanObject
+    except ImportError:  # pragma: no cover - called only after PdfReader import
+        return False
+    if type(value) is bool:
+        return value is expected
+    return isinstance(value, BooleanObject) and value.value is expected
+
+
+# --- BEGIN logical-order PDF text (RTL digit-reversal fix) -------------------
+#
+# pypdf's plain extractor (6.19.0, ``_text_extraction.get_display_str``) never
+# uses glyph positions. It guesses RTL order from content-stream order by
+# *prepending* every RTL or "neutral" character, and its neutral table
+# (``pypdf/_utils.py`` NEUTRAL_CHARACTER_RANGES) includes Arabic-Indic and
+# Persian digits plus the Arabic decimal/thousands separators. Digits are always
+# laid out left-to-right, so prepending them reverses every Arabic-Indic number
+# whatever order the producer stored the glyphs in (`١٥` -> `٥١`, `٠٫٥` ->
+# `٥٫٠`). The same guess reverses the letters of producers that store glyphs
+# in logical order (Quartz/CoreText) and, on a direction switch, discards text
+# accumulated so far (FPDF/HarfBuzz lines lose whole Western-digit segments).
+#
+# The repair below reads where each glyph is painted, not the order it was
+# written: it rebuilds each line in visual (left-to-right) order from the
+# glyph geometry, then undoes the Unicode Bidirectional Algorithm display
+# reordering (UAX #9 W1-W7, N1-N2, I1-I2, inverse of L2). Glyph text is the
+# font's own ToUnicode output, copied verbatim: no digit-form, letter or
+# presentation-form normalisation is applied. It runs only on pages whose
+# pypdf text contains an RTL character, so LTR-only pages are byte-identical.
+
+_PDF_RTL_BIDI = frozenset({"R", "AL"})
+_PDF_STRONG_BIDI = frozenset({"L", "R", "AL"})
+_PDF_NEUTRAL_BIDI = frozenset({"B", "S", "WS", "ON", "BN", "LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"})
+_PDF_NUMBER_TOKEN = re.compile(r"[0-9\u0660-\u0669\u06f0-\u06f9]+(?:[.,:/\u066b\u066c][0-9\u0660-\u0669\u06f0-\u06f9]+)*")
+_PDF_MAX_FORM_DEPTH = 8
+# Inter-glyph gap, as a fraction of the font size, read as a word break when
+# the producer painted no space glyph (about 2/3 of a typical space advance).
+_PDF_WORD_GAP_EM = 0.2
+_PDF_LINE_TOLERANCE_EM = 0.45
+_PDF_MATRIX_TOLERANCE = 1e-6
+
+
+class _PdfLogicalOrderUnavailable(Exception):
+    """The page uses text geometry this reconstruction does not model."""
+
+
+@dataclass(slots=True)
+class _PdfGlyph:
+    text: str
+    left: float
+    right: float
+    baseline: float
+    size: float
+    order: int
+
+
+def _pdf_matrix_multiply(m: list[float], n: list[float]) -> list[float]:
+    return [
+        m[0] * n[0] + m[1] * n[2],
+        m[0] * n[1] + m[1] * n[3],
+        m[2] * n[0] + m[3] * n[2],
+        m[2] * n[1] + m[3] * n[3],
+        m[4] * n[0] + m[5] * n[2] + n[4],
+        m[4] * n[1] + m[5] * n[3] + n[5],
+    ]
+
+
+def _pdf_numbers(operands: list, count: int) -> list[float]:
+    values = [_finite_pdf_number(value) for value in operands[:count]]
+    if len(values) != count or any(value is None for value in values):
+        raise _PdfLogicalOrderUnavailable("malformed text operator")
+    return values  # type: ignore[return-value]
+
+
+def _pdf_page_fonts(resources: object) -> dict[str, object]:
+    from pypdf._font import Font
+
+    resources = resources.get_object() if hasattr(resources, "get_object") else resources
+    fonts: dict[str, object] = {}
+    if not isinstance(resources, Mapping):
+        return fonts
+    font_resources = resources.get("/Font")
+    font_resources = font_resources.get_object() if hasattr(font_resources, "get_object") else font_resources
+    if not isinstance(font_resources, Mapping):
+        return fonts
+    for name, reference in font_resources.items():
+        try:
+            dictionary = reference.get_object()
+            font = Font.from_font_resource(dictionary)
+        except Exception:  # an unparsable font is simply unmodelled; Tf then refuses
+            continue
+        # Mirror pypdf's own space-width override so widths agree with it.
+        if font.character_widths.get(font.space_char, 0) == 0:
+            font.space_width = 200.0
+        encoding = str(dictionary.get("/Encoding", ""))
+        if str(dictionary.get("/Subtype")) == "/Type3" or encoding.endswith("-V"):
+            font = None  # FontMatrix / vertical writing: geometry not modelled
+        fonts[str(name)] = font
+    return fonts
+
+
+def _pdf_decode(font: object, data: bytes) -> str:
+    encoding = font.encoding
+    if isinstance(encoding, str):
+        try:
+            return data.decode(encoding, "surrogatepass")
+        except (UnicodeDecodeError, LookupError):  # same fallback as pypdf
+            return data.decode("charmap", "surrogatepass")
+    return "".join(encoding[byte] if byte in encoding else chr(byte) for byte in data)
+
+
+def _pdf_page_glyphs(page: object, reader: object, *, limit: int) -> list[_PdfGlyph]:
+    """Interpret text-showing operators and record where every glyph lands."""
+
+    from pypdf.generic import ContentStream
+
+    glyphs: list[_PdfGlyph] = []
+
+    def run(contents: object, resources: object, ctm: list[float], depth: int) -> None:
+        if depth > _PDF_MAX_FORM_DEPTH:
+            raise _PdfLogicalOrderUnavailable("form nesting too deep")
+        fonts = _pdf_page_fonts(resources)
+        resolved = resources.get_object() if hasattr(resources, "get_object") else resources
+        xobjects = resolved.get("/XObject", {}) if isinstance(resolved, Mapping) else {}
+        xobjects = xobjects.get_object() if hasattr(xobjects, "get_object") else xobjects
+        state = {"ctm": ctm, "font": None, "size": 0.0, "Tc": 0.0, "Tw": 0.0, "Th": 1.0, "TL": 0.0}
+        stack: list[dict] = []
+        tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        tlm = tm
+
+        def show(data: object) -> None:
+            nonlocal tm
+            font = state["font"]
+            if font is None:
+                raise _PdfLogicalOrderUnavailable("text shown without a modelled font")
+            raw = bytes(data.original_bytes if hasattr(data, "original_bytes") else data)
+            size, th = state["size"], state["Th"]
+            for character in _pdf_decode(font, raw):
+                width = font.space_width if character == font.space_char else font.get_text_width(character)
+                text = font.character_map.get(character, character)
+                matrix = _pdf_matrix_multiply(tm, state["ctm"])
+                a, b, c, d = matrix[:4]
+                if a <= 0 or d <= 0 or abs(b) > _PDF_MATRIX_TOLERANCE * max(1.0, abs(a)) or abs(c) > _PDF_MATRIX_TOLERANCE * max(1.0, abs(d)):
+                    raise _PdfLogicalOrderUnavailable("rotated, skewed or mirrored text")
+                extent = width / 1000.0 * size * th
+                start = matrix[4]
+                if text:
+                    glyphs.append(_PdfGlyph(text=text, left=start, right=start + extent * a,
+                                            baseline=matrix[5], size=abs(size * d), order=len(glyphs)))
+                    if len(glyphs) > limit:
+                        raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+                advance = (width / 1000.0 * size + state["Tc"] + (state["Tw"] if character == " " and font.sub_type != "Type0" else 0.0)) * th
+                tm = _pdf_matrix_multiply([1.0, 0.0, 0.0, 1.0, advance, 0.0], tm)
+
+        def move(tx: float, ty: float) -> None:
+            nonlocal tm, tlm
+            tlm = _pdf_matrix_multiply([1.0, 0.0, 0.0, 1.0, tx, ty], tlm)
+            tm = tlm
+
+        for operands, operator in ContentStream(contents, reader, "bytes").operations:
+            if operator == b"q":
+                stack.append(dict(state))
+            elif operator == b"Q":
+                if stack:
+                    state.update(stack.pop())
+            elif operator == b"cm":
+                state["ctm"] = _pdf_matrix_multiply(_pdf_numbers(operands, 6), state["ctm"])
+            elif operator == b"BT":
+                tm = tlm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            elif operator == b"Tf":
+                if len(operands) < 2:
+                    raise _PdfLogicalOrderUnavailable("malformed Tf")
+                if str(operands[0]) not in fonts:
+                    raise _PdfLogicalOrderUnavailable("unknown font resource")
+                state["font"] = fonts[str(operands[0])]
+                state["size"] = _pdf_numbers(operands[1:], 1)[0]
+            elif operator == b"Tc":
+                state["Tc"] = _pdf_numbers(operands, 1)[0]
+            elif operator == b"Tw":
+                state["Tw"] = _pdf_numbers(operands, 1)[0]
+            elif operator == b"Tz":
+                state["Th"] = _pdf_numbers(operands, 1)[0] / 100.0
+            elif operator == b"TL":
+                state["TL"] = _pdf_numbers(operands, 1)[0]
+            elif operator == b"Td":
+                move(*_pdf_numbers(operands, 2))
+            elif operator == b"TD":
+                tx, ty = _pdf_numbers(operands, 2)
+                state["TL"] = -ty
+                move(tx, ty)
+            elif operator == b"Tm":
+                tm = tlm = _pdf_numbers(operands, 6)
+            elif operator == b"T*":
+                move(0.0, -state["TL"])
+            elif operator == b"Tj":
+                if operands:
+                    show(operands[0])
+            elif operator == b"'":
+                move(0.0, -state["TL"])
+                if operands:
+                    show(operands[0])
+            elif operator == b'"':
+                if len(operands) < 3:
+                    raise _PdfLogicalOrderUnavailable("malformed \" operator")
+                state["Tw"], state["Tc"] = _pdf_numbers(operands, 2)
+                move(0.0, -state["TL"])
+                show(operands[2])
+            elif operator == b"TJ":
+                for item in operands[0] if operands else []:
+                    if isinstance(item, (bytes, str)):
+                        show(item)
+                    else:
+                        adjustment = _finite_pdf_number(item)
+                        if adjustment is None:
+                            raise _PdfLogicalOrderUnavailable("malformed TJ")
+                        tm = _pdf_matrix_multiply([1.0, 0.0, 0.0, 1.0, -adjustment / 1000.0 * state["size"] * state["Th"], 0.0], tm)
+            elif operator == b"Do" and operands and isinstance(xobjects, Mapping) and str(operands[0]) in xobjects:
+                xobject = xobjects[str(operands[0])].get_object()
+                if str(xobject.get("/Subtype")) != "/Form":
+                    continue
+                matrix = _pdf_numbers(list(xobject.get("/Matrix", [1, 0, 0, 1, 0, 0])), 6)
+                run(xobject, xobject.get("/Resources", resources), _pdf_matrix_multiply(matrix, state["ctm"]), depth + 1)
+
+    run(page.get_contents(), page.get("/Resources"), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 0)
+    return glyphs
+
+
+def _pdf_bidi_class(text: str) -> str:
+    classes = [unicodedata.bidirectional(character) or "ON" for character in text]
+    for value in classes:
+        if value in _PDF_STRONG_BIDI:
+            return value
+    return classes[0] if classes else "ON"
+
+
+def _pdf_resolve_levels(classes: list[str], base: int, follows_ltr: frozenset[int] = frozenset()) -> list[int]:
+    """UAX #9 W1-W7, N1-N2 and I1-I2 for one paragraph without embeddings.
+
+    ``follows_ltr`` lists positions whose logical predecessor strong type is
+    known to be L even though it does not precede them in ``classes`` (see
+    ``_pdf_visual_line_to_logical``); W2 and W7 use that instead.
+    """
+
+    sos = "R" if base % 2 else "L"
+    types = ["ON" if value in _PDF_NEUTRAL_BIDI else value for value in classes]
+    previous = sos
+    for index, value in enumerate(types):  # W1
+        if value == "NSM":
+            types[index] = previous if previous not in {"LRI", "RLI", "FSI", "PDI"} else "ON"
+        previous = types[index]
+    strong = sos
+    for index, value in enumerate(types):  # W2
+        if value in _PDF_STRONG_BIDI:
+            strong = value
+        elif value == "EN" and strong == "AL" and index not in follows_ltr:
+            types[index] = "AN"
+    types = ["R" if value == "AL" else value for value in types]  # W3
+    for index in range(1, len(types) - 1):  # W4
+        left, middle, right = types[index - 1], types[index], types[index + 1]
+        if middle == "ES" and left == right == "EN":
+            types[index] = "EN"
+        elif middle == "CS" and left == right and left in {"EN", "AN"}:
+            types[index] = left
+    index = 0
+    while index < len(types):  # W5
+        if types[index] != "ET":
+            index += 1
+            continue
+        end = index
+        while end < len(types) and types[end] == "ET":
+            end += 1
+        if (index > 0 and types[index - 1] == "EN") or (end < len(types) and types[end] == "EN"):
+            types[index:end] = ["EN"] * (end - index)
+        index = end
+    types = ["ON" if value in {"ES", "ET", "CS"} else value for value in types]  # W6
+    strong = sos
+    for index, value in enumerate(types):  # W7
+        if value in {"L", "R"}:
+            strong = value
+        elif value == "EN" and (strong == "L" or index in follows_ltr):
+            types[index] = "L"
+    embedding = "R" if base % 2 else "L"
+    index = 0
+    while index < len(types):  # N1, N2
+        if types[index] != "ON":
+            index += 1
+            continue
+        end = index
+        while end < len(types) and types[end] == "ON":
+            end += 1
+        before = sos if index == 0 else ("R" if types[index - 1] in {"EN", "AN"} else types[index - 1])
+        after = sos if end == len(types) else ("R" if types[end] in {"EN", "AN"} else types[end])
+        types[index:end] = [before if before == after else embedding] * (end - index)
+        index = end
+    levels = []
+    for value in types:  # I1, I2
+        if base % 2 == 0:
+            levels.append(base + (1 if value == "R" else 2 if value in {"AN", "EN"} else 0))
+        else:
+            levels.append(base + (1 if value in {"L", "EN", "AN"} else 0))
+    return levels
+
+
+_PDF_UNIT_WORDS = frozenset({
+    "g", "mg", "mcg", "µg", "μg", "ng", "pg", "kg", "l", "ml", "dl", "µl", "μl", "fl",
+    "mol", "mmol", "µmol", "μmol", "nmol", "pmol", "meq", "mosm", "iu", "miu", "units", "unit",
+    "mmhg", "cmh2o", "kpa", "°c", "°f", "bpm", "cm", "mm", "km", "m2", "m²", "h", "hr", "hrs",
+    "min", "sec", "day", "days", "wk", "wks", "kcal", "cal",
+})
+
+
+def _pdf_unit_to_left(units: list[str], index: int) -> bool:
+    """Whether a measurement unit is painted immediately left of ``index``."""
+
+    end = index
+    while end > 0 and units[end - 1].isspace():
+        end -= 1
+    start = end
+    while start > 0 and _pdf_bidi_class(units[start - 1]) in {"L", "ON", "CS", "ET"} and not units[start - 1].isspace():
+        start -= 1
+    word = "".join(units[start:end]).lower()
+    if "°" in word:  # "°C" paints as "C°": the degree sign is a neutral
+        return word.replace("°", "") in {"c", "f"}
+    return bool(word) and all(part in _PDF_UNIT_WORDS for part in word.split("/") if part)
+
+
+def _pdf_visual_line_to_logical(units: list[str], *, page_prefers_rtl: bool) -> str:
+    """Invert UAX #9 display reordering for one visually ordered line."""
+
+    classes = [_pdf_bidi_class(unit) for unit in units]
+    if not any(value in {"R", "AL", "AN"} for value in classes):
+        return "".join(units)  # nothing right-to-left: paint order is logical
+    strong = [value for value in classes if value in _PDF_STRONG_BIDI]
+    leftmost_rtl = bool(strong) and strong[0] in _PDF_RTL_BIDI
+    rightmost_rtl = bool(strong) and strong[-1] in _PDF_RTL_BIDI
+    if strong and leftmost_rtl == rightmost_rtl:
+        base = 1 if rightmost_rtl else 0
+    else:  # No letters, or genuinely ambiguous edges: the page's script decides.
+        base = 1 if page_prefers_rtl else 0
+    # In an RTL line the reversed visual sequence is logical except inside
+    # left-to-right runs, whose content is still reversed. W2/W7 look back
+    # for the previous strong type, so for a number the right answer is the
+    # strong type painted to its *left* when that is a Latin letter in the
+    # same left-to-right run ("PDF: 8", "Paracetamol 500 mg").
+    # The rendering cannot tell "IL-6" / "PDF: 8" (label, then number) from
+    # "2.5 mg/kg" / "38.5°C" (number, then unit): both paint the Latin run to
+    # the left of the number. A unit to the left is read as following the
+    # number; any other Latin run is read as preceding it. Digits themselves
+    # are left-to-right in every reading, so this only places whole runs.
+    # The decision is made once per span between strong letters, so every
+    # digit and separator of one number is always classified together.
+    follows_ltr: set[int] = set()
+    if base:
+        last_strong, decision = None, None
+        for index, value in enumerate(classes):
+            if value in _PDF_STRONG_BIDI:
+                last_strong, decision = value, None
+                continue
+            if decision is None and value in {"EN", "AN"}:
+                decision = last_strong == "L" and not _pdf_unit_to_left(units, index)
+            if decision:
+                follows_ltr.add(len(classes) - 1 - index)
+    pseudo_logical = classes[::-1] if base else classes
+    levels = _pdf_resolve_levels(pseudo_logical, base, frozenset(follows_ltr))
+    if base:
+        levels = levels[::-1]
+    items = list(zip(units, levels, strict=True))
+    lowest_odd = base + 1 if base % 2 == 0 else base
+    for level in range(lowest_odd, max(levels) + 1):  # inverse of rule L2
+        index = 0
+        while index < len(items):
+            if items[index][1] < level:
+                index += 1
+                continue
+            end = index
+            while end < len(items) and items[end][1] >= level:
+                end += 1
+            items[index:end] = items[index:end][::-1]
+            index = end
+    logical = "".join(unit for unit, _ in items)
+    # Invariant, not heuristic: every number is painted left-to-right, so the
+    # page shows each number's digits in their true order. The rebuilt line
+    # must contain exactly the painted numbers, each digit-for-digit.
+    if Counter(_PDF_NUMBER_TOKEN.findall("".join(units))) != Counter(_PDF_NUMBER_TOKEN.findall(logical)):
+        raise _PdfLogicalOrderUnavailable("numbers changed during reordering")
+    return logical
+
+
+def _pdf_attach_marks(glyphs: list[_PdfGlyph]) -> list[_PdfGlyph]:
+    """Keep each combining mark with its base letter.
+
+    A mark is painted next to its base: after it when the producer writes
+    logical order (CoreText), before it when the producer writes right-to-left
+    clusters in visual order (HarfBuzz). Where a mark lands horizontally is
+    not used, because producers place marks with anchor offsets.
+    """
+
+    marks = {id(glyph) for glyph in glyphs if all(unicodedata.bidirectional(c) == "NSM" for c in glyph.text)}
+    if not marks:
+        return glyphs
+    by_order = sorted(glyphs, key=lambda glyph: glyph.order)
+
+    def base(candidates: list[_PdfGlyph]) -> _PdfGlyph | None:
+        return next((other for other in candidates if id(other) not in marks and not other.text.isspace()), None)
+
+    for position, glyph in enumerate(by_order):
+        if id(glyph) not in marks:
+            continue
+        before = base(list(reversed(by_order[max(0, position - 4):position])))
+        after = base(by_order[position + 1:position + 5])
+        if before is None or after is None:
+            host = before or after
+        else:
+            advancing_right = (after.left + after.right) > (before.left + before.right)
+            host = after if advancing_right and _pdf_rtl_mark(glyph.text) else before
+        if host is None or abs(host.baseline - glyph.baseline) > max(host.size, glyph.size):
+            raise _PdfLogicalOrderUnavailable("combining mark without a base glyph")
+        host.text += glyph.text
+    return [glyph for glyph in glyphs if id(glyph) not in marks]
+
+
+def _pdf_rtl_mark(text: str) -> bool:
+    return any(0x0591 <= ord(c) <= 0x05C7 or 0x0610 <= ord(c) <= 0x061A or 0x064B <= ord(c) <= 0x065F
+               or ord(c) == 0x0670 or 0x06D6 <= ord(c) <= 0x06ED or 0x08D3 <= ord(c) <= 0x08FF for c in text)
+
+
+def _pdf_page_logical_text(page: object, reader: object, *, limit: int) -> str:
+    glyphs = _pdf_attach_marks(_pdf_page_glyphs(page, reader, limit=limit))
+    # Lines follow the producer's paint order, exactly as pypdf's own output
+    # does: a new line starts when the next painted glyph leaves the current
+    # baseline. Only the order *within* a line is rebuilt from geometry, so
+    # column and block order are no different from the existing extractor.
+    lines: list[list[_PdfGlyph]] = []
+    for glyph in sorted(glyphs, key=lambda item: item.order):
+        if lines and abs(lines[-1][0].baseline - glyph.baseline) <= _PDF_LINE_TOLERANCE_EM * max(lines[-1][0].size, glyph.size):
+            lines[-1].append(glyph)
+        else:
+            lines.append([glyph])
+    rtl = sum(1 for glyph in glyphs if _pdf_bidi_class(glyph.text) in _PDF_RTL_BIDI)
+    ltr = sum(1 for glyph in glyphs if _pdf_bidi_class(glyph.text) == "L")
+    output: list[str] = []
+    for line in lines:
+        line.sort(key=lambda glyph: ((glyph.left + glyph.right) / 2, glyph.order))
+        units: list[str] = []
+        previous: _PdfGlyph | None = None
+        for glyph in line:
+            if glyph.text.isspace():
+                if units and units[-1] != " ":
+                    units.append(" ")
+                previous = glyph
+                continue
+            if (previous is not None and units and units[-1] != " "
+                    and glyph.left - previous.right > _PDF_WORD_GAP_EM * max(glyph.size, previous.size)):
+                units.append(" ")
+            units.append(glyph.text)
+            previous = glyph
+        while units and units[-1] == " ":
+            units.pop()
+        while units and units[0] == " ":
+            units.pop(0)
+        if units:
+            output.append(_pdf_visual_line_to_logical(units, page_prefers_rtl=rtl >= ltr))
+    return "\n".join(output)
+
+
+def _pdf_has_rtl(text: str) -> bool:
+    return any(unicodedata.bidirectional(character) in _PDF_RTL_BIDI for character in text)
+
+# --- END logical-order PDF text -----------------------------------------------
+
+
+def _pdf_rtl_page_text(page: object, reader: object, *, extracted_by_pypdf: str) -> str:
+    """Logical-order text for a page on which pypdf found right-to-left text."""
+
+    try:
+        text = _pdf_page_logical_text(page, reader, limit=MAX_EXTRACTED_CHARACTERS).strip()
+    except DocumentExtractionRejected:
+        raise
+    except Exception:  # unmodelled geometry or a parser edge pypdf tolerated
+        text = ""
+    if text:
+        return text
+    # pypdf's own right-to-left ordering is the defect repaired above. Without
+    # a verified logical order a page that carries numbers must not pass.
+    if _NUMERIC_LEXEME.search(extracted_by_pypdf):
+        raise _quality_uncertain()
+    return extracted_by_pypdf
+
+
+def load_pdf_documents(source: str) -> list[Document]:
+    """Extract PDF page text, OCRing text-empty pages except a solid verso."""
+
+    quality_deadline = monotonic() + PDF_QUALITY_TIMEOUT_SECONDS
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(str(path))
+        page_count = len(reader.pages)
+    except Exception as error:
+        raise DocumentExtractionRejected("PDF could not be read safely", code="extraction_invalid_document") from error
+    if not page_count or page_count > MAX_PDF_PAGES:
+        raise DocumentExtractionRejected("PDF exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+
+    # Do not materialize every page or decode every text stream before the
+    # document character limit can stop extraction. The PDF parser itself is
+    # still in-process; worker isolation remains the residual hardening
+    # boundary for hostile compressed/object streams.
+    extracted: list[str] = []
+    total = 0
+    for index in range(page_count):
+        text = (reader.pages[index].extract_text() or "").strip()
+        if text and _pdf_has_rtl(text):
+            text = _pdf_rtl_page_text(reader.pages[index], reader, extracted_by_pypdf=text)
+        if text:
+            total += len(text)
+            if total > MAX_EXTRACTED_CHARACTERS:
+                raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+        extracted.append(text)
+    _check_arabic_pdf_quality(path, extracted, deadline=quality_deadline)
+    decorative_blank_indices = {
+        index for index, text in enumerate(extracted)
+        if not text and _decorative_pdf_full_page_fill(reader.pages[index], reader)
+    }
+    blank_indices = [index for index, text in enumerate(extracted) if not text and index not in decorative_blank_indices]
+    capability: OcrCapabilities | None = None
+    if blank_indices:
+        capability = require_ocr_capabilities()
+        started_at = monotonic()
+        with tempfile.TemporaryDirectory(prefix="rag-pdf-ocr-") as directory:
+            temporary = Path(directory)
+            for index in blank_indices:
+                _page_pixels(reader.pages[index])
+                image_prefix = temporary / f"page-{index + 1}"
+                _run_checked(
+                    [
+                        capability.renderer,
+                        "-f",
+                        str(index + 1),
+                        "-l",
+                        str(index + 1),
+                        "-r",
+                        "200",
+                        "-png",
+                        "-singlefile",
+                        str(path),
+                        str(image_prefix),
+                    ],
+                    timeout=_ocr_command_timeout(started_at=started_at),
+                    failure="PDF rendering for OCR failed",
+                )
+                image_path = image_prefix.with_suffix(".png")
+                if not image_path.is_file() or image_path.stat().st_size > MAX_OCR_RENDERED_BYTES:
+                    raise DocumentExtractionRejected("PDF OCR rendering exceeded safety limit", code="extraction_resource_limit")
+                recognized = _run_checked(
+                    [capability.tesseract, str(image_path), "stdout", "-l", "+".join(capability.languages), "--psm", "3"],
+                    timeout=_ocr_command_timeout(started_at=started_at),
+                    failure="PDF OCR failed",
+                ).stdout.strip()
+                if not recognized:
+                    raise DocumentExtractionRejected("PDF OCR did not extract text from every scanned page", code="extraction_invalid_document")
+                total += len(recognized)
+                if total > MAX_EXTRACTED_CHARACTERS:
+                    raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+                extracted[index] = recognized
+
+    documents: list[Document] = []
+    for page_index, text in enumerate(extracted):
+        if not text and page_index not in decorative_blank_indices:
+            raise DocumentExtractionRejected("PDF did not contain indexable text on every page", code="extraction_invalid_document")
+        documents.append(Document(page_content=text, metadata={"source": str(path), "page": page_index}))
+    return documents

@@ -9,6 +9,7 @@ from langchain_core.documents import Document
 
 from scr.helper import MAX_DIRECTORY_FILES, MAX_EXTRACTED_CHARACTERS, MAX_PDF_PAGES
 
+from .extraction import load_docx_documents, load_pdf_documents, load_pptx_documents
 from .safe_web import SafeWebFetchError, load_public_webpage, validate_public_url
 
 
@@ -17,6 +18,7 @@ class InputKind(StrEnum):
     TEXT = "text"
     DIRECTORY = "directory"
     WEB = "web"
+    PPTX = "pptx"
     UNSTRUCTURED = "unstructured"
 
 
@@ -63,6 +65,8 @@ class DocumentLoaderRouter:
             return InputKind.DIRECTORY
         if path.suffix.lower() == ".pdf" or content_type == "application/pdf":
             return InputKind.PDF
+        if path.suffix.lower() == ".pptx" or content_type == "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+            return InputKind.PPTX
         if path.suffix.lower() in self.text_extensions or (content_type or "").startswith("text/"):
             return InputKind.TEXT
         return InputKind.UNSTRUCTURED
@@ -70,15 +74,19 @@ class DocumentLoaderRouter:
     def load(self, *, kind: InputKind, source: str) -> list[Document]:
         """Load into LangChain Documents; splitting deliberately happens later."""
         if kind is InputKind.PDF:
-            from langchain_community.document_loaders import PyPDFLoader
-
-            return _bounded_documents(
-                PyPDFLoader(source, mode="page").lazy_load(), max_pages=MAX_PDF_PAGES
-            )
+            return _bounded_documents(load_pdf_documents(source), max_pages=MAX_PDF_PAGES)
+        if kind is InputKind.PPTX:
+            return _bounded_documents(load_pptx_documents(source), max_pages=MAX_PDF_PAGES)
         if kind is InputKind.TEXT:
             from langchain_community.document_loaders import TextLoader
 
-            return TextLoader(source, autodetect_encoding=True).load()
+            # DataController admits only UTF-8 text uploads.  Keeping the
+            # loader equally strict avoids a runtime chardet dependency and
+            # prevents an expensive best-effort decode before the extraction
+            # bound below can stop it.
+            return _bounded_documents(
+                TextLoader(source, encoding="utf-8", autodetect_encoding=False).load()
+            )
         if kind is InputKind.DIRECTORY:
             root = Path(source)
             if not root.is_dir():
@@ -99,20 +107,17 @@ class DocumentLoaderRouter:
 
             return _bounded_documents(load_files())
         if kind is InputKind.WEB:
-            return load_public_webpage(source)
+            return _bounded_documents(load_public_webpage(source))
 
-        # DOCX has a small, deterministic LangChain loader. Prefer it over
-        # Unstructured so ordinary Word uploads do not attempt to download a
-        # spaCy model while serving the request.
+        # Local bounded XML extraction retains simple table columns without
+        # downloading a model or treating Word blocks as physical pages.
         if Path(source).suffix.lower() == ".docx":
-            from langchain_community.document_loaders import Docx2txtLoader
-
-            return Docx2txtLoader(source).load()
+            return _bounded_documents(load_docx_documents(source))
 
         from langchain_community.document_loaders import UnstructuredFileLoader
 
         try:
-            return UnstructuredFileLoader(source, mode="elements").load()
+            return _bounded_documents(UnstructuredFileLoader(source, mode="elements").load())
         except RuntimeError as error:
             raise RuntimeError(
                 "Unstructured could not extract this document. Install the "

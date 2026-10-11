@@ -1,16 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from scr.gpu_modal.gateway.app import (
+    DISPATCH_CHARGE,
+    HYBRID_EMBEDDING_MODEL,
     MEDMO_MODEL,
     _authenticated_api_key_id,
+    _evaluation_allocation,
     _timed_upstream_stream,
+    _validate_chat_image_payload,
     create_app,
 )
 from scr.gpu_modal.gateway.config import GatewaySettings
@@ -30,6 +41,42 @@ def _gateway_settings() -> GatewaySettings:
 
 def _auth_headers() -> dict[str, str]:
     return {"Authorization": "Bearer " + "a" * 32}
+
+
+def test_v2_allocation_categories_follow_verified_principal_not_caller_payload(tmp_path, monkeypatch) -> None:
+    """Gateway-side reservation distinguishes its authenticated principal IDs."""
+    historical = tmp_path / "historical.json"
+    historical.write_text(json.dumps({"version": 1, "limit": 60, "attempts": []}))
+    historical.chmod(0o600)
+    policy = "a" * 64
+    now = datetime.now(timezone.utc)
+    allocation = tmp_path / "allocation.json"
+    allocation.write_text(json.dumps({
+        "version": 2, "allocation_id": "synthetic", "approval": "explicitly-approved", "policy_digest": policy,
+        "historical_ledger_sha256": __import__("hashlib").sha256(historical.read_bytes()).hexdigest(),
+        "historical_ledger_path": str(historical), "starts_at": (now - timedelta(minutes=1)).isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+        "limits": {"answer": 1, "auxiliary": 1, "embedding": 0, "rerank": 0},
+        "estimated_micro_usd_per_call": {"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
+        "max_estimated_micro_usd": 2, "auxiliary_key_ids": ["gateway-auxiliary"],
+    }))
+    allocation.chmod(0o600)
+    monkeypatch.setenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_EVALUATION_ALLOCATION_PATH", str(allocation))
+    monkeypatch.setenv("RAVEN_EVALUATION_POLICY_DIGEST", policy)
+
+    def request(key_id: str, request_id: str):
+        return SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(evaluation_budget_enabled=True)),
+            state=SimpleNamespace(api_key_id=key_id, request_id=request_id),
+        )
+
+    _evaluation_allocation(request("gateway-answer", "answer-request"), MEDMO_MODEL, charge=DISPATCH_CHARGE)
+    _evaluation_allocation(request("gateway-auxiliary", "auxiliary-request"), MEDMO_MODEL, charge=DISPATCH_CHARGE)
+    rows = json.loads((tmp_path / "allocation.json.ledger.json").read_text())["reservations"]
+    assert [(row["category"], row["attempt_id"]) for row in rows] == [
+        ("answer", "answer-request:dispatch"), ("auxiliary", "auxiliary-request:dispatch"),
+    ]
 
 
 class _ByteStream(httpx.AsyncByteStream):
@@ -64,6 +111,207 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
         outcome.request = request
         return outcome
 
+
+
+def _image_data_uri(*, image_format: str = "PNG", size: tuple[int, int] = (1, 1)) -> str:
+    image = Image.new("RGB", size, color=(1, 2, 3))
+    encoded = BytesIO()
+    image.save(encoded, format=image_format)
+    mime = {"PNG": "png", "JPEG": "jpeg", "WEBP": "webp"}[image_format]
+    return f"data:image/{mime};base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
+
+
+def _tiny_png_data_uri() -> str:
+    return _image_data_uri()
+
+
+def _animated_png_data_uri() -> str:
+    first = Image.new("RGB", (1, 1), color=(1, 2, 3))
+    second = Image.new("RGB", (1, 1), color=(4, 5, 6))
+    encoded = BytesIO()
+    first.save(encoded, format="PNG", save_all=True, append_images=[second], duration=1)
+    return "data:image/png;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
+
+
+def test_chat_image_validation_accepts_one_bounded_png_data_uri() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=512, max_chat_image_request_bytes=2048)
+    request = type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": 128})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+
+    _validate_chat_image_payload(request, {
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect"},
+            {"type": "image_url", "image_url": {"url": _tiny_png_data_uri()}},
+        ]}],
+    })
+
+
+def test_hybrid_endpoint_stays_disabled_without_an_explicit_upstream() -> None:
+    app = create_app(_gateway_settings())
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/hybrid/embeddings",
+            headers=_auth_headers(),
+            json={"model": HYBRID_EMBEDDING_MODEL, "input": ["myopia"]},
+        )
+        models = client.get("/v1/models", headers=_auth_headers()).json()["data"]
+    assert response.status_code == 503
+    assert HYBRID_EMBEDDING_MODEL not in {item["id"] for item in models}
+
+
+def test_configured_hybrid_endpoint_relays_only_its_explicit_model() -> None:
+    settings = replace(_gateway_settings(), hybrid_embedding_url="https://hybrid.example.invalid")
+    transport = _RecordingTransport([httpx.Response(200, json={"object": "list", "data": []})])
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post(
+            "/v1/hybrid/embeddings",
+            headers=_auth_headers(),
+            json={"model": HYBRID_EMBEDDING_MODEL, "input": ["myopia"]},
+        )
+        wrong_model = client.post(
+            "/v1/hybrid/embeddings",
+            headers=_auth_headers(),
+            json={"model": "bge-m3", "input": ["myopia"]},
+        )
+
+    assert response.status_code == 200
+    assert wrong_model.status_code == 400
+    assert [(request.method, request.url.host, request.url.path) for request in transport.requests] == [
+        ("POST", "hybrid.example.invalid", "/v1/hybrid/embeddings"),
+    ]
+
+
+def test_chat_image_validation_rejects_large_non_image_payload_and_malformed_or_mismatched_image() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=2048)
+
+    def request(raw_bytes: int):
+        return type("Request", (), {
+            "state": type("State", (), {"gateway_raw_body_bytes": raw_bytes})(),
+            "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+        })()
+
+    image = _tiny_png_data_uri()
+    encoded_size = len(image.partition(",")[2])
+    with pytest.raises(HTTPException) as oversized_text:
+        _validate_chat_image_payload(request(encoded_size + 65), {"messages": [{"content": [
+            {"type": "text", "text": "x" * 65},
+            {"type": "image_url", "image_url": {"url": image}},
+        ]}]})
+    assert oversized_text.value.status_code == 413
+
+    jpeg_as_png = _image_data_uri(image_format="JPEG").replace("data:image/jpeg", "data:image/png", 1)
+    with pytest.raises(HTTPException) as mismatched:
+        _validate_chat_image_payload(request(len(jpeg_as_png)), {"messages": [{"content": [
+            {"type": "image_url", "image_url": {"url": jpeg_as_png}},
+        ]}]})
+    assert mismatched.value.status_code == 400
+
+    magic_only = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nnot-a-real-image").decode("ascii")
+    with pytest.raises(HTTPException) as invalid:
+        _validate_chat_image_payload(request(len(magic_only)), {"messages": [{"content": [
+            {"type": "image_url", "image_url": {"url": magic_only}},
+        ]}]})
+    assert invalid.value.status_code == 400
+
+
+def test_chat_image_validation_rejects_pixel_bomb_before_decode() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=4096)
+    oversized = _image_data_uri(size=(5_000, 5_000))
+    request = type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": len(oversized)})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+    with pytest.raises(HTTPException) as rejected:
+        _validate_chat_image_payload(request, {"messages": [{"content": [
+            {"type": "image_url", "image_url": {"url": oversized}},
+        ]}]})
+    assert rejected.value.status_code == 400
+
+
+def test_chat_image_validation_rejects_processor_incompatible_shape_and_animation() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=4096)
+
+    def request(raw_bytes: int):
+        return type("Request", (), {
+            "state": type("State", (), {"gateway_raw_body_bytes": raw_bytes})(),
+            "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+        })()
+
+    for image in (_image_data_uri(size=(1, 201)), _animated_png_data_uri()):
+        with pytest.raises(HTTPException) as rejected:
+            _validate_chat_image_payload(request(len(image)), {"messages": [{"content": [
+                {"type": "image_url", "image_url": {"url": image}},
+            ]}]})
+        assert rejected.value.status_code == 400
+
+
+def test_chat_image_validation_rejects_external_url_and_large_text_only_envelope() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=1024)
+    request = type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": 128})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+
+    with pytest.raises(HTTPException) as external:
+        _validate_chat_image_payload(request, {
+            "messages": [{"content": [{"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}}]}]
+        })
+    assert external.value.status_code == 400
+    with pytest.raises(HTTPException) as text_only:
+        _validate_chat_image_payload(request, {"messages": [{"content": "x" * 64}]})
+    assert text_only.value.status_code == 413
+
+
+def test_chat_image_validation_rejects_multiple_or_invalid_image_parts() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=1024)
+    request = type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": 128})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+    image = {"type": "image_url", "image_url": {"url": _tiny_png_data_uri()}}
+
+    with pytest.raises(HTTPException) as multiple:
+        _validate_chat_image_payload(request, {"messages": [{"content": [image, image]}]})
+    assert multiple.value.status_code == 400
+    with pytest.raises(HTTPException) as unknown:
+        _validate_chat_image_payload(request, {"messages": [{"content": [{"type": "input_image"}]}]})
+    assert unknown.value.status_code == 400
+
+
+def test_chat_only_allows_the_larger_envelope_for_a_valid_image() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=512, max_chat_image_request_bytes=2048)
+    transport = _RecordingTransport([
+        httpx.Response(200, json={"status": "ready"}),
+        httpx.Response(200, json={"id": "safe-response"}),
+    ])
+    payload = {
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "inspect"},
+            {"type": "image_url", "image_url": {"url": _tiny_png_data_uri()}},
+        ]}],
+    }
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post("/v1/chat/completions", headers=_auth_headers(), json=payload)
+
+    assert response.status_code == 200
+    assert [(item.method, item.url.path) for item in transport.requests] == [
+        ("GET", "/readyz"), ("POST", "/v1/chat/completions"),
+    ]
+
+
+def test_embedding_keeps_the_general_envelope_limit() -> None:
+    settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=1024)
+    transport = _RecordingTransport([])
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post(
+            "/v1/embeddings", headers=_auth_headers(),
+            content=b'{"input":"this exceeds the general endpoint body limit"}',
+        )
+
+    assert response.status_code == 413
+    assert transport.requests == []
 
 def test_gateway_authentication_rejects_non_ascii_and_oversized_values_without_throwing() -> None:
     keys = ("a" * 32,)
@@ -212,7 +460,7 @@ def test_gateway_stream_metrics_inherit_authenticated_trace_id(monkeypatch: pyte
 
 
 def test_authenticated_chat_body_limit_rejects_before_any_readiness_or_generation_dispatch() -> None:
-    settings = replace(_gateway_settings(), max_request_bytes=32)
+    settings = replace(_gateway_settings(), max_request_bytes=32, max_chat_image_request_bytes=32)
     transport = _RecordingTransport([])
     with TestClient(create_app(settings, transport=transport)) as client:
         response = client.post(
@@ -253,10 +501,13 @@ def test_readiness_retries_only_its_get_probe_and_never_reposts_a_generation(mon
 
     assert response.status_code == 503
     assert [(request.method, request.url.path) for request in transport.requests] == [
-        ("GET", "/health"),
-        ("GET", "/health"),
+        ("GET", "/readyz"),
+        ("GET", "/readyz"),
         ("POST", "/v1/chat/completions"),
     ]
+    # Readiness succeeded, so this upstream generation POST is ambiguous.
+    # Never re-label an after-POST 503 as a safe pre-dispatch refusal.
+    assert "X-RAG-Dispatch-State" not in response.headers
 
 
 def test_readiness_terminal_failure_logs_bounded_attempt_and_status_evidence_before_dispatch(
@@ -281,12 +532,33 @@ def test_readiness_terminal_failure_logs_bounded_attempt_and_status_evidence_bef
         )
 
     assert response.status_code == 503
-    assert [(request.method, request.url.path) for request in transport.requests] == [("GET", "/health")]
+    assert [(request.method, request.url.path) for request in transport.requests] == [("GET", "/readyz")]
     readiness = next(item for item in emitted if item[0].startswith("gateway_medmo_readiness") and "outcome=not_dispatched" in item[0])
     assert readiness[1][3] == 1
     assert isinstance(readiness[1][4], int)
     assert readiness[1][5:] == (503, "none")
     assert "warming" not in repr(readiness)
+
+
+def test_query_readyz_refusal_is_proven_pre_dispatch_without_a_generation_post() -> None:
+    transport = _RecordingTransport([httpx.Response(503, json={"status": "unavailable"})])
+    settings = replace(
+        _gateway_settings(),
+        medmo_readiness_path="/readyz",
+        cold_start_retry_budget_seconds=10,
+        cold_start_retry_max_attempts=1,
+    )
+
+    with TestClient(create_app(settings, transport=transport)) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers=_auth_headers(),
+            json={"messages": [{"role": "user", "content": "question"}]},
+        )
+
+    assert response.status_code == 503
+    assert response.headers["X-RAG-Dispatch-State"] == "not-dispatched"
+    assert [(request.method, request.url.path) for request in transport.requests] == [("GET", "/readyz")]
 
 
 def test_streamed_sse_bytes_are_relayed_exactly_and_admission_is_released_after_consumer_close() -> None:
@@ -311,7 +583,8 @@ def test_streamed_sse_bytes_are_relayed_exactly_and_admission_is_released_after_
             assert response.status_code == 200
             assert response.read() == b"".join(chunks)
         assert app.state.global_limit._value == 1
-        assert app.state.service_limits[MEDMO_MODEL]._value == 1
+        chat_pool = app.state.route_pools["chat"]
+        assert (chat_pool.inflight, chat_pool.by_route["chat"]) == (0, 0)
 
     assert stream.closed is True
 

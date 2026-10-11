@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from scr.stores.library.answer_contract import (
+    AnswerContractError,
+    StructuredAnswerTextStreamDecoder,
+    parse_structured_answer,
+    structured_answer_json_schema,
+)
+
+
+def test_parse_structured_answer_accepts_only_sent_citations() -> None:
+    result = parse_structured_answer(
+        '{"kind":"answer","text":"The retina detects light.","citations":["S2","S1"]}',
+        sent_source_labels=("S1", "S2"),
+    )
+
+    assert result.kind == "answer"
+    assert result.text == "The retina detects light."
+    assert result.citation_labels == ("S2", "S1")
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    (
+        ("clarification", "Which structure do you mean?"),
+        ("insufficient_sources", "The selected sources do not establish this."),
+    ),
+)
+def test_parse_structured_answer_accepts_non_answer_terminal_outcomes(kind: str, text: str) -> None:
+    result = parse_structured_answer(
+        json.dumps({"kind": kind, "text": text, "citations": []}),
+        sent_source_labels=("S1",),
+    )
+
+    assert result.kind == kind
+    assert result.text == text
+    assert result.citation_labels == ()
+
+
+def test_visual_observation_requires_caller_verified_visual_only_permission() -> None:
+    raw = json.dumps({
+        "kind": "visual_observation",
+        "text": "A circular optic-disc illustration is visible.",
+        "citations": [],
+    })
+
+    with pytest.raises(AnswerContractError, match="kind is invalid"):
+        parse_structured_answer(raw, sent_source_labels=())
+
+    result = parse_structured_answer(
+        raw,
+        sent_source_labels=(),
+        allow_visual_observation=True,
+    )
+    assert result.kind == "visual_observation"
+    assert result.citation_labels == ()
+
+
+def test_visual_observation_never_permits_textual_citations() -> None:
+    with pytest.raises(AnswerContractError, match="non-answer outcome cannot cite"):
+        parse_structured_answer(
+            json.dumps({"kind": "visual_observation", "text": "A diagram is visible.", "citations": ["S1"]}),
+            sent_source_labels=("S1",),
+            allow_visual_observation=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "raw",
+    (
+        "",
+        "not json",
+        "[]",
+        '{"kind":"answer","text":"x","citations":["S1"]} trailing',
+        '{"kind":"answer","text":"x","citations":["S1"],"finish_reason":"stop"}',
+        '{"kind":"answer","text":"","citations":["S1"]}',
+        '{"kind":"answer","text":"x","citations":[]}',
+        '{"kind":"clarification","text":"Which one?","citations":["S1"]}',
+        '{"kind":"answer","text":"x","citations":["S1","S1"]}',
+        '{"kind":"answer","kind":"clarification","text":"x","citations":[]}',
+    ),
+)
+def test_parse_structured_answer_rejects_empty_incomplete_or_service_owned_output(raw: str) -> None:
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(raw, sent_source_labels=("S1",))
+
+
+def test_parse_structured_answer_rejects_unknown_or_invalid_sent_labels() -> None:
+    with pytest.raises(AnswerContractError, match="was not sent"):
+        parse_structured_answer(
+            '{"kind":"answer","text":"x","citations":["S2"]}', sent_source_labels=("S1",)
+        )
+    with pytest.raises(AnswerContractError, match="sent source labels"):
+        parse_structured_answer(
+            '{"kind":"answer","text":"x","citations":["S1"]}', sent_source_labels=("S1", "S1")
+        )
+
+
+def test_generated_schema_has_only_provider_generated_fields() -> None:
+    schema = structured_answer_json_schema()
+    encoded = json.dumps(schema, sort_keys=True)
+
+    assert schema["required"] == ["kind", "text", "citations"]
+    assert schema["additionalProperties"] is False
+    for service_field in ("finish_reason", "tokens", "timing", "model", "run_id", "retrieval", "source_text"):
+        assert service_field not in encoded
+    assert "visual_observation" not in schema["properties"]["kind"]["enum"]
+
+
+def test_visual_only_schema_is_a_separate_opt_in_contract() -> None:
+    schema = structured_answer_json_schema(allow_visual_observation=True)
+
+    assert "visual_observation" in schema["properties"]["kind"]["enum"]
+
+
+def test_stream_decoder_emits_only_decoded_text_across_json_and_unicode_boundaries() -> None:
+    decoder = StructuredAnswerTextStreamDecoder()
+    chunks = (
+        '{"kind":"answer","text":"Ret',
+        'ina \\u063',
+        '9\\u0631\\u0628\\u064a ',
+        '\\uD83D',
+        '\\uDE00",',
+        '"citations":["S1"]}',
+    )
+
+    emitted = "".join(part for chunk in chunks for part in decoder.feed(chunk))
+    decoder.finish()
+
+    assert emitted == "Retina عربي 😀"
+    assert "S1" not in emitted and "kind" not in emitted and "{" not in emitted
+
+
+def test_stream_decoder_matches_terminal_text_for_every_chunk_boundary_and_nested_text_injection() -> None:
+    raw = (
+        '{"kind":"answer","text":"  escaped \\u0639\\u0631\\u0628\\u064a \\uD83D\\uDE00 \\\"quote\\\"  ",'
+        '"citations":["S1"]}'
+    )
+    expected = parse_structured_answer(raw, sent_source_labels=("S1",)).text
+
+    for boundary in range(1, len(raw)):
+        decoder = StructuredAnswerTextStreamDecoder()
+        emitted = "".join((*decoder.feed(raw[:boundary]), *decoder.feed(raw[boundary:])))
+        decoder.finish()
+        assert emitted == expected
+
+    # The stream decoder never treats a nested key as the root response text.
+    injected = '{"kind":"answer","metadata":{"text":"never-visible"},' + raw[1:]
+    decoder = StructuredAnswerTextStreamDecoder()
+    assert "never-visible" not in "".join(decoder.feed(injected))
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(injected, sent_source_labels=("S1",))
+
+
+def test_stream_decoder_rejects_an_incomplete_text_after_every_possible_cut() -> None:
+    raw = '{"kind":"answer","text":"  escaped \\u0639\\u0631\\u0628\\u064a \\uD83D\\uDE00 ","citations":["S1"]}'
+    for boundary in range(1, len(raw)):
+        decoder = StructuredAnswerTextStreamDecoder()
+        decoder.feed(raw[:boundary])
+        with pytest.raises(AnswerContractError):
+            parse_structured_answer(raw[:boundary], sent_source_labels=("S1",))
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    (
+        ('{"kind":"answer","text":"partial',),
+        ('{"kind":"answer","text":"bad\\u12x',),
+        ('["text"]',),
+        ('{"kind":"answer","text":"x"} trailing',),
+    ),
+)
+def test_stream_decoder_rejects_malformed_or_truncated_json_without_raw_output(chunks: tuple[str, ...]) -> None:
+    decoder = StructuredAnswerTextStreamDecoder()
+    with pytest.raises(AnswerContractError):
+        for chunk in chunks:
+            decoder.feed(chunk)
+        decoder.finish()
+
+
+@pytest.mark.parametrize('kind', [[], {}, 1, None])
+def test_structured_kind_wrong_type_is_contract_failure(kind):
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(json.dumps({'kind': kind, 'text': 'x', 'citations': ['S1']}), sent_source_labels=('S1',))
+
+
+@pytest.mark.parametrize('text', ['\ud800', '\udfff'])
+def test_lone_surrogate_is_contract_failure_in_terminal_and_stream(text):
+    raw = json.dumps({'kind': 'answer', 'text': text, 'citations': ['S1']})
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(raw, sent_source_labels=('S1',))
+    decoder = StructuredAnswerTextStreamDecoder()
+    with pytest.raises(AnswerContractError):
+        decoder.feed('{"text":"' + text)
+
+
+@pytest.mark.parametrize('kind,text,declared', [
+    ('answer', 'A claim [S9].', ['S1']),
+    ('answer', 'A claim [S2].', ['S1']),
+    ('clarification', 'Which source [S1]?', []),
+    ('answer', 'A claim [S0].', ['S1']),
+    ('answer', 'A claim [S01].', ['S1']),
+])
+def test_inline_source_markers_must_be_valid_declared_sent_labels(kind, text, declared):
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(json.dumps({'kind': kind, 'text': text, 'citations': declared}), sent_source_labels=('S1','S2'))
+
+
+def test_literal_brackets_and_declared_inline_citations_remain_exact():
+    text = 'Range [8–12], [see notes], [Source], [s1], and source [S1].'
+    assert parse_structured_answer(json.dumps({'kind': 'answer', 'text': text, 'citations':['S1']}), sent_source_labels=('S1',)).text == text

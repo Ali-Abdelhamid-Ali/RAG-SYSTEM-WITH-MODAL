@@ -37,22 +37,27 @@ docker compose -f infrastructure/qdrant/compose.yaml down -v
 
 ## Application environment
 
-Set these values in the repository-root `.env`:
+The application reaches this instance only through the isolated library
+runtime, which reads `RAVEN_LIBRARY_QDRANT_URL` (and optionally
+`RAVEN_LIBRARY_QDRANT_API_KEY`); see `scr/stores/library/qdrant.py`:
 
 ```env
-QDRANT_URL=http://localhost:6333
-QDRANT_API_KEY=
-QDRANT_PRIVATE_COLLECTION=rag_private_uploads
-QDRANT_MATERIALS_COLLECTION=rag_course_materials
-QDRANT_EXAMS_COLLECTION=rag_exam_questions
+RAVEN_LIBRARY_QDRANT_URL=http://localhost:6333
+RAVEN_LIBRARY_QDRANT_API_KEY=
 ```
 
-Create the three project collections and their payload indexes once, after the
-container is healthy:
+There is no separate provisioning command.  The library worker creates its
+collections and payload indexes idempotently when it starts
+(`run_library_worker_from_environment` in `scr/stores/library/worker.py` calls
+`LibraryQdrantStore.provision()`, and `LibraryHybridQdrantStore.provision()`
+when hybrid indexing is enabled).  The API never creates a collection; its
+readiness probe only verifies them.
 
-```bash
-python -m scr.stores.vectordb.provision
-```
-
-The provisioning command is idempotent. Every collection uses 1024-dimensional
-cosine vectors because `BAAI/bge-m3` returns 1024-dimensional dense embeddings.
+The legacy `python -m scr.stores.vectordb.provision` command, and the
+`rag_private_uploads` / `rag_course_materials` / `rag_exam_questions`
+collections it created, belonged to the legacy RAG path retired on 2026-10-06;
+the module was deleted then, and the `QDRANT_PRIVATE_COLLECTION` /
+`QDRANT_MATERIALS_COLLECTION` / `QDRANT_EXAMS_COLLECTION` settings that named
+those collections are no longer read (`docs/env-contract.md` §7).  Whether those three
+`rag_*` collections were ever created in a given instance cannot be known from
+the repository.  If they exist they are orphaned and no live code reads them.

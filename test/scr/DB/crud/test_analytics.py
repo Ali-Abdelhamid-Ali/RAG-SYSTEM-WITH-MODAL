@@ -1,7 +1,9 @@
-"""Native ModelRun repository writers against guarded disposable MariaDB.
+"""Native analytics report aggregates against guarded disposable MariaDB.
 
-The provider values below are synthetic fixture values.  They prove repository
-persistence and NULL handling, not a provider call or provider verification.
+The rows are written by their owners' writers -- ``ModelRunRepository``
+(``answering``) and ``NativeConversationActivityRepository`` (``conversation``)
+-- and read back by ``AnalyticsRepository`` through ``answering``'s read model.
+The model-run writer tests moved to ``test_model_runs.py`` on 2026-10-11.
 """
 from __future__ import annotations
 
@@ -12,167 +14,11 @@ import pytest
 from sqlalchemy.orm import Session
 
 from scr.DB.crud.analytics import AnalyticsRepository
-from scr.DB.models import ModelRun
-from scr.DB.schemas.analytics import ModelRunFinish, ModelRunStart
+from scr.DB.crud.model_runs import ModelRunRepository
+from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.stores.access.backend_client import StudentAccessContext
 
-
-def _native_reference(owner: str) -> RavenMessageRef:
-    return RavenMessageRef(
-        owner_user_id=owner,
-        site="synthetic.test",
-        channel_id=f"thread-{uuid4().hex}",
-        message_id=f"source-{uuid4().hex}",
-    )
-
-
-@pytest.mark.non_rag_mariadb
-def test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata(
-    migrated_native_schema,
-) -> None:
-    """Start commits before the simulated network gap; finish uses a new session."""
-    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
-    reference = _native_reference(access.user_id)
-    run_id = uuid4()
-    logical_request_id = str(uuid4())
-
-    with Session(migrated_native_schema) as session:
-        AnalyticsRepository(session).start_model_run(
-            owner=access,
-            payload=ModelRunStart(
-                run_id=run_id,
-                native_ref=reference,
-                native_source_revision=1,
-                invocation_kind="answer",
-                provider="synthetic-provider",
-                configured_model="synthetic-model",
-                logical_request_id=logical_request_id,
-                prompt_version="synthetic-prompt-v1",
-                prompt_messages=[{"role": "user", "content": "synthetic question"}],
-                request_parameters={"model": "synthetic-model", "max_tokens": 8},
-            ),
-        )
-        session.commit()
-
-    completed_at = datetime.now(UTC)
-    with Session(migrated_native_schema) as session:
-        AnalyticsRepository(session).finish_model_run(
-            owner=access,
-            run_id=run_id,
-            native_ref=reference,
-            native_source_revision=1,
-            payload=ModelRunFinish(
-                outcome="succeeded",
-                gateway_request_id="synthetic-gateway-request",
-                upstream_http_status=200,
-                returned_model="synthetic-returned-model",
-                completed_at=completed_at,
-                latency_ms=9,
-                input_tokens=2,
-                output_tokens=3,
-                total_tokens=5,
-                cached_tokens=0,
-                usage_source="upstream_reported",
-                finish_reason="stop",
-            ),
-        )
-        session.commit()
-
-    with Session(migrated_native_schema) as session:
-        stored = session.get(ModelRun, run_id)
-        assert stored is not None
-        assert (
-            stored.chat_id,
-            stored.raven_owner_user_id,
-            stored.raven_site,
-            stored.raven_channel_id,
-            stored.raven_triggering_message_id,
-            stored.raven_source_revision,
-            stored.raven_answer_message_id,
-        ) == (
-            None,
-            access.user_id,
-            reference.site,
-            reference.channel_id,
-            reference.message_id,
-            1,
-            None,
-        )
-        assert stored.raven_provenance_key and len(stored.raven_provenance_key) == 64
-        assert (
-            stored.logical_request_id,
-            stored.gateway_request_id,
-            stored.invocation_kind,
-            stored.outcome,
-            stored.upstream_http_status,
-            stored.failure_kind,
-            stored.provider,
-            stored.configured_model,
-            stored.returned_model,
-            stored.prompt_version,
-        ) == (
-            logical_request_id,
-            "synthetic-gateway-request",
-            "answer",
-            "succeeded",
-            200,
-            None,
-            "synthetic-provider",
-            "synthetic-model",
-            "synthetic-returned-model",
-            "synthetic-prompt-v1",
-        )
-        assert stored.prompt_messages == [{"role": "user", "content": "synthetic question"}]
-        assert stored.request_parameters == {"model": "synthetic-model", "max_tokens": 8, "temperature": None}
-        assert stored.input_attachment is None
-        assert stored.started_at is not None
-        # MariaDB DATETIME has no timezone payload; the repository normalized
-        # the UTC instant before persistence and the dialect returns it naive.
-        assert stored.completed_at == completed_at.replace(tzinfo=None)
-        assert stored.started_at <= stored.completed_at
-        assert (
-            stored.latency_ms,
-            stored.input_tokens,
-            stored.output_tokens,
-            stored.total_tokens,
-            stored.cached_tokens,
-            stored.usage_source,
-            stored.finish_reason,
-        ) == (9, 2, 3, 5, 0, "upstream_reported", "stop")
-
-
-@pytest.mark.non_rag_mariadb
-def test_native_model_run_failed_without_usage_keeps_unknown_fields_null(migrated_native_schema) -> None:
-    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
-    reference = _native_reference(access.user_id)
-    run_id = uuid4()
-    with Session(migrated_native_schema) as session:
-        repository = AnalyticsRepository(session)
-        repository.start_model_run(
-            owner=access,
-            payload=ModelRunStart(
-                run_id=run_id, native_ref=reference, native_source_revision=0,
-                invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
-            ),
-        )
-        repository.finish_model_run(
-            owner=access, run_id=run_id, native_ref=reference, native_source_revision=0,
-            payload=ModelRunFinish(outcome="failed", failure_kind="known_rejection"),
-        )
-        session.commit()
-
-    with Session(migrated_native_schema) as session:
-        stored = session.get(ModelRun, run_id)
-        assert stored is not None
-        assert stored.outcome == "failed"
-        assert stored.failure_kind == "known_rejection"
-        assert stored.completed_at is not None
-        assert (
-            stored.gateway_request_id, stored.upstream_http_status, stored.returned_model,
-            stored.latency_ms, stored.input_tokens, stored.output_tokens, stored.total_tokens,
-            stored.cached_tokens, stored.usage_source, stored.finish_reason,
-        ) == (None, None, None, None, None, None, None, None, None, None)
 
 @pytest.mark.non_rag_mariadb
 def test_native_head_aggregate_summary_does_not_query_retired_projection_tables(migrated_native_schema) -> None:
@@ -197,8 +43,8 @@ def test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_cha
     from hashlib import sha256
 
     from scr.DB.crud.jobs import RagChatJobRepository
-    from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-    from scr.DB.schemas.native_analytics import NativeChatEventCreate
+    from scr.DB.crud.conversation_activity import NativeConversationActivityRepository
+    from scr.DB.schemas.conversation_activity import NativeChatEventCreate
     from scr.DB.schemas.raven_provenance import RavenConversationRef, RavenMessageRef
 
     access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
@@ -214,7 +60,7 @@ def test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_cha
             global_queue_limit=100, owner_queue_limit=100,
         )
         reference = RavenMessageRef(owner_user_id=access.user_id, site="synthetic.test", channel_id=channel, message_id=source)
-        repository = AnalyticsRepository(session)
+        repository = ModelRunRepository(session)
         repository.start_model_run(owner=access, payload=ModelRunStart(
             run_id=run_id, native_ref=reference, native_source_revision=1,
             invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
@@ -223,7 +69,7 @@ def test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_cha
             owner=access, run_id=run_id, native_ref=reference, native_source_revision=1,
             payload=ModelRunFinish(outcome="succeeded", latency_ms=6, total_tokens=4, usage_source="upstream_reported"),
         )
-        NativeAnalyticsRepository(session).record_event(
+        NativeConversationActivityRepository(session).record_event(
             reference=RavenConversationRef(owner_user_id=access.user_id, site="synthetic.test", channel_id=channel),
             payload=NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="open"),
         )
@@ -250,8 +96,8 @@ def test_native_aggregates_are_owner_scoped_across_distinct_verified_channels(mi
     from hashlib import sha256
 
     from scr.DB.crud.jobs import RagChatJobRepository
-    from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-    from scr.DB.schemas.native_analytics import NativeChatEventCreate
+    from scr.DB.crud.conversation_activity import NativeConversationActivityRepository
+    from scr.DB.schemas.conversation_activity import NativeChatEventCreate
     from scr.DB.schemas.raven_provenance import RavenConversationRef
 
     first = StudentAccessContext("synthetic.student@example.invalid", "student", ())
@@ -286,7 +132,7 @@ def test_native_aggregates_are_owner_scoped_across_distinct_verified_channels(mi
                     global_queue_limit=100, owner_queue_limit=100,
                 )
                 run_id = uuid4()
-                analytics = AnalyticsRepository(session)
+                analytics = ModelRunRepository(session)
                 analytics.start_model_run(owner=access, payload=ModelRunStart(
                     run_id=run_id, native_ref=reference, native_source_revision=1,
                     invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
@@ -300,7 +146,7 @@ def test_native_aggregates_are_owner_scoped_across_distinct_verified_channels(mi
                     owner=access, run_id=run_id, native_ref=reference, native_source_revision=1,
                     payload=ModelRunFinish(**finish_kwargs),
                 )
-                NativeAnalyticsRepository(session).record_event(
+                NativeConversationActivityRepository(session).record_event(
                     reference=RavenConversationRef(
                         owner_user_id=access.user_id, site=site, channel_id=channel
                     ),

@@ -18,39 +18,49 @@ from fastapi import FastAPI, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.utils import is_body_allowed_for_status_code
+from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import Response
+
 
 from scr.controllers.basecontroller import DomainError
-from scr.controllers.datacontroller import DataController
-from scr.controllers.nlpcontroller import NLPController
-from scr.controllers.processcontroller import ProcessController
-from scr.controllers.projectcontroller import ProjectController
-from scr.integrations.raven_chat_service import (
+from scr.DB.crud.answer_read_model import AnswerReadModel
+from scr.integrations.raven_chat_app import (
+    close_model_wake_on_open,
     initialize_raven_chat_service,
     install_raven_chat_routes,
 )
+from scr.integrations.api_documentation import install_scalar_documentation
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
-from scr.integrations.local_dev_chat import (
-    COOKIE_NAME,
-    initialize_local_dev_chat,
-    install_local_dev_chat,
-    local_anonymous_enabled,
-)
-from scr.integrations.local_analytics_service import install_local_analytics_routes
 from scr.integrations.raven_analytics_service import install_raven_analytics_routes
+from scr.integrations.library_access import initialize_isolated_library_runtime
+from scr.stores.access.identity_retirement import install_identity_retirement_route
+from scr.stores.library.search_pipeline import (
+    HybridLibraryPipelineReadiness,
+    HybridLibrarySearchPipeline,
+    LibraryPipelineReadiness,
+    LibrarySearchPipeline,
+)
+from scr.stores.library.qdrant import LibraryQdrantStore
+from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
+from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
 from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
 from scr.integrations.streaming.websocket_api import install_raven_stream_routes
 from scr.integrations.service_auth import (
     SignedServiceAuthMiddleware,
     close_service_auth,
     documentation_urls,
+    error_code_for_status,
+    error_envelope,
     initialize_service_auth,
 )
+from scr.shared.env_flags import library_hybrid_enabled_from_environment
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.routes import register_rag_routes
-from scr.stores.llm.medmo_modal_client import get_medmo_client
-from scr.stores.vectordb.provision import check_provisioned_collections
 from scr.observability import (
     SafeStageTimer,
     configure_observability_identity,
@@ -61,6 +71,159 @@ from scr.observability import (
 
 logger = logging.getLogger("rag.api")
 _HTTP_METHODS = frozenset({"GET", "POST", "PATCH", "DELETE"})
+
+LOCAL_ANONYMOUS_FLAG = "RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS"
+
+
+def _local_anonymous_requested() -> bool:
+    """Report whether the environment still asks for the retired local chat.
+
+    The loopback local-anonymous development chat was retired with the legacy
+    (non-native) persistence mode: it stored into the ``chats``/``messages``
+    projection, which no Alembic revision a process can serve still has.  The
+    variable is read only so that a deployment which still turns it on is
+    refused at startup rather than silently started without the routes its
+    environment promises.  ``1`` and ``true`` are the spellings the retired
+    reader accepted, so exactly those are refused; anything else (including
+    the ``0`` every compose and k8s file in the tree sets) means off.
+    """
+
+    return os.getenv(LOCAL_ANONYMOUS_FLAG, "").strip().lower() in {"1", "true"}
+
+
+def _library_hybrid_enabled() -> bool:
+    """Return the explicit, server-owned hybrid-profile switch.
+
+    Library uploads and browser requests never select an index profile.  This
+    gate controls only which already-verified profile the isolated API can
+    query.  A malformed deployment value is a startup error rather than an
+    implicit switch to either collection family.
+
+    The parse itself lives in ``scr.shared.env_flags`` so that this process,
+    the ingestion worker and both job-service composition paths accept exactly
+    the same input and fail with exactly the same error.  See that module for
+    why ``true``/``false`` is the whole accepted set.
+    """
+
+    return library_hybrid_enabled_from_environment()
+
+
+
+class _ProfileRoutedLibrarySearchPipeline:
+    """Choose a profile from leased server candidates, never a request flag."""
+
+    def __init__(self, *, dense: object, hybrid: object | None = None) -> None:
+        self._dense = dense
+        self._hybrid = hybrid
+
+    @staticmethod
+    def _select(candidates: object) -> object:
+        profiles = {getattr(candidate, "index_profile", "dense-v1") for candidate in candidates}
+        if not profiles or profiles == {"dense-v1"}:
+            return "dense-v1"
+        if profiles == {"hybrid-v1"}:
+            return "hybrid-v1"
+        raise RuntimeError("library search candidates mix unsupported index profiles")
+
+    def search(self, *, candidates: object, **kwargs: object) -> object:
+        profile = self._select(candidates)
+        if profile == "dense-v1":
+            return self._dense.search(candidates=candidates, **kwargs)
+        if self._hybrid is None:
+            raise RuntimeError("hybrid library retrieval is unavailable")
+        return self._hybrid.search(candidates=candidates, **kwargs)
+
+    def close(self) -> None:
+        first_error: BaseException | None = None
+        for resource in (self._hybrid, self._dense):
+            if resource is None:
+                continue
+            try:
+                resource.close()
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
+
+
+class _LibraryProfileReadiness:
+    """Own both non-mutating profile readiness checks and their shutdown."""
+
+    def __init__(self, *, dense: object, hybrid: object | None = None) -> None:
+        self._dense = dense
+        self._hybrid = hybrid
+
+    def check_ready(self) -> None:
+        self._dense.check_ready()
+        if self._hybrid is not None:
+            self._hybrid.check_ready()
+
+    def close(self) -> None:
+        first_error: BaseException | None = None
+        for resource in (self._hybrid, self._dense):
+            if resource is None:
+                continue
+            try:
+                resource.close()
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
+
+
+def _initialize_library_search_pipeline(service_auth_settings: object) -> tuple[object, object]:
+    """Build dense search and, only when enabled, the additional hybrid port.
+
+    The selected profile comes from SQL-leased version metadata at search time.
+    A deployment flag may make the hybrid port available, but can neither turn
+    dense uploads into hybrid versions nor make a mixed selection comparable.
+    Both readiness checks are non-mutating; no model request is made here.
+    """
+
+    dense_readiness = LibraryPipelineReadiness(
+        qdrant=LibraryQdrantStore(),
+        embedder=ModalBGEEmbeddingProvider(service_auth_settings=service_auth_settings),
+    )
+    dense_search = LibrarySearchPipeline(
+        qdrant=LibraryQdrantStore(),
+        embedder=ModalBGEEmbeddingProvider(service_auth_settings=service_auth_settings),
+    )
+    hybrid_readiness = None
+    hybrid_search = None
+    try:
+        if _library_hybrid_enabled():
+            hybrid_readiness = HybridLibraryPipelineReadiness(
+                qdrant=LibraryHybridQdrantStore(),
+                embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
+            )
+            hybrid_search = HybridLibrarySearchPipeline(
+                qdrant=LibraryHybridQdrantStore(),
+                embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
+            )
+        readiness = _LibraryProfileReadiness(dense=dense_readiness, hybrid=hybrid_readiness)
+        readiness.check_ready()
+        return readiness, _ProfileRoutedLibrarySearchPipeline(dense=dense_search, hybrid=hybrid_search)
+    except BaseException:
+        for resource in (hybrid_search, hybrid_readiness, dense_search, dense_readiness):
+            if resource is None:
+                continue
+            try:
+                resource.close()
+            except BaseException:
+                pass
+        raise
+
+
+_SWAGGER_UI_PARAMETERS = {
+    # Keep the inspection surface usable when deferred RAG routes are mounted:
+    # operations start collapsed and the built-in tag/operation filter remains
+    # available.  This is presentation only; it does not add an authority.
+    "docExpansion": "none",
+    "filter": True,
+    "displayOperationId": True,
+}
 
 
 def _request_route_label(path: str) -> str:
@@ -75,12 +238,11 @@ def _request_route_label(path: str) -> str:
         "/v1/raven/jobs": "raven_jobs",
         "/v1/raven/jobs/status": "raven_job_status",
         "/v1/raven/jobs/cancel-uncertain": "raven_job_cancel",
+        "/v1/raven/jobs/citations": "raven_job_citations",
         "/v1/raven/stream": "raven_stream",
         "/v1/health/chat/live": "chat_live",
         "/v1/health/chat/ready": "chat_ready",
-        "/v1/local/session": "local_session",
         "/v1/chats": "chats_collection",
-        "/v1/analytics/summary": "local_analytics",
         "/v1/admin/analytics/report": "admin_analytics",
         "/v1/admin/training/drafts": "admin_training_drafts",
         "/v1/admin/training/list": "admin_training_list",
@@ -112,82 +274,322 @@ def _request_route_label(path: str) -> str:
         return "rag_health"
     return "unknown"
 
+# Presentation order only: the manual-acceptance walk-through sequence, so a
+# reader meets every tag in the order they can actually exercise it.  It never
+# changes routing, a security requirement, route visibility, or a tag's
+# deferred/active status.  The flat order is the order of the groups below, so
+# Swagger UI (which ignores ``x-tagGroups``) walks the same sequence as Scalar.
 OPENAPI_TAGS = [
-    {"name": "chat-session", "description": "Start the loopback local session before using a local cookie."},
-    {"name": "chats", "description": "Create a chat, then read its header or set a manual title within the resolved owner scope."},
-    {"name": "chat-messages", "description": "Send a local question or read an owner-scoped message page for a chat."},
-    {"name": "chat-jobs", "description": "Accept, inspect, and safely acknowledge durable Raven chat work."},
-    {"name": "chat-memory", "description": "Explicitly approve, list, or remove owner-scoped memory facts."},
-    {"name": "chat-feedback", "description": "Set or clear owner-scoped feedback on an assistant message."},
-    {"name": "chat-activity", "description": "Record one bounded, server-timestamped chat UI transition."},
-    {"name": "chat-analytics", "description": "Read a bounded, content-free analytics summary for the local session."},
-    {"name": "admin-analytics", "description": "Use the separate administration token for bounded aggregate reporting."},
-    {"name": "admin-training", "description": "Curate, review, correct, list, and export approved training examples with separate authority."},
-    {"name": "data", "description": "RAG data and private-file operations."},
-    {"name": "admin-academic-resources", "description": "Academic resource administration."},
-    {"name": "processes", "description": "RAG process status and retry."},
-    {"name": "nlp", "description": "Trusted-context RAG generation."},
-    {"name": "health", "description": "RAG application health."},
-    {"name": "chat-health", "description": "Raven chat liveness and schema readiness."},
+    {"name": "chat-health", "description": "Check Raven chat liveness and native-schema readiness before a trusted service flow."},
+    {"name": "data", "description": "Deferred RAG data and private-file operations; outside the isolated Raven chat flow."},
+    {"name": "admin-academic-resources", "description": "Deferred RAG academic-resource administration."},
+    {"name": "processes", "description": "Deferred RAG process status and retry."},
+    {"name": "nlp", "description": "Retrieval-only search over SQL-authorized, leased library versions; it calls no answer model."},
+    {"name": "chat-jobs", "description": "Trusted service job acceptance, status, and uncertain-job recovery."},
+    {"name": "chats", "description": "Canonical conversation header and manual title operations."},
+    {"name": "chat-messages", "description": "Canonical message history. Raven message submission happens in Raven before job acceptance."},
+    {"name": "chat-memory", "description": "Explicit approved-memory operations using a verified conversation source."},
+    {"name": "chat-feedback", "description": "Feedback for a verified assistant reply."},
+    {"name": "chat-activity", "description": "Bounded UI activity events for an authorized conversation."},
+    {"name": "admin-analytics", "description": "Separate administrator authority for bounded aggregate reporting."},
+    {"name": "admin-training", "description": "Separate administrator authority for review and export of eligible training drafts."},
+    {"name": "health", "description": "API process liveness, and the readiness an orchestrator probes: chat wiring, the database and, when mounted, the library. It never contacts a model."},
+    {"name": "admin-identity", "description": "Separate administrator authority that retires a departed student's identity and data. Destructive, so the walk-through runs it last."},
 ]
 
-# This affects only the serialized documentation.  FastAPI routing still uses
-# the registered route table and never reads this order.
+# Documentation labels only.  Each entry names the walk-through step a tag
+# belongs to and the precondition that step needs, so a reader can tell what
+# to run first.  A label states a prerequisite; it does not create one, and it
+# never changes a route, a security requirement, or what is visible.
+_TAG_TEST_STEP: dict[str, str] = {
+    "chat-health": "Step 0a · runnable from this page without a credential",
+    "data": "Step 1a · needs step 0 ready",
+    "admin-academic-resources": "Step 1b · needs step 0 ready",
+    "processes": "Step 1c · needs a job from step 1a or 1b",
+    "nlp": "Step 2 · needs a published, index-verified version from step 1",
+    "chat-jobs": "Step 3 · needs step 2 retrievable and a Raven selection snapshot",
+    "chats": "Step 4a · needs a delivered reply from step 3",
+    "chat-messages": "Step 4b · needs a delivered reply from step 3",
+    "chat-memory": "Step 5a · needs a resolver-proven message from step 4b",
+    "chat-feedback": "Step 5b · needs an assistant reply from step 4b",
+    "chat-activity": "Step 5c · needs an owner-scoped conversation from step 4a",
+    "admin-analytics": "Step 6a · reads aggregates produced by steps 3 to 5",
+    "admin-training": "Step 6b · reads drafts produced by steps 3 to 5",
+    "health": "Step 7 · runnable without a credential; never contacts a model",
+    "admin-identity": "Step 9 · destructive: retires a student's identity and data, so it runs last",
+}
+
+# Sidebar sections for the same walk-through.  The grouping is presentation
+# only: it never adds a tag the flat list omits, never reveals a hidden route,
+# and never alters a security requirement.
+_OPENAPI_TAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("0 · Readiness", ("chat-health", )),
+    ("1 · Library ingestion", ("data", "admin-academic-resources", "processes", )),
+    ("2 · Retrieval", ("nlp", )),
+    ("3 · Ask a question", ("chat-jobs", )),
+    ("4 · Conversation readback", ("chats", "chat-messages", )),
+    ("5 · Memory, feedback, activity", ("chat-memory", "chat-feedback", "chat-activity", )),
+    ("6 · Administrator authorities", ("admin-analytics", "admin-training", )),
+    ("7 · API health", ("health", )),
+    # Group 8 was "Local development only" (the retired local-anonymous chat
+    # analytics).  The remaining numbers are kept as they were: the signed
+    # bridge never rendered group 8, so its walk-through is unchanged.
+    ("9 · Identity retirement", ("admin-identity", )),
+)
+
+# Documentation order only. It never changes routing precedence or access
+# checks, and it never moves a route between the deferred and active runtimes.
+# The sequence is the manual-acceptance journey, step by step.
 OPENAPI_PATH_ORDER = (
-    "/v1/local/session",
-    "/v1/chats",
-    "/v1/chats/{chat_id}",
-    "/v1/chats/{chat_id}/messages",
+    # Step 0a - readiness, runnable without a credential.
+    "/v1/health/chat/live",
+    "/v1/health/chat/ready",
+    # Steps 1a-1c - library ingestion, then the job that proves it landed.
+    "/v1/data/library/tree",
+    "/v1/admin/academic-resources/tree",
+    "/v1/admin/academic-resources/chapters",
+    "/v1/admin/academic-resources",
+    "/v1/admin/academic-resources/{resource_id}/versions/{version_id}/preview",
+    "/v1/admin/academic-resources/{resource_id}/publication",
+    "/v1/admin/academic-resources/{resource_id}/reindex",
+    "/v1/admin/academic-resources/{resource_id}",
+    "/v1/data/documents",
+    "/v1/data/web",
+    "/v1/data/my-files",
+    "/v1/data/my-files/{file_id}",
+    "/v1/processes/{job_id}",
+    "/v1/processes/{job_id}/retry",
+    # Step 2 - retrieval reads before the question that depends on it.
+    "/v1/nlp/search",
+    # Step 3 - ask a question through the signed bridge.
     "/v1/raven/jobs",
     "/v1/raven/jobs/status",
     "/v1/raven/jobs/cancel-uncertain",
+    "/v1/raven/jobs/citations",
+    # Steps 4a-4b - read the conversation back.
+    "/v1/chats/{chat_id}",
+    "/v1/chats/{chat_id}/messages",
+    # Steps 5a-5c - memory, feedback, and activity for a proven conversation.
     "/v1/chats/{chat_id}/memory/facts",
     "/v1/chats/{chat_id}/memory/facts/{fact_id}",
     "/v1/chats/{chat_id}/messages/{message_id}/feedback",
     "/v1/chats/{chat_id}/events",
-    "/v1/analytics/summary",
+    # Steps 6a-6b - separate administrator authorities.
     "/v1/admin/analytics/report",
     "/v1/admin/training/drafts",
     "/v1/admin/training/list",
     "/v1/admin/training/{example_id}",
     "/v1/admin/training/{example_id}/review",
     "/v1/admin/training/export",
+    # Step 7 - API health; runnable without a credential.
+    "/v1/health/live",
+    "/v1/health/ready",
+    # Step 9 - destructive, last.
+    "/v1/admin/identity-retirements",
 )
+
+_JOBS_TAGS = frozenset({"chat-jobs"})
+_METADATA_TAGS = frozenset({"chats", "chat-messages", "chat-memory", "chat-feedback", "chat-activity"})
+_ADMIN_TAGS = frozenset({"admin-analytics", "admin-training"})
+
+
+def _library_openapi_enabled(app: FastAPI) -> bool:
+    """Report whether the isolated library runtime mounted, for wording only.
+
+    It no longer gates a security requirement.  The signed middleware applies
+    the isolated-library purposes to these paths unconditionally, so gating the
+    documented scheme on the runtime made the schema advertise an unauthenticated
+    route that the middleware rejects.
+    """
+
+
+    return getattr(app.state, "rag_library_runtime", None) is not None
+
+
+def _render_openapi_for_runtime(app: FastAPI) -> dict:
+    """Present enabled Raven operations first without changing any route."""
+
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes, tags=OPENAPI_TAGS)
+    library = _library_openapi_enabled(app)
+    paths = schema.get("paths", {})
+    # Native persistence is the only mode, so this is the only presentation.
+    # The legacy (non-native) arm that used to render here -- one combined
+    # ``RavenServiceSignature`` scheme, the local-development cookie scheme
+    # and filtering of the local operations -- was retired with that mode and
+    # with the local-anonymous routes it documented.
+    # Canonical resource routes declare this combined scheme in their
+    # static router metadata.  The presentation replaces it with a
+    # purpose-specific service scheme below.
+    schema.setdefault("components", {}).setdefault("securitySchemes", {}).pop("RavenServiceSignature", None)
+    for path, methods in paths.items():
+        for operation in methods.values():
+            if not isinstance(operation, dict):
+                continue
+            tags = set(operation.get("tags", []))
+            if tags & _JOBS_TAGS:
+                operation["security"] = [{"RavenJobsSignature": []}]
+            elif tags & _METADATA_TAGS:
+                operation["security"] = [{"RavenMetadataSignature": []}]
+            elif tags & {"admin-academic-resources"} or path.startswith("/v1/admin/academic-resources"):
+                # Tested before the generic administrator case below, and
+                # widened to the prefix, mirroring ``_route_policy``, which
+                # also matches the isolated-library administrator prefix
+                # before its generic ``/v1/admin/`` case.  Moving this arm
+                # up changes no existing declaration -- every path it now
+                # catches first is one the arm below would have classified
+                # identically -- and it keeps the prefix widening below
+                # from stealing a library-administrator route.
+                operation["security"] = [{"RavenLibraryAdminSignature": []}]
+            elif tags & _ADMIN_TAGS or path.startswith("/v1/admin/"):
+                # The prefix, not only the tag allow-list.  A tag allow-list
+                # does not fail safe: a new ``/v1/admin/*`` route carrying a
+                # tag ``_ADMIN_TAGS`` does not know fell through to the
+                # empty-requirement arm below and documented "no credential
+                # needed" for a route the middleware enforces with the
+                # separate administrator purpose.  That is the same
+                # documentation-truthfulness defect as above, and
+                # ``/v1/admin/identity-retirements`` (tag
+                # ``admin-identity``) was a live instance of it.
+                # ``_route_policy`` classifies these on the prefix, so this
+                # does too, and a newly added administrator route is now
+                # truthful by default rather than silently unauthenticated
+                # in the schema.
+                operation["security"] = [{"RavenAdminSignature": []}]
+            elif (
+                tags & {"data", "processes"}
+                or path == "/v1/nlp/search"
+                or path.startswith("/v1/data/")
+                or path.startswith("/v1/processes/")
+            ):
+                # No ``library`` guard.  The signed middleware demands an
+                # isolated-library signature on these paths whether or not
+                # the library runtime mounted, so hiding the requirement
+                # until it mounts documented "no credential needed" for a
+                # request the middleware then rejects with 401.  The
+                # prefixes are read alongside the tags for the same
+                # fail-safe reason as the administrator arm above.
+                operation["security"] = [{"RavenLibrarySignature": []}]
+            elif "security" not in operation:
+                # Stated, not implied.  What is left is the operations the
+                # signed middleware does not intercept at all, so an empty
+                # requirement list is the truthful reading of an absent
+                # block under a schema that declares no global security.
+                # Guarded on absence so this can only ever add a block,
+                # never replace or remove a scheme a router declared.
+                operation["security"] = []
+            for parameter in operation.get("parameters", []):
+                if parameter.get("name") in {"X-Chat-Owner", "X-Raven-Channel"}:
+                    parameter["description"] = "Bridge-only signed routing claim. Swagger cannot create this credential."
+
+    order = {path: index for index, path in enumerate(OPENAPI_PATH_ORDER)}
+    def path_key(item: tuple[str, dict]) -> tuple[int, str]:
+        # Sequence comes from the walk-through list alone.  It reads no tag, so
+        # it cannot reclassify a route as deferred or active, cannot hide one,
+        # and cannot touch a security requirement.  An unlisted path sorts last.
+        path, _methods = item
+        return (order.get(path, len(order)), path)
+
+    schema["paths"] = dict(sorted(paths.items(), key=path_key))
+    visible_tags = {
+        tag
+        for methods in paths.values()
+        for operation in methods.values()
+        if isinstance(operation, dict)
+        for tag in operation.get("tags", [])
+    }
+    descriptions = {
+        "chat-health": "Check isolated Raven chat liveness and native-schema readiness before bridge work.",
+        "chat-jobs": "Bridge-only: durably accept a verified Raven question, inspect or cancel its owner-scoped job, and read display-safe delivered citations.",
+        "chats": "Bridge-only native conversation header and manual title operations.",
+        "chat-messages": "Bridge-only native message history. A student sends or edits in Raven; the bridge then accepts work here.",
+        "chat-memory": "Bridge-only explicit approved-memory operations using resolver-proven native messages.",
+        "chat-feedback": "Bridge-only feedback for a resolver-proven assistant reply.",
+        "chat-activity": "Bridge-only bounded UI activity events for an owner-scoped Raven conversation.",
+    }
+    if library:
+        descriptions.update(
+            {
+                "data": "Bridge-only isolated-library private source staging and list operations. Uploads create a durable pending job; they do not extract or embed in HTTP.",
+                "admin-academic-resources": "Bridge-only isolated-library moderator staging, publication, and reindex operations. A service signature alone never proves moderator authority.",
+                "processes": "Bridge-only isolated-library job status/retry operations; extraction and vector work remain worker-owned.",
+            }
+        )
+    presented_tags: list[dict] = []
+    for tag in OPENAPI_TAGS:
+        if tag["name"] not in visible_tags:
+            continue
+        description = descriptions.get(tag["name"], tag["description"])
+        step = _TAG_TEST_STEP.get(tag["name"])
+        # The step label is additive and applied last, so the runtime-specific
+        # native/library wording chosen above survives behind it
+        # rather than being replaced.  A tag absent from the step map keeps its
+        # description unchanged.
+        if step is not None:
+            description = f"[{step}] {description}"
+        presented_tags.append({**tag, "description": description})
+    schema["tags"] = presented_tags
+    # Scalar renders x-tagGroups as sidebar sections.  Swagger UI ignores the
+    # extension and falls back to the flat tag order above, which carries the
+    # same sequence, so neither reader loses the journey.  The extension never
+    # adds a tag, never reveals a hidden route, and never alters a security
+    # requirement; a group with no visible tag is omitted rather than shown
+    # empty.
+    schema["x-tagGroups"] = [
+        {"name": name, "tags": [tag for tag in tags if tag in visible_tags]}
+        for name, tags in _OPENAPI_TAG_GROUPS
+        if any(tag in visible_tags for tag in tags)
+    ]
+    schema.setdefault("info", {})["description"] = (
+        "Isolated Raven native chat flow. A student sends or edits messages in Raven; "
+        "the trusted bridge submits verified work here. Swagger is an inspection tool: "
+        "it cannot mint a Raven session, an RFC 9421 service signature, or a student authority."
+    )
+    components = schema.setdefault("components", {})
+    schemes = components.setdefault("securitySchemes", {})
+    # No router declares the retired local-development cookie scheme any
+    # more; the pop is kept so the presentation stays signature-only even if
+    # a stale declaration ever reappears.
+    schemes.pop("LocalAnonymousCookie", None)
+    schemes["RavenJobsSignature"] = {
+        "type": "http",
+        "scheme": "signature",
+        "description": "RFC 9421 service signature with the jobs purpose. Swagger cannot mint or replace it, and browser callers do not hold it.",
+    }
+    schemes["RavenMetadataSignature"] = {
+        "type": "http",
+        "scheme": "signature",
+        "description": "RFC 9421 service signature with the chat-metadata purpose. Swagger cannot mint or replace it, and browser callers do not hold it.",
+    }
+    schemes["RavenAdminSignature"] = {
+        "type": "http",
+        "scheme": "signature",
+        "description": "RFC 9421 service signature with the separate administrator purpose. Swagger cannot mint or replace it.",
+    }
+    # Defined with no ``library`` guard, because the operations above
+    # reference them whether or not the library runtime mounted.
+    # The middleware's purpose for these paths does not depend on whether
+    # the isolated library runtime mounted, so neither may the scheme.
+    schemes["RavenLibrarySignature"] = {
+        "type": "http",
+        "scheme": "signature",
+        "description": "RFC 9421 service signature with the isolated-library purpose. Swagger cannot mint or replace it, and browser callers do not hold it.",
+    }
+    schemes["RavenLibraryAdminSignature"] = {
+        "type": "http",
+        "scheme": "signature",
+        "description": "RFC 9421 service signature with the separate isolated-library administrator purpose. The API also verifies the actor's live Moderator role.",
+    }
+    return schema
 
 
 def _install_openapi_metadata(app: FastAPI) -> None:
-    """Add documentation-only tag ordering and the existing local cookie contract."""
+    """Install a runtime-aware, documentation-only OpenAPI presentation."""
 
     def documented_openapi() -> dict:
         if app.openapi_schema:
             return app.openapi_schema
-        schema = get_openapi(title=app.title, version=app.version, routes=app.routes, tags=OPENAPI_TAGS)
-        order = {path: index for index, path in enumerate(OPENAPI_PATH_ORDER)}
-        paths = schema.get("paths", {})
-        # Stable sorting makes the training review flow readable without
-        # changing route precedence or handler behavior.
-        schema["paths"] = dict(
-            item
-            for _, item in sorted(
-                enumerate(paths.items()),
-                key=lambda entry: (order.get(entry[1][0], len(order)), entry[0]),
-            )
-        )
-        components = schema.setdefault("components", {})
-        schemes = components.setdefault("securitySchemes", {})
-        schemes["LocalAnonymousCookie"] = {
-            "type": "apiKey",
-            "in": "cookie",
-            "name": COOKIE_NAME,
-            "description": "HttpOnly local-development session cookie. The runtime also enforces loopback host and Origin checks.",
-        }
-        schemes["RavenServiceSignature"] = {
-            "type": "http",
-            "scheme": "signature",
-            "description": "RFC 9421 service signature with site-, purpose-, owner-, and channel-bound claims. Browser callers do not hold this credential.",
-        }
-        app.openapi_schema = schema
-        return schema
+        app.openapi_schema = _render_openapi_for_runtime(app)
+        return app.openapi_schema
 
     app.openapi = documented_openapi  # type: ignore[method-assign]
 
@@ -315,23 +717,82 @@ class RequestObservabilityMiddleware:
             _safe_span_end(span)
 
 
+# The composition this process installs in ``_lifespan`` and needs before it
+# can serve the signed bridge.  ``initialize_raven_chat_service`` writes the
+# first group; ``install_native_raven_job_lifecycle`` and the native training
+# resolver write the second.  Native persistence is the only mode, so both
+# groups are always required.
+_READINESS_CHAT_WIRING = ("chat_store", "raven_chat_session_factory", "raven_job_service", "raven_metadata_service")
+_READINESS_NATIVE_WIRING = (
+    "raven_native_job_lifecycle",
+    "raven_native_read_facade",
+    "raven_native_history_provider",
+    "raven_native_training_pair_provider",
+)
+
+
+class ReadinessNotMet(RuntimeError):
+    """One not-ready reason from a fixed vocabulary; it never carries a value.
+
+    The message is the reason code alone, so neither a log line nor (through
+    ``routes/base.py``) a response can carry a URL, a credential or a student
+    identifier from the dependency that failed.
+    """
+
+
 def _readiness_probe(app: FastAPI) -> None:
+    """Report whether this API process can serve, without waking a model.
+
+    ``/v1/health/ready`` is the orchestrator's readiness probe, polled every
+    few seconds for the life of every pod.  It therefore checks exactly what
+    the deployed runtime needs, and nothing that costs money:
+
+    1. **Chat wiring** -- the chat store, session factory, job and metadata
+       services the lifespan installs, plus the native lifecycle, read facade,
+       history reader and training resolver.
+    2. **Database** -- one ``SELECT 1`` and the read-only native schema check
+       (``information_schema`` plus the migration revision).  It never creates
+       or migrates anything, and a schema older than the native head is
+       reported not ready.
+    3. **Library** -- only when the isolated library runtime mounted: the
+       readiness object built at startup re-runs its existing non-provisioning
+       check, Qdrant ``verify_ready()`` (collections and payload indexes are
+       read, never created; the worker provisions them) and a local signing
+       check of the embedding client that sends nothing.
+
+    **No model and no GPU.**  Nothing here dispatches to the model gateway:
+    the embedding client's ``validate_configuration`` signs a request body in
+    memory and does not send it, and no MedMo, reranker or embedding call is
+    made.  A readiness probe that reached a scale-to-zero GPU would keep a
+    paid container warm for as long as the pod runs.
+    """
+
+    state = app.state
     missing = [
-        name
-        for name in ("rag_file_catalog", "rag_resource_catalog", "rag_job_queue")
-        if getattr(app.state, name, None) is None
+        name for name in (*_READINESS_CHAT_WIRING, *_READINESS_NATIVE_WIRING)
+        if getattr(state, name, None) is None
     ]
     if missing:
-        logger.error("rag_readiness_failed reason=missing_parent_dependencies dependencies=%s", ",".join(missing))
-        raise RuntimeError(f"Parent FastAPI app has not installed: {', '.join(missing)}")
-    get_medmo_client().validate_configuration()
-    # This checks Qdrant collections, vector dimensions/distance, and payload
-    # indexes. It intentionally does not load a Modal model or run inference.
+        logger.error("rag_readiness_failed reason=chat_wiring_missing dependencies=%s", ",".join(missing))
+        raise ReadinessNotMet("chat_wiring_missing")
+    store = state.chat_store
     try:
-        check_provisioned_collections()
+        store.ping()
+        store.verify_schema()
     except Exception as error:
-        logger.error("rag_readiness_failed reason=qdrant_not_ready error_type=%s", type(error).__name__)
-        raise
+        logger.error("rag_readiness_failed reason=database_not_ready error_type=%s", type(error).__name__)
+        raise ReadinessNotMet("database_not_ready") from error
+    if getattr(state, "rag_library_runtime", None) is None:
+        return
+    library_readiness = getattr(state, "rag_library_pipeline_readiness", None)
+    if library_readiness is None or getattr(state, "rag_library_search_pipeline", None) is None:
+        logger.error("rag_readiness_failed reason=library_wiring_missing")
+        raise ReadinessNotMet("library_wiring_missing")
+    try:
+        library_readiness.check_ready()
+    except Exception as error:
+        logger.error("rag_readiness_failed reason=library_not_ready error_type=%s", type(error).__name__)
+        raise ReadinessNotMet("library_not_ready") from error
 
 
 @asynccontextmanager
@@ -346,7 +807,8 @@ async def _lifespan(app: FastAPI):
     # factory exists; this does not run inference or create a second session.
     stream_store = None
     resources = None
-    local_resources = None
+    library_readiness = None
+    library_search_pipeline = None
     body_error: BaseException | None = None
     try:
         stream_settings = RavenStreamSettings.from_environment()
@@ -357,14 +819,27 @@ async def _lifespan(app: FastAPI):
         app.state.raven_stream_store = stream_store
         app.state.raven_stream_publisher = RavenStreamPublisher(stream_store) if stream_store is not None else None
         await initialize_service_auth(app)
-        if (
-            getattr(app.state.raven_service_auth_settings, "mode", None) == "signed"
-            and local_anonymous_enabled()
-        ):
-            raise RuntimeError("local anonymous chat is forbidden while signed service auth is enabled")
+        if _local_anonymous_requested():
+            # Refused in every auth mode now, not only under signed auth: the
+            # routes this flag used to mount no longer exist.
+            raise RuntimeError(
+                f"{LOCAL_ANONYMOUS_FLAG}: the local-anonymous development chat was retired with the "
+                "legacy persistence mode; unset it"
+            )
         resources = initialize_raven_chat_service(app)
-        initialize_rag_services(app)
-        local_resources = initialize_local_dev_chat(app)
+        library_runtime = initialize_isolated_library_runtime(app)
+        if library_runtime is not None:
+            library_settings = getattr(app.state, "raven_service_auth_settings", None)
+            library_readiness, library_search_pipeline = _initialize_library_search_pipeline(library_settings)
+            app.state.rag_library_pipeline_readiness = library_readiness
+            app.state.rag_library_search_pipeline = library_search_pipeline
+        else:
+            app.state.rag_library_pipeline_readiness = None
+            app.state.rag_library_search_pipeline = None
+        # Installed last, once everything it inspects has been composed.  It
+        # reads ``app.state`` at request time, so a resource closed during
+        # shutdown is reported not ready rather than served.
+        app.state.rag_readiness_probe = lambda: _readiness_probe(app)
         yield
     except BaseException as error:
         # Keep application shutdown/cancellation semantics intact.  Cleanup
@@ -375,8 +850,9 @@ async def _lifespan(app: FastAPI):
         await _close_lifespan_resources(
             app,
             stream_store=stream_store,
-            local_resources=local_resources,
             resources=resources,
+            library_readiness=library_readiness,
+            library_search_pipeline=library_search_pipeline,
             preserve_error=body_error,
         )
 
@@ -385,24 +861,33 @@ async def _close_lifespan_resources(
     app: FastAPI,
     *,
     stream_store: object | None,
-    local_resources: tuple[object, object] | None,
     resources: tuple[object, object] | None,
-    preserve_error: BaseException | None,
+    library_readiness: object | None = None,
+    library_search_pipeline: object | None = None,
+    preserve_error: BaseException | None = None,
 ) -> None:
     """Attempt every owned shutdown step without hiding an earlier failure."""
 
-    closers: list[tuple[str, object]] = [("service_auth", lambda: close_service_auth(app))]
+    closers: list[tuple[str, object]] = [
+        ("service_auth", lambda: close_service_auth(app)),
+        ("model_wake_on_open", lambda: close_model_wake_on_open(app)),
+    ]
+    for name, resource in (("library_search", library_search_pipeline), ("library_readiness", library_readiness)):
+        if resource is not None:
+            closers.append((name, resource.close))
     if stream_store is not None:
         closers.append(("stream_store", stream_store.close))
-    for prefix, group in (("local", local_resources), ("raven", resources)):
-        if group is not None:
-            llm, leases = group
-            closers.extend(((f"{prefix}_llm", llm.close), (f"{prefix}_leases", leases.close)))
+    if resources is not None:
+        llm, leases = resources
+        closers.extend((("raven_llm", llm.close), ("raven_leases", leases.close)))
 
     first_error: BaseException | None = None
     for name, close in closers:
         try:
-            await close()
+            if name.startswith("library_"):
+                await run_in_threadpool(close)
+            else:
+                await close()
         except BaseException as error:
             # A shutdown path can include cancellation.  Record it, still give
             # the remaining independently owned clients a chance to close, and
@@ -410,67 +895,14 @@ async def _close_lifespan_resources(
             logger.error("rag_shutdown_close_failed resource=%s error_type=%s", name, type(error).__name__)
             if first_error is None:
                 first_error = error
+    app.state.rag_library_pipeline_readiness = None
+    app.state.rag_library_search_pipeline = None
     if first_error is not None and preserve_error is None:
         raise first_error
 
 
-def initialize_rag_services(app: FastAPI) -> None:
-    """Initialize lazy RAG controllers for a host app's own lifespan."""
-    # These are application-scoped, lazily initialized clients. No models are
-    # loaded here, and host-provided catalog/queue ports are never overwritten.
-    data_controller = getattr(app.state, "rag_data_controller", None)
-    if not isinstance(data_controller, DataController):
-        data_controller = DataController()
-        app.state.rag_data_controller = data_controller
-    if not isinstance(getattr(app.state, "rag_project_controller", None), ProjectController):
-        app.state.rag_project_controller = ProjectController(data_controller=data_controller)
-    if not isinstance(getattr(app.state, "rag_process_controller", None), ProcessController):
-        app.state.rag_process_controller = ProcessController(data_controller=data_controller)
-    if not isinstance(getattr(app.state, "rag_nlp_controller", None), NLPController):
-        recorder = None
-        session_factory = getattr(app.state, "raven_chat_session_factory", None)
-        if session_factory is not None:
-            from scr.helper import QDRANT_EXAMS_COLLECTION, QDRANT_MATERIALS_COLLECTION, QDRANT_PRIVATE_COLLECTION
-            from scr.stores.Orchestration.retrieval_telemetry import SQLAlchemyRetrievalRecorder
-            from scr.stores.llm.rag_telemetry import SQLAlchemyRagModelTelemetryAdapter
-
-            # The controller adds this recorder only after it receives the
-            # parent-verified access and ChatContext. The recorder independently
-            # rechecks chat ownership before persisting selected Qdrant rows.
-            recorder = SQLAlchemyRetrievalRecorder(
-                session_factory,
-                collection_by_group={
-                    "private_uploads": QDRANT_PRIVATE_COLLECTION,
-                    "course_materials": QDRANT_MATERIALS_COLLECTION,
-                    "exams": QDRANT_EXAMS_COLLECTION,
-                },
-            )
-        app.state.rag_nlp_controller = NLPController(
-            retrieval_recorder=recorder,
-            model_telemetry_adapter=(SQLAlchemyRagModelTelemetryAdapter(session_factory) if session_factory is not None else None),
-        )
-    app.state.rag_readiness_probe = lambda: _readiness_probe(app)
-
-
-def configure_rag_services(
-    app: FastAPI,
-    *,
-    file_catalog: object,
-    resource_catalog: object,
-    job_queue: object,
-) -> None:
-    """Install parent-owned persistence/queue adapters before app startup."""
-    app.state.rag_file_catalog = file_catalog
-    app.state.rag_resource_catalog = resource_catalog
-    app.state.rag_job_queue = job_queue
-
-
 def _error_payload(request: Request, *, error: str, detail: str) -> dict[str, str | None]:
-    return {
-        "error": error,
-        "detail": detail,
-        "request_id": getattr(request.state, "request_id", None),
-    }
+    return error_envelope(error=error, detail=detail, request_id=getattr(request.state, "request_id", None))
 
 
 def _documentation_urls() -> dict[str, str | None]:
@@ -481,7 +913,13 @@ def _documentation_urls() -> dict[str, str | None]:
 
 def create_app() -> FastAPI:
     """Create an app containing assembly/configuration only, never endpoints."""
-    app = FastAPI(title="Student Assistant API", version="1.0.0", lifespan=_lifespan, **_documentation_urls())
+    app = FastAPI(
+        title="Student Assistant API",
+        version="1.0.0",
+        lifespan=_lifespan,
+        swagger_ui_parameters=_SWAGGER_UI_PARAMETERS,
+        **_documentation_urls(),
+    )
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
     app.add_middleware(RequestObservabilityMiddleware)
 
@@ -490,6 +928,26 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=error.status_code,
             content=_error_payload(request, error=error.error_code, detail=error.message),
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(request: Request, error: StarletteHTTPException) -> Response:
+        # Every ``HTTPException`` a route raises -- and Starlette's own 404 and
+        # 405 -- in the same envelope as a domain error.  Headers pass through
+        # unchanged, so ``Retry-After`` (and any ``X-RAG-Dispatch-State``) a
+        # route set survives.  ``detail`` is the fixed code the route chose;
+        # anything that is not a plain string is replaced by the status's own
+        # code rather than serialized, so a structured detail can never carry
+        # a request value into the body.
+        headers = getattr(error, "headers", None)
+        if not is_body_allowed_for_status_code(error.status_code):
+            return Response(status_code=error.status_code, headers=headers)
+        code = error_code_for_status(error.status_code)
+        detail = error.detail if isinstance(error.detail, str) and error.detail else code
+        return JSONResponse(
+            status_code=error.status_code,
+            content=_error_payload(request, error=code, detail=detail),
+            headers=headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -512,16 +970,34 @@ def create_app() -> FastAPI:
             status_code=500,
             content=_error_payload(request, error="internal_error", detail="Unexpected server error"),
         )
-
     register_rag_routes(app)
     install_raven_chat_routes(app)
     install_raven_stream_routes(app)
     install_raven_analytics_routes(app)
-    install_local_dev_chat(app)
     install_chat_api_routes(app)
-    install_chat_metadata_routes(app)
+    # Feedback is accepted only on a delivered answer; ``answering`` proves it.
+    install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
     install_chat_memory_routes(app)
-    install_local_analytics_routes(app)
+    # The one endpoint that can act on a retired identity.  It is mounted
+    # here, in the composition root, and never from inside the lifespan:
+    # a route added once startup has begun is a route some requests have
+    # already been refused by, and the OpenAPI schema is built from the
+    # table this function leaves behind.  It is also mounted
+    # unconditionally rather than behind the isolated-library runtime,
+    # which it does not use.  Its own handler reads
+    # ``raven_chat_settings`` and ``raven_chat_session_factory`` from app
+    # state and answers 404 when either is absent, so an uninitialised
+    # deployment gets an absent endpoint rather than a 500 from a missing
+    # dependency.  The path lands under the existing
+    # ``/v1/admin/`` -> ADMIN purpose policy, so it is signed by the
+    # keyring that already exists and adds no auth configuration.
+    install_identity_retirement_route(app)
+    # The interactive reference follows the documentation policy rather than
+    # registering itself.  The installer returns early when ``openapi_url`` is
+    # None, so an unset auth environment -- which means production -- exposes
+    # no /scalar surface at all.  It never adds a route to the schema and never
+    # relaxes a security requirement.
+    install_scalar_documentation(app)
     _install_openapi_metadata(app)
     return app
 

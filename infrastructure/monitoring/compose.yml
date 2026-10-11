@@ -1,0 +1,85 @@
+# Merge last with isolated API overlays; preserve their existing project directory.
+x-metrics: &metrics
+  RAG_METRICS_ENABLED: "true"
+  RAG_METRICS_BIND: 0.0.0.0
+  RAG_METRICS_TOKEN_FILE: /run/rag-metrics/token
+services:
+  rag-monitoring-storage-init:
+    image: alpine:3.20
+    user: "0:0"
+    network_mode: none
+    environment:
+      METRICS_UID: ${RAG_MONITORING_UID:?set numeric owner UID of secret files}
+    command: ["sh", "-ec", "case $$METRICS_UID in ''|*[!0-9]*) exit 1;; esac; test $$METRICS_UID -gt 0; chown $$METRICS_UID /prom-data /grafana-data; cp /run/secrets/rag_metrics_token /app-secret/token; chown 10001:10001 /app-secret/token; chmod 0400 /app-secret/token"]
+    secrets: [rag_metrics_token]
+    volumes:
+      - rag-prometheus-data:/prom-data
+      - rag-grafana-data:/grafana-data
+      - rag-metrics-app-secret:/app-secret
+  raven-isolated-api:
+    environment: *metrics
+    volumes: [rag-metrics-app-secret:/run/rag-metrics:ro]
+    depends_on:
+      rag-monitoring-storage-init: {condition: service_completed_successfully}
+  rag-chat-native-dispatcher:
+    environment: *metrics
+    volumes: [rag-metrics-app-secret:/run/rag-metrics:ro]
+    depends_on:
+      rag-monitoring-storage-init: {condition: service_completed_successfully}
+  raven-library-worker:
+    environment: *metrics
+    volumes: [rag-metrics-app-secret:/run/rag-metrics:ro]
+    depends_on:
+      rag-monitoring-storage-init: {condition: service_completed_successfully}
+  rag-prometheus:
+    image: prom/prometheus:v3.2.1
+    user: ${RAG_MONITORING_UID:?set numeric owner UID of secret files}
+    depends_on:
+      rag-monitoring-storage-init: {condition: service_completed_successfully}
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    ports: ["127.0.0.1:19090:9090"]
+    volumes:
+      - ${RAG_MONITORING_DIR:?absolute monitoring directory}/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${RAG_MONITORING_DIR:?absolute monitoring directory}/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - type: volume
+        source: rag-prometheus-data
+        target: /prometheus
+        volume: {nocopy: true}
+    secrets: [rag_metrics_token]
+    # raven-isolated: the model gateways (ingestion and the two query-gateway
+    # replicas) live only there; prometheus.yml discovers them by DNS.
+    networks: [rag-chat-private, raven-isolated, rag-monitoring-ui]
+  rag-grafana:
+    image: grafana/grafana:11.6.0
+    user: ${RAG_MONITORING_UID:?set numeric owner UID of secret files}
+    depends_on:
+      rag-monitoring-storage-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:13000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/rag_grafana_password
+    volumes:
+      - ${RAG_MONITORING_DIR:?absolute monitoring directory}/provisioning:/etc/grafana/provisioning:ro
+      - ${RAG_MONITORING_DIR:?absolute monitoring directory}/dashboards:/var/lib/grafana/dashboards:ro
+      - type: volume
+        source: rag-grafana-data
+        target: /var/lib/grafana
+        volume: {nocopy: true}
+    secrets: [rag_grafana_password]
+    networks: [rag-chat-private, rag-monitoring-ui]
+secrets:
+  rag_metrics_token:
+    file: ${RAG_METRICS_SECRET_FILE:?set absolute path to private random metrics token file}
+  rag_grafana_password:
+    file: ${RAG_GRAFANA_SECRET_FILE:?set absolute path to private random Grafana password file}
+volumes:
+  rag-prometheus-data:
+  rag-grafana-data:
+  rag-metrics-app-secret:
+networks:
+  rag-chat-private:
+  rag-monitoring-ui:
+  raven-isolated:
+    external: true
+    name: raven-isolated

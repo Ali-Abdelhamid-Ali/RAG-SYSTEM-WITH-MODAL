@@ -5,6 +5,10 @@
 # It never mounts a keyring into a service that does not need it.
 services:
 
+  # api-runtime.json is the derived verifier aggregate.  It carries the
+  # "admin" purpose key as well, which is what lets the API *verify* the
+  # ADMIN-signed identity-retirement confirmation the bridge posts; no extra
+  # mount, env var or keyring file is needed on this side.
   raven-service-auth-api-keys-init:
     image: alpine:3.20
     profiles: ["auth-init"]

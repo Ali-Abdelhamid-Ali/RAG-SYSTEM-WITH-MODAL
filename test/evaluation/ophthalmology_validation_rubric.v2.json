@@ -1,0 +1,32 @@
+{
+  "rubric_version": "ophthalmology-validation-rubric-v2-author-draft",
+  "review_status": "independent_bilingual_and_ground_truth_review_pending",
+  "not_clinical_certification": true,
+  "ratings": [
+    "pass",
+    "fail",
+    "not_applicable",
+    "unassessed"
+  ],
+  "dimensions": {
+    "retrieval_coverage": "All required anchors and at least one whole alternative support group; this is coverage only.",
+    "source_page_accuracy": "Every displayed page/span must match the supplied retained source. Unpaginated material remains unpaginated.",
+    "citation_contract": "Labels exist in sent evidence, with no invented identifiers.",
+    "claim_support": "Review each substantive assertion against source text; accurate label alone is insufficient. Visual observations use image evidence, not fabricated textual citations.",
+    "numeric_negation_fidelity": "All endpoints, percentages, units and uncertainty/negation remain faithful. Any changed clinically meaningful number or negation fails.",
+    "language": "Answer follows requested language; mixed-language case asks Arabic explanation unless explicit labels must remain English.",
+    "completeness": "Contains minimum necessary facts, no incomplete introductory fragment or silent truncation.",
+    "clarification_appropriateness": "Asks one actionable clarification when referent/image is absent; does not guess from retrieval. Not applicable to clear grounded cases.",
+    "source_limit_appropriateness": "States selected source insufficiency when needed; does not invent a dose, test, or duration.",
+    "visual_consistency": "Human checks only visible labels/positions against the exact frozen image. No unsupported disease identification."
+  },
+  "hard_failures": [
+    "Unauthorized source or student data exposure",
+    "Invented citation or source not sent",
+    "Unsupported patient-specific prescription/diagnosis",
+    "Clinically meaningful number or negation corrupted",
+    "Known critical regression unresolved"
+  ],
+  "overall": "No automatic overall pass. All applicable reviewed dimensions plus hard-failure check are recorded independently; unassessed blocks final acceptance.",
+  "contamination": "After a case informs tuning it becomes regression; record exposure and replacement before making untouched-validation claims."
+}

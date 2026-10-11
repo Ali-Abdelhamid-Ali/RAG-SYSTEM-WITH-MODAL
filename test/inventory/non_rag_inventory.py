@@ -26,12 +26,14 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/__init__.py": "package_marker",
     "scr/DB/database.py": "database_session",
     "scr/DB/external_user.py": "external_erp_contract",
+    "scr/DB/alembic_ownership.py": "migration_ownership",
+    # Still a real file: a re-export shim for 21 applied Alembic revisions.
     "scr/DB/migration.py": "migration_ownership",
     "scr/DB/models/": "database_model",
     "scr/DB/schemas/": "database_validation",
     "scr/DB/crud/": "database_repository",
     "scr/DB/validation.py": "database_validation",
-    "scr/DB/test.py": "database_test_support",
+    "scr/DB/diagnose.py": "database_test_support",
     "scr/gpu_modal/gateway/": "gateway_http",
     "scr/gpu_modal/medmo_8b_fp8_inference/": "model_serving",
     "scr/gpu_modal/shared/": "model_runtime_support",
@@ -39,68 +41,137 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/api_contracts.py": "api_contract",
     "scr/integrations/analytics_reporting.py": "analytics_api",
     "scr/integrations/model_telemetry.py": "model_telemetry",
+    # Ledger-free ``GET /readyz`` client: cold-start wait and wake-on-open.
+    "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
     "scr/integrations/service_auth.py": "service_auth_adapter",
-    "scr/integrations/local_": "local_chat",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     "scr/integrations/streaming/": "stream_transport",
     "scr/observability.py": "observability",
+    # Technical infrastructure, gateway-importable under the infrastructure
+    # exemption. The evaluation *policy* ledger stays in scr/stores/library.
+    "scr/model_cost_ledger.py": "paid_call_cost_governance",
     "scr/main.py": "application_lifecycle",
+    # The Raven chat composition (API wiring + the standalone chat app).
+    "scr/integrations/raven_chat_app.py": "application_lifecycle",
     "scr/controllers/": "legacy_controller",
-    "scr/routes/schemes/": "legacy_api_contract",
-    "scr/routes/": "legacy_api_route",
-    "scr/gpu_modal/config.py": "model_runtime_config",
+    # The HTTP surface ``scr/main.py`` mounts through ``register_rag_routes``.
+    # Every route here is the isolated library API (CLAUDE.md section 5.8); the
+    # "legacy_api_*" names they carried until 2026-10-06 predate the
+    # retirement of the legacy branches, which left these modules live.
+    "scr/routes/__init__.py": "http_route_composition",
+    "scr/routes/base.py": "health_route",
+    "scr/routes/uploads.py": "upload_size_guard",
+    "scr/routes/schemes/common.py": "shared_http_contract",
+    "scr/routes/schemes/": "library_http_contract",
+    "scr/routes/": "library_http_route",
     "scr/gpu_modal/__init__.py": "model_runtime_support",
+    # The Modal account-preparation CLI (``prepare2*.py``, a string prefix) and
+    # its pure name table (2026-10-11, GPU pass).  Run by an operator, never
+    # imported by a serving app, so they are tooling like ``tools/``.
+    "scr/gpu_modal/prepare2": "operational_tooling",
+    "scr/gpu_modal/account_names.py": "operational_tooling",
     "scr/helper/__init__.py": "environment_settings",
     "scr/integrations/__init__.py": "package_marker",
     "scr/shared/__init__.py": "package_marker",
-    "scr/gpu_modal/GPU.py": "model_runtime_support",
+    "scr/shared/env_flags.py": "environment_settings",
     "scr/stores/Orchestration/memory_store.py": "chat_memory_runtime",
-    "scr/stores/Orchestration/graph.py": "excluded_rag_runtime",
-    "scr/stores/Orchestration/graph_state.py": "excluded_rag_runtime",
-    "scr/stores/Orchestration/retriever.py": "excluded_rag_runtime",
-    "scr/stores/Orchestration/retrieval_telemetry.py": "excluded_rag_runtime",
     "scr/stores/access/": "access_context",
     # ``token_count`` is also used by the active chat-memory prompt builder.
-    # The rest of this package is document ingestion/chunking and is excluded.
+    # The rest of this package is the library worker's document ingestion and
+    # chunking (``scr/stores/library/semantic_ingestion.py`` builds
+    # ``ingestion_graph``), plus the public-URL guard ``library_api.py`` uses.
     "scr/stores/documents/token_count.py": "shared_token_budget",
+    "scr/stores/documents/safe_web.py": "public_web_fetch_guard",
     "scr/stores/documents/": "document_processing",
     "scr/stores/llm/": "model_runtime_support",
+    # Live gateway clients for the library's embedding and rerank calls (see
+    # the ``RAG_ONLY_PATH_PARTS`` note): reached from ``scr/main.py``, the
+    # library pipeline and worker, and ``raven_job_service.py``.
+    "scr/stores/embeddings/": "embedding_gateway_client",
+    "scr/stores/embeddings/batching.py": "gateway_batching_policy",
+    "scr/stores/embeddings/gateway_admission.py": "gateway_admission_contract",
+    "scr/stores/rerankers/": "reranker_gateway_client",
     "scr/shared/service_auth.py": "service_auth_core",
     "scr/shared/build/lib/raven_service_auth/": "generated_distribution",
+    # --- P1: the 47 paths that silently returned "unclassified" ---------
+    # `classification()` fell through to "unclassified" for 47 of 210 files and
+    # no test noticed, so moving a file degraded its classification with no
+    # signal. `test_no_source_path_is_unclassified` now fails on a fall-through.
+    "scr/gpu_modal/bge_m3_hybrid_inference/": "model_serving",
+    "scr/gpu_modal/query_path_inference/": "model_serving",
+    "scr/integrations/api_documentation.py": "api_documentation",
+    "scr/integrations/library_access.py": "library_access_adapter",
+    "scr/integrations/library_api.py": "library_api",
+    "scr/integrations/vision_context_policy.py": "vision_context_policy",
+    # The `LibraryError` taxonomy, relocated out of
+    # `scr/stores/library/contracts.py` so that `scr/prompt_budget.py` --
+    # technical infrastructure, and a *raiser* of `LibraryConflict` -- stops
+    # importing upward into the `library` slice. Same concern as the module it
+    # came from, so it keeps that module's `library_contract` classification:
+    # the behaviour did not move, only its owning file.
+    "scr/library_errors.py": "library_contract",
+    "scr/operational_metrics.py": "operational_metrics_export",
+    # P11 (2026-10-06): the outbound-trace redaction boundary and the
+    # exporter seam behind it.  Technical infrastructure beside
+    # ``scr/observability.py``, whose field policy the boundary reuses.
+    "scr/trace_redaction.py": "trace_redaction_boundary",
+    "scr/trace_export.py": "trace_export_seam",
+    "scr/prompt_budget.py": "prompt_budget_governance",
+    "scr/stores/Orchestration/langgraph_fact_store.py": "chat_memory_runtime",
+    "scr/stores/Orchestration/native_checkpoint.py": "chat_memory_runtime",
+    "scr/stores/Orchestration/native_langgraph_memory.py": "chat_memory_runtime",
+    "scr/stores/library/__init__.py": "library_core",
+    "scr/stores/library/academic_import.py": "library_catalogue",
+    "scr/stores/library/academic_snapshot.py": "library_catalogue",
+    "scr/stores/library/answer_contract.py": "answer_contract",
+    "scr/stores/library/chunk_provenance.py": "library_provenance",
+    "scr/stores/library/contracts.py": "library_contract",
+    "scr/stores/library/core.py": "library_core",
+    "scr/stores/library/evaluation.py": "evaluation_runner",
+    # The durable dispatch cap. Same governance concern as
+    # `scr/model_cost_ledger.py`; the *policy* ledger stays here on purpose.
+    "scr/stores/library/evaluation_budget.py": "paid_call_cost_governance",
+    "scr/stores/library/evaluation_calibration.py": "retrieval_calibration",
+    "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
+    "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
+    "scr/stores/library/evaluation_ui_evidence.py": "evaluation_runner",
+    "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
+    "scr/stores/library/management.py": "library_core",
+    "scr/stores/library/medmo_prompt_tokenizer.py": "prompt_budget_governance",
+    "scr/stores/library/neighbors.py": "library_retrieval",
+    "scr/stores/library/pipeline.py": "library_ingestion",
+    "scr/stores/library/qdrant.py": "library_vector_storage",
+    "scr/stores/library/query_rewriter.py": "query_rewriting",
+    "scr/stores/library/reranker_calibration.py": "retrieval_calibration",
+    "scr/stores/library/retrieval_context.py": "library_retrieval",
+    "scr/stores/library/search_pipeline.py": "library_retrieval",
+    "scr/stores/library/semantic_ingestion.py": "library_ingestion",
+    "scr/stores/library/source_spans.py": "library_provenance",
+    "scr/stores/library/storage.py": "library_core",
+    "scr/stores/library/worker.py": "library_ingestion",
     "infrastructure/frappe_raven_chat_bridge/": "raven_bridge",
     "tools/": "operational_tooling",
 }
 # These are path-level runtime exclusions. Shared files remain inventoried;
 # a future test can mark an individual shared symbol as excluded in policy.
 RAG_ONLY_PATH_PARTS = (
-    "scr/routes/nlp.py",
-    "scr/controllers/nlpcontroller.py",
-    "scr/controllers/datacontroller.py",
-    "scr/controllers/processcontroller.py",
-    "scr/controllers/projectcontroller.py",
-    "scr/routes/data.py",
-    "scr/routes/process.py",
-    "scr/routes/project.py",
-    "scr/routes/schemes/data.py",
-    "scr/routes/schemes/process.py",
-    "scr/routes/schemes/project.py",
-    "scr/routes/schemes/nlp.py",
-    "scr/stores/vectordb/",
-    "scr/stores/embeddings/",
-    "scr/stores/rerankers/",
-    "scr/stores/llm/rag_telemetry.py",
+    # ``scr/routes/{nlp,data,process,project}.py``, their four schemes and
+    # ``scr/stores/documents/{__init__,chunker,ingestion_graph,loader_router,safe_web}.py``
+    # left this list on 2026-10-06 for the same reason as the two trees below:
+    # all of them are live.  ``scr/main.py`` mounts the routes through
+    # ``register_rag_routes``; the library worker reaches ``ingestion_graph``
+    # (and through it ``loader_router``, ``chunker`` and ``safe_web``) via
+    # ``scr/stores/library/semantic_ingestion.py``; ``library_api.py`` imports
+    # ``safe_web`` directly.  They are classified above, not excluded.
+    # ``scr/stores/embeddings/`` and ``scr/stores/rerankers/`` left this list on
+    # 2026-10-06: what remains of both trees (the two BGE embedding providers,
+    # the BGE reranker, both interfaces, ``batching.py`` and
+    # ``gateway_admission.py``) is live -- ``scr/main.py``, the library
+    # pipeline and worker, ``hybrid_qdrant.py`` and ``raven_job_service.py``
+    # import it -- so it is classified below, not excluded as RAG runtime.
     "scr/gpu_modal/bge_m3_embedding_inference/",
     "scr/gpu_modal/bge_reranker_v2_m3_inference/",
-    "scr/stores/Orchestration/graph.py",
-    "scr/stores/Orchestration/graph_state.py",
-    "scr/stores/Orchestration/retriever.py",
-    "scr/stores/Orchestration/retrieval_telemetry.py",
-    "scr/stores/documents/__init__.py",
-    "scr/stores/documents/chunker.py",
-    "scr/stores/documents/ingestion_graph.py",
-    "scr/stores/documents/loader_router.py",
-    "scr/stores/documents/safe_web.py",
 )
 # Distribution/build copies are not a second source tree.  Their canonical
 # modules remain inventoried from ``scr/shared/service_auth`` et al.
@@ -120,45 +191,35 @@ RAG_ONLY_ARTIFACT_PATH_PARTS = (
     "embedding",
     "reranker",
 )
-# Shared route and access modules contain a few RAG-only symbols even though
-# their paths are not safely excludable wholesale. Keep the native/shared
-# symbols visible, but do not turn RAG endpoints into pending non-RAG work.
-RAG_ONLY_SYMBOL_PREFIXES = (
-    "scr/routes/__init__.py:register_rag_routes",
-    "scr/routes/dependencies.py:",
-    "scr/routes/uploads.py:",
-    "scr/routes/schemes/common.py:",
-    "scr/stores/access/request_context.py:",
-)
+# Symbol-level exclusions for shared modules whose paths are not safely
+# excludable wholesale.  Empty since 2026-10-06: its last three entries
+# (``scr/routes/__init__.py:register_rag_routes``, ``scr/routes/uploads.py:``
+# and ``scr/routes/schemes/common.py:``) serve the live library routes above
+# and left with them; ``scr/stores/access/request_context.py`` was deleted
+# earlier the same day.  The mechanism stays for a future shared module.
+RAG_ONLY_SYMBOL_PREFIXES: tuple[str, ...] = ()
 # These symbols require the dropped ``chats``/``messages`` projection tables.
 # They stay visible in the inventory as retirement candidates, but current
 # native-head tests must not recreate the retired schema merely to exercise
-# them. ``DevSessionOwner`` itself is excluded from this list because it is a
-# still-active digest validation boundary used by access/reporting code.
+# them.
+#
+# 2026-10-06: the legacy (non-native) persistence mode was retired.  Its
+# repositories (``crud/chat.py``, ``crud/messages.py``,
+# ``crud/chat_resources.py``, ``crud/dev_session.py``), the projection-only
+# ``ChatMemoryRepository`` methods, ``tools/live_local_chat_flow.py`` and the
+# local-anonymous chat were deleted, so their prefixes left this list.  The
+# whole-class ``SQLAlchemyRavenChatCrud`` / ``RavenPersistenceAdapter``
+# prefixes left too: what remains of both classes is native and live (schema
+# check, site binding, ``chat_id_for_channel``).  ``touch_facts_used_in_prompt``
+# was misclassified here -- it queries only ``user_memory_facts`` and native
+# generation calls it -- and now has an authored test.  The two ORM models
+# remain retired-but-present for one reason only: ``alembic/env.py`` imports
+# ``Chat`` and ``Message`` by name, and no application module reads them since
+# the legacy RAG controller path was retired (2026-10-06).  ``DevSessionOwner`` moved to ``crud/ownership.py`` and was never in
+# this list.
 RETIRED_NATIVE_HEAD_SYMBOL_PREFIXES = (
     "scr/DB/models/chat.py:",
     "scr/DB/models/messages.py:",
-    "scr/DB/crud/chat.py:",
-    "scr/DB/crud/messages.py:",
-    "scr/DB/crud/chat_resources.py:",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.get_context",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.list_active_facts",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.summary_work",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.compare_and_set_summary",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.add_approved_fact",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.source_user_message_content",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.add_approved_fact_from_source",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.set_fact_expiry",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.delete_fact",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts_used_in_prompt",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts",
-    "scr/DB/crud/memory.py:ChatMemoryRepository._owned_chat",
-    "scr/DB/crud/dev_session.py:_DevSessionChatSession",
-    "scr/DB/crud/dev_session.py:DevSessionChatRepository",
-    "scr/DB/crud/dev_session.py:DevSessionChatMetadataRepository",
-    "scr/integrations/raven_persistence.py:SQLAlchemyRavenChatCrud",
-    "scr/integrations/raven_persistence.py:RavenPersistenceAdapter",
-    "tools/live_local_chat_flow.py:",
 )
 # Explicitly mapped authored tests. Everything else remains planned or
 # structurally inapplicable; this is not a coverage approximation.
@@ -167,8 +228,8 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/database.py:create_database_engine": "test/scr/DB/test_database.py::test_engine_factory_builds_a_hidden_parameter_mariadb_engine_without_connecting",
     "scr/DB/database.py:create_session_factory": "test/scr/DB/test_database.py::test_session_factory_uses_read_committed_without_opening_a_connection",
     "scr/DB/database.py:get_db": "test/scr/DB/test_database.py::test_session_factory_is_lazy_and_get_db_closes_the_callers_session",
-    "scr/DB/test.py:main": "test/scr/DB/test_test.py::test_diagnostic_checks_only_select_one_then_disposes",
-    "scr/DB/migration.py:owned_table_name": "test/scr/DB/test_migration.py::test_owned_table_name_rejects_erp_tables",
+    "scr/DB/diagnose.py:main": "test/scr/DB/test_diagnose.py::test_diagnostic_checks_only_select_one_then_disposes",
+    "scr/DB/alembic_ownership.py:owned_table_name": "test/scr/DB/test_alembic_ownership.py::test_owned_table_name_rejects_erp_tables",
     "scr/DB/external_user.py:ensure_standard_user_name_contract": "test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape",
     "scr/DB/external_user.py:validate_external_user_name": "test/scr/DB/test_external_user.py::test_validate_external_user_name_reads_schema_metadata_only",
     "scr/DB/validation.py:validate_text_content": "test/scr/DB/test_validation.py::test_text_validation_is_utf8_byte_bounded",
@@ -178,12 +239,9 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/validation.py:validate_memory_fact_kind": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
     "scr/DB/validation.py:validate_job_source_identifier": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
     "scr/DB/validation.py:validate_analytics_choice": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
-    "scr/DB/schemas/analytics.py:ModelRunStart": "test/scr/DB/schemas/test_analytics.py::test_model_run_start_requires_one_complete_identity_and_coherent_snapshot",
-    "scr/DB/schemas/analytics.py:ModelRunFinish": "test/scr/DB/schemas/test_analytics.py::test_model_run_finish_never_invents_usage_and_rejects_impossible_usage_source",
+    "scr/DB/schemas/model_run.py:ModelRunStart": "test/scr/DB/schemas/test_model_run.py::test_model_run_start_requires_one_complete_identity_and_coherent_snapshot",
+    "scr/DB/schemas/model_run.py:ModelRunFinish": "test/scr/DB/schemas/test_model_run.py::test_model_run_finish_never_invents_usage_and_rejects_impossible_usage_source",
     "scr/DB/schemas/analytics.py:AnalyticsWindow": "test/scr/DB/schemas/test_analytics.py::test_analytics_window_normalizes_utc_and_rejects_reversed_or_unbounded_windows",
-    "scr/DB/schemas/chat.py:ChatCreate": "test/scr/DB/schemas/test_chat.py::test_chat_create_requires_a_real_uuid_and_forbids_browser_extra_fields",
-    "scr/DB/schemas/chat.py:ChatRead": "test/scr/DB/schemas/test_chat.py::test_chat_read_normalizes_timestamps_and_requires_the_full_persisted_snapshot",
-    "scr/DB/schemas/messages.py:MessageCreate": "test/scr/DB/schemas/test_messages.py::test_message_create_preserves_unknown_usage_as_null_and_rejects_invalid_role_or_counts",
     "scr/DB/crud/raven_provenance.py:canonical_raven_provenance_key": "test/scr/DB/crud/test_raven_provenance.py::test_provenance_key_is_order_sensitive_and_rejects_empty_identity",
     "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_answer_in_transaction": "test/scr/DB/crud/test_jobs.py::test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_source",
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_generation": (
@@ -203,8 +261,28 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/jobs.py:RagChatJobRepository.reschedule_known_rejection": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch_if_budget_exhausted": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
     "scr/DB/crud/jobs.py:PreDispatchRescheduleResult": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.start_model_run": "test/scr/DB/crud/test_analytics.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.finish_model_run": "test/scr/DB/crud/test_analytics.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
+    # ق-ل (2026-10-11): the model-run writes moved to ``crud/model_runs.py``.
+    "scr/DB/crud/model_runs.py:ModelRunRepository.start_model_run": "test/scr/DB/crud/test_model_runs.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
+    "scr/DB/crud/model_runs.py:ModelRunRepository.finish_model_run": "test/scr/DB/crud/test_model_runs.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
+    "scr/DB/crud/model_runs.py:ModelRunRepository.bind_native_model_run_answer": "test/scr/DB/crud/test_model_runs.py::test_model_run_writer_refuses_projection_absent_conflicting_and_unsucceeded_binds",
+    "scr/DB/crud/model_runs.py:ModelRunRepository.reconcile_native_answer_run": "test/scr/integrations/test_model_telemetry.py::test_confirmed_native_receipt_reconciles_the_succeeded_run_without_a_second_model_call",
+    "scr/DB/crud/model_runs.py:ModelRunRepository.reconcile_unbound_raven_answer_runs": "test/scr/integrations/test_model_telemetry.py::test_reconcile_scan_skips_bound_native_run_and_repairs_following_delivered_rows",
+    "scr/DB/crud/model_runs.py:ModelRunConflict": "test/scr/DB/crud/test_model_runs.py::test_model_run_errors_keep_the_base_classes_every_caller_maps",
+    "scr/DB/crud/model_runs.py:ModelRunNotFound": "test/scr/DB/crud/test_model_runs.py::test_model_run_errors_keep_the_base_classes_every_caller_maps",
+    # ق-ل: the read model ``answering`` publishes for ``analytics`` and, through
+    # its own port, ``conversation``.
+    "scr/DB/crud/answer_read_model.py:AnswerReadModel.require_delivered_answer": "test/scr/DB/crud/test_answer_read_model.py::test_delivered_answer_is_verified_against_state_kind_owner_text_and_digest",
+    "scr/DB/crud/answer_read_model.py:AnswerReadModel.is_succeeded_answer_run": "test/scr/DB/crud/test_answer_read_model.py::test_succeeded_answer_run_must_bind_exactly_the_question_and_reply",
+    "scr/DB/crud/answer_read_model.py:accepted_answer_questions": (
+        "test/scr/DB/crud/test_answer_read_model.py::test_the_report_projections_expose_only_their_declared_columns",
+        "test/scr/DB/crud/test_answer_read_model.py::test_report_projections_count_only_native_answer_jobs_and_runs_inside_the_window",
+        "test/scr/integrations/test_analytics_reporting.py::test_report_documents_are_byte_identical_to_the_pre_split_repository",
+    ),
+    "scr/DB/crud/answer_read_model.py:native_model_runs": (
+        "test/scr/DB/crud/test_answer_read_model.py::test_the_report_projections_expose_only_their_declared_columns",
+        "test/scr/DB/crud/test_answer_read_model.py::test_report_projections_count_only_native_answer_jobs_and_runs_inside_the_window",
+        "test/scr/integrations/test_analytics_reporting.py::test_report_documents_are_byte_identical_to_the_pre_split_repository",
+    ),
     "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_ensure_native_state_commits_default_title_without_approval",
     "scr/DB/crud/memory.py:ChatMemoryRepository.add_native_approved_fact": "test/scr/DB/crud/test_memory.py::test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied",
     "scr/DB/crud/memory.py:ChatMemoryRepository.set_native_fact_expiry": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
@@ -217,21 +295,34 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state_locked": "test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert",
     "scr/DB/crud/memory.py:ChatMemoryRepository.upsert_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_native_state_lock_promotes_only_neutral_state_and_rejects_conflicting_upsert",
     "scr/DB/crud/memory.py:ChatMemoryRepository.list_active_native_facts": "test/scr/DB/crud/test_memory.py::test_native_fact_cap_and_expiry_validation_preserve_existing_facts",
-    "scr/DB/crud/dev_session.py:DevSessionOwner.__post_init__": "test/scr/DB/crud/test_dev_session.py::test_dev_session_owner_normalizes_only_a_sha256_digest",
-    "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.record_event": "test/scr/DB/crud/test_native_analytics.py::test_native_event_replay_is_deduplicated_without_creating_a_second_row",
-    "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.set_feedback": "test/scr/DB/crud/test_native_analytics.py::test_native_feedback_writer_commits_only_a_verified_delivered_assistant_reply",
+    "scr/DB/crud/ownership.py:DevSessionOwner.__post_init__": "test/scr/DB/crud/test_ownership.py::test_dev_session_owner_normalizes_only_a_sha256_digest",
+    "scr/DB/crud/ownership.py:ChatNotFound": "test/scr/DB/crud/test_ownership.py::test_chat_not_found_is_still_the_permission_error_routes_map_to_404",
+    "scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts_used_in_prompt": "test/scr/DB/crud/test_memory.py::test_prompt_fact_touch_marks_only_the_students_own_rendered_facts",
+    # ق-ل: event and feedback writes moved to ``conversation``.
+    "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.record_event": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_replay_is_deduplicated_without_creating_a_second_row",
+        "test/scr/integrations/test_chat_metadata_api.py::test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.set_feedback": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_feedback_writer_commits_only_a_verified_delivered_assistant_reply",
+        "test/scr/DB/crud/test_conversation_activity.py::test_feedback_is_written_only_after_the_injected_verifier_proves_a_delivered_answer",
+        "test/scr/integrations/test_chat_metadata_api.py::test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move",
+    ),
+    "scr/DB/crud/conversation_activity.py:ConversationActivityConflict": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    "scr/DB/crud/conversation_activity.py:ConversationActivityNotFound": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    "scr/DB/crud/conversation_activity.py:ConversationActivityRateLimited": "test/scr/DB/crud/test_conversation_activity.py::test_conversation_activity_errors_keep_the_base_classes_the_routes_map",
+    # ق-ل: retrieval provenance and citations moved to ``answering``.
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.record_native_library_retrieval_results": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_cross_page_provenance_round_trips_replays_and_rejects_changed_spans",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
     "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.create_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
     "scr/DB/crud/analytics.py:AnalyticsRepository.review_training_example": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
     "scr/DB/crud/analytics.py:AnalyticsRepository.edit_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
     "scr/DB/schemas/native_analytics.py:NativeTrainingDraftCreate": "test/scr/DB/schemas/test_native_analytics.py::test_native_training_draft_requires_a_uuid_run_identifier_and_nonempty_dataset_version",
     "scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
     "scr/stores/Orchestration/memory_store.py:preference_namespace": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
-    "scr/stores/llm/providors/medmo_8b_fp8.py:_detect_input_type": "test/scr/stores/llm/providors/test_medmo_8b_fp8.py::test_detect_input_type_and_message_shaping_keep_text_and_image_contracts",
-    "scr/stores/llm/providors/medmo_8b_fp8.py:MedMo8BFP8.load": "test/scr/stores/llm/providors/test_medmo_8b_fp8.py::test_load_validates_artifacts_before_constructing_and_evaluating_model",
-    "scr/stores/llm/providors/medmo_8b_fp8.py:MedMo8BFP8.predict": (
-        "test/scr/stores/llm/providors/test_medmo_8b_fp8.py::test_predict_shapes_generation_trims_prompt_and_removes_temporary_image",
-        "test/scr/stores/llm/providors/test_medmo_8b_fp8.py::test_predict_rejects_invalid_budget_before_any_input_or_model_work",
-    ),
     "tools/verify_medmo_stream.py:_settings": (
         "test/tools/test_verify_medmo_stream.py::test_settings_requires_explicit_gateway_credentials",
         "test/tools/test_verify_medmo_stream.py::test_settings_uses_only_probe_values_and_bounded_client_configuration",
@@ -242,18 +333,23 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/tools/test_verify_medmo_stream.py::test_main_reports_only_error_classification_when_probe_fails",
     ),
     "scr/integrations/raven_job_contract.py:deterministic_job_id": "test/scr/integrations/test_raven_job_contract.py::test_revision_zero_preserves_legacy_identity_and_positive_revision_is_distinct",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.start": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transactions",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.finish": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transactions",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.bind_native_answer": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_finish_and_native_answer_bind_commit_in_separate_transactions",
+    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.start": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_and_finish_commit_in_separate_transactions",
+    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.finish": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_and_finish_commit_in_separate_transactions",
     "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.reconcile_native_answer": "test/scr/integrations/test_model_telemetry.py::test_confirmed_native_receipt_reconciles_the_succeeded_run_without_a_second_model_call",
     "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.reconcile_raven_answer_binds": "test/scr/integrations/test_model_telemetry.py::test_reconcile_scan_skips_bound_native_run_and_repairs_following_delivered_rows",
     "scr/integrations/raven_job_service.py:RavenJobDispatcher.run_forever": "test/scr/integrations/test_raven_job_service.py::test_native_receipt_reconcile_loop_runs_at_startup_retries_and_stops",
     "scr/integrations/raven_job_service.py:RavenJobDispatcher._reconcile_native_receipt_binds_once": "test/scr/integrations/test_raven_job_service.py::test_native_receipt_reconcile_loop_runs_at_startup_retries_and_stops",
-    "scr/integrations/raven_persistence.py:_native_persistence_enabled": "test/scr/integrations/test_raven_persistence.py::test_native_persistence_switch_accepts_only_explicit_truthy_values",
+    "scr/integrations/raven_persistence.py:require_native_persistence_mode": (
+        "test/scr/integrations/test_raven_persistence.py::test_the_mode_check_accepts_native_spellings_and_refuses_the_retired_mode",
+        "test/scr/integrations/test_environment_bool_parity.py::test_the_runtime_accepts_exactly_the_spellings_the_migration_gate_accepts",
+        "test/scr/integrations/test_environment_bool_parity.py::test_no_input_is_decided_differently_by_the_api_and_the_dispatcher",
+    ),
+    "scr/integrations/raven_persistence.py:RavenPersistenceAdapter.chat_id_for_channel": "test/scr/integrations/test_raven_persistence.py::test_chat_id_derivation_is_unchanged_and_site_bound",
     "scr/integrations/raven_persistence.py:RavenPersistenceSettings": "test/scr/integrations/test_raven_persistence.py::test_raven_persistence_settings_rejects_untrusted_site_or_namespace",
     "scr/integrations/raven_persistence.py:SQLAlchemyRavenChatCrud.verify_schema": (
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_uses_one_mariadb_metadata_query_and_current_head",
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head",
+        "test/scr/integrations/test_raven_persistence.py::test_readiness_checks_the_native_contract_whatever_the_flag_says",
     ),
     "scr/controllers/basecontroller.py:DomainError": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:BadRequest": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
@@ -261,10 +357,7 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/controllers/basecontroller.py:NotFound": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:Conflict": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:DependencyUnavailable": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
-    "scr/controllers/basecontroller.py:BaseController.require_admin": "test/scr/controllers/test_basecontroller.py::test_controller_guards_reject_non_admin_and_blank_values_without_http_parsing",
-    "scr/controllers/basecontroller.py:BaseController.require_nonempty": "test/scr/controllers/test_basecontroller.py::test_controller_guards_reject_non_admin_and_blank_values_without_http_parsing",
     "scr/stores/access/backend_client.py:StudentAccessContext": "test/scr/stores/access/test_backend_client.py::test_student_access_context_admin_boundary_is_exact_and_identity_is_immutable",
-    "infrastructure/frappe_raven_chat_bridge/setup.py": "test/infrastructure/frappe_raven_chat_bridge/test_setup.py::test_bridge_package_metadata_declares_only_runtime_dependencies",
     "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter": "test/scr/integrations/test_raven_native_source.py",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade": "test/scr/integrations/test_raven_native_history.py",
     "scr/integrations/chat_resources.py:NativeChatResourceService": "test/scr/integrations/test_chat_resources.py",
@@ -278,9 +371,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/shared/service_auth.py:verify_http_request": "test/scr/shared/test_service_auth.py",
     "scr/main.py:RequestObservabilityMiddleware": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
     "scr/main.py:_close_lifespan_resources": "test/scr/test_main.py::test_lifespan_cleanup_attempts_every_resource_after_one_close_failure",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator": "test/scr/integrations/test_local_chat_orchestration.py",
-    "scr/integrations/local_analytics_service.py:local_analytics_summary": "test/scr/integrations/test_local_analytics_service.py",
-    "scr/integrations/local_analytics_service.py:install_local_analytics_routes": "test/scr/integrations/test_local_analytics_service.py",
     "scr/integrations/analytics_reporting.py:AnalyticsReportService.summary": "test/scr/integrations/test_analytics_reporting.py::test_summary_scopes_native_owner_across_sites_and_keeps_unknown_usage_null_without_content",
     "scr/stores/documents/token_count.py:count_tokens": "test/scr/stores/documents/test_token_count.py::test_count_tokens_uses_the_deterministic_unicode_regex_contract",
     "scr/integrations/streaming/websocket_api.py:raven_stream": "test/scr/integrations/streaming/test_websocket_api.py",
@@ -319,8 +409,8 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/external_user.py:ExternalUserNameContract": "test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape",
     "scr/DB/validation.py:validate_memory_fact_content": "test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent",
     "scr/DB/validation.py:validate_analytics_detail": "test/scr/DB/test_validation.py::test_memory_and_analytics_detail_limits_are_independent",
-    "scr/DB/schemas/native_analytics.py:NativeChatEventCreate": "test/scr/DB/schemas/test_native_analytics.py::test_native_event_accepts_only_bounded_ui_event_kinds",
-    "scr/DB/schemas/native_analytics.py:NativeMessageFeedbackUpsert": "test/scr/DB/schemas/test_native_analytics.py::test_native_feedback_rejects_an_unbounded_reason_code",
+    "scr/DB/schemas/conversation_activity.py:NativeChatEventCreate": "test/scr/DB/schemas/test_conversation_activity.py::test_native_event_accepts_only_bounded_ui_event_kinds",
+    "scr/DB/schemas/conversation_activity.py:NativeMessageFeedbackUpsert": "test/scr/DB/schemas/test_conversation_activity.py::test_native_feedback_rejects_an_unbounded_reason_code",
     "scr/DB/schemas/raven_provenance.py:RavenConversationRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
     "scr/DB/schemas/raven_provenance.py:RavenMessageRef": "test/scr/DB/schemas/test_raven_provenance.py::test_native_reference_rejects_whitespace_and_control_identifier_forms",
     "scr/DB/crud/jobs.py:RagChatJobRepository.job_key_for": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
@@ -476,9 +566,6 @@ for _file_only_mapping in (
     "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:RavenStreamRelay",
     "scr/integrations/chat_api.py:install_chat_api_routes",
     "scr/integrations/chat_resources.py:NativeChatResourceService",
-    "scr/integrations/local_analytics_service.py:install_local_analytics_routes",
-    "scr/integrations/local_analytics_service.py:local_analytics_summary",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade",
     "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter",
     "scr/integrations/service_auth.py:require_service_request",
@@ -507,17 +594,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/test_chat_resources.py::test_native_resource_service_rejects_tampered_cursor_before_reader_call",
     ),
     "scr/integrations/chat_resources.py:NativeChatResourceService.rename": "test/scr/integrations/test_chat_resources.py::test_native_resource_service_forwards_only_verified_access_and_bound_cursor",
-    "scr/integrations/local_analytics_service.py:local_analytics_summary": (
-        "test/scr/integrations/test_local_analytics_service.py::test_local_summary_derives_digest_after_loopback_validation_without_owner_input",
-        "test/scr/integrations/test_local_analytics_service.py::test_local_summary_maps_invalid_report_window_to_safe_validation_error",
-    ),
-    "scr/integrations/local_analytics_service.py:install_local_analytics_routes": "test/scr/integrations/test_local_analytics_service.py::test_install_local_analytics_routes_requires_explicit_local_profile",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator.prompt_messages": "test/scr/integrations/test_local_chat_orchestration.py::test_prompt_messages_reads_context_and_marks_only_rendered_facts",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator.after_reply": "test/scr/integrations/test_local_chat_orchestration.py::test_after_reply_isolates_title_and_summary_failures",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator._generate_title_if_needed": "test/scr/integrations/test_local_chat_orchestration.py::test_title_generation_uses_cas_only_for_meaningful_default_title",
-    "scr/integrations/local_chat_orchestration.py:LocalChatOrchestrator._generate_summary_if_needed": "test/scr/integrations/test_local_chat_orchestration.py::test_summary_persists_only_usable_result_with_compare_and_set",
-    "scr/integrations/local_chat_orchestration.py:_render_context": "test/scr/integrations/test_local_chat_orchestration.py::test_render_context_keeps_current_question_and_uses_only_fitting_approved_facts",
-    "scr/integrations/local_chat_orchestration.py:_is_meaningful_question": "test/scr/integrations/test_local_chat_orchestration.py::test_meaningful_question_policy",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade.get_header": "test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade.list_messages": (
         "test/scr/integrations/test_raven_native_history.py::test_native_facade_preserves_root_parent_reference_and_newest_page_cursor",
@@ -528,14 +604,13 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/integrations/test_raven_native_source.py::test_source_adapter_preserves_verified_parent_root_and_nullable_thread_title",
         "test/scr/integrations/test_raven_native_source.py::test_source_adapter_rejects_wrong_owner_role_or_non_plain_transcript",
     ),
-    "scr/integrations/raven_native_source.py:RavenNativeJobLifecycle.revalidate": "test/scr/integrations/test_raven_native_source.py::test_native_lifecycle_revalidation_rejects_a_true_edit_but_not_same_revision",
+    "scr/integrations/raven_native_source.py:RavenNativeJobLifecycle.revalidate_delivery_source": "test/scr/integrations/test_raven_native_source.py::test_native_lifecycle_revalidation_rejects_a_true_edit_but_not_same_revision",
     "scr/integrations/raven_native_source.py:deterministic_native_conversation_state_id": "test/scr/integrations/test_raven_native_source.py::test_conversation_state_identity_is_stable_and_site_scoped",
     "scr/integrations/service_auth.py:require_service_request": (
         "test/scr/integrations/test_service_auth.py::test_adapter_verifies_exact_raw_target_before_framework_decodes_it",
         "test/scr/integrations/test_service_auth.py::test_adapter_rejects_duplicate_sensitive_headers_before_signature_work",
         "test/scr/integrations/test_service_auth.py::test_adapter_maps_replay_outage_to_safe_503",
     ),
-    "scr/main.py:RequestObservabilityMiddleware.dispatch": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
     "tools/verify_chat_schema_postflight.py:main": (
         "test/tools/test_verify_chat_schema_postflight.py::test_native_postflight_accepts_only_the_retained_metadata_contract",
         "test/tools/test_verify_chat_schema_postflight.py::test_postflight_fails_closed_for_stale_revision_and_missing_owned_column",
@@ -556,6 +631,10 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/validation.py:validate_access_user_id": "test/scr/DB/test_validation.py::test_validate_access_user_id_enforces_erp_key_limit",
     "scr/DB/validation.py:validate_analytics_identifier": "test/scr/DB/test_validation.py::test_validate_analytics_identifier_distinguishes_nullable_from_required",
     "scr/DB/validation.py:validate_bounded_identifier": "test/scr/DB/test_validation.py::test_validate_bounded_identifier_enforces_per_field_ceiling",
+    # ``MAX_RAVEN_IDENTIFIER_LENGTH`` is a module constant, not an inventoried
+    # symbol (``_iter_symbols`` records classes and functions only), so it has
+    # no key here; the same test pins it to 255.
+    "scr/DB/validation.py:validate_raven_identifier": "test/scr/DB/test_validation.py::test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters",
     "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_owned_activity_buckets": "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
     "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_summary": (
         "test/scr/DB/crud/test_analytics.py::test_native_head_aggregate_summary_does_not_query_retired_projection_tables",
@@ -564,6 +643,387 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_owned_chat_metrics": (
         "test/scr/DB/crud/test_analytics.py::test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_chat_uuid",
         "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
+    ),
+})
+
+# The identity boundary: one whitelisted bridge method replaces every direct
+# read of the university's schema, plus the owner-only signature variant it
+# needs and the hook that produces a retirement confirmation.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:library_identity": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_dotted_path_is_exactly_what_the_client_pins_at_startup",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_authenticates_owner_only_and_never_claims_a_channel",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_response_matches_the_client_contract_and_echoes_the_owner",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_bounded_values": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_submitted_enrollment": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_refuses_an_ambiguous_student_record_rather_than_picking_one",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_identity": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_echo_rejects_a_whitespace_variant_instead_of_normalizing_it",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py:_user_is_enabled": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_native_reader.py::test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py:verify_frappe_request": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_verification_requires_the_owner_claim_and_refuses_a_channel_claim",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_channel_requiring_verification_is_unchanged_for_the_six_reader_methods",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py::test_owner_only_signature_still_covers_the_body_digest_and_the_request_target",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirm_user_retirement": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_queues_exactly_one_confirmation_and_only_after_the_commit",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:post_retirement_confirmation": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_posts_an_admin_signed_retired_state_only",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_retirement_confirmation_fails_closed_without_an_admin_keyring",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:confirmation_reference": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_confirmation_reference_satisfies_the_api_contract_and_is_not_derived_from_the_identity",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py:retirement_confirmation_enabled": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_identity_retirement.py::test_user_deletion_is_off_without_explicit_configuration_and_can_never_raise",
+    ),
+})
+
+# The live library HTTP surface, classified on 2026-10-06 (see the
+# ``RAG_ONLY_PATH_PARTS`` note): the mount and the scheme contracts have
+# mirror tests authored for them; the route handlers' own tests are at their
+# mirror paths but not yet mapped symbol by symbol.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/routes/__init__.py:register_rag_routes": "test/scr/routes/test___init__.py::test_register_rag_routes_mounts_exactly_the_five_routers_once_under_v1",
+    "scr/routes/schemes/data.py:WebIngestRequest": (
+        "test/scr/routes/schemes/test_data.py::test_web_ingest_request_no_longer_accepts_the_retired_chat_id_field",
+        "test/scr/routes/schemes/test_data.py::test_web_ingest_request_requires_an_http_url_and_bounds_its_optional_metadata",
+    ),
+    "scr/routes/schemes/data.py:PrivateFileResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
+    "scr/routes/schemes/data.py:PrivateFileListResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
+    "scr/routes/schemes/nlp.py:LibrarySearchRequest": (
+        "test/scr/routes/schemes/test_nlp.py::test_search_request_takes_no_identity_or_history_from_the_client",
+        "test/scr/routes/schemes/test_nlp.py::test_search_request_bounds_are_enforced_at_validation",
+    ),
+    "scr/routes/schemes/nlp.py:LibrarySearchHitResponse": "test/scr/routes/schemes/test_nlp.py::test_search_hit_keeps_dense_score_nullable_and_the_score_basis_closed",
+    "scr/routes/schemes/nlp.py:LibrarySearchResponse": "test/scr/routes/schemes/test_nlp.py::test_search_hit_keeps_dense_score_nullable_and_the_score_basis_closed",
+    "scr/routes/schemes/process.py:ProcessStatusResponse": "test/scr/routes/schemes/test_process.py::test_process_status_requires_its_subject_and_leaves_error_code_unset_by_default",
+    "scr/routes/schemes/project.py:PublicationRequest": "test/scr/routes/schemes/test_project.py::test_publication_request_is_closed_and_types_the_optional_version",
+    "scr/routes/schemes/project.py:AcademicResourceResponse": "test/scr/routes/schemes/test_project.py::test_academic_resource_response_leaves_exam_id_unset_by_default",
+    "scr/routes/schemes/common.py:JobAcceptedResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
+    "scr/routes/schemes/common.py:LibraryDeletionResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
+    "scr/routes/schemes/common.py:DeleteResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
+    "scr/routes/schemes/common.py:MessageResponse": "test/scr/routes/schemes/test_common.py::test_message_response_is_closed_and_the_other_envelopes_require_their_fields",
+    "scr/routes/schemes/common.py:HealthResponse": "test/scr/routes/schemes/test_common.py::test_message_response_is_closed_and_the_other_envelopes_require_their_fields",
+})
+
+# The eleven ``missing_required_mirror`` files, resolved on 2026-10-06 (last-fixes
+# pass).  Where an existing feature test already covered the module it was moved
+# to the 1:1 mirror path (``test_pdf_quality_gate.py`` -> ``test_extraction.py``;
+# the telemetry unit tests out of ``test_resilience.py``; the reranking-tool tests
+# out of ``test_evaluate_semantic_chunking.py``); otherwise a behaviour test was
+# written at the mirror path.  Only symbols a named test actually asserts are
+# mapped; the rest of ``extraction.py`` stays pending.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer": "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_the_app_declares_zero_warm_replicas_its_own_volume_path_and_both_adapter_files",
+    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer.start": (
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_starts_the_hybrid_http_adapter_after_artifact_and_provenance_validation",
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_a_provenance_mismatch_refuses_before_any_process_starts",
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_start_stops_the_adapter_on_health_failure_and_stop_tolerates_no_process",
+    ),
+    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer.stop": "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_start_stops_the_adapter_on_health_failure_and_stop_tolerates_no_process",
+    "scr/gpu_modal/bge_m3_hybrid_inference/prepare.py:prepare": (
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_prepare_pins_records_and_commits_the_immutable_model_revision",
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_the_recorded_provenance_is_what_the_server_validates",
+        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_invalid_artifacts_refuse_before_provenance_is_written_or_the_volume_committed",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels.__init__": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+    "scr/gpu_modal/gateway/telemetry.py:TenantLabels.label": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_reject_overlong_identifiers_without_spending_a_slot",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:usage_counts": "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_counts_accept_only_non_negative_integers",
+    "scr/gpu_modal/gateway/telemetry.py:record_usage": "test/scr/gpu_modal/gateway/test_telemetry.py::test_record_usage_meters_both_kinds_or_counts_the_response_as_unmetered",
+    "scr/gpu_modal/gateway/telemetry.py:usage_from_json_body": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_parses_only_json_bodies",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_usage_from_json_body_does_not_parse_an_oversized_body",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:_has_content": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.__init__": "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.feed": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_bounds_an_unterminated_event_instead_of_buffering_it",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter._event": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_times_content_events_only_and_keeps_the_last_usage",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_stream_meter_ignores_malformed_events_and_holds_a_split_event_until_its_boundary",
+    ),
+    "scr/gpu_modal/gateway/telemetry.py:StreamMeter.finish": (
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_records_usage_once_and_reports_only_transport_failures",
+        "test/scr/gpu_modal/gateway/test_telemetry.py::test_finish_without_a_breaker_callback_does_not_raise_on_a_transport_failure",
+    ),
+    "scr/library_errors.py:LibraryError": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/library_errors.py:LibraryAccessDenied": (
+        "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+        "test/scr/test_library_errors.py::test_access_denied_is_not_swallowed_by_a_not_found_or_conflict_handler",
+    ),
+    "scr/library_errors.py:LibraryConflict": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/library_errors.py:LibraryNotFound": "test/scr/test_library_errors.py::test_every_leaf_is_a_library_error_and_a_runtime_error_but_not_another_leaf",
+    "scr/routes/schemes/library.py:LibraryNodeResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryTreeResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryChapterCreateRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_bounds_every_field",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds",
+    ),
+    "scr/routes/schemes/library.py:LibraryDisplayTitleRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_chapter_create_and_display_title_accept_their_upper_bounds",
+    ),
+    "scr/routes/schemes/library.py:LibraryResourceResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryResourceListResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryVersionResponse": "test/scr/routes/schemes/test_library.py::test_node_resource_and_version_responses_parse_ids_and_leave_optionals_unset",
+    "scr/routes/schemes/library.py:LibraryVersionListResponse": "test/scr/routes/schemes/test_library.py::test_list_and_tree_responses_default_to_independent_empty_lists",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewSourceSpanResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewChunkResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryVersionPreviewResponse": "test/scr/routes/schemes/test_library.py::test_version_preview_nests_chunks_and_source_spans_and_defaults_to_untruncated",
+    "scr/routes/schemes/library.py:LibraryWebStageRequest": (
+        "test/scr/routes/schemes/test_library.py::test_the_three_command_models_are_closed_and_the_responses_are_not",
+        "test/scr/routes/schemes/test_library.py::test_web_stage_requires_an_http_url_and_a_bounded_idempotency_key",
+    ),
+    "scr/stores/documents/extraction.py:DocumentExtractionRejected": "test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string",
+    "scr/stores/documents/extraction.py:DocumentExtractionRejected.__init__": "test/scr/stores/documents/test_extraction.py::test_rejection_codes_are_a_closed_vocabulary_and_never_carry_a_caller_string",
+    "scr/stores/documents/extraction.py:_require_regular_bounded_file": (
+        "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+        "test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata",
+    ),
+    "scr/stores/documents/extraction.py:_validate_office_archive": "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+    "scr/stores/documents/extraction.py:validate_docx_archive": (
+        "test/scr/stores/documents/test_extraction.py::test_docx_archive_fence_rejects_absent_empty_and_malformed_sources_before_any_parser",
+        "test/scr/stores/documents/test_extraction.py::test_source_size_bound_is_checked_from_metadata",
+    ),
+    "scr/stores/documents/extraction.py:_check_arabic_pdf_quality": (
+        "test/scr/stores/documents/test_extraction.py::test_sensitive_text_compares_ordered_exact_tokens",
+        "test/scr/stores/documents/test_extraction.py::test_nonsensitive_text_does_not_require_poppler",
+        "test/scr/stores/documents/test_extraction.py::test_sensitive_page_missing_comparator_fails_explicitly",
+        "test/scr/stores/documents/test_extraction.py::test_document_deadline_and_output_budget_are_shared",
+    ),
+    "scr/stores/documents/extraction.py:_bounded_pdf_comparison": (
+        "test/scr/stores/documents/test_extraction.py::test_real_child_output_timeout_and_failure_are_bounded",
+        "test/scr/stores/documents/test_extraction.py::test_bounded_child_returns_exact_bytes",
+        "test/scr/stores/documents/test_extraction.py::test_timeout_reaps_actual_child",
+    ),
+    "scr/stores/documents/extraction.py:load_pdf_documents": (
+        "test/scr/stores/documents/test_extraction.py::test_real_shaped_pdf_fixture_rejects_recorded_parser_disagreement",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_each_line_is_extracted_exactly_in_logical_order",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_on_a_numeric_rtl_page_fails_closed",
+    ),
+    "scr/stores/documents/extraction.py:_pdf_visual_line_to_logical": (
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_inverse_reordering_round_trips_clinical_strings",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_reordering_never_alters_a_number_on_random_lines",
+        "test/scr/stores/documents/test_pdf_logical_order.py::test_a_reordering_that_would_change_a_number_is_refused",
+    ),
+    "scr/stores/documents/extraction.py:_pdf_rtl_page_text": "test/scr/stores/documents/test_pdf_logical_order.py::test_unverifiable_order_without_numbers_keeps_the_existing_text",
+    "scr/stores/documents/extraction.py:_pdf_page_glyphs": "test/scr/stores/documents/test_pdf_logical_order.py::test_glyph_count_is_bounded",
+    "scr/stores/documents/extraction.py:_pdf_bidi_class": "test/scr/stores/documents/test_pdf_logical_order.py::test_bidi_classes_come_from_unicode_not_a_hand_table",
+    "scr/stores/documents/extraction.py:load_docx_documents": (
+        "test/scr/stores/documents/test_docx_review.py::test_direct_number_id_preserves_inherited_nested_level_or_rejects",
+        "test/scr/stores/documents/test_docx_review.py::test_external_entity_is_rejected_without_expanding_local_file",
+        "test/scr/stores/documents/test_docx_review.py::test_alternate_content_cannot_concatenate_choice_and_fallback",
+    ),
+    "scr/stores/documents/pdf_quality_policy.py:_implementation_source_digest": (
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_binds_both_source_files_by_name_and_bytes",
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_implementation_digest_fails_closed_on_missing_empty_or_oversized_sources",
+    ),
+    "scr/stores/documents/pdf_quality_policy.py:pdf_extraction_quality_policy_evidence": (
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_policy_fingerprint_tracks_actual_lexeme_configuration",
+        "test/scr/stores/documents/test_pdf_quality_policy.py::test_evidence_is_deterministic_and_carries_only_digests_not_patterns",
+    ),
+    "scr/stores/library/chunk_provenance.py:read_chunk_semantic_metadata": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_manifest_without_semantic_provenance_reads_back_its_plain_fields",
+        "test/scr/stores/library/test_chunk_provenance.py::test_plain_fields_and_half_present_provenance_are_refused",
+        "test/scr/stores/library/test_chunk_provenance.py::test_both_recorded_algorithms_are_accepted_and_returned_normalized",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_common": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_fingerprint_that_does_not_match_the_recorded_policy_is_refused",
+        "test/scr/stores/library/test_chunk_provenance.py::test_an_unknown_algorithm_or_an_extra_top_level_field_is_refused",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_legacy": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_legacy_policy_bounds_are_enforced",
+        "test/scr/stores/library/test_chunk_provenance.py::test_the_retired_chunkers_widest_recorded_batch_still_reads_back",
+        "test/scr/stores/library/test_chunk_provenance.py::test_each_algorithm_accepts_only_its_own_boundary_reasons",
+    ),
+    "scr/stores/library/chunk_provenance.py:_validate_langchain": (
+        "test/scr/stores/library/test_chunk_provenance.py::test_langchain_policy_bounds_are_enforced",
+        "test/scr/stores/library/test_chunk_provenance.py::test_langchain_provenance_pins_the_hard_cap_and_package_version",
+        "test/scr/stores/library/test_chunk_provenance.py::test_a_chunk_larger_than_its_recorded_max_tokens_is_refused",
+    ),
+    "scr/stores/library/contracts.py:LibraryActor.is_moderator": "test/scr/stores/library/test_contracts.py::test_only_the_moderator_role_carries_publication_authority",
+    "scr/stores/library/contracts.py:LibraryActor.permits_course": "test/scr/stores/library/test_contracts.py::test_course_permission_is_exact_membership_in_the_verified_grants",
+    "scr/stores/library/contracts.py:canonical_course_ref": (
+        "test/scr/stores/library/test_contracts.py::test_course_ref_is_a_stable_opaque_digest_of_encoded_components",
+        "test/scr/stores/library/test_contracts.py::test_course_ref_rejects_an_out_of_range_or_non_integer_study_level",
+        "test/scr/stores/library/test_contracts.py::test_course_ref_rejects_blank_control_oversized_or_non_string_components",
+    ),
+    "scr/stores/library/contracts.py:validate_relative_original_path": (
+        "test/scr/stores/library/test_contracts.py::test_relative_original_path_is_normalized",
+        "test/scr/stores/library/test_contracts.py::test_relative_original_path_refuses_host_paths_and_traversal",
+    ),
+    "tools/evaluate_chunk_reranking.py:_metrics": "test/tools/test_evaluate_chunk_reranking.py::test_metrics_score_reciprocal_rank_and_recall_and_report_an_empty_split_as_unmeasured",
+    "tools/evaluate_chunk_reranking.py:_rows_by_split": "test/tools/test_evaluate_chunk_reranking.py::test_rows_are_split_into_development_and_held_out_and_never_mixed",
+    "tools/evaluate_chunk_reranking.py:_held_out_comparison": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_held_out_comparison_without_regression_still_never_activates_a_policy",
+    ),
+    "tools/evaluate_chunk_reranking.py:_cached_rerank": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_cached_rerank_response_must_cover_every_document_with_a_finite_score",
+        "test/tools/test_evaluate_chunk_reranking.py::test_a_valid_cached_rerank_response_is_returned_in_document_order",
+    ),
+    "tools/evaluate_chunk_reranking.py:_bounded_input": "test/tools/test_evaluate_chunk_reranking.py::test_bounded_input_reads_up_to_four_mebibytes_and_refuses_more",
+    "tools/evaluate_chunk_reranking.py:propose_calibration": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_refuses_unreviewed_or_validation_inputs",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_rejects_unbound_capture",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact",
+    ),
+    "tools/evaluate_chunk_reranking.py:_write_calibration_proposal": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_proposal_separates_only_bound_development_and_never_overwrites",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_overlap_reports_no_cutoff_or_artifact",
+    ),
+    "tools/evaluate_chunk_reranking.py:main": (
+        "test/tools/test_evaluate_chunk_reranking.py::test_existing_rerank_cli_validates_capture_without_replay_or_dispatch",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_cli_early_return_has_no_cache_or_dispatch",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_mode_refuses_partial_or_combined_arguments_before_reading_anything",
+        "test/tools/test_evaluate_chunk_reranking.py::test_calibration_capture_bindings_must_be_unique_case_id_path_pairs",
+    ),
+    "tools/setup_langgraph_memory.py:main": (
+        "test/tools/test_setup_langgraph_memory.py::test_default_mode_only_verifies_and_never_installs",
+        "test/tools/test_setup_langgraph_memory.py::test_apply_installs_the_checkpointer_tables_before_verifying_them",
+        "test/tools/test_setup_langgraph_memory.py::test_a_failed_readiness_check_reports_nothing_and_still_disposes_the_engine",
+        "test/tools/test_setup_langgraph_memory.py::test_unknown_arguments_are_refused_before_any_database_work",
+    ),
+})
+
+# The Raven chat composition root (2026-10-06).  The standalone-app tests moved
+# with ``create_raven_chat_app`` to the new module's 1:1 mirror
+# (``test_raven_chat_app.py``); the mode-check tests stay in
+# ``test_environment_bool_parity.py``, which pins every process entry point.
+# Only symbols a named test actually asserts are mapped: the lifecycle
+# installer, the training-pair provider and the conversation-state adapter are
+# exercised end to end (``test/api_flow``, ``test/end_to_end``) but no unit
+# test names them, so they stay pending rather than being claimed.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/raven_chat_app.py:create_raven_chat_app": (
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_app_mounts_the_identity_retirement_route",
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_openapi_leaves_no_operation_without_a_security_block",
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_app_enforcement_is_unchanged_by_the_documented_schema",
+        "test/scr/integrations/test_environment_bool_parity.py::test_an_explicit_false_refuses_the_standalone_app_before_it_builds_anything",
+    ),
+    "scr/integrations/raven_chat_app.py:_standalone_signed_middleware_intercepts": (
+        "test/scr/integrations/test_raven_chat_app.py::test_the_standalone_openapi_names_the_signed_scheme_on_every_enforced_route",
+    ),
+    "scr/integrations/raven_chat_app.py:initialize_raven_chat_service": (
+        "test/scr/integrations/test_environment_bool_parity.py::test_no_input_is_decided_differently_by_the_api_and_the_dispatcher",
+        "test/scr/integrations/test_environment_bool_parity.py::test_an_unset_flag_is_native_at_every_site",
+    ),
+})
+
+# Query-time library search, split out of ``pipeline.py`` into
+# ``search_pipeline.py`` (the ``retrieval`` slice) by the library/retrieval pass
+# (ق-ك, 2026-10-06/11). Only symbols a named test calls are mapped (checked by
+# an AST pass over each test body); the ranked results themselves are pinned
+# against the pre-split code by
+# ``test_search_returns_the_pre_split_rankings_for_fixed_queries``.
+# First-question fixes (2026-10-11): readiness/wake, failure notice, summary
+# threshold, auxiliary pricing and the one-shot Qdrant provisioning step.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/model_gateway_readiness.py:classify_readiness_response": "test/scr/integrations/test_model_gateway_readiness.py::test_only_a_reachable_booting_upstream_counts_as_a_cold_start",
+    "scr/integrations/model_gateway_readiness.py:readiness_url": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_refuses_a_credentialed_or_malformed_base",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_readiness_url_is_the_base_plus_readyz",
+    ),
+    "scr/integrations/model_gateway_readiness.py:ModelGatewayReadiness.state": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_probe_is_a_bare_unauthenticated_get_with_no_body",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_an_unreachable_gateway_is_unknown_never_an_exception",
+    ),
+    "scr/integrations/model_gateway_readiness.py:ModelGatewayWarmer.wake": (
+        "test/scr/integrations/test_model_gateway_readiness.py::test_the_warmer_dedupes_per_conversation_singleflights_and_rate_limits",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_a_wake_in_flight_absorbs_every_other_wake_and_close_cancels_it",
+        "test/scr/integrations/test_model_gateway_readiness.py::test_a_disabled_warmer_or_one_outside_a_loop_does_nothing",
+    ),
+    "scr/integrations/model_gateway_readiness.py:cold_start_budget_seconds_from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_cold_start_settings_have_defaults_bounds_and_an_off_switch",
+    "scr/integrations/model_gateway_readiness.py:WakeOnOpenSettings.from_environment": "test/scr/integrations/test_model_gateway_readiness.py::test_wake_on_open_settings_are_strict",
+    "scr/integrations/raven_job_service.py:native_summary_compaction_needed": "test/scr/integrations/test_raven_job_service.py::test_a_summary_is_due_only_when_the_prompt_budget_or_the_history_page_requires_it",
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._defer_for_cold_model": (
+        "test/scr/integrations/test_raven_job_service.py::test_a_cold_model_reschedules_the_answer_without_counting_a_rejection_and_announces_once",
+        "test/scr/integrations/test_raven_job_service.py::test_the_cold_wait_has_a_hard_bound_after_which_the_answer_proceeds",
+        "test/scr/integrations/test_raven_job_service.py::test_a_deferred_claim_holds_no_owner_slot_and_never_reaches_the_handler",
+    ),
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher._run_claimed_failure_notice": (
+        "test/scr/integrations/test_raven_job_service.py::test_every_terminal_failure_delivers_the_closed_arabic_notice_through_the_signed_callback",
+        "test/scr/integrations/test_raven_job_service.py::test_a_terminal_bridge_refusal_abandons_the_notice_and_a_transient_one_retries",
+    ),
+    "scr/integrations/raven_job_contract.py:failure_notice_text": "test/scr/integrations/test_raven_job_contract.py::test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_failure_notice": "test/scr/DB/crud/test_jobs.py::test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.abandon_failure_notice": "test/scr/DB/crud/test_jobs.py::test_an_abandoned_failure_notice_is_never_claimed_again",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.skip_native_summary_if_fenced": "test/scr/DB/crud/test_jobs.py::test_a_summary_with_nothing_to_compact_completes_without_writing_state",
+    "scr/integrations/raven_chat_service.py:_require_completion_ledger_category": "test/scr/integrations/test_raven_chat_service.py::test_a_completion_category_must_match_its_model_run_kind",
+    "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
+    "scr/stores/library/worker.py:main": "test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument",
+    "scr/integrations/raven_chat_app.py:install_model_wake_on_open": "test/scr/integrations/test_raven_chat_app.py::test_wake_on_open_is_installed_by_the_composition_root_and_can_be_switched_off",
+    "scr/integrations/chat_metadata_api.py:_notify_conversation_opened": "test/scr/integrations/test_chat_metadata_api.py::test_a_committed_open_hands_only_identifiers_to_the_wake_hook_and_never_fails_the_route",
+})
+
+
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_embeds_once_and_uses_only_leased_scope_filters",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_fails_at_the_total_deadline_before_another_version_query",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_does_not_start_a_qdrant_read_when_the_shared_deadline_expires_before_dispatch",
+        "test/scr/stores/library/test_search_pipeline.py::test_dense_search_rejects_hybrid_candidates_before_embedding_or_qdrant_io",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_refuses_when_any_returned_point_came_from_another_model",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_returns_the_pre_split_rankings_for_fixed_queries",
+    ),
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.search_with_query_vector": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_execution_exposes_only_the_ephemeral_dense_vector_for_immediate_post_processing",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_reports_how_many_returned_points_still_need_a_reindex",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+    "scr/stores/library/search_pipeline.py:LibrarySearchPipeline.close": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_pipeline_closes_its_owned_provider_and_qdrant_transports",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search": (
+        "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_rejects_mixed_profiles_before_provider_or_qdrant_io",
+        "test/scr/stores/library/test_search_pipeline.py::test_student_facing_search_never_requests_the_recall_sweep",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibrarySearchPipeline.search_with_query_vectors": (
+        "test/scr/stores/library/test_search_pipeline.py::test_hybrid_search_batches_authorized_versions_by_scope_then_globally_fuses_raw_results",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+        "test/scr/stores/library/test_search_pipeline.py::test_search_returns_the_pre_split_rankings_for_fixed_queries",
+    ),
+    "scr/stores/library/search_pipeline.py:_validated_search_profile": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_refuses_an_unknown_or_non_query_profile_before_embedding_or_qdrant_io",
+    ),
+    "scr/stores/library/search_pipeline.py:_safe_qdrant_read": (
+        "test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_retries_only_transport_failures_inside_the_shared_deadline",
+        "test/scr/stores/library/test_search_pipeline.py::test_safe_qdrant_read_does_not_retry_library_contract_errors",
+    ),
+    "scr/stores/library/search_pipeline.py:build_library_search_embedding_http_client": (
+        "test/scr/stores/library/test_search_pipeline.py::test_search_embedding_transport_reserves_time_for_bounded_qdrant_work",
+    ),
+    "scr/stores/library/search_pipeline.py:LibraryPipelineReadiness.check_ready": (
+        "test/scr/stores/library/test_qdrant.py::test_api_readiness_path_performs_zero_provisioning_calls",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+    "scr/stores/library/search_pipeline.py:HybridLibraryPipelineReadiness.check_ready": (
+        "test/scr/stores/library/test_hybrid_qdrant.py::test_hybrid_api_readiness_path_performs_zero_provisioning_calls",
+        "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
     ),
 })
 
@@ -684,6 +1144,31 @@ def _decorated_route(node: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[str 
     return None, ()
 
 
+def _is_declaration_port(node: ast.ClassDef) -> bool:
+    """A type-only port: a ``Protocol``, or an ``ABC`` whose every method is abstract.
+
+    The ABC arm exists for ``EmbeddingInterface`` and ``RerankerInterface``
+    (the only two ABCs in the inventoried tree, 2026-10-06), which are the same
+    kind of declaration as a Protocol port; an ABC with any concrete method is
+    an implementation and stays a planned behavior test.
+    """
+
+    names = {base.id for base in node.bases if isinstance(base, ast.Name)}
+    if "Protocol" in names:
+        return True
+    if "ABC" not in names:
+        return False
+    methods = [item for item in node.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    return bool(methods) and all(
+        any(
+            (isinstance(decorator, ast.Name) and decorator.id == "abstractmethod")
+            or (isinstance(decorator, ast.Attribute) and decorator.attr == "abstractmethod")
+            for decorator in method.decorator_list
+        )
+        for method in methods
+    )
+
+
 def _disposition(
     path: str,
     qualname: str,
@@ -703,9 +1188,7 @@ def _disposition(
         return "retired_legacy_projection"
     if kind == "class" and (qualname.rsplit(".", 1)[-1].endswith(("Error", "Conflict", "NotFound"))):
         return "not_applicable_exception_type"
-    if kind == "class" and isinstance(node, ast.ClassDef) and any(
-        isinstance(base, ast.Name) and base.id == "Protocol" for base in node.bases
-    ):
+    if kind == "class" and isinstance(node, ast.ClassDef) and _is_declaration_port(node):
         return "not_applicable_protocol"
     if kind == "class" and isinstance(node, ast.ClassDef) and any(
         isinstance(base, ast.Name) and base.id == "Enum" for base in node.bases
@@ -750,7 +1233,7 @@ def _iter_symbols(path: Path) -> Iterable[Symbol]:
     class ProtocolFinder(ast.NodeVisitor):
         def visit_ClassDef(self, node: ast.ClassDef) -> None:
             lexical.append(node.name)
-            if any(isinstance(base, ast.Name) and base.id == "Protocol" for base in node.bases):
+            if _is_declaration_port(node):
                 protocol_prefixes.add(".".join(lexical))
             self.generic_visit(node)
             lexical.pop()
@@ -1080,10 +1563,875 @@ def build_inventory() -> dict[str, Any]:
         "authored_behavior_tests": AUTHORED_BEHAVIOR_TESTS,
         "authored_module_tests": AUTHORED_MODULE_TESTS,
         "symbol_disposition_totals": dict(sorted(disposition_totals.items())),
+        # --- P1 boundary measurement -----------------------------------
+        "module_map": {
+            "target_modules": sorted(ALL_MODULES),
+            "business_modules": sorted(BUSINESS_MODULES),
+            "independence_exempt_modules": sorted({PLATFORM_MODULE, COMPOSITION_ROOT_MODULE}),
+            "allowed_edges": {
+                source: sorted(targets)
+                for source, targets in sorted(ALLOWED_MODULE_EDGES.items())
+            },
+            "by_path": {item["path"]: module_for_path(item["path"]) for item in source_files},
+        },
+        "unclassified_paths": sorted(
+            item["path"] for item in source_files if item["classification"] == "unclassified"
+        ),
+        "unmapped_module_paths": sorted(
+            item["path"] for item in source_files if module_for_path(item["path"]) == "unmapped"
+        ),
+        "import_measurements": import_measurements(),
+        "boundary_violation_ledger": violation_ledger(),
     }
     canonical = json.dumps(output, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     output["inventory_sha256"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return output
+
+
+# ===========================================================================
+# P1 modular-monolith boundary measurement.
+#
+# MEASUREMENT ONLY. Nothing in this section rewrites application code. It
+# records what the import graph is today so P4 (break cycles) and P6 (enforce)
+# can be shown to have changed something.
+#
+# ``MODULE_BY_PREFIX`` maps CURRENT repository paths to the TARGET vertical
+# business slice from the P1 module map. The files do not live in those
+# directories yet -- the physical move is P5. When P5 moves them, only the
+# KEYS of this map change (a path rename); the values, ``ALLOWED_MODULE_EDGES``
+# and every rule below stay exactly as they are.
+# ===========================================================================
+
+# The six vertical business slices. Siblings must not import each other: that
+# is the independence check.
+BUSINESS_MODULES = frozenset({
+    "library",
+    "retrieval",
+    "conversation",
+    "answering",
+    "analytics",
+    "raven",
+})
+# Technical infrastructure. Explicitly exempt from the independence check:
+# every slice may depend on it, and it may depend on nothing but itself.
+PLATFORM_MODULE = "platform"
+# The composition root wires the slices together and therefore sits above all
+# of them. ``scr/main.py`` plus the run-mode entry points.
+COMPOSITION_ROOT_MODULE = "composition_root"
+# ``scr/gpu_modal/**`` is separately deployed and is NOT part of the monolith.
+# The gateway is the only boundary.
+GPU_SERVICE_MODULE = "gpu_service"
+# The excluded-RAG legacy tree, quarantined. Reuses the repository's already
+# reviewed ``RAG_ONLY_PATH_PARTS`` exclusion list wherever the two overlap.
+LEGACY_MODULE = "legacy_rag"
+
+# Exact technical-infrastructure modules the separately deployed GPU services
+# are permitted to import, under the documented exemption. Anything else that
+# ``scr/gpu_modal/**`` reaches into the monolith for is a violation.
+GPU_PLATFORM_EXEMPTION = frozenset({
+    "scr/observability.py",
+    "scr/model_cost_ledger.py",
+})
+
+MODULE_BY_PREFIX: dict[str, str] = {
+    # --- composition root: wiring and run-mode entry points -------------
+    # ``scr/main.py`` is the API composition root; the other three are the
+    # supervisor/worker/evaluation run-mode entry points, which exist only to
+    # construct and wire collaborators.
+    "scr/main.py": COMPOSITION_ROOT_MODULE,
+    "scr/routes/__init__.py": COMPOSITION_ROOT_MODULE,
+    "scr/routes/base.py": COMPOSITION_ROOT_MODULE,
+    "scr/integrations/api_documentation.py": COMPOSITION_ROOT_MODULE,
+    "scr/integrations/raven_job_dispatcher.py": COMPOSITION_ROOT_MODULE,
+    # The Raven chat wiring (2026-10-06, the user's decision on the four
+    # ``raven`` cycles): ``initialize_raven_chat_service`` and
+    # ``install_raven_chat_routes``, which ``scr/main.py`` calls, and
+    # ``create_raven_chat_app``, the standalone chat run mode.  They left
+    # ``raven_chat_service.py`` together with ``install_native_raven_job_lifecycle``
+    # (``frappe_native_reader.py``) and the conversation-state adapter
+    # (``raven_native_history.py``), so the ``raven`` slice keeps identity and
+    # the Frappe/Raven anti-corruption layer only and imports no business
+    # slice.  This is wiring by construction -- it builds collaborators from
+    # every slice and owns no behaviour of its own -- which is the test the
+    # ``evaluation_entrypoint.py`` note below sets for this module.
+    "scr/integrations/raven_chat_app.py": COMPOSITION_ROOT_MODULE,
+    # `composition_root` is reserved strictly for `scr/main.py` and the
+    # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
+    # reads like wiring -- its docstring is "Explicit, isolated construction
+    # for the frozen public evaluation runner" -- and was classified here in
+    # the first draft. It was moved to `answering` on review, because placing
+    # it here EXEMPTED it from the independence check and so made its real
+    # `stores/library -> integrations` imports invisible. A classification
+    # that hides a violation defeats the purpose of a measurement phase, even
+    # when the docstring argues for it.
+
+    # --- technical infrastructure (exempt from independence) ------------
+    "scr/observability.py": PLATFORM_MODULE,
+    # Explicitly exempt, not exempt by inheritance. The original
+    # technical-infrastructure list named `observability.py`, `helper/`,
+    # `prompt_budget.py`, `model_cost_ledger.py` and `shared/` but omitted
+    # this sixth top-level module. Confirmed on review: a private,
+    # opt-in Prometheus exporter is technical infrastructure, and it is
+    # one half of the `scr.observability <-> scr.operational_metrics`
+    # cycle that `package_cycles()` excludes from the monolith count for
+    # exactly that reason.
+    "scr/operational_metrics.py": PLATFORM_MODULE,
+    "scr/prompt_budget.py": PLATFORM_MODULE,
+    # The library failure taxonomy (`LibraryError` and its three subclasses).
+    # Physically a top-level leaf with ZERO first-party imports, and that is
+    # the whole point: `scr/prompt_budget.py` -- already infrastructure --
+    # raises `LibraryConflict` and publishes `PromptBudgetExceeded` as a
+    # subclass of it, so the type is produced by infrastructure and cannot be
+    # owned by the `library` slice without inverting the dependency rule. The
+    # old `prompt_budget -> scr.stores.library.contracts` import closed the
+    # `scr.prompt_budget <-> scr.stores` package cycle. Like `token_count.py`
+    # and `batching.py`, this classification EXEMPTS nothing and hides no
+    # edge: the module has zero imports at all, so there is nothing to hide.
+    # `scr/stores/library/contracts.py` re-exports the same class objects, so
+    # the exception hierarchy every caller catches is byte-for-byte unchanged.
+    "scr/library_errors.py": PLATFORM_MODULE,
+    # P11 (2026-10-06).  Both import only platform modules
+    # (``scr.observability``, ``scr.DB.validation``, ``scr.shared.env_flags``
+    # and each other), so ``platform_purity`` holds as written and would report
+    # any slice import either one ever gained.
+    "scr/trace_redaction.py": PLATFORM_MODULE,
+    "scr/trace_export.py": PLATFORM_MODULE,
+    "scr/model_cost_ledger.py": PLATFORM_MODULE,
+    "scr/helper/": PLATFORM_MODULE,
+    "scr/shared/": PLATFORM_MODULE,
+    "scr/integrations/__init__.py": PLATFORM_MODULE,
+    "scr/integrations/api_contracts.py": PLATFORM_MODULE,
+    # Database session/settings/migration ownership is persistence
+    # infrastructure, not a business slice. The per-slice tables below are.
+    "scr/DB/__init__.py": PLATFORM_MODULE,
+    "scr/DB/config.py": PLATFORM_MODULE,
+    "scr/DB/database.py": PLATFORM_MODULE,
+    "scr/DB/external_user.py": PLATFORM_MODULE,
+    "scr/DB/alembic_ownership.py": PLATFORM_MODULE,
+    "scr/DB/migration.py": PLATFORM_MODULE,
+    "scr/DB/diagnose.py": PLATFORM_MODULE,
+    "scr/DB/validation.py": PLATFORM_MODULE,
+    "scr/DB/crud/__init__.py": PLATFORM_MODULE,
+    # Owner-scope primitives relocated on 2026-10-06 from the retired
+    # ``crud/chat.py`` (``ChatNotFound``) and ``crud/dev_session.py``
+    # (``DevSessionOwner``).  The memory (conversation), job (answering) and
+    # analytics repositories all raise or catch the same ``ChatNotFound``
+    # object, so no one slice can own it without the others importing a
+    # sibling.  Like ``library_errors.py`` this classification EXEMPTS
+    # nothing and hides no edge: the module's only first-party import is
+    # ``scr.DB.validation``, itself platform, so ``platform_purity`` holds as
+    # written and would report any slice import it ever gained.
+    "scr/DB/crud/ownership.py": PLATFORM_MODULE,
+    "scr/DB/models/__init__.py": PLATFORM_MODULE,
+    "scr/DB/models/base.py": PLATFORM_MODULE,
+    "scr/DB/schemas/__init__.py": PLATFORM_MODULE,
+    # Already classified ``shared_token_budget``: the chat-memory prompt
+    # builder and the ingestion chunker both count with it.
+    "scr/stores/documents/token_count.py": PLATFORM_MODULE,
+    # The system's only SSRF guard (URL shape, DNS resolution, ``is_global``
+    # check, bounded fetch).  Technical infrastructure, not legacy RAG logic,
+    # and live on two paths: the library worker (via ``loader_router``) and
+    # the front-line ``library_api.stage_web`` check.  It qualifies because the
+    # walker shows its only first-party import is ``scr.helper`` (platform);
+    # everything else is stdlib or third-party.  If it ever imports a slice or
+    # ``legacy_rag`` module, ``platform_purity`` reports it -- this entry
+    # cannot hide a violation.
+    "scr/stores/documents/safe_web.py": PLATFORM_MODULE,
+    # The one declared embedding batch ceiling. Same shape as
+    # ``token_count.py`` above: a file that physically sits inside a
+    # quarantined package but is, by construction, technical infrastructure.
+    # It imports nothing but ``scr/helper``, ``scr/prompt_budget`` and
+    # ``scr/shared`` -- all three already infrastructure -- so it satisfies
+    # ``platform_purity`` as written, and its whole purpose is that every
+    # provider and every ingestion pipeline derives its batch width from it
+    # rather than declaring one of its own. That is the definition of the
+    # platform edge: every slice may depend on it, it may depend on nothing
+    # but itself. This classification EXEMPTS nothing and hides no edge: the
+    # module has zero cross-slice imports to hide, which is the test the
+    # composition-root note above sets for a reclassification.
+    "scr/stores/embeddings/batching.py": PLATFORM_MODULE,
+    # The gateway admission contract (priority header, not-dispatched refusal):
+    # pure, imports nothing first-party, shared by the providers and the worker.
+    "scr/stores/embeddings/gateway_admission.py": PLATFORM_MODULE,
+
+    # --- raven: identity + Frappe/Raven anti-corruption layer -----------
+    # Every slice may depend on these; since 2026-10-06 they depend on no
+    # business slice (``raven_chat_service.py`` and
+    # ``raven_metadata_service.py`` moved to ``answering``, the wiring to
+    # ``scr/integrations/raven_chat_app.py``).
+    "scr/integrations/service_auth.py": "raven",
+    "scr/integrations/frappe_native_reader.py": "raven",
+    "scr/integrations/raven_multimodal.py": "raven",
+    "scr/integrations/raven_native_history.py": "raven",
+    "scr/integrations/raven_native_source.py": "raven",
+    "scr/integrations/raven_persistence.py": "raven",
+    "scr/integrations/vision_context_policy.py": "raven",
+    "scr/stores/access/": "raven",
+    "scr/DB/crud/raven_provenance.py": "raven",
+    "scr/DB/models/raven_provenance.py": "raven",
+    "scr/DB/schemas/raven_provenance.py": "raven",
+
+    # --- library: ingestion, extraction, chunking, indexing, catalogue --
+    "scr/integrations/library_access.py": "library",
+    "scr/integrations/library_api.py": "library",
+    "scr/routes/schemes/library.py": "library",
+    "scr/routes/uploads.py": "library",
+    "scr/DB/models/rag_library.py": "library",
+    "scr/DB/schemas/native_library.py": "library",
+    "scr/stores/documents/extraction.py": "library",
+    "scr/stores/documents/pdf_quality_policy.py": "library",
+    "scr/stores/documents/semantic_chunker.py": "library",
+    "scr/stores/library/__init__.py": "library",
+    "scr/stores/library/academic_import.py": "library",
+    "scr/stores/library/academic_snapshot.py": "library",
+    "scr/stores/library/chunk_provenance.py": "library",
+    "scr/stores/library/contracts.py": "library",
+    "scr/stores/library/core.py": "library",
+    # The writer owns the index (the user's decision ق-ك, 2026-10-06): the two
+    # Qdrant stores provision, upsert and delete for the worker and publish
+    # read ports (``LibraryDenseIndexReader``, ``LibraryHybridIndexReader``)
+    # that ``retrieval`` reads through. Relabelled from ``retrieval``; not moved.
+    "scr/stores/library/hybrid_qdrant.py": "library",
+    "scr/stores/library/management.py": "library",
+    "scr/stores/library/pipeline.py": "library",
+    "scr/stores/library/qdrant.py": "library",
+    "scr/stores/library/semantic_ingestion.py": "library",
+    "scr/stores/library/source_spans.py": "library",
+    "scr/stores/library/storage.py": "library",
+    "scr/stores/library/worker.py": "library",
+
+    # --- retrieval: authorized search, RRF, rerank, evidence assembly ---
+    "scr/stores/library/evaluation_calibration.py": "retrieval",
+    "scr/stores/library/neighbors.py": "retrieval",
+    "scr/stores/library/query_rewriter.py": "retrieval",
+    "scr/stores/library/reranker_calibration.py": "retrieval",
+    "scr/stores/library/retrieval_context.py": "retrieval",
+    # Query-time search, split out of ``pipeline.py`` (ق-ك). It imports the
+    # library's read ports and point-format facts; the library never imports it.
+    "scr/stores/library/search_pipeline.py": "retrieval",
+    "scr/DB/models/retrieval_result.py": "retrieval",
+
+    # --- conversation: chats, messages, memory, feedback, activity ------
+    "scr/integrations/chat_access.py": "conversation",
+    "scr/integrations/chat_api.py": "conversation",
+    "scr/integrations/chat_memory_api.py": "conversation",
+    "scr/integrations/chat_metadata_api.py": "conversation",
+    "scr/integrations/chat_resources.py": "conversation",
+    "scr/stores/Orchestration/langgraph_fact_store.py": "conversation",
+    "scr/stores/Orchestration/memory_store.py": "conversation",
+    "scr/stores/Orchestration/native_checkpoint.py": "conversation",
+    "scr/stores/Orchestration/native_langgraph_memory.py": "conversation",
+    "scr/DB/crud/memory.py": "conversation",
+    "scr/DB/models/chat.py": "conversation",
+    "scr/DB/models/chat_event.py": "conversation",
+    "scr/DB/models/message_feedback.py": "conversation",
+    "scr/DB/models/messages.py": "conversation",
+    "scr/DB/models/user_memory_fact.py": "conversation",
+    # Native UI events and assistant feedback, the writes of conversation-owned
+    # ``chat_events`` and ``message_feedback`` (the user's decision ق-ل,
+    # 2026-10-11).  Split out of ``crud/native_analytics.py`` and
+    # ``schemas/native_analytics.py``.  The feedback writer reaches
+    # ``answering`` only through its own ``DeliveredAnswerVerifier`` port.
+    "scr/DB/crud/conversation_activity.py": "conversation",
+    "scr/DB/schemas/conversation_activity.py": "conversation",
+
+    # --- answering: acceptance, dispatch, generation, contract, stream --
+    "scr/integrations/chat_graph.py": "answering",
+    "scr/integrations/raven_job_contract.py": "answering",
+    "scr/integrations/raven_job_service.py": "answering",
+    # First-question fixes (2026-10-11): the ledger-free gateway readiness
+    # probe the dispatcher waits a cold start out with, and the wake-on-open
+    # warmer the composition root installs.  It imports no first-party module.
+    "scr/integrations/model_gateway_readiness.py": "answering",
+    # Re-bucketed from ``raven`` on 2026-10-06 (the user's decision):
+    # ``raven_chat_service.py`` is the gateway client ``MedMoHttpChatClient``,
+    # the generation telemetry helpers and the signed ``/v1/raven/jobs*``
+    # routes (acceptance resolves the library selection);
+    # ``raven_metadata_service.py`` is the owner-scoped job status, citation
+    # and terminal read side those routes serve.  Their app wiring moved to
+    # the composition root.  The physical move into an ``answering`` package
+    # is P5's, like the rest of this map.
+    "scr/integrations/raven_chat_service.py": "answering",
+    "scr/integrations/raven_metadata_service.py": "answering",
+    "scr/integrations/streaming/": "answering",
+    "scr/stores/library/answer_contract.py": "answering",
+    "scr/stores/library/evaluation.py": "answering",
+    # Reclassified from `composition_root` on review: see the note in the
+    # composition-root block above. Its cross-slice imports are measured.
+    "scr/stores/library/evaluation_entrypoint.py": "answering",
+    "scr/stores/library/evaluation_budget.py": "answering",
+    "scr/stores/library/evaluation_runtime.py": "answering",
+    "scr/stores/library/evaluation_ui_evidence.py": "answering",
+    "scr/stores/library/medmo_prompt_tokenizer.py": "answering",
+    "scr/stores/llm/": "answering",
+    "scr/DB/crud/jobs.py": "answering",
+    "scr/DB/models/rag_chat_job.py": "answering",
+    # The user's decision ق-ل (2026-10-11): ``answering`` owns ``model_runs``
+    # (the plan's table), so the model is relabelled from ``analytics`` and the
+    # telemetry writer below with it; both are relabelled, not moved.  The
+    # four new files are split out of ``analytics`` files:
+    # ``crud/model_runs.py`` (the run writes, from ``crud/analytics.py``),
+    # ``schemas/model_run.py`` (their contracts, from ``schemas/analytics.py``),
+    # ``crud/native_answer_evidence.py`` (retrieval provenance and citations,
+    # from ``crud/native_analytics.py``) and ``crud/answer_read_model.py``, the
+    # read model ``analytics`` queries instead of naming these tables.
+    "scr/DB/models/model_run.py": "answering",
+    "scr/integrations/model_telemetry.py": "answering",
+    "scr/DB/crud/model_runs.py": "answering",
+    "scr/DB/schemas/model_run.py": "answering",
+    "scr/DB/crud/native_answer_evidence.py": "answering",
+    "scr/DB/crud/answer_read_model.py": "answering",
+
+    # --- analytics: reports, training-data review -----------------------
+    "scr/integrations/analytics_reporting.py": "analytics",
+    "scr/integrations/raven_analytics_service.py": "analytics",
+    "scr/DB/crud/analytics.py": "analytics",
+    "scr/DB/crud/native_analytics.py": "analytics",
+    "scr/DB/models/training_example.py": "analytics",
+    "scr/DB/schemas/analytics.py": "analytics",
+    "scr/DB/schemas/native_analytics.py": "analytics",
+
+    # --- separately deployed GPU services (not the monolith) ------------
+    "scr/gpu_modal/": GPU_SERVICE_MODULE,
+
+    # --- legacy quarantine (excluded RAG runtime) -----------------------
+    "scr/controllers/": LEGACY_MODULE,
+    "scr/routes/": LEGACY_MODULE,
+    "scr/stores/Orchestration/": LEGACY_MODULE,
+    "scr/stores/documents/": LEGACY_MODULE,
+    "scr/stores/embeddings/": LEGACY_MODULE,
+    "scr/stores/rerankers/": LEGACY_MODULE,
+
+    # --- outside the monolith -------------------------------------------
+    "infrastructure/frappe_raven_chat_bridge/": "bridge",
+    "tools/": "tooling",
+}
+
+_MONOLITH_MODULES = frozenset(
+    BUSINESS_MODULES | {PLATFORM_MODULE, COMPOSITION_ROOT_MODULE, LEGACY_MODULE}
+)
+ALL_MODULES = frozenset(
+    _MONOLITH_MODULES | {GPU_SERVICE_MODULE, "bridge", "tooling", "unmapped"}
+)
+
+# The allowed-edges matrix. ``source -> the only modules it may import``.
+ALLOWED_MODULE_EDGES: dict[str, frozenset[str]] = {
+    # Sibling independence: a business slice sees itself and technical
+    # infrastructure, nothing else.
+    **{name: frozenset({name, PLATFORM_MODULE}) for name in sorted(BUSINESS_MODULES)},
+    # Technical infrastructure may depend on nothing but itself.
+    PLATFORM_MODULE: frozenset({PLATFORM_MODULE}),
+    # The composition root sits above everything it wires.
+    COMPOSITION_ROOT_MODULE: frozenset(_MONOLITH_MODULES),
+    # Separately deployed. ``GPU_PLATFORM_EXEMPTION`` narrows the platform
+    # edge to the two documented technical-infrastructure modules.
+    GPU_SERVICE_MODULE: frozenset({GPU_SERVICE_MODULE, PLATFORM_MODULE}),
+    # Quarantined: it may rot, it may not spread.
+    LEGACY_MODULE: frozenset({LEGACY_MODULE, PLATFORM_MODULE}),
+    # Operational scripts are allowed to reach anywhere; they are not shipped.
+    "tooling": frozenset(ALL_MODULES - {"unmapped"}),
+    # The Frappe bridge runs inside the Frappe bench, not in this process.
+    "bridge": frozenset({"bridge"}),
+    # An unmapped path may import nothing: that is how a missing map entry
+    # becomes a visible failure instead of a silent exemption.
+    "unmapped": frozenset(),
+}
+
+# Rule identifiers recorded in the baseline ledger. One ledger contract per
+# rule, so later phases can burn each down independently.
+RULE_MODULE_INDEPENDENCE = "module_independence"
+RULE_PLATFORM_PURITY = "platform_purity"
+RULE_GPU_SERVICE_BOUNDARY = "gpu_service_boundary"
+RULE_LEGACY_QUARANTINE = "legacy_quarantine"
+RULE_UNMAPPED_PATH = "unmapped_path"
+RULE_PRIVATE_NAME_IMPORT = "private_name_import"
+RULE_DEEP_RELATIVE_IMPORT = "deep_relative_import"
+RULE_IN_FUNCTION_IMPORT = "in_function_first_party_import"
+# Cycles are recorded as contracts, not merely as a printed statistic, so the
+# ordinary per-contract ratchet applies to them: the number of mutually
+# circular pairs may never increase. The slice-level figure is the one every
+# later phase is judged against. When P1 measured it, 9 of the 15 possible
+# business-slice pairs were mutually circular against 5 package-level cycles,
+# so the package count understated the problem.  It has since fallen (8, 7,
+# 3 on 2026-10-06 after the raven pass, 2 after the library/retrieval pass and
+# 0 on 2026-10-11 after the analytics pass); ``make lint-report`` prints the
+# live figure, so re-measure rather than trust this comment.
+RULE_MONOLITH_PACKAGE_CYCLE = "monolith_package_cycle"
+RULE_BUSINESS_SLICE_CYCLE = "business_slice_cycle"
+
+BOUNDARY_RULES = (
+    RULE_MODULE_INDEPENDENCE,
+    RULE_PLATFORM_PURITY,
+    RULE_GPU_SERVICE_BOUNDARY,
+    RULE_LEGACY_QUARANTINE,
+    RULE_UNMAPPED_PATH,
+    RULE_PRIVATE_NAME_IMPORT,
+    RULE_DEEP_RELATIVE_IMPORT,
+    RULE_IN_FUNCTION_IMPORT,
+    RULE_MONOLITH_PACKAGE_CYCLE,
+    RULE_BUSINESS_SLICE_CYCLE,
+)
+
+# A component named like this is module-private: nothing outside the owning
+# slice may import through it. ``forbidden`` on ``_internal``, expressed on
+# current paths so the rule is already live when P5 creates the directories.
+PRIVATE_MODULE_COMPONENTS = ("_internal", "_private", "internal")
+
+
+@dataclass(frozen=True)
+class ImportEdge:
+    """One import statement, resolved to a first-party module where possible."""
+
+    path: str
+    line: int
+    source_dotted: str
+    target_dotted: str
+    source_module: str
+    target_module: str
+    in_function: bool
+    in_type_checking: bool
+    relative_level: int
+
+
+def module_for_path(path: str) -> str:
+    """Return the target business slice for a current repository path."""
+    for prefix, value in sorted(MODULE_BY_PREFIX.items(), key=lambda item: len(item[0]), reverse=True):
+        if path.startswith(prefix):
+            return value
+    return "unmapped"
+
+
+def dotted_module_for_path(path: str) -> str:
+    """Return the importable dotted name for a repository-relative path."""
+    parts = list(Path(path).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts = parts[:-1]
+    return ".".join(parts)
+
+
+def _import_statements(tree: ast.AST) -> list[tuple[ast.Import | ast.ImportFrom, bool, bool]]:
+    """Return every import with whether it is inside a function or TYPE_CHECKING.
+
+    An explicit descent is required rather than ``ast.walk``: ``ast.walk``
+    cannot tell a module-level import from one buried in a nested function,
+    and the 258 function-body imports under ``scr/`` are precisely the
+    hand-broken cycles this phase exists to count.
+    """
+    found: list[tuple[ast.Import | ast.ImportFrom, bool, bool]] = []
+
+    def _is_type_checking(node: ast.AST) -> bool:
+        if not isinstance(node, ast.If):
+            return False
+        test = node.test
+        if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+            return True
+        return isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
+
+    def descend(node: ast.AST, in_function: bool, in_type_checking: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.Import, ast.ImportFrom)):
+                found.append((child, in_function, in_type_checking))
+            descend(
+                child,
+                in_function or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)),
+                in_type_checking or _is_type_checking(child),
+            )
+
+    descend(tree, False, False)
+    return found
+
+
+def _resolve_first_party(candidate: str, known: frozenset[str]) -> str | None:
+    """Trim a dotted name to the longest first-party module that exists."""
+    name = candidate
+    while name:
+        if name in known:
+            return name
+        if "." not in name:
+            return None
+        name = name.rsplit(".", 1)[0]
+    return None
+
+
+def iter_import_edges(
+    paths: Iterable[Path],
+    *,
+    root: Path,
+    module_map: dict[str, str] | None = None,
+) -> list[ImportEdge]:
+    """Resolve every import in ``paths`` against the modules ``paths`` defines.
+
+    ``root``/``module_map`` are parameters so the detector can be pointed at a
+    synthetic tree in a test. Resolution is first-party-by-construction: a
+    dotted target counts only when it names a module inside the walked set, so
+    third-party and standard-library imports are ignored without an allowlist.
+    """
+    resolved = [(path, path.relative_to(root).as_posix()) for path in paths]
+    by_dotted = {dotted_module_for_path(relative): relative for _, relative in resolved}
+    known = frozenset(by_dotted)
+
+    def slice_of(relative: str) -> str:
+        return module_map[relative] if module_map is not None else module_for_path(relative)
+
+    edges: list[ImportEdge] = []
+    for path, relative in resolved:
+        source_dotted = dotted_module_for_path(relative)
+        source_module = slice_of(relative)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node, in_function, in_type_checking in _import_statements(tree):
+            if isinstance(node, ast.Import):
+                candidates = [alias.name for alias in node.names]
+                level = 0
+            else:
+                level = node.level
+                if level:
+                    base = source_dotted.split(".")
+                    # ``from . import x`` inside a package __init__ resolves
+                    # against the package itself; inside a module it resolves
+                    # against the containing package.
+                    anchor = base if relative.endswith("__init__.py") else base[:-1]
+                    trimmed = anchor[: len(anchor) - (level - 1)] if level > 1 else anchor
+                    prefix = ".".join([*trimmed, node.module] if node.module else trimmed)
+                else:
+                    prefix = node.module or ""
+                candidates = [prefix] + [f"{prefix}.{alias.name}" for alias in node.names if prefix]
+            hits = {
+                found
+                for candidate in candidates
+                if candidate and (found := _resolve_first_party(candidate, known)) is not None
+            }
+            # Keep only the most specific resolution per statement. ``from a
+            # import b, c`` resolves to ``a``, ``a.b`` and ``a.c``; counting
+            # ``a`` as well would charge the statement three violations for
+            # two imported modules.
+            hits = {
+                hit for hit in hits
+                if not any(other != hit and other.startswith(f"{hit}.") for other in hits)
+            }
+            for target_dotted in sorted(hits):
+                if target_dotted == source_dotted:
+                    continue
+                edges.append(ImportEdge(
+                    path=relative,
+                    line=node.lineno,
+                    source_dotted=source_dotted,
+                    target_dotted=target_dotted,
+                    source_module=source_module,
+                    target_module=slice_of(by_dotted[target_dotted]),
+                    in_function=in_function,
+                    in_type_checking=in_type_checking,
+                    relative_level=level,
+                ))
+    return sorted(
+        edges,
+        key=lambda edge: (edge.path, edge.line, edge.target_dotted),
+    )
+
+
+_EDGE_CACHE: dict[str, list[ImportEdge]] = {}
+
+
+def collect_import_edges() -> list[ImportEdge]:
+    """Resolve every first-party import across the inventoried source tree."""
+    if "default" not in _EDGE_CACHE:
+        _EDGE_CACHE["default"] = iter_import_edges(_source_paths(), root=PROJECT_ROOT)
+    return _EDGE_CACHE["default"]
+
+
+@dataclass(frozen=True)
+class ExternalImport:
+    """One import of a module *outside* the walked set (third-party or stdlib).
+
+    ``iter_import_edges`` is first-party by construction and so cannot see a
+    ``torch`` import at all (CLAUDE.md §3.4).  This is the complementary view
+    over the very same statements, found by the very same descent
+    (``_import_statements``), so an import buried in a function body or a
+    nested class method is seen exactly as the boundary ratchet sees one.
+
+    ``symbol`` is the imported name for ``from module import symbol`` and
+    ``None`` for a bare ``import module``.  ``dynamic`` marks a
+    ``importlib.import_module("x")`` / ``__import__("x")`` call whose first
+    argument is a string literal -- the only dynamic form a static walker can
+    resolve honestly.
+    """
+
+    path: str
+    line: int
+    package: str
+    module: str
+    symbol: str | None
+    in_function: bool
+    in_type_checking: bool
+    dynamic: bool = False
+
+
+_DYNAMIC_IMPORT_CALLEES = frozenset({"import_module", "__import__"})
+
+
+def _dynamic_import_calls(tree: ast.AST) -> list[tuple[ast.Call, str, bool]]:
+    """Return literal-string dynamic imports with whether each is in a function."""
+
+    found: list[tuple[ast.Call, str, bool]] = []
+
+    def descend(node: ast.AST, in_function: bool) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.Call) and child.args:
+                func = child.func
+                name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+                target = _literal_string(child.args[0])
+                if name in _DYNAMIC_IMPORT_CALLEES and target:
+                    found.append((child, target, in_function))
+            descend(child, in_function or isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)))
+
+    descend(tree, False)
+    return found
+
+
+def iter_external_imports(paths: Iterable[Path], *, root: Path) -> list[ExternalImport]:
+    """Every absolute import in ``paths`` whose target is not one of ``paths``.
+
+    Relative imports are first-party by definition and are skipped.  A dotted
+    target that resolves into the walked set is first-party and is left to
+    ``iter_import_edges``; everything else is reported, one record per
+    imported name, so ``from transformers import A, B`` yields two records a
+    per-symbol allowlist can judge independently.
+    """
+
+    resolved = [(path, path.relative_to(root).as_posix()) for path in paths]
+    known = frozenset(dotted_module_for_path(relative) for _, relative in resolved)
+    found: list[ExternalImport] = []
+    for path, relative in resolved:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node, in_function, in_type_checking in _import_statements(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if _resolve_first_party(alias.name, known) is None:
+                        found.append(ExternalImport(
+                            path=relative, line=node.lineno, package=alias.name.split(".")[0],
+                            module=alias.name, symbol=None,
+                            in_function=in_function, in_type_checking=in_type_checking,
+                        ))
+            elif node.level == 0 and node.module and _resolve_first_party(node.module, known) is None:
+                for alias in node.names:
+                    found.append(ExternalImport(
+                        path=relative, line=node.lineno, package=node.module.split(".")[0],
+                        module=node.module, symbol=alias.name,
+                        in_function=in_function, in_type_checking=in_type_checking,
+                    ))
+        for call, target, in_function in _dynamic_import_calls(tree):
+            if _resolve_first_party(target, known) is None:
+                found.append(ExternalImport(
+                    path=relative, line=call.lineno, package=target.split(".")[0],
+                    module=target, symbol=None,
+                    in_function=in_function, in_type_checking=False, dynamic=True,
+                ))
+    return sorted(found, key=lambda item: (item.path, item.line, item.module, item.symbol or ""))
+
+
+def _edge_rule(edge: ImportEdge, *, allowed: dict[str, frozenset[str]]) -> str | None:
+    """Return the rule an edge breaks, or ``None`` when the edge is allowed."""
+    if edge.source_module == "unmapped" or edge.target_module == "unmapped":
+        return RULE_UNMAPPED_PATH
+    permitted = allowed.get(edge.source_module, frozenset())
+    if edge.target_module in permitted:
+        # The GPU exemption is narrower than "all technical infrastructure":
+        # only the two documented modules are permitted.
+        if (
+            edge.source_module == GPU_SERVICE_MODULE
+            and edge.target_module == PLATFORM_MODULE
+            and _gpu_target_path(edge) not in GPU_PLATFORM_EXEMPTION
+        ):
+            return RULE_GPU_SERVICE_BOUNDARY
+        return None
+    if edge.source_module == GPU_SERVICE_MODULE or edge.target_module == GPU_SERVICE_MODULE:
+        return RULE_GPU_SERVICE_BOUNDARY
+    if edge.source_module == PLATFORM_MODULE:
+        return RULE_PLATFORM_PURITY
+    if edge.target_module == LEGACY_MODULE or edge.source_module == LEGACY_MODULE:
+        return RULE_LEGACY_QUARANTINE
+    return RULE_MODULE_INDEPENDENCE
+
+
+def _gpu_target_path(edge: ImportEdge) -> str:
+    return f"{edge.target_dotted.replace('.', '/')}.py"
+
+
+def _extra_rules(edge: ImportEdge) -> list[str]:
+    """Rules that apply on top of the allowed-edges matrix."""
+    broken: list[str] = []
+    cross_module = edge.source_module != edge.target_module
+    components = edge.target_dotted.split(".")
+    if cross_module and any(part in PRIVATE_MODULE_COMPONENTS or part.startswith("_") for part in components[1:]):
+        broken.append(RULE_PRIVATE_NAME_IMPORT)
+    if edge.relative_level >= 2:
+        broken.append(RULE_DEEP_RELATIVE_IMPORT)
+    if edge.in_function:
+        broken.append(RULE_IN_FUNCTION_IMPORT)
+    return broken
+
+
+def boundary_violations(
+    edges: Iterable[ImportEdge] | None = None,
+    *,
+    allowed: dict[str, frozenset[str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Return one record per (edge, broken rule), sorted and diffable."""
+    matrix = ALLOWED_MODULE_EDGES if allowed is None else allowed
+    records: list[dict[str, Any]] = []
+    for edge in collect_import_edges() if edges is None else edges:
+        rules = []
+        primary = _edge_rule(edge, allowed=matrix)
+        if primary is not None:
+            rules.append(primary)
+        rules.extend(_extra_rules(edge))
+        for rule in rules:
+            records.append({
+                "rule": rule,
+                "module_pair": f"{edge.source_module} -> {edge.target_module}",
+                "source_module": edge.source_module,
+                "target_module": edge.target_module,
+                "location": f"{edge.path}:{edge.line}",
+                "imports": edge.target_dotted,
+                "in_function": edge.in_function,
+            })
+    return sorted(
+        records,
+        key=lambda item: (item["rule"], item["module_pair"], item["location"], item["imports"]),
+    )
+
+
+def violation_ledger(
+    records: Iterable[dict[str, Any]] | None = None,
+    *,
+    cycles: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Group violations by rule and module pair, for a diffable ratchet file."""
+    rows = boundary_violations() if records is None else list(records)
+    by_rule: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for row in rows:
+        by_rule[row["rule"]][row["module_pair"]].append(
+            f"{row['location']} imports {row['imports']}"
+            + (" [in function body]" if row["in_function"] else "")
+        )
+    contracts = {
+        rule: {
+            "count": sum(len(items) for items in pairs.values()),
+            "module_pairs": {pair: sorted(items) for pair, items in sorted(pairs.items())},
+        }
+        for rule, pairs in sorted(by_rule.items())
+    }
+
+    # Cycles become contracts so the per-contract ratchet covers them too. One
+    # "violation" is one mutually circular pair, keyed by that pair.
+    measured = package_cycles() if cycles is None else cycles
+    for rule, key in (
+        (RULE_MONOLITH_PACKAGE_CYCLE, "monolith"),
+        (RULE_BUSINESS_SLICE_CYCLE, "business_slice_pairs"),
+    ):
+        contracts[rule] = {
+            "count": len(measured[key]),
+            "module_pairs": {
+                f"{left} <-> {right}": [f"{left} and {right} import each other"]
+                for left, right in sorted(tuple(pair) for pair in measured[key])
+            },
+        }
+
+    for rule in BOUNDARY_RULES:
+        contracts.setdefault(rule, {"count": 0, "module_pairs": {}})
+    return {
+        "format": 2,
+        "policy": (
+            "Packwerk deprecated-references ratchet. Exactly one rule is enforced: "
+            "a contract's count may never increase. An existing violation does not "
+            "fail; a new one does. Fixing happens in P4 and P6, never here."
+        ),
+        "enforced_rule": "per_contract_count_may_never_increase",
+        "headline_measurement": (
+            f"{len(measured['business_slice_pairs'])} of the 15 possible business-slice "
+            f"pairs are mutually circular, against {len(measured['monolith'])} "
+            "package-level cycles. "
+            + (
+                "The package count understates the problem: at slice granularity there "
+                "is no acyclic core. "
+                if len(measured["business_slice_pairs"]) > len(measured["monolith"])
+                # True until 2026-10-06, when the raven pass broke the four cycles
+                # through ``raven`` and the slice figure fell to the package figure.
+                else "The slice figure no longer exceeds the package figure. "
+            )
+            + "Every later phase is judged against the business_slice_cycle contract, "
+            "not the package one."
+        ),
+        "cycles": measured,
+        "contracts": {rule: contracts[rule] for rule in sorted(contracts)},
+        "total": sum(contracts[rule]["count"] for rule in contracts),
+    }
+
+
+def _mutual_pairs(edges: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    present = {(a, b) for a, b in edges if a != b}
+    return sorted({tuple(sorted((a, b))) for a, b in present if (b, a) in present})  # type: ignore[misc]
+
+
+def package_cycles(edges: Iterable[ImportEdge] | None = None) -> dict[str, Any]:
+    """Measure cycles between physical top-level packages and target slices.
+
+    Reported three ways on purpose. ``physical_all`` is every mutual pair
+    between ``scr.<package>`` nodes. ``monolith`` removes the two pairs that
+    are not monolith boundary defects -- the separately deployed
+    ``scr/gpu_modal`` tree, and the pair whose BOTH ends are technical
+    infrastructure -- and is the number the audit's "5 package-level cycles"
+    refers to.
+    """
+    rows = collect_import_edges() if edges is None else list(edges)
+
+    def top(dotted: str) -> str:
+        parts = dotted.split(".")
+        return ".".join(parts[:2]) if len(parts) > 1 else parts[0]
+
+    physical = _mutual_pairs((top(edge.source_dotted), top(edge.target_dotted)) for edge in rows)
+    gpu = "scr.gpu_modal"
+    # Only a TOP-LEVEL ``scr/<name>.py`` technical-infrastructure module counts
+    # as infrastructure for this filter. ``scr.DB``, ``scr.integrations`` and
+    # ``scr.stores`` each contain one or two platform files, but the packages
+    # themselves are not infrastructure and their cycles are real defects.
+    infrastructure = {
+        dotted_module_for_path(path)
+        for path, value in MODULE_BY_PREFIX.items()
+        if value == PLATFORM_MODULE and path.endswith(".py") and path.count("/") == 1
+    }
+    monolith = [
+        pair for pair in physical
+        if gpu not in pair and not set(pair) <= infrastructure
+    ]
+    slices = _mutual_pairs(
+        (edge.source_module, edge.target_module)
+        for edge in rows
+        if edge.source_module in BUSINESS_MODULES and edge.target_module in BUSINESS_MODULES
+    )
+    return {
+        "physical_all": [list(pair) for pair in physical],
+        "physical_all_count": len(physical),
+        "monolith": [list(pair) for pair in monolith],
+        "monolith_count": len(monolith),
+        "business_slice_pairs": [list(pair) for pair in slices],
+        "business_slice_pair_count": len(slices),
+    }
+
+
+def import_measurements(edges: Iterable[ImportEdge] | None = None) -> dict[str, Any]:
+    """Headline numbers this phase exists to establish."""
+    rows = collect_import_edges() if edges is None else list(edges)
+    in_function = [edge for edge in rows if edge.in_function]
+    return {
+        "first_party_import_edges": len(rows),
+        "in_function_first_party_imports": len(in_function),
+        "in_function_first_party_imports_scr_only": len(
+            [edge for edge in in_function if edge.path.startswith("scr/")]
+        ),
+        "type_checking_only_imports": len([edge for edge in rows if edge.in_type_checking]),
+        "modules": sorted(ALL_MODULES),
+        "cycles": package_cycles(rows),
+    }
 
 
 def main() -> None:

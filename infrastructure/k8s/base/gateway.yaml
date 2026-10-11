@@ -1,0 +1,211 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md.
+#
+# The model gateway: the only process that holds Modal URLs and the Modal proxy
+# token.  The GPU layer it fronts stays on Modal and is NOT a Kubernetes
+# workload; it appears here only as the upstream URLs in `rag-gateway-secrets`.
+#
+# THE DIVISOR INVARIANT.  Every admission budget below is GLOBAL; each replica
+# admits floor(global / GATEWAY_REPLICAS) of it
+# (scr/gpu_modal/gateway/config.py:26-46).  `spec.replicas` and the
+# GATEWAY_REPLICAS env value MUST be equal -- the compose files guarantee this
+# by reading one variable (scr/gpu_modal/docker-compose.yml:10-11,32); here
+# test/infrastructure/k8s/test_manifests.py asserts it.  Consequently:
+#   * never `kubectl scale` this Deployment and never attach an HPA to it --
+#     N pods would jointly admit N/2 times the intended GPU load;
+#   * change the count only by editing BOTH values in one reviewed change;
+#   * rollouts use maxSurge: 0, so a rollout never runs more pods than the
+#     divisor assumes.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-gateway
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-gateway
+    app.kubernetes.io/component: gateway
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  replicas: 2
+  progressDeadlineSeconds: 600
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-gateway
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rag-gateway
+        app.kubernetes.io/component: gateway
+        app.kubernetes.io/part-of: rag-assistant
+    spec:
+      # A generation stream may legitimately run for the whole gateway request
+      # window (GATEWAY_REQUEST_TIMEOUT_SECONDS default 660,
+      # scr/gpu_modal/gateway/config.py:167).  Uvicorn drains in-flight
+      # requests on SIGTERM; a shorter grace period would cut student answers
+      # mid-stream on every rollout.
+      terminationGracePeriodSeconds: 660
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001   # scr/gpu_modal/gateway/Dockerfile: useradd --uid 10001; USER 10001
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: rag-gateway
+      containers:
+        - name: gateway
+          # Built from scr/gpu_modal/gateway/Dockerfile.  `registry.invalid` can
+          # never resolve, so an unpinned apply fails at image pull; pin a
+          # digest with `images:` in kustomization.yaml.
+          image: registry.invalid/rag-model-gateway:unpinned
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            # ---- the divisor: MUST equal spec.replicas (see header) --------
+            - name: GATEWAY_REPLICAS
+              value: "2"
+            # ---- secrets: references only, never a value -------------------
+            - name: GATEWAY_API_KEYS
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: GATEWAY_API_KEYS}}
+            - name: MODAL_PROXY_TOKEN
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: MODAL_PROXY_TOKEN}}
+            # The external GPU layer.  Base HTTPS URLs (config.py:298-305).  In
+            # Phase 1 all four are the same co-resident query service, so the
+            # gateway forms ONE pool `chat+embedding+hybrid+rerank`; Phase 2 is
+            # a change of the last three only (docs/adr/0002 §3).
+            - name: MEDMO_SERVER_URL
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: MEDMO_SERVER_URL}}
+            - name: BGE_SERVER_URL
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: BGE_SERVER_URL}}
+            - name: RERANKER_SERVER_URL
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: RERANKER_SERVER_URL}}
+            - name: HYBRID_BGE_SERVER_URL
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: HYBRID_BGE_SERVER_URL}}
+            - name: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-gateway-secrets, key: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL}}
+            # ---- signed service auth (docs/env-contract.md §4, §5.22) ------
+            - name: GATEWAY_SERVICE_AUTH_MODE
+              value: "signed"
+            - name: GATEWAY_ENVIRONMENT
+              value: "production"
+            - name: GATEWAY_SERVICE_AUTH_SITE
+              valueFrom: {configMapKeyRef: {name: rag-app-config, key: RAVEN_CHAT_SITE}}
+            - name: RAVEN_SERVICE_AUTH_MODE
+              value: "signed"
+            - name: RAVEN_SERVICE_AUTH_ENVIRONMENT
+              value: "production"
+            # The authority the application signs for: the host:port of
+            # MODEL_GATEWAY_URL in app-config.yaml.
+            - name: RAVEN_SERVICE_AUTH_AUTHORITY
+              value: "rag-gateway:8000"
+            - name: RAVEN_SERVICE_AUTH_KEYRING_FILE
+              value: "/run/service-auth/gateway-inbound.json"
+            # ---- readiness of the upstream: OFF (docs/adr/0002 §12 R2) -----
+            # With probing on, anything that polls /readyz resets the Modal
+            # scale-down window and keeps a scale-to-zero L4 billing.
+            - name: GATEWAY_READYZ_PROBE_UPSTREAMS
+              value: "false"
+            # The co-resident query service: /readyz requires SGLang, BGE-M3
+            # and the reranker loaded.  A standalone SGLang upstream needs
+            # /health instead (docs/env-contract.md §5.22).
+            - name: GATEWAY_MEDMO_READINESS_PATH
+              value: "/readyz"
+            - name: GATEWAY_RETRIEVAL_READINESS_PATH
+              value: "/health"
+            # ---- admission: GLOBAL numbers, mirrored from the compose file -
+            # scr/gpu_modal/docker-compose.yml:27-63 (the code defaults).  They
+            # are configuration, not measured capacity (docs/adr/0002 §4).
+            - {name: GATEWAY_REQUEST_TIMEOUT_SECONDS, value: "660"}
+            - {name: GATEWAY_CONNECT_TIMEOUT_SECONDS, value: "10"}
+            - {name: GATEWAY_MAX_REQUEST_BYTES, value: "10485760"}
+            - {name: GATEWAY_MAX_INFLIGHT_REQUESTS, value: "32"}
+            - {name: GATEWAY_POOL_MAX_INFLIGHT, value: "8"}
+            - {name: GATEWAY_POOL_INTERACTIVE_RESERVE, value: "4"}
+            - {name: GATEWAY_POOL_OVERRIDES, value: ""}
+            - {name: GATEWAY_POOL_QUEUE_MAX_WAITERS, value: "16"}
+            - {name: GATEWAY_POOL_QUEUE_WAIT_SECONDS, value: "0.05"}
+            - {name: GATEWAY_BATCH_RETRY_AFTER_SECONDS, value: "5"}
+            - {name: GATEWAY_MAX_INFLIGHT_CHAT, value: "6"}
+            - {name: GATEWAY_MAX_INFLIGHT_EMBEDDING, value: "8"}
+            - {name: GATEWAY_MAX_INFLIGHT_RERANK, value: "8"}
+            - {name: GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE, value: "120"}
+            - {name: GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE, value: "30"}
+            - {name: GATEWAY_BREAKER_FAILURE_THRESHOLD, value: "5"}
+            - {name: GATEWAY_BREAKER_OPEN_SECONDS, value: "30"}
+            - {name: GATEWAY_BREAKER_HALF_OPEN_MAX_PROBES, value: "1"}
+            - {name: GATEWAY_BREAKER_CLOSE_SUCCESSES, value: "1"}
+            - {name: GATEWAY_FALLBACK_POLICY, value: "graceful_error"}
+            - {name: GATEWAY_READYZ_CACHE_SECONDS, value: "10"}
+            - {name: GATEWAY_COLD_START_RETRY_BUDGET_SECONDS, value: "300"}
+            - {name: GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS, value: "24"}
+            # The paid-evaluation ledger is the evaluator's, not serving's.
+            - {name: RAVEN_EVALUATION_BUDGET_V2_ENABLED, value: "false"}
+          # Probes use /healthz, which contacts nothing.  NOT /readyz: a kubelet
+          # polling /readyz would (a) keep a scale-to-zero upstream warm if
+          # probing were on, and (b) with every replica's breaker open, remove
+          # every gateway endpoint -- turning fast, explicit 503 not-dispatched
+          # refusals into connection errors nobody can safely requeue.
+          # Timings mirror the compose healthcheck
+          # (scr/gpu_modal/docker-compose.yml:74-79: 10 s / 3 s / 6 / 10 s).
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          # Resource requests/limits are deliberately absent: no CPU or memory
+          # measurement of the gateway exists in this tree.  Set them from one.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: service-auth
+              mountPath: /run/service-auth
+              readOnly: true
+      volumes:
+        - name: service-auth
+          secret:
+            secretName: rag-gateway-service-auth
+            defaultMode: 0400
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-gateway
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-gateway
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rag-gateway
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-gateway
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-gateway

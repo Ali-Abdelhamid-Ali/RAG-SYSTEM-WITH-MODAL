@@ -8,6 +8,8 @@ student/bot/thread proof as the handoff path before returning plain text.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from base64 import b64encode
+from hashlib import sha256
 from html import unescape
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -18,6 +20,15 @@ from .events import _authorized_thread_bot, _require_callback_request, _text
 from .service_auth import service_purpose
 
 _MAX_HISTORY = 100
+# The identity contract's bounds, matching the consuming client exactly.  The
+# identity ceiling is the ERP key length the API stores; the list ceilings are
+# the caller's declared limits, above which a response is a broken dependency
+# rather than a very busy student.
+_MAX_IDENTITY_LENGTH = 140
+_MAX_IDENTITY_ROLES = 64
+_MAX_IDENTITY_COURSES = 512
+_MAX_NATIVE_IMAGE_BYTES = 10 * 1024 * 1024
+_IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 _SOURCE_FIELDS = [
     "name", "channel_id", "owner", "is_bot_message", "bot", "text", "message_type", "creation",
     "rag_chat_source_revision",
@@ -40,6 +51,63 @@ def resolve_native_source(
         expected_role=expected_role,
     )
     return _payload(source=source, owner_user_id=owner_user_id, bot=bot, channel=channel)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def resolve_native_image_reference(
+    *, owner_user_id: str, channel_id: str, question_message_id: str,
+    question_source_revision: int, attachment_id: str,
+) -> dict:
+    """Return only immutable server-verified metadata for one question image.
+
+    The signed FastAPI service calls this before durable job acceptance.  The
+    returned handle is opaque and has no browser URL or image bytes.
+    """
+
+    _require_callback_request(
+        purpose=service_purpose("native-read"), owner_user_id=owner_user_id, channel_id=channel_id,
+    )
+    reference, _content = _verified_native_image(
+        owner_user_id=owner_user_id,
+        channel_id=channel_id,
+        question_message_id=question_message_id,
+        question_source_revision=question_source_revision,
+        attachment_id=attachment_id,
+    )
+    return {"attachment": reference}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def read_native_image(
+    *, owner_user_id: str, channel_id: str, question_message_id: str,
+    question_source_revision: int, attachment_id: str, server_handle: str,
+    media_type: str, byte_size: int, sha256: str,
+) -> dict:
+    """Re-prove an accepted image and return bytes only to the worker reader.
+
+    All caller metadata is checked again against the current private File
+    record and its bytes.  This endpoint is never browser-authorized.
+    """
+
+    _require_callback_request(
+        purpose=service_purpose("native-read"), owner_user_id=owner_user_id, channel_id=channel_id,
+    )
+    reference, content = _verified_native_image(
+        owner_user_id=owner_user_id,
+        channel_id=channel_id,
+        question_message_id=question_message_id,
+        question_source_revision=question_source_revision,
+        attachment_id=attachment_id,
+    )
+    expected = {
+        "server_handle": _identifier(server_handle, "image handle"),
+        "media_type": media_type,
+        "byte_size": _image_size(byte_size),
+        "sha256": _image_digest(sha256),
+    }
+    if any(reference[key] != value for key, value in expected.items()):
+        raise frappe.PermissionError("Raven native image evidence changed")
+    return {"attachment": reference, "content_base64": b64encode(content).decode("ascii")}
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -131,6 +199,196 @@ def native_history_page(
         )
         messages.append(_payload(source=verified, owner_user_id=owner_user_id, bot=bot, channel=verified_channel))
     return {"sources": messages, "has_more": has_more}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def library_identity(*, owner_user_id: str) -> dict:
+    """Return the university's own answer about one identity, and nothing else.
+
+    This is the whole of the identity boundary.  The assistant's tables moved
+    into a database we own and the fourteen foreign keys into ``tabUser`` were
+    removed, so nothing on the API side reads the university's schema any
+    more.  What replaces those reads is this method: ``tabUser``,
+    ``tabHas Role``, ``tabStudent``, ``tabProgram Enrollment`` and
+    ``tabProgram Enrollment Course`` are read **through the Frappe ORM inside
+    the university's own bench**, exactly as the six methods above read
+    channels and messages.  That is a read inside their own application, not a
+    cross-database read from ours, and it is the point of the move.
+
+    What this method deliberately does **not** do:
+
+    * It does not compute ``course_ref``.  ``course_source_ids`` are Raven's
+      own course identifiers.  Our canonical reference format and the
+      ``rag_library_nodes`` catalogue it is derived from stay on our side;
+      computing a reference here would make the bridge depend on our schema
+      and undo the separation this method exists to create.
+    * It does not apply our role or enrolment *policy*.  Which roles grant
+      what, and whether an empty enrolment is a denial, are our decisions.  An
+      enabled user with no ``Student`` record gets a complete body with an
+      empty list, and the caller denies it.
+    * It does not log, and no identity appears in any message it raises.  An
+      identity method handles precisely the data that must never reach a log
+      line or a metric label.
+
+    Unknown and disabled are the same answer -- a denial with no body at all.
+    They are not distinguished, because a distinguishable "no such user"
+    response would make this method an existence oracle for anything holding
+    the read key.
+    """
+
+    _require_callback_request(
+        purpose=service_purpose("native-read"),
+        owner_user_id=owner_user_id,
+        channel_id=None,
+        # No channel exists for identity resolution.  The owner claim is still
+        # required and still compared; see ``verify_frappe_request``.
+        require_channel_claim=False,
+    )
+    owner = _identity(owner_user_id)
+    if not _user_is_enabled(owner):
+        raise frappe.PermissionError("Raven library identity is not authorized")
+    roles = _bounded_values(
+        # ``frappe.get_all`` is the permission-independent reader; this method
+        # runs as Guest behind a service signature, so a permission-checked
+        # read would return nothing at all.
+        frappe.get_all(
+            "Has Role",
+            filters={"parent": owner, "parenttype": "User"},
+            pluck="role",
+            order_by="role asc",
+            limit_page_length=_MAX_IDENTITY_ROLES + 1,
+        ),
+        limit=_MAX_IDENTITY_ROLES,
+        label="role",
+    )
+    enrollment = _submitted_enrollment(owner)
+    program = None
+    course_source_ids: list[str] = []
+    if enrollment is not None:
+        raw_program = enrollment.get("program")
+        program = _identity_text(raw_program, "program") if raw_program else None
+        course_source_ids = _bounded_values(
+            frappe.get_all(
+                "Program Enrollment Course",
+                filters={"parent": enrollment.get("name"), "parenttype": "Program Enrollment"},
+                pluck="course",
+                order_by="course asc",
+                limit_page_length=_MAX_IDENTITY_COURSES + 1,
+            ),
+            limit=_MAX_IDENTITY_COURSES,
+            label="course",
+        )
+    return {
+        # Echoed byte-for-byte.  The caller compares this against the identity
+        # it asked about, which is now the only structural check left after
+        # the foreign key was dropped.
+        "owner_user_id": owner,
+        # Always true in a body that exists; a disabled identity was denied
+        # above rather than reported as a field.
+        "enabled": True,
+        "roles": roles,
+        "program": program,
+        "course_source_ids": course_source_ids,
+    }
+
+
+def _user_is_enabled(owner: str) -> bool:
+    """Read ``tabUser.enabled`` for one identity through the Frappe ORM."""
+
+    value = frappe.db.get_value("User", owner, "enabled")
+    if isinstance(value, bool):
+        return value
+    # Frappe persists a Check field as 0/1.  Anything else -- including the
+    # ``None`` of an unknown user -- is not an enabled identity.
+    return isinstance(value, int) and value == 1
+
+
+def _submitted_enrollment(owner: str):
+    """Return the newest submitted enrolment for this identity, or ``None``.
+
+    ``docstatus=1`` is the filter that matters: a draft or cancelled enrolment
+    is not an enrolment.  Ordering is ``enrollment_date`` then ``creation`` so
+    two enrolments dated the same day resolve deterministically instead of by
+    whatever order the database happens to return.
+    """
+
+    students = frappe.get_all(
+        "Student", filters={"user": owner}, pluck="name", order_by="name asc", limit_page_length=2
+    )
+    if not isinstance(students, list) or not students:
+        return None
+    if len(students) > 1:
+        # Two Student records for one login is an ambiguous answer, and this
+        # method must not pick one of them silently.
+        raise frappe.ValidationError("Raven library identity student record is ambiguous")
+    rows = frappe.get_all(
+        "Program Enrollment",
+        filters={"student": _identity_text(students[0], "student"), "docstatus": 1},
+        fields=["name", "program"],
+        order_by="enrollment_date desc, creation desc",
+        limit_page_length=1,
+    )
+    if not isinstance(rows, list) or not rows:
+        return None
+    return rows[0]
+
+
+def _identity(value) -> str:
+    """Validate the one request parameter, and never echo it.
+
+    The value is returned unchanged rather than normalized: the response
+    echoes it byte-for-byte, so stripping whitespace here would answer a
+    question that was not asked.  Surrounding whitespace is therefore
+    *rejected*, which is also the stored-identity rule on the API side --
+    ``utf8mb4_unicode_ci`` ignores trailing spaces, so ``"student "`` and
+    ``"student"`` are one row to every index and two different strings to
+    Python.
+    """
+
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > _MAX_IDENTITY_LENGTH
+        or value != value.strip()
+        or any(
+            ord(character) < 32 or ord(character) == 127 or 0xD800 <= ord(character) <= 0xDFFF
+            for character in value
+        )
+    ):
+        # No value, and no fragment of one, reaches this message.
+        raise frappe.ValidationError("Raven library identity is invalid")
+    return value
+
+
+def _identity_text(value, label: str) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 255
+        or value != value.strip()
+        or any(ord(character) < 32 or ord(character) == 127 for character in value)
+    ):
+        raise frappe.ValidationError(f"Raven library identity {label} value is invalid")
+    return value
+
+
+def _bounded_values(values, *, limit: int, label: str) -> list[str]:
+    """Return a sorted, de-duplicated, bounded list, or refuse to assert one.
+
+    The ceiling is the consuming client's own declared bound.  Truncating to
+    fit would silently drop a role or a course the caller's policy depends on
+    and could turn a moderator into a denial with no signal anywhere;
+    refusing reports a dependency whose contract broke, which is what
+    exceeding the bound actually is, and reaches the same outcome the client
+    would reach by rejecting an over-long list itself.
+    """
+
+    if not isinstance(values, list):
+        raise frappe.ValidationError(f"Raven library identity {label} source is unavailable")
+    unique = sorted({_identity_text(value, label) for value in values})
+    if len(unique) > limit:
+        raise frappe.ValidationError(f"Raven library identity {label} count exceeds its bound")
+    return unique
 
 
 def _verified_source(
@@ -269,6 +527,103 @@ def _is_valid_source(source, *, role: str, owner: str, channel, bot) -> bool:
             or (getattr(source, "name", None) == root_id and source_channel == root_parent_channel)
         )
     )
+
+
+def _verified_native_image(
+    *, owner_user_id: str, channel_id: str, question_message_id: str,
+    question_source_revision: int, attachment_id: str,
+) -> tuple[dict, bytes]:
+    """Verify one Image message belongs to the exact accepted Text question."""
+
+    question, bot, channel = _verified_source(
+        owner_user_id=owner_user_id,
+        channel_id=channel_id,
+        message_id=question_message_id,
+        expected_role="user",
+    )
+    if _revision(getattr(question, "rag_chat_source_revision", 0)) != _revision(question_source_revision):
+        raise frappe.PermissionError("Raven native image question revision changed")
+    attachment_id = _identifier(attachment_id, "image attachment")
+    image = frappe.get_doc("Raven Message", attachment_id)
+    if not _is_valid_image_message(image, owner=owner_user_id, channel=channel, bot=bot, question=question):
+        raise frappe.PermissionError("Raven native image is not authorized")
+    file_url = _identifier(getattr(image, "file", None), "image file")
+    file_doc = frappe.get_doc("File", {"file_url": file_url})
+    if (
+        getattr(file_doc, "owner", None) != owner_user_id
+        or not bool(getattr(file_doc, "is_private", False))
+        or getattr(file_doc, "attached_to_doctype", None) != "Raven Message"
+        or getattr(file_doc, "attached_to_name", None) != attachment_id
+        or getattr(file_doc, "attached_to_field", None) not in {None, "file"}
+    ):
+        raise frappe.PermissionError("Raven native image file is not authorized")
+    getter = getattr(file_doc, "get_content", None)
+    if not callable(getter):
+        raise frappe.ValidationError("Raven native image content is unavailable")
+    content = getter()
+    if isinstance(content, str):
+        # Frappe File content for a binary Image must be bytes.  Encoding an
+        # arbitrary string could change the evidence that its digest binds.
+        raise frappe.ValidationError("Raven native image content is invalid")
+    if not isinstance(content, bytes) or not 1 <= len(content) <= _MAX_NATIVE_IMAGE_BYTES:
+        raise frappe.ValidationError("Raven native image content is invalid")
+    media_type = _image_media_type(content)
+    handle = _identifier(getattr(file_doc, "name", None), "image handle")
+    return {
+        "attachment_id": attachment_id,
+        "source_message_id": question.name,
+        "source_revision": _revision(question_source_revision),
+        "server_handle": handle,
+        "media_type": media_type,
+        "byte_size": len(content),
+        "sha256": sha256(content).hexdigest(),
+    }, content
+
+
+def _is_valid_image_message(image, *, owner: str, channel, bot, question) -> bool:
+    if (
+        getattr(image, "owner", None) != owner
+        # A first question may live in the parent DM that owns a new Raven AI
+        # thread.  The verified question has already proven that special root
+        # relation; require the image to use that *same* source channel rather
+        # than broadening acceptance to arbitrary parent-DM attachments.
+        or getattr(image, "channel_id", None) != getattr(question, "channel_id", None)
+        or bool(getattr(image, "is_bot_message", False))
+        or getattr(image, "bot", None) not in {None, ""}
+        or str(getattr(image, "message_type", "")).casefold() != "image"
+    ):
+        return False
+    question_batch = getattr(question, "message_batch_id", None)
+    image_batch = getattr(image, "message_batch_id", None)
+    return isinstance(question_batch, str) and bool(question_batch) and image_batch == question_batch
+
+
+def _revision(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2_147_483_647:
+        raise frappe.ValidationError("Raven native image source revision is invalid")
+    return value
+
+
+def _image_size(value) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_NATIVE_IMAGE_BYTES:
+        raise frappe.ValidationError("Raven native image size is invalid")
+    return value
+
+
+def _image_digest(value) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise frappe.ValidationError("Raven native image digest is invalid")
+    return value
+
+
+def _image_media_type(content: bytes) -> str:
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return "image/webp"
+    raise frappe.ValidationError("Raven native image type is unsupported")
 
 
 def _plain_text(source) -> bool:

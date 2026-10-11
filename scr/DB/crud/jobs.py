@@ -8,20 +8,18 @@ from enum import Enum
 import hashlib
 import json
 import re
-import sys
 from uuid import UUID
 
-from sqlalchemy import Engine, and_, exists, func, or_, select, text, true
+from sqlalchemy import Engine, and_, exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 
 from ..models.base import normalize_utc, utc_now
-from ..models.chat import Chat
-from ..models.messages import Message
 from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
+from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection
 from ..validation import (
     MAX_TEXT_BYTES,
     VALID_RAG_CHAT_JOB_KINDS,
@@ -32,8 +30,24 @@ from ..validation import (
     validate_text_content,
     validate_uuid,
 )
-from .chat import ChatNotFound
+from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
+from scr.integrations.raven_job_contract import deterministic_generation_job_id
+
+
+#: How long after a terminal answer failure the dispatcher keeps trying to
+#: deliver the short failure notice to Raven (first-question fixes,
+#: 2026-10-11).  It bounds retries against an unavailable bridge, and it keeps
+#: a newly deployed dispatcher from posting notices into threads whose
+#: failures happened long ago.
+FAILURE_NOTICE_WINDOW_SECONDS = 3_600
+#: Terminal failures that never get a notice.  The source was edited, deleted
+#: or is no longer the student's (a newer revision owns the thread, or the
+#: bridge would refuse the callback anyway), or the student cancelled an
+#: uncertain answer themselves.
+FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS = frozenset(
+    {"stale_source", "delivery_source_gone", "native_source_stale", "cancelled"}
+)
 
 
 class JobConflict(ValueError):
@@ -71,6 +85,9 @@ class ClaimedRagChatJob:
     request_id: str | None
     trace_id: str | None
     traceparent: str | None
+    rag_library_selection_json: str | None
+    rag_library_selection_digest: str | None
+    rag_library_selection_version: int | None
     chat_id: UUID | None
     reply_message_id: UUID | None
     state: str
@@ -81,6 +98,9 @@ class ClaimedRagChatJob:
     lease_expires_at: datetime
     accepted_at: datetime
     summary_coalesce_version: int
+    # Present for every claim; the failure-notice path reads it to choose the
+    # closed notice wording.  Never shown to a student as such.
+    failure_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -91,14 +111,15 @@ class OwnedAnswerJobStatus:
     state: str
     failure_kind: str | None
     updated_at: datetime
+    answer_decision: NativeAnswerDecision | None
 
 
 @dataclass(frozen=True)
-class PreparedRagAnswerSource:
-    """Fenced source/reply snapshot for one ordered Raven answer attempt."""
+class NativeReplyAnswerDecisionStatus:
+    """Safe terminal decision state for one exact owned Raven reply."""
 
-    existing_reply: str | None
-    memory: object | None
+    state: str
+    answer_decision: NativeAnswerDecision | None
 
 
 @dataclass(frozen=True)
@@ -139,6 +160,19 @@ def _source_revision(value: int) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2_147_483_647:
         raise ValueError("source_revision must be a non-negative 32-bit integer")
     return value
+
+
+def _native_answer_decision_from_job(job: RagChatJob) -> NativeAnswerDecision | None:
+    """Parse a fenced server-written terminal snapshot, never raw browser data."""
+
+    if job.answer_decision_json is None:
+        return None
+    try:
+        return NativeAnswerDecision.from_canonical_json(job.answer_decision_json)
+    except ValueError as error:
+        # This column is written only through fenced repository methods. Treat
+        # corruption as a server contract failure, never a partial UI result.
+        raise JobConflict("native answer decision is invalid") from error
 
 
 _CORRELATION_TRACE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -196,13 +230,33 @@ def _pre_dispatch_elapsed_exhausted(
     return (now - first).total_seconds() >= max_pre_dispatch_elapsed_seconds
 
 
+
+def _require_native_only(native_only: object) -> None:
+    """Claims are native-only; the legacy projection claim was retired.
+
+    ``False`` (projection-only) and ``None`` (mixed) both used to reach rows
+    with ``chat_id`` set, whose ``chats``/``messages`` parents are dropped at
+    the Alembic head.  They are refused rather than silently narrowed.
+    """
+
+    if native_only is not True:
+        raise ValueError("the legacy projection claim was retired; only native_only=True is supported")
+
 class RagChatJobRepository:
     """Durably accept and fence work without holding a DB session for I/O.
 
-    A worker must first call :meth:`reconcile_persisted_answer` for an answer
-    job, then lease it, and mark generation started immediately before its
-    outbound request.  An expired generating job is quarantined as uncertain,
-    never silently returned to pending work.
+    A worker must first call :meth:`reconcile_native_persisted_answer` for an
+    answer job, then lease it, and mark generation started immediately before
+    its outbound request.  An expired generating job is quarantined as
+    uncertain, never silently returned to pending work.
+
+    The legacy-projection writers (``accept_answer_in_transaction``,
+    ``prepare_source_if_fenced``, ``persist_answer_if_fenced`` and their
+    title/summary/delivery siblings) were removed with the non-native
+    persistence mode, and the last projection reader
+    (``_persisted_answer_for_job``) with the legacy RAG path on 2026-10-06.
+    Claims are native-only (``chat_id IS NULL``); ``native_only`` survives only
+    so existing callers that pass ``True`` keep working.
     """
 
     def __init__(self, session: Session) -> None:
@@ -228,93 +282,6 @@ class RagChatJobRepository:
         ).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
-    def accept_answer_in_transaction(
-        self,
-        *,
-        access: StudentAccessContext,
-        job_id: UUID,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        source_revision: int = 0,
-        question: str,
-        chat_id: UUID,
-        reply_message_id: UUID,
-        global_queue_limit: int,
-        owner_queue_limit: int,
-    ) -> RagChatJob:
-        """Accept under the coordinator's already-held advisory locks only."""
-
-        fields = self._answer_fields(
-            access=access,
-            site=site,
-            channel_id=channel_id,
-            question_message_id=question_message_id,
-            source_revision=source_revision,
-            question=question,
-            chat_id=chat_id,
-            reply_message_id=reply_message_id,
-        )
-        # Existing chats are locked before their ledger row.  Answer
-        # publication and auxiliary completion use this same Chat -> Job
-        # order, avoiding an inversion with an active summary/title worker.
-        existing_chat = self._session.scalar(select(Chat).where(Chat.id == chat_id).with_for_update())
-        if existing_chat is not None and existing_chat.user_id != access.user_id:
-            raise ChatNotFound("chat is not accessible to this user")
-        existing = self._find_matching_job(job_id=job_id, **fields)
-        if existing is not None:
-            # A replay never recreates an owner-deleted chat/source.
-            return existing
-        job = self._accept(
-            access=access,
-            job_id=job_id,
-            kind="answer",
-            site=site,
-            channel_id=channel_id,
-            question_message_id=question_message_id,
-            source_revision=source_revision,
-            question=question,
-            chat_id=chat_id,
-            reply_message_id=reply_message_id,
-            queue_limits=(global_queue_limit, owner_queue_limit),
-        )
-        self._create_chat_for_new_job(
-            access=access,
-            chat_id=chat_id,
-        )
-        return job
-
-    def accept_generation_job(
-        self,
-        *,
-        access: StudentAccessContext,
-        job_id: UUID,
-        kind: str,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        source_revision: int = 0,
-        question: str | None,
-        chat_id: UUID,
-    ) -> RagChatJob:
-        """Accept a title/summary task tied to an already-authorized chat."""
-
-        if kind not in {"title", "summary"}:
-            raise ValueError("generation job kind must be title or summary")
-        return self._accept(
-            access=access,
-            job_id=job_id,
-            kind=kind,
-            site=site,
-            channel_id=channel_id,
-            question_message_id=question_message_id,
-            source_revision=source_revision,
-            question=question,
-            chat_id=chat_id,
-            reply_message_id=None,
-            queue_limits=None,
-        )
-
     def accept_native_answer_in_transaction(
         self,
         *,
@@ -332,6 +299,7 @@ class RagChatJobRepository:
         request_id: str | None = None,
         trace_id: str | None = None,
         traceparent: str | None = None,
+        library_selection: NativeLibrarySelection | None = None,
     ) -> RagChatJob:
         """Accept a verified native source without creating Chat or Message rows."""
 
@@ -344,6 +312,8 @@ class RagChatJobRepository:
         request_id, trace_id, traceparent = _durable_correlation(
             request_id=request_id, trace_id=trace_id, traceparent=traceparent
         )
+        if library_selection is not None and not isinstance(library_selection, NativeLibrarySelection):
+            raise ValueError("library_selection must be a server-authorized NativeLibrarySelection")
         if raven_reply_message_id is not None:
             raven_reply_message_id = validate_job_source_identifier(
                 raven_reply_message_id, "raven_reply_message_id"
@@ -354,6 +324,39 @@ class RagChatJobRepository:
         expected_digest = hashlib.sha256(question.encode("utf-8")).hexdigest()
         if question_digest != expected_digest:
             raise JobConflict("native question digest does not match the exact source")
+        # Idempotent replays and conflicting reuse of a job ID must never
+        # advance the conversation's material epoch. Check durable identity
+        # before taking the scope-binding write path.
+        existing_by_id = self._session.get(RagChatJob, job_id)
+        selection_json = library_selection.canonical_json if library_selection is not None else None
+        selection_digest = library_selection.digest if library_selection is not None else None
+        if existing_by_id is not None:
+            if (
+                existing_by_id.owner_user_id != access.user_id
+                or existing_by_id.kind != "answer"
+                or existing_by_id.site != site
+                or existing_by_id.channel_id != channel_id
+                or existing_by_id.question_message_id != question_message_id
+                or existing_by_id.source_revision != source_revision
+                or existing_by_id.question != question
+                or existing_by_id.question_digest != question_digest
+                or existing_by_id.rag_library_selection_json != selection_json
+                or existing_by_id.rag_library_selection_digest != selection_digest
+            ):
+                raise JobConflict("job identity is already bound to different data")
+            if raven_reply_message_id is not None and existing_by_id.raven_reply_message_id not in {None, raven_reply_message_id}:
+                raise JobConflict("native reply identifier is already bound to different data")
+            return existing_by_id
+        from .memory import ChatMemoryRepository
+        from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
+
+        binding = ChatMemoryRepository(self._session).bind_native_library_selection(
+            access=access,
+            state_id=deterministic_native_conversation_state_id(site, channel_id),
+            site=site,
+            channel_id=channel_id,
+            selection=library_selection,
+        )
         fields = {
             "owner_user_id": access.user_id,
             "kind": "answer",
@@ -365,6 +368,9 @@ class RagChatJobRepository:
             "question_digest": question_digest,
             "chat_id": None,
             "reply_message_id": None,
+            "rag_library_selection_json": selection_json,
+            "rag_library_selection_digest": selection_digest,
+            "rag_library_selection_version": binding.selection_version if binding is not None else None,
             "job_key": self.job_key_for(
                 kind="answer", site=site, channel_id=channel_id, question_message_id=question_message_id,
                 source_revision=source_revision,
@@ -397,10 +403,18 @@ class RagChatJobRepository:
         lease_fence: int,
         access: StudentAccessContext,
         content: str,
+        answer_reason: str = "model",
+        answer_decision: NativeAnswerDecision | None = None,
     ) -> RagChatJob:
         """Persist a native-only answer under its generating fence exactly once."""
 
         validate_access_user_id(access.user_id)
+        if answer_reason not in {"model", "no_context"}:
+            raise ValueError("native answer_reason is invalid")
+        if answer_reason == "model" and (not isinstance(answer_decision, NativeAnswerDecision) or answer_decision.outcome != "model"):
+            raise ValueError("model native answer requires a canonical decision")
+        if answer_reason == "no_context" and (not isinstance(answer_decision, NativeAnswerDecision) or answer_decision.outcome != "no_context"):
+            raise ValueError("no-context native answer requires a canonical decision")
         validate_text_content(content)
         if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
             raise ValueError("answer exceeds the MariaDB TEXT byte limit")
@@ -414,11 +428,65 @@ class RagChatJobRepository:
             raise JobLeaseLost("native answer job binding is no longer active")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if job.answer_content is not None and (
-            job.answer_content != content or job.answer_content_digest != digest
+            job.answer_content != content
+            or job.answer_content_digest != digest
+            or job.answer_reason not in {None, answer_reason}
+            or job.answer_decision_json not in {None, answer_decision.canonical_json}
         ):
             raise JobConflict("native answer is already bound to different content")
         job.answer_content = content
         job.answer_content_digest = digest
+        job.answer_reason = answer_reason
+        job.answer_decision_json = answer_decision.canonical_json
+        job.state = "answered"
+        job.lease_expires_at = None
+        job.failure_kind = None
+        job.updated_at = utc_now()
+        return job
+
+    def persist_native_no_context_answer_if_fenced(
+        self,
+        *,
+        job_id: UUID,
+        lease_fence: int,
+        access: StudentAccessContext,
+        content: str,
+        answer_decision: NativeAnswerDecision,
+    ) -> RagChatJob:
+        """Commit a deterministic no-context answer without provider-start state.
+
+        A selected scope with no eligible source never contacts a model.  Its
+        answer must therefore move directly from the claimed ``processing``
+        lease to ``answered``; using ``generating`` would falsely imply an
+        attempted provider call and make a transient write error ambiguous.
+        """
+
+        validate_access_user_id(access.user_id)
+        if not isinstance(answer_decision, NativeAnswerDecision) or answer_decision.outcome not in {"no_context", "clarification"}:
+            raise ValueError("no-context native answer requires a canonical decision")
+        validate_text_content(content)
+        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise ValueError("answer exceeds the MariaDB TEXT byte limit")
+        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=utc_now())
+        if (
+            job.kind != "answer"
+            or job.owner_user_id != access.user_id
+            or job.chat_id is not None
+            or job.reply_message_id is not None
+        ):
+            raise JobLeaseLost("native answer job binding is no longer active")
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if job.answer_content is not None and (
+            job.answer_content != content
+            or job.answer_content_digest != digest
+            or job.answer_reason not in {None, answer_decision.outcome}
+            or job.answer_decision_json not in {None, answer_decision.canonical_json}
+        ):
+            raise JobConflict("native answer is already bound to different content")
+        job.answer_content = content
+        job.answer_content_digest = digest
+        job.answer_reason = answer_decision.outcome
+        job.answer_decision_json = answer_decision.canonical_json
         job.state = "answered"
         job.lease_expires_at = None
         job.failure_kind = None
@@ -586,6 +654,33 @@ class RagChatJobRepository:
         )
         return frozenset(value for value in rows if isinstance(value, str))
 
+    def native_selection_epoch_message_ids(
+        self, *, access: StudentAccessContext, site: str, channel_id: str, selection_version: int,
+    ) -> frozenset[str]:
+        """Message IDs durably associated with one native material epoch."""
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        if not isinstance(selection_version, int) or isinstance(selection_version, bool) or selection_version < 1:
+            raise ValueError("library selection version is invalid")
+        rows = self._session.execute(
+            select(RagChatJob.question_message_id, RagChatJob.raven_reply_message_id).where(
+                RagChatJob.owner_user_id == access.user_id,
+                RagChatJob.kind == "answer",
+                RagChatJob.site == site,
+                RagChatJob.channel_id == channel_id,
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.rag_library_selection_json.is_not(None),
+                RagChatJob.rag_library_selection_version == selection_version,
+            )
+        )
+        identifiers: set[str] = set()
+        for question_id, reply_id in rows:
+            identifiers.add(question_id)
+            if isinstance(reply_id, str):
+                identifiers.add(reply_id)
+        return frozenset(identifiers)
+
     def accept_native_generation_job(
         self,
         *,
@@ -651,7 +746,6 @@ class RagChatJobRepository:
         expected_question_id = f"title:{normalized_channel}"
         # Keep the UUID derivation in the trusted Raven contract.  The native
         # store accepts no browser-selected title identity.
-        from scr.integrations.raven_job_contract import deterministic_generation_job_id
 
         if job_id != deterministic_generation_job_id(
             "title", normalized_site, normalized_channel, expected_question_id
@@ -827,85 +921,186 @@ class RagChatJobRepository:
         self._complete_auxiliary(job, current)
         return updated
 
-    def accept_or_coalesce_summary(
+    def skip_native_summary_if_fenced(
         self,
         *,
-        access: StudentAccessContext,
         job_id: UUID,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        source_revision: int = 0,
-        question: str,
-        chat_id: UUID,
-    ) -> RagChatJob:
-        """Keep at most one active summary job per owned chat.
+        lease_fence: int,
+        access: StudentAccessContext,
+        expected_coalesce_version: int,
+        now: datetime | None = None,
+    ) -> bool:
+        """Resolve a summary intent without a model call: no compaction is due.
 
-        The chat row lock serializes acceptance with another answer's
-        follow-up transaction.  A running summary is never rewritten with
-        untrusted source text; instead its coalesce version records that a
-        second pass is required once the current fenced attempt completes.
+        The summary is spent only when the unsummarized history actually needs
+        compacting (``scr/integrations/raven_job_service.py``
+        ``native_summary_compaction_needed``).  Below that threshold the next
+        prompt still carries every unsummarized message verbatim, so nothing
+        is lost by not summarizing.  No conversation state is written.  If a
+        newer delivered answer coalesced into this intent meanwhile, the job
+        returns to ``pending`` so the newer transcript is judged instead.
+        Returns True when the intent was resolved.
+        """
+
+        current = _now(now)
+        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=current)
+        if job.kind != "summary" or job.chat_id is not None or job.owner_user_id != access.user_id:
+            raise JobLeaseLost("native summary job is no longer active")
+        if job.summary_coalesce_version != expected_coalesce_version:
+            job.state = "pending"
+            job.lease_expires_at = None
+            job.available_at = current
+            job.failure_kind = None
+            job.updated_at = current
+            return False
+        self._complete_auxiliary(job, current)
+        return True
+
+    def failure_notice_reply_message_ids(
+        self, *, access: StudentAccessContext, site: str, channel_id: str,
+    ) -> frozenset[str]:
+        """Raven replies that are failure notices, never model answers.
+
+        They stay visible in Raven, but they are not conversation content: a
+        later prompt or summary must not read them back as assistant turns.
         """
 
         validate_access_user_id(access.user_id)
-        validate_uuid(chat_id, "chat_id")
-        validate_uuid(job_id, "job_id")
         site = validate_job_site(site)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
-        question_message_id = validate_job_source_identifier(question_message_id, "question_message_id")
-        source_revision = _source_revision(source_revision)
-        validate_text_content(question)
-        if len(question.encode("utf-8")) > MAX_TEXT_BYTES:
-            raise ValueError("question exceeds the MariaDB TEXT byte limit")
-
-        # A lock on the owned chat makes the absence check and insert atomic
-        # without extending a transaction across LLM work.
-        chat = self._session.scalar(
-            select(Chat)
-            .where(Chat.id == chat_id, Chat.user_id == access.user_id)
-            .with_for_update()
+        rows = self._session.scalars(
+            select(RagChatJob.raven_reply_message_id).where(
+                RagChatJob.owner_user_id == access.user_id,
+                RagChatJob.kind == "answer",
+                RagChatJob.site == site,
+                RagChatJob.channel_id == channel_id,
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.state == "failed",
+                RagChatJob.raven_reply_message_id.is_not(None),
+            )
         )
-        if chat is None:
-            raise ChatNotFound("chat is not accessible to this user")
-        active = self._session.scalar(
+        return frozenset(value for value in rows if isinstance(value, str))
+
+    def claim_next_failure_notice(
+        self,
+        *,
+        lease_seconds: float,
+        now: datetime | None = None,
+        window_seconds: float = FAILURE_NOTICE_WINDOW_SECONDS,
+    ) -> ClaimedRagChatJob | None:
+        """Lease one terminally failed native answer whose notice is undelivered.
+
+        The job stays ``failed`` throughout, so every status reader keeps
+        reporting the truth; only the lease fence and deadline move.  A
+        notice is due while ``raven_reply_message_id`` is still empty, the
+        failure is recent (``completed_at`` inside the window), its retry
+        time has come, and no other worker holds a live notice lease.
+        """
+
+        current = _now(now)
+        expires = _lease_deadline(now=current, lease_seconds=lease_seconds)
+        if not isinstance(window_seconds, (int, float)) or not 0 < window_seconds <= 86_400:
+            raise ValueError("failure notice window is invalid")
+        oldest = current - timedelta(seconds=window_seconds)
+        job = self._session.scalar(
             select(RagChatJob)
             .where(
-                RagChatJob.kind == "summary",
-                RagChatJob.owner_user_id == access.user_id,
-                RagChatJob.chat_id == chat_id,
-                RagChatJob.state.in_({"pending", "processing", "generating"}),
+                RagChatJob.kind == "answer",
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.state == "failed",
+                RagChatJob.raven_reply_message_id.is_(None),
+                RagChatJob.question.is_not(None),
+                RagChatJob.question_digest.is_not(None),
+                RagChatJob.failure_kind.is_not(None),
+                RagChatJob.failure_kind.not_in(FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS),
+                RagChatJob.completed_at.is_not(None),
+                RagChatJob.completed_at > oldest,
+                RagChatJob.available_at <= current,
+                or_(RagChatJob.lease_expires_at.is_(None), RagChatJob.lease_expires_at <= current),
             )
-            .order_by(RagChatJob.accepted_at.asc(), RagChatJob.id.asc())
-            .with_for_update()
+            .order_by(RagChatJob.completed_at.asc(), RagChatJob.id.asc())
+            .with_for_update(skip_locked=True)
             .limit(1)
         )
-        if active is not None:
-            active.summary_coalesce_version += 1
-            active.updated_at = utc_now()
-            return active
-        return self.accept_generation_job(
-            access=access,
-            job_id=job_id,
-            kind="summary",
-            site=site,
-            channel_id=channel_id,
-            question_message_id=question_message_id,
-            source_revision=source_revision,
-            question=question,
-            chat_id=chat_id,
-        )
+        if job is None:
+            return None
+        job.lease_fence += 1
+        job.lease_expires_at = expires
+        job.updated_at = current
+        return self._claimed(job)
+
+    def _failure_notice_lease(self, *, job_id: UUID, lease_fence: int, now: datetime) -> RagChatJob:
+        validate_uuid(job_id, "job_id")
+        if lease_fence <= 0:
+            raise ValueError("lease_fence must be positive")
+        job = self._session.scalar(select(RagChatJob).where(RagChatJob.id == job_id).with_for_update())
+        if (
+            job is None
+            or job.kind != "answer"
+            or job.chat_id is not None
+            or job.state != "failed"
+            or job.raven_reply_message_id is not None
+            or job.lease_fence != lease_fence
+            or job.lease_expires_at is None
+            or job.lease_expires_at <= now
+        ):
+            raise JobLeaseLost("failure notice lease is no longer active")
+        return job
+
+    def record_failure_notice_receipt(
+        self, *, job_id: UUID, lease_fence: int, raven_reply_message_id: str, now: datetime | None = None,
+    ) -> None:
+        """Bind the callback-confirmed Raven name; the job stays ``failed``."""
+
+        current = _now(now)
+        reply_id = validate_job_source_identifier(raven_reply_message_id, "raven_reply_message_id")
+        job = self._failure_notice_lease(job_id=job_id, lease_fence=lease_fence, now=current)
+        job.raven_reply_message_id = reply_id
+        job.lease_expires_at = None
+        job.updated_at = current
+
+    def reschedule_failure_notice(
+        self, *, job_id: UUID, lease_fence: int, delay_seconds: float, now: datetime | None = None,
+    ) -> None:
+        """Retry a notice the bridge could not take yet, inside the window."""
+
+        current = _now(now)
+        job = self._failure_notice_lease(job_id=job_id, lease_fence=lease_fence, now=current)
+        job.lease_expires_at = None
+        job.available_at = _delay_deadline(now=current, delay_seconds=delay_seconds)
+        job.updated_at = current
+
+    def abandon_failure_notice(
+        self,
+        *,
+        job_id: UUID,
+        lease_fence: int,
+        now: datetime | None = None,
+        window_seconds: float = FAILURE_NOTICE_WINDOW_SECONDS,
+    ) -> None:
+        """Stop for good after a terminal bridge refusal (stale or gone source).
+
+        The retry time is moved to the end of the notice window, which no
+        claim can reach: by then ``completed_at`` is outside it.  This needs
+        no extra column, and the failure itself is left exactly as recorded.
+        """
+
+        current = _now(now)
+        job = self._failure_notice_lease(job_id=job_id, lease_fence=lease_fence, now=current)
+        job.lease_expires_at = None
+        job.available_at = normalize_utc(job.completed_at) + timedelta(seconds=window_seconds)
+        job.updated_at = current
 
     def claim_next_generation(
         self,
         *,
         lease_seconds: float,
         now: datetime | None = None,
-        native_only: bool | None = False,
+        native_only: bool = True,
     ) -> ClaimedRagChatJob | None:
-        """Lease one pending/pre-dispatch-crashed job using a monotonically fenced row."""
+        """Lease one pending/pre-dispatch-crashed native job using a monotonically fenced row."""
 
-        if native_only not in {True, False, None}:
-            raise ValueError("native_only must be true, false, or None")
+        _require_native_only(native_only)
         current = _now(now)
         expires = _lease_deadline(now=current, lease_seconds=lease_seconds)
         recoverable_processing = and_(
@@ -922,12 +1117,12 @@ class RagChatJobRepository:
         # follow-up must also wait for callback-confirmed delivery of the
         # preceding answer: Raven history cannot include a merely persisted
         # local answer, so starting it sooner would omit conversational
-        # context. Legacy projection jobs preserve their prior behavior.
+        # context.
         blocking_answer_states = {"pending", "processing", "generating", "uncertain"}
-        # This predicate is intentionally candidate-scoped rather than driven
-        # by ``native_only``. Administrative mixed claims must obey the same
-        # trusted-history ordering as a native-only worker, while legacy
-        # projection candidates retain their former behavior.
+        # The predicate stays candidate-scoped (``RagChatJob.chat_id IS NULL``)
+        # exactly as it was written for mixed claims; since the projection
+        # claim was retired every candidate is native, so the native receipt
+        # barrier always applies.
         prior = aliased(RagChatJob)
         prior_state_blocks = or_(
             prior.state.in_(blocking_answer_states),
@@ -949,11 +1144,7 @@ class RagChatJobRepository:
                 ),
             )
         )
-        provenance = (
-            RagChatJob.chat_id.is_(None) if native_only is True
-            else RagChatJob.chat_id.is_not(None) if native_only is False
-            else true()
-        )
+        provenance = RagChatJob.chat_id.is_(None)
         job = self._session.scalar(
             select(RagChatJob)
             .where(eligible, provenance, RagChatJob.kind == "answer", ~prior_answer)
@@ -1009,6 +1200,34 @@ class RagChatJobRepository:
         self._exhaust_pre_dispatch(job=job, now=current)
         return True
 
+    def fail_native_library_pre_dispatch_if_deadline_exhausted(
+        self,
+        *,
+        job_id: UUID,
+        lease_fence: int,
+        accepted_deadline: datetime,
+        now: datetime | None = None,
+    ) -> bool:
+        """Fail one selected-library job before provider work at its fixed deadline.
+
+        ``accepted_deadline`` is derived from the immutable accepted timestamp,
+        rather than a claim/retry timestamp.  A restart or known pre-dispatch
+        retry therefore cannot grant a second end-to-end window.
+        """
+
+        if not isinstance(accepted_deadline, datetime) or accepted_deadline.tzinfo is None:
+            raise ValueError("accepted deadline is invalid")
+        current = _now(now)
+        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=current)
+        if normalize_utc(current) < normalize_utc(accepted_deadline):
+            return False
+        job.state = "failed"
+        job.lease_expires_at = None
+        job.failure_kind = "native_library_e2e_deadline_exceeded"
+        job.completed_at = current
+        job.updated_at = current
+        return True
+
     def get_owned_answer_job(
         self,
         *,
@@ -1037,11 +1256,56 @@ class RagChatJobRepository:
         )
         if job is None:
             return None
+        decision = _native_answer_decision_from_job(job)
         return OwnedAnswerJobStatus(
             id=job.id,
             state=job.state,
             failure_kind=job.failure_kind,
             updated_at=job.updated_at,
+            answer_decision=decision,
+        )
+
+    def get_owned_native_answer_decision_for_reply(
+        self,
+        *,
+        access: StudentAccessContext,
+        site: str,
+        channel_id: str,
+        raven_reply_message_id: str,
+    ) -> NativeReplyAnswerDecisionStatus:
+        """Return terminal state for one exact owned Raven assistant reply.
+
+        This never falls back to a channel's latest answer. A UI can use
+        ``pending`` only for a job already bound to the same reply; the brief
+        pre-receipt race has no durable reply binding and stays ``none`` here.
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        raven_reply_message_id = validate_job_source_identifier(
+            raven_reply_message_id, "raven_reply_message_id"
+        )
+        job = self._session.scalar(
+            select(RagChatJob).where(
+                RagChatJob.kind == "answer",
+                RagChatJob.owner_user_id == access.user_id,
+                RagChatJob.site == site,
+                RagChatJob.channel_id == channel_id,
+                RagChatJob.raven_reply_message_id == raven_reply_message_id,
+            )
+        )
+        if job is None:
+            return NativeReplyAnswerDecisionStatus(state="none", answer_decision=None)
+        if job.state == "failed":
+            # A failed answer's reply slot holds only its failure notice.  It
+            # is terminal and has no decision, so a UI must not poll it.
+            return NativeReplyAnswerDecisionStatus(state="none", answer_decision=None)
+        if job.state != "delivered":
+            return NativeReplyAnswerDecisionStatus(state="pending", answer_decision=None)
+        return NativeReplyAnswerDecisionStatus(
+            state="available",
+            answer_decision=_native_answer_decision_from_job(job),
         )
 
     def mark_generation_started(
@@ -1250,12 +1514,11 @@ class RagChatJobRepository:
         job.updated_at = current
 
     def claim_next_delivery(
-        self, *, lease_seconds: float, now: datetime | None = None, native_only: bool | None = False
+        self, *, lease_seconds: float, now: datetime | None = None, native_only: bool = True
     ) -> ClaimedRagChatJob | None:
-        """Lease persisted-answer delivery only; this never dispatches a model call."""
+        """Lease persisted native-answer delivery only; this never dispatches a model call."""
 
-        if native_only not in {True, False, None}:
-            raise ValueError("native_only must be true, false, or None")
+        _require_native_only(native_only)
         current = _now(now)
         expires = _lease_deadline(now=current, lease_seconds=lease_seconds)
         eligible = or_(
@@ -1266,11 +1529,7 @@ class RagChatJobRepository:
                 RagChatJob.lease_expires_at <= current,
             ),
         )
-        provenance = (
-            RagChatJob.chat_id.is_(None) if native_only is True
-            else RagChatJob.chat_id.is_not(None) if native_only is False
-            else true()
-        )
+        provenance = RagChatJob.chat_id.is_(None)
         job = self._session.scalar(
             select(RagChatJob)
             .where(eligible, provenance)
@@ -1286,105 +1545,6 @@ class RagChatJobRepository:
         job.lease_expires_at = expires
         job.updated_at = current
         return self._claimed(job)
-
-    def mark_delivered(
-        self, *, job_id: UUID, lease_fence: int, now: datetime | None = None
-    ) -> None:
-        current = _now(now)
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="delivering", now=current)
-        job.state = "delivered"
-        job.lease_expires_at = None
-        job.completed_at = current
-        job.updated_at = current
-
-    def complete_generation_job(
-        self, *, job_id: UUID, lease_fence: int, now: datetime | None = None
-    ) -> None:
-        """Finish a fenced title/summary job after its service-side CAS write."""
-
-        current = _now(now)
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
-        self._complete_auxiliary(job, current)
-
-    def complete_summary_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        expected_coalesce_version: int,
-        expected_version: int,
-        expected_through_message_id: UUID | None,
-        summary: str,
-        summary_token_count: int | None,
-        through_message_id: UUID,
-    ) -> bool:
-        """CAS a summary and resolve its fenced job in one transaction.
-
-        A later accepted answer can coalesce while the model is running.  In
-        that case the valid CAS result is retained, but the ledger goes back
-        to pending for one bounded catch-up pass.
-        """
-
-        if isinstance(expected_coalesce_version, bool) or not isinstance(expected_coalesce_version, int):
-            raise ValueError("expected_coalesce_version must be an integer")
-        current = utc_now()
-        chat_id = self._session.scalar(select(RagChatJob.chat_id).where(RagChatJob.id == job_id))
-        if chat_id is None:
-            raise JobLeaseLost("summary job is no longer active")
-        self._locked_owned_chat(access=access, chat_id=chat_id)
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
-        if job.kind != "summary" or job.owner_user_id != access.user_id or job.chat_id is None:
-            raise JobLeaseLost("summary job source binding is no longer active")
-        from .memory import ChatMemoryRepository
-
-        updated = ChatMemoryRepository(self._session).compare_and_set_summary(
-            access=access,
-            chat_id=job.chat_id,
-            expected_version=expected_version,
-            expected_through_message_id=expected_through_message_id,
-            summary=summary,
-            summary_token_count=summary_token_count,
-            through_message_id=through_message_id,
-        )
-        if job.summary_coalesce_version != expected_coalesce_version:
-            job.state = "pending"
-            job.generation_started_at = None
-            job.lease_expires_at = None
-            job.available_at = current
-            job.failure_kind = None
-            job.updated_at = current
-            return updated
-        self._complete_auxiliary(job, current)
-        return updated
-
-    def complete_title_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        title: str | None,
-    ) -> bool:
-        """Apply an optional generated title and finish under the same fence."""
-
-        current = utc_now()
-        chat_id = self._session.scalar(select(RagChatJob.chat_id).where(RagChatJob.id == job_id))
-        if chat_id is None:
-            raise JobLeaseLost("title job is no longer active")
-        self._locked_owned_chat(access=access, chat_id=chat_id)
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
-        if job.kind != "title" or job.owner_user_id != access.user_id or job.chat_id is None:
-            raise JobLeaseLost("title job source binding is no longer active")
-        from .chat import ChatRepository
-
-        changed = False
-        if title is not None:
-            changed = ChatRepository(self._session).set_generated_title_if_default(
-                access=access, chat_id=job.chat_id, title=title
-            )
-        self._complete_auxiliary(job, current)
-        return changed
 
     def reschedule_delivery(
         self,
@@ -1431,45 +1591,6 @@ class RagChatJobRepository:
         job.lease_expires_at = _lease_deadline(now=current, lease_seconds=lease_seconds)
         job.updated_at = current
 
-    def reconcile_persisted_answer(
-        self, *, job_id: UUID, lease_fence: int | None = None, now: datetime | None = None
-    ) -> bool:
-        """Turn a persisted deterministic reply into delivery work without regeneration."""
-
-        validate_uuid(job_id, "job_id")
-        if lease_fence is not None and lease_fence <= 0:
-            raise ValueError("lease_fence must be positive")
-        current = _now(now)
-        job = self._session.scalar(select(RagChatJob).where(RagChatJob.id == job_id).with_for_update())
-        if job is None or job.kind != "answer" or job.reply_message_id is None or job.chat_id is None:
-            return False
-        if lease_fence is not None and job.lease_fence != lease_fence:
-            raise JobLeaseLost("job lease is no longer active")
-        answer = self._persisted_answer_for_job(job)
-        if answer is None:
-            return False
-        # A completed/active delivery state is already authoritative.  Do not
-        # clear its lease merely because a reconciler observes the same reply.
-        if job.state in {"answered", "delivering", "delivered", "failed"}:
-            return True
-        active_matching_lease = (
-            lease_fence is not None
-            and job.lease_fence == lease_fence
-            and job.lease_expires_at is not None
-            and job.lease_expires_at > current
-        )
-        no_active_owner = job.lease_expires_at is None or job.lease_expires_at <= current
-        if job.state not in {"pending", "processing", "generating", "uncertain"} or not (
-            active_matching_lease or no_active_owner
-        ):
-            raise JobLeaseLost("job lease is no longer active")
-        job.answer_message_id = answer.id
-        job.state = "answered"
-        job.lease_expires_at = None
-        job.failure_kind = None
-        job.updated_at = current
-        return True
-
     def quarantine_expired_generations(
         self, *, limit: int = 50, now: datetime | None = None
     ) -> int:
@@ -1492,243 +1613,16 @@ class RagChatJobRepository:
             )
         )
         for job in jobs:
-            answer = self._persisted_answer_for_job(job)
-            if answer is not None:
-                job.answer_message_id = answer.id
-                job.state = "answered"
-                job.failure_kind = None
-            else:
-                job.state = "uncertain"
-                job.failure_kind = "generation_lease_expired"
+            # No persisted answer can be inferred for an expired generation:
+            # a native answer is only ever recorded through the fenced
+            # persist call, which leaves ``generating`` first.  (The
+            # projection lookup that used to run here read the dropped
+            # ``chats``/``messages`` tables and was retired on 2026-10-06.)
+            job.state = "uncertain"
+            job.failure_kind = "generation_lease_expired"
             job.lease_expires_at = None
             job.updated_at = current
         return len(jobs)
-
-    def persist_answer_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        chat_id: UUID,
-        reply_message_id: UUID,
-        source_message_id: UUID | None = None,
-        content: str,
-        token_count: int | None = None,
-        response_time_ms: int | None = None,
-        model_used: str = "",
-    ) -> Message:
-        """Persist a deterministic answer and advance its job in one transaction.
-
-        The active ``generating`` lease is checked before the message write, so
-        a worker that lost its fence cannot publish an obsolete answer.
-        """
-
-        validate_access_user_id(access.user_id)
-        validate_uuid(chat_id, "chat_id")
-        validate_uuid(reply_message_id, "reply_message_id")
-        if source_message_id is not None:
-            validate_uuid(source_message_id, "source_message_id")
-        current = utc_now()
-        self._locked_owned_chat(access=access, chat_id=chat_id)
-        job = self._active_lease(
-            job_id=job_id, lease_fence=lease_fence, state="generating", now=current
-        )
-        if (
-            job.kind != "answer"
-            or job.owner_user_id != access.user_id
-            or job.chat_id != chat_id
-            or job.reply_message_id != reply_message_id
-        ):
-            raise JobLeaseLost("job source binding is no longer active")
-        # Local imports avoid a cyclic dependency at module import time.
-        from .chat import ChatRepository
-        from .messages import MessageRepository
-
-        # The source question was durably persisted under this job's processing
-        # fence. The locked owner row prevents a deleted chat from reappearing.
-        answer = MessageRepository(self._session).persist_message(
-            access=access,
-            chat_id=chat_id,
-            message_id=reply_message_id,
-            role="assistant",
-            content=content,
-            token_count=token_count,
-            response_time_ms=response_time_ms,
-            model_used=model_used,
-        )
-        if source_message_id is not None:
-            source = self._session.scalar(
-                select(Message).where(
-                    Message.id == source_message_id,
-                    Message.chat_id == chat_id,
-                    Message.role == "user",
-                )
-            )
-            if source is None:
-                raise JobLeaseLost("answer source binding is no longer active")
-            source.error_flag = False
-        job.answer_message_id = answer.id
-        job.state = "answered"
-        job.lease_expires_at = None
-        job.failure_kind = None
-        job.updated_at = current
-        return answer
-
-    def mark_source_error_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        chat_id: UUID,
-        source_message_id: UUID,
-    ) -> bool:
-        """Mark only an active job's owned source after a confirmed failure."""
-
-        validate_uuid(chat_id, "chat_id")
-        validate_uuid(source_message_id, "source_message_id")
-        self._locked_owned_chat(access=access, chat_id=chat_id)
-        job = self._active_lease(
-            job_id=job_id, lease_fence=lease_fence, state="generating", now=utc_now()
-        )
-        if job.kind != "answer" or job.owner_user_id != access.user_id or job.chat_id != chat_id:
-            raise JobLeaseLost("answer job source binding is no longer active")
-        result = self._session.execute(
-            update(Message)
-            .where(
-                Message.id == source_message_id,
-                Message.chat_id == chat_id,
-                Message.role == "user",
-            )
-            .values(error_flag=True)
-        )
-        if not result.rowcount:
-            raise JobLeaseLost("answer source binding is no longer active")
-        return True
-
-    def prepare_source_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        chat_id: UUID,
-        source_persistence_id: UUID,
-        recent_limit: int,
-    ) -> PreparedRagAnswerSource:
-        """Write the current source under its active processing fence.
-
-        Acceptance deliberately creates no source message: an earlier answer
-        can be generated after a later handoff has arrived.  Preparing in the
-        claimed per-channel order makes the memory boundary include that prior
-        answer while excluding later questions, and the owned chat lock means
-        a deleted chat is never recreated by a stale worker.
-        """
-
-        validate_uuid(chat_id, "chat_id")
-        validate_uuid(source_persistence_id, "source_persistence_id")
-        if not 1 <= recent_limit <= 100:
-            raise ValueError("recent_limit must be between 1 and 100")
-        self._locked_owned_chat(access=access, chat_id=chat_id)
-        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=utc_now())
-        if (
-            job.kind != "answer"
-            or job.owner_user_id != access.user_id
-            or job.chat_id != chat_id
-            or job.question is None
-            or job.reply_message_id is None
-        ):
-            raise JobLeaseLost("answer job source binding is no longer active")
-        from .memory import ChatMemoryRepository
-        from .messages import MessageRepository
-
-        MessageRepository(self._session).persist_message(
-            access=access,
-            chat_id=chat_id,
-            message_id=source_persistence_id,
-            role="user",
-            content=job.question,
-        )
-        existing = self._session.get(Message, job.reply_message_id)
-        if existing is not None:
-            if existing.chat_id != chat_id or existing.role != "assistant":
-                raise JobConflict("reply identifier is bound to different data")
-            return PreparedRagAnswerSource(existing_reply=existing.content, memory=None)
-        memory = ChatMemoryRepository(self._session).get_context(
-            access=access,
-            chat_id=chat_id,
-            recent_limit=recent_limit,
-            through_message_id=source_persistence_id,
-        )
-        return PreparedRagAnswerSource(existing_reply=None, memory=memory)
-
-    def persist_answer_and_enqueue_followups_if_fenced(
-        self,
-        *,
-        job_id: UUID,
-        lease_fence: int,
-        access: StudentAccessContext,
-        chat_id: UUID,
-        reply_message_id: UUID,
-        source_message_id: UUID | None = None,
-        content: str,
-        token_count: int | None = None,
-        response_time_ms: int | None = None,
-        model_used: str = "",
-        summary_job_id: UUID,
-        title_job_id: UUID | None = None,
-        title_question: str | None = None,
-    ) -> Message:
-        """Atomically publish an answer and its bounded metadata intent.
-
-        The worker supplies only deterministic auxiliary IDs.  A failed title
-        or summary enqueue therefore rolls back the reply state as well, so a
-        recovery never delivers an answer whose required follow-up intent was
-        silently lost.
-        """
-
-        answer = self.persist_answer_if_fenced(
-            job_id=job_id,
-            lease_fence=lease_fence,
-            access=access,
-            chat_id=chat_id,
-            reply_message_id=reply_message_id,
-            source_message_id=source_message_id,
-            content=content,
-            token_count=token_count,
-            response_time_ms=response_time_ms,
-            model_used=model_used,
-        )
-        job = self._session.get(RagChatJob, job_id)
-        if job is None or job.kind != "answer":
-            raise JobLeaseLost("answer job disappeared during fenced persistence")
-        self.accept_or_coalesce_summary(
-            access=access,
-            job_id=summary_job_id,
-            site=job.site,
-            channel_id=job.channel_id,
-            question_message_id=job.question_message_id,
-            question=job.question or "",
-            chat_id=chat_id,
-        )
-        if title_job_id is not None:
-            if title_question is None:
-                raise ValueError("title_question is required with title_job_id")
-            from .chat import ChatRepository
-
-            if ChatRepository(self._session).has_default_title(access=access, chat_id=chat_id):
-                self.accept_generation_job(
-                    access=access,
-                    job_id=title_job_id,
-                    kind="title",
-                    site=job.site,
-                    channel_id=job.channel_id,
-                    question_message_id=f"title:{chat_id}",
-                    question=title_question,
-                    chat_id=chat_id,
-                )
-        return answer
 
     def _accept(
         self,
@@ -1819,60 +1713,6 @@ class RagChatJobRepository:
         self._assert_same_job(by_id, **fields)
         return by_id
 
-    @staticmethod
-    def _answer_fields(
-        *,
-        access: StudentAccessContext,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        source_revision: int = 0,
-        question: str,
-        chat_id: UUID,
-        reply_message_id: UUID,
-    ) -> dict[str, object]:
-        validate_access_user_id(access.user_id)
-        validate_uuid(chat_id, "chat_id")
-        validate_uuid(reply_message_id, "reply_message_id")
-        validate_text_content(question)
-        if len(question.encode("utf-8")) > MAX_TEXT_BYTES:
-            raise ValueError("question exceeds the MariaDB TEXT byte limit")
-        normalized_site = validate_job_site(site)
-        normalized_channel = validate_job_source_identifier(channel_id, "channel_id")
-        normalized_question_id = validate_job_source_identifier(question_message_id, "question_message_id")
-        revision = _source_revision(source_revision)
-        return {
-            "owner_user_id": access.user_id,
-            "kind": "answer",
-            "site": normalized_site,
-            "channel_id": normalized_channel,
-            "question_message_id": normalized_question_id,
-            "source_revision": revision,
-            "question": question,
-            "question_digest": hashlib.sha256(question.encode("utf-8")).hexdigest(),
-            "chat_id": chat_id,
-            "reply_message_id": reply_message_id,
-            "job_key": RagChatJobRepository.job_key_for(
-                kind="answer",
-                site=normalized_site,
-                channel_id=normalized_channel,
-                question_message_id=normalized_question_id,
-                source_revision=revision,
-            ),
-        }
-
-    def _create_chat_for_new_job(
-        self,
-        *,
-        access: StudentAccessContext,
-        chat_id: UUID,
-    ) -> None:
-        """Create only the owned derived chat with a newly accepted job."""
-
-        from .chat import ChatRepository
-
-        ChatRepository(self._session).get_or_create_chat(access=access, chat_id=chat_id)
-
     def _insert_or_recover_job(self, *, job_id: UUID, **fields) -> RagChatJob:
         job = RagChatJob(id=job_id, **fields)
         try:
@@ -1930,6 +1770,9 @@ class RagChatJobRepository:
         request_id: str | None = None,
         trace_id: str | None = None,
         traceparent: str | None = None,
+        rag_library_selection_json: str | None = None,
+        rag_library_selection_digest: str | None = None,
+        rag_library_selection_version: int | None = None,
     ) -> None:
         # Correlation is first-acceptance metadata, deliberately outside the
         # deterministic source identity.  A retry can arrive under a fresh
@@ -1949,6 +1792,9 @@ class RagChatJobRepository:
             or (job.source_revision if job.source_revision is not None else 0) != source_revision
             or job.question != question
             or job.question_digest != question_digest
+            or job.rag_library_selection_json != rag_library_selection_json
+            or job.rag_library_selection_digest != rag_library_selection_digest
+            or job.rag_library_selection_version != rag_library_selection_version
             or job.chat_id != chat_id
             or job.reply_message_id != reply_message_id
             # Native acceptance happens before a Raven receipt exists.  A
@@ -1981,16 +1827,6 @@ class RagChatJobRepository:
             raise JobLeaseLost("job lease is no longer active")
         return job
 
-    def _locked_owned_chat(self, *, access: StudentAccessContext, chat_id: UUID) -> Chat:
-        validate_access_user_id(access.user_id)
-        validate_uuid(chat_id, "chat_id")
-        chat = self._session.scalar(
-            select(Chat).where(Chat.id == chat_id, Chat.user_id == access.user_id).with_for_update()
-        )
-        if chat is None:
-            raise ChatNotFound("chat is not accessible to this user")
-        return chat
-
     @staticmethod
     def _complete_auxiliary(job: RagChatJob, current: datetime) -> None:
         if job.kind not in {"title", "summary"}:
@@ -1999,21 +1835,6 @@ class RagChatJobRepository:
         job.lease_expires_at = None
         job.completed_at = current
         job.updated_at = current
-
-    def _persisted_answer_for_job(self, job: RagChatJob) -> Message | None:
-        if job.kind != "answer" or job.reply_message_id is None or job.chat_id is None:
-            return None
-        answer = self._session.get(Message, job.reply_message_id)
-        chat = self._session.get(Chat, job.chat_id)
-        if (
-            answer is None
-            or chat is None
-            or answer.chat_id != job.chat_id
-            or answer.role != "assistant"
-            or chat.user_id != job.owner_user_id
-        ):
-            return None
-        return answer
 
     @staticmethod
     def _claimed(job: RagChatJob) -> ClaimedRagChatJob:
@@ -2032,6 +1853,9 @@ class RagChatJobRepository:
             request_id=job.request_id,
             trace_id=job.trace_id,
             traceparent=job.traceparent,
+            rag_library_selection_json=job.rag_library_selection_json,
+            rag_library_selection_digest=job.rag_library_selection_digest,
+            rag_library_selection_version=job.rag_library_selection_version,
             chat_id=job.chat_id,
             reply_message_id=job.reply_message_id,
             state=job.state,
@@ -2045,6 +1869,7 @@ class RagChatJobRepository:
             # Do not change storage or infer a host-local timezone here.
             accepted_at=normalize_utc(job.accepted_at),
             summary_coalesce_version=int(job.summary_coalesce_version or 0),
+            failure_kind=job.failure_kind,
         )
 
 
@@ -2064,74 +1889,6 @@ class RagChatJobAcceptanceCoordinator:
             raise ValueError("job acceptance requires an Engine-bound session factory")
         self._engine = bind
 
-    def accept_answer(
-        self,
-        *,
-        access: StudentAccessContext,
-        job_id: UUID,
-        site: str,
-        channel_id: str,
-        question_message_id: str,
-        question: str,
-        chat_id: UUID,
-        reply_message_id: UUID,
-        global_queue_limit: int,
-        owner_queue_limit: int,
-    ) -> RagChatJob:
-        names = self._lock_names(access.user_id)
-        connection = self._engine.connect()
-        acquired: list[str] = []
-        try:
-            for name in names:
-                locked = connection.execute(text("SELECT GET_LOCK(:name, 0)"), {"name": name}).scalar_one()
-                if locked != 1:
-                    raise JobQueueFull("rag chat queue is busy")
-                acquired.append(name)
-            # GET_LOCK is a SELECT and can start a transaction.  End it
-            # before the acceptance transaction establishes its snapshot.
-            connection.commit()
-            with self._session_factory(bind=connection) as session:
-                with session.begin():
-                    return RagChatJobRepository(session).accept_answer_in_transaction(
-                        access=access,
-                        job_id=job_id,
-                        site=site,
-                        channel_id=channel_id,
-                        question_message_id=question_message_id,
-                        question=question,
-                        chat_id=chat_id,
-                        reply_message_id=reply_message_id,
-                        global_queue_limit=global_queue_limit,
-                        owner_queue_limit=owner_queue_limit,
-                    )
-        finally:
-            # The session context commits or rolls back before this point.
-            # Release while the same connection is still checked out.
-            cleanup_failed = False
-            for name in reversed(acquired):
-                try:
-                    released = connection.execute(
-                        text("SELECT RELEASE_LOCK(:name)"), {"name": name}
-                    ).scalar_one()
-                    cleanup_failed = cleanup_failed or released != 1
-                except Exception:
-                    cleanup_failed = True
-            try:
-                connection.rollback()
-            except Exception:
-                cleanup_failed = True
-            finally:
-                if cleanup_failed:
-                    # A possibly lock-owning physical connection must
-                    # never return to the pool for another tenant/request.
-                    connection.invalidate()
-                try:
-                    connection.close()
-                except Exception:
-                    cleanup_failed = True
-            if cleanup_failed and sys.exc_info()[0] is None:
-                raise RuntimeError("rag chat advisory lock release failed") from None
-
     def accept_native_answer(
         self,
         *,
@@ -2149,6 +1906,7 @@ class RagChatJobAcceptanceCoordinator:
         request_id: str | None = None,
         trace_id: str | None = None,
         traceparent: str | None = None,
+        library_selection: NativeLibrarySelection | None = None,
     ) -> RagChatJob:
         """Run native acceptance under the same strict advisory quota locks."""
 
@@ -2169,6 +1927,7 @@ class RagChatJobAcceptanceCoordinator:
                         question_digest=question_digest, raven_reply_message_id=raven_reply_message_id,
                         global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
                         request_id=request_id, trace_id=trace_id, traceparent=traceparent,
+                        library_selection=library_selection,
                     )
         finally:
             failed = False
@@ -2216,6 +1975,11 @@ class RagChatJobNativeStore:
             with session.begin():
                 return RagChatJobRepository(session).persist_native_answer_if_fenced(**kwargs)
 
+    def persist_native_no_context_answer_if_fenced(self, **kwargs) -> RagChatJob:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).persist_native_no_context_answer_if_fenced(**kwargs)
+
     def load_native_answer_for_delivery(self, **kwargs) -> str | None:
         with self._session_factory() as session:
             return RagChatJobRepository(session).load_native_answer_for_delivery(**kwargs)
@@ -2224,6 +1988,11 @@ class RagChatJobNativeStore:
         with self._session_factory() as session:
             with session.begin():
                 return RagChatJobRepository(session).reconcile_native_persisted_answer(**kwargs)
+
+    def fail_native_library_pre_dispatch_if_deadline_exhausted(self, **kwargs) -> bool:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).fail_native_library_pre_dispatch_if_deadline_exhausted(**kwargs)
 
     def record_native_delivery_receipt(self, **kwargs) -> RagChatJob:
         with self._session_factory() as session:
@@ -2242,6 +2011,10 @@ class RagChatJobNativeStore:
     def superseded_native_reply_message_ids(self, **kwargs) -> frozenset[str]:
         with self._session_factory() as session:
             return RagChatJobRepository(session).superseded_native_reply_message_ids(**kwargs)
+
+    def native_selection_epoch_message_ids(self, **kwargs) -> frozenset[str]:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).native_selection_epoch_message_ids(**kwargs)
 
     def accept_native_generation_job(self, **kwargs) -> RagChatJob:
         with self._session_factory() as session:
@@ -2270,6 +2043,15 @@ class RagChatJobNativeStore:
             with session.begin():
                 return ChatMemoryRepository(session).invalidate_native_summary_if_fenced(**kwargs)
 
+    def skip_native_summary_if_fenced(self, **kwargs) -> bool:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).skip_native_summary_if_fenced(**kwargs)
+
+    def failure_notice_reply_message_ids(self, **kwargs) -> frozenset[str]:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).failure_notice_reply_message_ids(**kwargs)
+
 
 class RagChatJobWorkerStore:
     """Short transaction facade for dispatcher operations after model I/O."""
@@ -2277,95 +2059,19 @@ class RagChatJobWorkerStore:
     def __init__(self, session_factory) -> None:
         self._session_factory = session_factory
 
-    def persist_answer_if_fenced(self, **kwargs) -> Message:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).persist_answer_if_fenced(**kwargs)
-
-    def mark_source_error_if_fenced(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).mark_source_error_if_fenced(**kwargs)
-
-    def prepare_source_if_fenced(self, **kwargs) -> PreparedRagAnswerSource:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).prepare_source_if_fenced(**kwargs)
-
-    def persist_answer_and_enqueue_followups_if_fenced(self, **kwargs) -> Message:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).persist_answer_and_enqueue_followups_if_fenced(**kwargs)
-
-    def reconcile_persisted_answer(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).reconcile_persisted_answer(**kwargs)
-
     def get_owned_answer_job(self, **kwargs) -> OwnedAnswerJobStatus | None:
         with self._session_factory() as session:
             with session.begin():
                 return RagChatJobRepository(session).get_owned_answer_job(**kwargs)
 
+    def get_owned_native_answer_decision_for_reply(self, **kwargs) -> NativeReplyAnswerDecisionStatus:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).get_owned_native_answer_decision_for_reply(**kwargs)
+
     def cancel_uncertain_answer(self, **kwargs) -> bool:
         with self._session_factory() as session:
             with session.begin():
                 return RagChatJobRepository(session).cancel_uncertain_answer(**kwargs)
-
-    def accept_generation_job(self, **kwargs) -> RagChatJob:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).accept_generation_job(**kwargs)
-
-    def accept_or_coalesce_summary(self, **kwargs) -> RagChatJob:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).accept_or_coalesce_summary(**kwargs)
-
-    def complete_summary_if_fenced(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).complete_summary_if_fenced(**kwargs)
-
-    def complete_title_if_fenced(self, **kwargs) -> bool:
-        with self._session_factory() as session:
-            with session.begin():
-                return RagChatJobRepository(session).complete_title_if_fenced(**kwargs)
-
-    def set_generated_title_if_default(self, **kwargs) -> bool:
-        from .chat import ChatRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                return ChatRepository(session).set_generated_title_if_default(**kwargs)
-
-    def has_default_title(self, **kwargs) -> bool:
-        from .chat import ChatRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                return ChatRepository(session).has_default_title(**kwargs)
-
-    def load_summary_work(self, **kwargs):
-        from .memory import ChatMemoryRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                return ChatMemoryRepository(session).summary_work(**kwargs)
-
-    def compare_and_set_summary(self, **kwargs) -> bool:
-        from .memory import ChatMemoryRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                return ChatMemoryRepository(session).compare_and_set_summary(**kwargs)
-
-    def list_active_facts(self, **kwargs):
-        from .memory import ChatMemoryRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                return ChatMemoryRepository(session).list_active_facts(**kwargs)
 
     def invalidate_native_summary_if_fenced(self, **kwargs) -> bool:
         from .memory import ChatMemoryRepository

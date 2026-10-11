@@ -12,3 +12,9 @@
 **/*.runtime.env
 **/__pycache__/**
 **/.cache/**
+# Local packaging artifacts are never package source and must not ship a stale
+# second copy of the service-authentication core next to scr/shared/.
+scr/**/build
+scr/**/build/**
+scr/**/*.egg-info
+scr/**/*.egg-info/**

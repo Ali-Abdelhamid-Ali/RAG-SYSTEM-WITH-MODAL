@@ -1,0 +1,358 @@
+"""Strict, provider-neutral contract for source-grounded answer output.
+
+The model is allowed to produce only a terminal answer choice, user-visible
+text, and source labels.  Retrieval, provider, timing, and persistence
+metadata are service-owned and deliberately absent from this contract.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import re
+from typing import Any, Literal, Mapping, Sequence
+
+
+AnswerKind = Literal["answer", "clarification", "insufficient_sources", "visual_observation"]
+_BASE_KINDS = frozenset(("answer", "clarification", "insufficient_sources"))
+_VISUAL_OBSERVATION_KIND = "visual_observation"
+_LABEL = re.compile(r"S[1-9][0-9]*\Z")
+_INLINE_LABEL = re.compile(r"\[(S[0-9]+)\]")
+_MAX_TEXT_BYTES = 60_000
+_MAX_CITATIONS = 20
+_REQUIRED_FIELDS = frozenset(("kind", "text", "citations"))
+_MAX_STREAM_BYTES = _MAX_TEXT_BYTES + 4_000
+
+
+class AnswerContractError(ValueError):
+    """The one provider result cannot safely become a durable answer."""
+
+
+@dataclass(frozen=True, slots=True)
+class StructuredAnswer:
+    """Validated, provider-generated fields only.
+
+    ``citation_labels`` names labels retained in the prompt that was actually
+    sent to the provider.  It never carries source text or service metadata.
+    """
+
+    kind: AnswerKind
+    text: str
+    citation_labels: tuple[str, ...]
+
+
+class StructuredAnswerTextStreamDecoder:
+    """Emit only decoded ``text`` characters from an incremental JSON object.
+
+    The caller still validates the complete provider output with
+    :func:`parse_structured_answer` at the terminal boundary.  This decoder
+    never turns a JSON fragment, labels, or service-shaped metadata into a
+    user-visible delta.
+    """
+
+    def __init__(self) -> None:
+        self._state = "start"
+        self._key: str | None = None
+        self._key_raw = ""
+        self._escape = False
+        self._unicode = ""
+        self._pending_high_surrogate: int | None = None
+        self._nested_depth = 0
+        self._stream_bytes = 0
+        self._text_started = False
+        self._text_finished = False
+
+    def feed(self, chunk: object) -> tuple[str, ...]:
+        if not isinstance(chunk, str) or not chunk:
+            raise AnswerContractError("structured answer stream chunk is invalid")
+        self._stream_bytes += _utf8_size(chunk)
+        if self._stream_bytes > _MAX_STREAM_BYTES:
+            raise AnswerContractError("structured answer stream exceeds the bound")
+        emitted: list[str] = []
+        for character in chunk:
+            self._consume(character, emitted)
+        return tuple(emitted)
+
+    def finish(self) -> None:
+        """Assert that a complete text string was observed before terminal parse."""
+
+        if not self._text_finished or self._escape or self._unicode or self._pending_high_surrogate is not None:
+            raise AnswerContractError("structured answer stream ended before text completed")
+
+    def _consume(self, character: str, emitted: list[str]) -> None:
+        if self._state == "start":
+            if character.isspace():
+                return
+            if character != "{":
+                raise AnswerContractError("structured answer stream must begin with an object")
+            self._state = "key_or_end"
+            return
+        if self._state == "key_or_end":
+            if character.isspace():
+                return
+            if character == '"':
+                self._key_raw = '"'
+                self._state = "key"
+                return
+            if character == "}":
+                self._state = "after_object"
+                return
+            raise AnswerContractError("structured answer stream key is invalid")
+        if self._state == "key":
+            self._key_raw += character
+            if character == '"' and not self._escape:
+                try:
+                    self._key = json.loads(self._key_raw)
+                except json.JSONDecodeError as error:
+                    raise AnswerContractError("structured answer stream key is invalid") from error
+                if not isinstance(self._key, str):
+                    raise AnswerContractError("structured answer stream key is invalid")
+                self._state = "colon"
+                return
+            self._escape = character == "\\" and not self._escape
+            if character != "\\" and self._escape:
+                self._escape = False
+            return
+        if self._state == "colon":
+            if character.isspace():
+                return
+            if character != ":":
+                raise AnswerContractError("structured answer stream lacks a key separator")
+            self._state = "value_start"
+            return
+        if self._state == "value_start":
+            if character.isspace():
+                return
+            if self._key == "text":
+                if self._text_started or character != '"':
+                    raise AnswerContractError("structured answer stream text is invalid")
+                self._text_started = True
+                self._state = "text"
+                return
+            self._begin_skipped_value(character)
+            return
+        if self._state == "text":
+            self._consume_text_character(character, emitted)
+            return
+        if self._state == "skip":
+            self._consume_skipped_value(character)
+            return
+        if self._state == "after_value":
+            if character.isspace():
+                return
+            if character == ",":
+                self._state = "key_or_end"
+                return
+            if character == "}":
+                self._state = "after_object"
+                return
+            raise AnswerContractError("structured answer stream value separator is invalid")
+        if self._state == "after_object":
+            if not character.isspace():
+                raise AnswerContractError("structured answer stream has trailing data")
+
+    def _begin_skipped_value(self, character: str) -> None:
+        self._state = "skip"
+        self._nested_depth = 0
+        self._skip_in_string = False
+        self._skip_escape = False
+        self._consume_skipped_value(character)
+
+    def _consume_skipped_value(self, character: str) -> None:
+        if self._skip_in_string:
+            if character == '"' and not self._skip_escape:
+                self._skip_in_string = False
+            self._skip_escape = character == "\\" and not self._skip_escape
+            if character != "\\" and self._skip_escape:
+                self._skip_escape = False
+            return
+        if character == '"':
+            self._skip_in_string = True
+            return
+        if character in "[{":
+            self._nested_depth += 1
+            return
+        if character in "]}":
+            if self._nested_depth:
+                self._nested_depth -= 1
+                return
+            if character == "}":
+                self._state = "after_object"
+                return
+            raise AnswerContractError("structured answer stream value is invalid")
+        if character == "," and not self._nested_depth:
+            self._state = "key_or_end"
+
+    def _consume_text_character(self, character: str, emitted: list[str]) -> None:
+        if self._unicode:
+            if character not in "0123456789abcdefABCDEF":
+                raise AnswerContractError("structured answer stream unicode escape is invalid")
+            self._unicode += character
+            if len(self._unicode) == 5:
+                self._emit_codepoint(int(self._unicode[1:], 16), emitted)
+                self._unicode = ""
+                self._escape = False
+            return
+        if self._escape:
+            if character == "u":
+                self._unicode = "u"
+                return
+            escapes = {'"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+            if character not in escapes:
+                raise AnswerContractError("structured answer stream escape is invalid")
+            self._emit_text(escapes[character], emitted)
+            self._escape = False
+            return
+        if character == "\\":
+            self._escape = True
+            return
+        if character == '"':
+            if self._pending_high_surrogate is not None:
+                raise AnswerContractError("structured answer stream unicode surrogate is invalid")
+            self._text_finished = True
+            self._state = "after_value"
+            return
+        if ord(character) < 0x20:
+            raise AnswerContractError("structured answer stream text control is invalid")
+        self._emit_text(character, emitted)
+
+    def _emit_codepoint(self, value: int, emitted: list[str]) -> None:
+        if 0xD800 <= value <= 0xDBFF:
+            if self._pending_high_surrogate is not None:
+                raise AnswerContractError("structured answer stream unicode surrogate is invalid")
+            self._pending_high_surrogate = value
+            return
+        if 0xDC00 <= value <= 0xDFFF:
+            if self._pending_high_surrogate is None:
+                raise AnswerContractError("structured answer stream unicode surrogate is invalid")
+            value = 0x10000 + ((self._pending_high_surrogate - 0xD800) << 10) + (value - 0xDC00)
+            self._pending_high_surrogate = None
+        elif self._pending_high_surrogate is not None:
+            raise AnswerContractError("structured answer stream unicode surrogate is invalid")
+        self._emit_text(chr(value), emitted)
+
+    def _emit_text(self, value: str, emitted: list[str]) -> None:
+        if self._pending_high_surrogate is not None:
+            raise AnswerContractError("structured answer stream unicode surrogate is invalid")
+        emitted.append(value)
+
+
+def structured_answer_json_schema(*, allow_visual_observation: bool = False) -> dict[str, object]:
+    """Return the generated-output schema for a compatible provider.
+
+    This schema intentionally has no token, timing, model, run, retrieval, or
+    persistence properties.  The service derives those values after parsing.
+    Runtime validation below remains authoritative because provider schema
+    support is transport-specific.
+    """
+
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["kind", "text", "citations"],
+        "properties": {
+            "kind": {
+                "type": "string",
+                "enum": sorted(
+                    _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
+                ),
+            },
+            "text": {"type": "string", "minLength": 1, "maxLength": _MAX_TEXT_BYTES},
+            "citations": {
+                "type": "array",
+                "items": {"type": "string", "pattern": r"^S[1-9][0-9]*$"},
+                "uniqueItems": True,
+                "maxItems": _MAX_CITATIONS,
+            },
+        },
+    }
+
+
+def parse_structured_answer(
+    raw: object,
+    *,
+    sent_source_labels: Sequence[object],
+    allow_visual_observation: bool = False,
+) -> StructuredAnswer:
+    """Parse exactly one complete JSON output against the sent-source set.
+
+    No coercion, unknown-label stripping, or format repair occurs here.  The
+    caller must terminally fail the existing job on ``AnswerContractError``;
+    it must not schedule another model call.
+    """
+
+    allowed = _normalize_sent_labels(sent_source_labels)
+    value = _decode_single_json_object(raw)
+    if frozenset(value) != _REQUIRED_FIELDS:
+        raise AnswerContractError("structured answer fields are invalid")
+    kind = value.get("kind")
+    allowed_kinds = _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
+    if not isinstance(kind, str) or kind not in allowed_kinds:
+        raise AnswerContractError("structured answer kind is invalid")
+    text = value.get("text")
+    if not isinstance(text, str) or not text.strip() or _utf8_size(text) > _MAX_TEXT_BYTES:
+        raise AnswerContractError("structured answer text is invalid")
+    citations = value.get("citations")
+    if not isinstance(citations, list) or len(citations) > _MAX_CITATIONS:
+        raise AnswerContractError("structured answer citations are invalid")
+    normalized_citations: list[str] = []
+    for label in citations:
+        if not isinstance(label, str) or not _LABEL.fullmatch(label):
+            raise AnswerContractError("structured answer citation label is invalid")
+        if label not in allowed:
+            raise AnswerContractError("structured answer citation was not sent")
+        if label in normalized_citations:
+            raise AnswerContractError("structured answer citations are duplicated")
+        normalized_citations.append(label)
+    if kind == "answer":
+        if not normalized_citations:
+            raise AnswerContractError("structured source-grounded answer has no citations")
+    elif normalized_citations:
+        raise AnswerContractError("structured non-answer outcome cannot cite sources")
+    # Inline markers are another source identifier surface. This verifies
+    # their identity only, never whether the cited source supports the claim.
+    for label in _INLINE_LABEL.findall(text):
+        if not _LABEL.fullmatch(label) or label not in normalized_citations:
+            raise AnswerContractError("structured inline citation is invalid or undeclared")
+    # Keep exact provider-visible whitespace: streamed decoded text and the
+    # durable final answer must be byte-for-byte identical.  ``strip`` above
+    # is validation only, never output normalization.
+    return StructuredAnswer(kind=kind, text=text, citation_labels=tuple(normalized_citations))
+
+
+def _utf8_size(value: str) -> int:
+    try:
+        return len(value.encode("utf-8"))
+    except UnicodeEncodeError as error:
+        raise AnswerContractError("structured answer contains invalid Unicode") from error
+
+
+def _normalize_sent_labels(values: Sequence[object]) -> frozenset[str]:
+    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence):
+        raise AnswerContractError("sent source labels are invalid")
+    labels: set[str] = set()
+    for value in values:
+        if not isinstance(value, str) or not _LABEL.fullmatch(value) or value in labels:
+            raise AnswerContractError("sent source labels are invalid")
+        labels.add(value)
+    return frozenset(labels)
+
+
+def _decode_single_json_object(raw: object) -> Mapping[str, Any]:
+    if not isinstance(raw, str) or not raw.strip() or _utf8_size(raw) > _MAX_TEXT_BYTES + 4_000:
+        raise AnswerContractError("structured answer output is invalid")
+
+    def no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise AnswerContractError("structured answer has duplicate fields")
+            result[key] = value
+        return result
+
+    try:
+        decoded = json.loads(raw, object_pairs_hook=no_duplicates)
+    except (json.JSONDecodeError, AnswerContractError) as error:
+        raise AnswerContractError("structured answer JSON is invalid") from error
+    if not isinstance(decoded, dict):
+        raise AnswerContractError("structured answer must be an object")
+    return decoded

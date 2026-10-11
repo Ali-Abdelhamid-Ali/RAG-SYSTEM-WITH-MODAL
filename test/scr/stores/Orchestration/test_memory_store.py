@@ -114,7 +114,24 @@ def test_native_memory_load_owner_expiry_order_and_prompt_assembly(migrated_nati
         ),
         question=question,
     )
-    assembled = SQLChatMemoryOrchestrator(token_budget=256).assemble_with_metadata(access=owner, persistent=persistent)
+    # The production figure: ``RavenChatServiceSettings.memory_token_budget``
+    # defaults to 6000 and every other orchestrator test in the suite uses it.
+    #
+    # This used to be 256, calibrated against the old word/punctuation token
+    # estimate.  Chat memory is now measured with the serving counter -- the
+    # UTF-8 byte upper bound from ``scr.prompt_budget`` -- and under 256 the
+    # two facts can no longer both be admitted *by arithmetic*, whatever the
+    # database returns: 256 - 40 (question) = 216, the summary takes 38 of
+    # min(768, 216 // 3) = 72, leaving a fact allowance of min(768, 178 // 3)
+    # = 59 bytes for "- preference: Prefers concise explanations." (43) plus
+    # "- preference: Studies medicine." (31).  The sibling test
+    # ``test_memory_assembly_never_marks_partial_facts_...`` was re-expressed
+    # in byte units when the counter was unified; this one was missed because
+    # it is MariaDB-marked and `--disable-socket` made it unrunnable.  The
+    # per-fact drop boundary is that sibling's subject, not this test's: this
+    # test's subject is that both *authorized, unexpired* facts reach the
+    # prompt and no other student's or expired fact does.
+    assembled = SQLChatMemoryOrchestrator(token_budget=6_000).assemble_with_metadata(access=owner, persistent=persistent)
 
     assert assembled.used_fact_ids == (str(ids["current"]), str(ids["earlier"]))
     assert assembled.messages[-1] == ChatMessage(role="user", content=question)
@@ -183,7 +200,11 @@ def test_memory_assembly_preserves_chronology_and_skips_only_the_duplicate_curre
 
 def test_memory_assembly_never_marks_partial_facts_and_can_use_a_later_smaller_fact() -> None:
     """A fact touch is evidence that its actual content entered the prompt."""
-    assembled = SQLChatMemoryOrchestrator(token_budget=13).assemble_with_metadata(
+    # Chat memory is a serving budget, so it is measured with the serving
+    # counter (a UTF-8 upper bound), not the offline word-count estimate.  This
+    # budget is the same scenario expressed in that unit: the 17-byte fact fits
+    # the per-fact allowance and the 23-byte one does not.
+    assembled = SQLChatMemoryOrchestrator(token_budget=60).assemble_with_metadata(
         access=StudentAccessContext("synthetic.student@example.invalid", "student", ()),
         persistent=PersistentChatMemory(
             summary=None,

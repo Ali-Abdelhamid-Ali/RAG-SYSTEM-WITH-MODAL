@@ -1,0 +1,355 @@
+"""Plan rule ق-أ: raw events only -- no column stores a pre-aggregated rate or count.
+
+How the allowlist was built (2026-10-06, P11)
+--------------------------------------------
+1. Every column of every table in ``Base.metadata`` was listed (13 tables, all
+   of ``OWNED_NATIVE_TABLES_IN_DELETE_ORDER``).
+2. Each column was read in its model file and given exactly one category
+   below.  No column was given ``aggregate``: none stores a value summarised
+   over more than one event (a rate, a mean, a per-window count, a rank of a
+   student among students).
+3. Every column whose *name* looks like an aggregate (``AGGREGATE_NAME``) was
+   then re-reviewed individually and its reason written into
+   ``REVIEWED_AGGREGATE_LOOKING_COLUMNS``.  They are per-event facts (one
+   call's token total, one candidate's rank or score) or per-row control state
+   the claim protocol needs (lease attempts) -- not business rollups.
+
+What fails
+----------
+* A column added to the schema without being reviewed here (exact set
+  equality per table, both in the ORM and -- under ``non_rag_mariadb`` -- at
+  the migrated MariaDB head).
+* A column, table or answer-decision field whose name looks like an aggregate
+  and that has no written review.
+* A reviewed entry for a column that no longer exists (a stale review).
+
+Derived figures -- questions per hour, mean latency, citation rate, cost per
+student -- are computed at query time (``scr/DB/crud/analytics.py`` uses
+``func.sum`` / ``func.count`` in ``SELECT`` statements; nothing writes them).
+"""
+
+from __future__ import annotations
+
+from dataclasses import fields as dataclass_fields
+import re
+
+import pytest
+
+CATEGORIES = frozenset({
+    "key",                 # surrogate/natural/idempotency key of this row
+    "locator",             # reference to another row, ERP identity or catalogue node
+    "correlation",         # request/trace correlation identifiers
+    "time",                # when this one event happened
+    "measurement",         # a raw number observed for this one event
+    "state",               # lifecycle state, enum, flag or outcome code of this row
+    "configuration",       # which model/prompt/policy/profile produced the row
+    "content",             # text or JSON payload of this row (not a statistic)
+    "digest",              # content hash of this row's own payload
+    "operational_control", # lease/claim/fencing state the work ledger needs
+    "aggregate",           # FORBIDDEN: a value summarised over several events
+})
+
+_REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
+    "rag_chat_jobs": {
+        "key": ("id", "job_key"),
+        "locator": ("owner_user_id", "site", "channel_id", "question_message_id", "chat_id", "reply_message_id",
+                    "answer_message_id", "raven_reply_message_id"),
+        "correlation": ("request_id", "trace_id", "traceparent"),
+        "time": ("first_pre_dispatch_at", "generation_started_at", "available_at", "accepted_at", "updated_at",
+                 "completed_at"),
+        "measurement": ("source_revision",),
+        "state": ("kind", "state", "answer_reason", "failure_kind"),
+        "configuration": ("rag_library_selection_version",),
+        "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json"),
+        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest"),
+        "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
+                                "lease_expires_at"),
+    },
+    "model_runs": {
+        "key": ("id", "raven_provenance_key"),
+        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_triggering_message_id",
+                    "raven_answer_message_id", "triggering_message_id", "answer_message_id"),
+        "correlation": ("logical_request_id", "gateway_request_id"),
+        "time": ("started_at", "completed_at"),
+        "measurement": ("raven_source_revision", "upstream_http_status", "latency_ms", "input_tokens", "output_tokens",
+                        "total_tokens", "cached_tokens"),
+        "state": ("invocation_kind", "outcome", "failure_kind", "usage_source", "finish_reason"),
+        "configuration": ("provider", "configured_model", "returned_model", "prompt_version"),
+        "content": ("prompt_messages", "request_parameters", "input_attachment"),
+    },
+    "retrieval_results": {
+        "key": ("id", "raven_provenance_key", "retrieval_request_id"),
+        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_query_message_id",
+                    "rag_library_resource_id", "rag_library_version_id", "query_message_id", "model_run_id",
+                    "collection_name", "document_id", "chunk_id"),
+        "time": ("recorded_at",),
+        "measurement": ("raven_source_revision", "rag_library_page", "selected_rank", "vector_score", "sparse_score",
+                        "fused_rank_score", "reranker_score"),
+        "state": ("rag_library_scope",),
+        "configuration": ("provider", "score_basis", "collection_policy_version"),
+        "content": ("rag_library_pages_json", "rag_library_source_spans_json"),
+    },
+    "chat_events": {
+        "key": ("id", "raven_provenance_key", "ui_session_id"),
+        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id"),
+        "time": ("bucket_started_at", "received_at"),
+        "state": ("event_type",),
+    },
+    "message_feedback": {
+        "key": ("id", "raven_provenance_key"),
+        "locator": ("chat_id", "message_id", "raven_owner_user_id", "raven_site", "raven_channel_id",
+                    "raven_message_id"),
+        "time": ("created_at", "updated_at"),
+        "state": ("feedback", "reason_code"),
+        "content": ("detail", "suggested_answer"),
+    },
+    "training_examples": {
+        "key": ("id", "raven_provenance_key"),
+        "locator": ("chat_id", "question_message_id", "answer_message_id", "raven_owner_user_id", "raven_site",
+                    "raven_channel_id", "raven_question_message_id", "raven_answer_message_id", "source_feedback_id",
+                    "model_run_id", "reviewer_user_id"),
+        "time": ("reviewed_at", "created_at", "updated_at"),
+        "state": ("eligible", "review_state"),
+        "configuration": ("dataset_version",),
+        "content": ("prompt_snapshot", "completion_snapshot"),
+        "operational_control": ("review_version",),
+    },
+    "user_memory_facts": {
+        "key": ("id", "raven_provenance_key"),
+        "locator": ("user_id", "approved_by_user_id", "dev_session_id", "source_chat_id", "source_message_id",
+                    "raven_site", "raven_channel_id", "raven_source_message_id", "summary_watermark_message_id",
+                    "rag_library_course_ref"),
+        "time": ("approved_at", "last_used_at", "expires_at", "state_updated_at"),
+        "measurement": ("summary_token_count",),
+        "state": ("record_type", "kind", "title_source"),
+        "configuration": ("rag_library_selection_version",),
+        "content": ("content", "display_title", "summary"),
+        "digest": ("rag_library_selection_scope_digest",),
+        "operational_control": ("summary_version",),
+    },
+    "rag_library_nodes": {
+        "key": ("id",),
+        "locator": ("source_system", "source_id", "source_context", "local_alias", "parent_id", "course_ref",
+                    "course_source_id", "semester_ref"),
+        "time": ("imported_at",),
+        "state": ("kind", "study_level"),
+        "content": ("title", "display_title"),
+    },
+    "rag_library_resources": {
+        "key": ("id", "idempotency_key"),
+        "locator": ("owner_user_id", "course_ref", "chapter_ref", "active_version_id", "created_by_user_id"),
+        "time": ("created_at", "updated_at"),
+        "state": ("scope", "publication_state"),
+        "content": ("title",),
+        "digest": ("request_digest",),
+    },
+    "rag_library_versions": {
+        "key": ("id", "idempotency_key"),
+        "locator": ("resource_id", "original_relative_path", "source_url", "created_by_user_id",
+                    "approved_by_user_id"),
+        "time": ("index_verified_at", "original_deleted_at", "approved_at", "created_at"),
+        "measurement": ("version_number",),
+        "state": ("state", "source_kind", "source_media_type", "original_retention"),
+        "configuration": ("index_profile",),
+        "content": ("extracted_text", "source_name", "extraction_manifest"),
+        "digest": ("text_digest", "original_digest", "request_digest", "indexed_text_digest"),
+    },
+    "rag_library_jobs": {
+        "key": ("id", "job_key"),
+        "locator": ("resource_id", "version_id"),
+        "correlation": ("request_id", "trace_id", "traceparent"),
+        "time": ("available_at", "created_at", "completed_at"),
+        "state": ("kind", "state", "failure_code"),
+        "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at"),
+    },
+    "rag_library_audit": {
+        "key": ("id",),
+        "locator": ("resource_id", "version_id", "node_id", "actor_user_id"),
+        "time": ("occurred_at",),
+        "state": ("action",),
+    },
+    "rag_library_search_leases": {
+        "key": ("id",),
+        "locator": ("resource_id", "version_id", "holder"),
+        "time": ("created_at",),
+        "operational_control": ("expires_at",),
+    },
+}
+
+#: Column, table and JSON-field names that look like a summary statistic.
+AGGREGATE_NAME = re.compile(
+    r"(^|_)(count|counts|counter|rate|rates|ratio|ratios|avg|average|mean|median|sum|sums|total|totals|pct|"
+    r"percent|percentage|per|hourly|daily|weekly|monthly|frequency|histogram|rank|ranking|score|scores|stats|"
+    r"statistics|aggregate|aggregated|rollup|attempts|retries|retry)(_|$)"
+)
+
+REVIEWED_AGGREGATE_LOOKING_COLUMNS: dict[tuple[str, str], str] = {
+    ("model_runs", "total_tokens"): "the provider-reported total of ONE call (input+output as billed), not a sum over calls",
+    ("rag_chat_jobs", "attempts"): "per-row lease-claim counter the fenced claim protocol reads; operational, never a business statistic",
+    ("rag_chat_jobs", "pre_dispatch_retry_count"): "per-row pre-dispatch retry budget enforced by the claim protocol; operational",
+    ("rag_library_jobs", "attempts"): "per-row lease-claim counter of one ingestion job; operational",
+    ("rag_library_jobs", "max_attempts"): "per-row retry ceiling (configuration of one job), not a count of events",
+    ("retrieval_results", "selected_rank"): "this candidate's position in ONE retrieval's prompt selection, not a ranking of students",
+    ("retrieval_results", "vector_score"): "raw dense similarity of ONE candidate for ONE query",
+    ("retrieval_results", "sparse_score"): "raw sparse score of ONE candidate for ONE query",
+    ("retrieval_results", "fused_rank_score"): "RRF fusion value of ONE candidate for ONE query, kept as ordering evidence",
+    ("retrieval_results", "reranker_score"): "cross-encoder score of ONE candidate for ONE query",
+    ("retrieval_results", "score_basis"): "names which score family the row holds (configuration), not a score",
+    ("user_memory_facts", "summary_token_count"): "token length of THIS row's stored summary text, a property of one value",
+}
+
+#: ``rag_chat_jobs.answer_decision_json`` is ``NativeAnswerDecision`` serialised.
+REVIEWED_AGGREGATE_LOOKING_DECISION_FIELDS: dict[str, str] = {
+    "valid_citation_count": "citations in THIS one answer that resolved to a selected source",
+    "unknown_citation_count": "citations in THIS one answer that did not resolve",
+    "source_count": "sources selected for THIS one answer's prompt",
+    "cited_sentence_count": "sentences of THIS one answer that carry a citation",
+    "answer_sentence_count": "sentences in THIS one answer",
+    "sentence_count_overflow": "flag: THIS answer's sentence count exceeded the bounded counter",
+}
+
+TABLE_ROLLUP_NAME = re.compile(r"(^|_)(daily|hourly|weekly|monthly|stats|statistics|summary|summaries|rollup|aggregates?|metrics|totals)(_|$)")
+
+
+def _reviewed_columns() -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    for table, by_category in _REVIEWED.items():
+        columns: dict[str, str] = {}
+        for category, names in by_category.items():
+            assert category in CATEGORIES, (table, category)
+            for name in names:
+                assert name not in columns, f"{table}.{name} is reviewed twice"
+                columns[name] = category
+        result[table] = columns
+    return result
+
+
+def _orm_columns() -> dict[str, set[str]]:
+    import scr.DB.models  # noqa: F401  -- registers every model on Base.metadata
+    import scr.DB.models.rag_library  # noqa: F401
+    from scr.DB.models.base import Base
+
+    return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items()}
+
+
+def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
+    """Every reason the given schema breaks rule ق-أ.  Empty means it holds."""
+
+    reviewed = _reviewed_columns()
+    findings: list[str] = []
+    for table in sorted(set(columns) | set(reviewed)):
+        actual = columns.get(table)
+        expected = reviewed.get(table)
+        if actual is None:
+            findings.append(f"reviewed table {table} is not in the schema (stale review)")
+            continue
+        if expected is None:
+            findings.append(f"table {table} has no column review")
+            expected = {}
+        if TABLE_ROLLUP_NAME.search(table):
+            findings.append(f"table {table} is named like a rollup")
+        for column in sorted(actual - set(expected)):
+            findings.append(f"{table}.{column} is not reviewed")
+        for column in sorted(set(expected) - actual):
+            findings.append(f"{table}.{column} is reviewed but not in the schema (stale review)")
+        for column in sorted(actual):
+            if expected.get(column) == "aggregate":
+                findings.append(f"{table}.{column} is an aggregate")
+            if AGGREGATE_NAME.search(column) and (table, column) not in REVIEWED_AGGREGATE_LOOKING_COLUMNS:
+                findings.append(f"{table}.{column} looks like an aggregate and has no written review")
+    for table, column in sorted(REVIEWED_AGGREGATE_LOOKING_COLUMNS):
+        if column not in columns.get(table, set()):
+            findings.append(f"aggregate-looking review for {table}.{column} names no column (stale review)")
+        elif not AGGREGATE_NAME.search(column):
+            findings.append(f"{table}.{column} is reviewed as aggregate-looking but its name does not match")
+    return findings
+
+
+def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
+    columns = _orm_columns()
+    assert len(columns) == 13 and sum(len(names) for names in columns.values()) > 200, "anti-vacuity"
+    assert aggregate_findings(columns) == []
+
+
+def test_the_reviewed_tables_are_exactly_the_owned_native_tables() -> None:
+    from test.conftest import OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+
+    assert set(_REVIEWED) == set(OWNED_NATIVE_TABLES_IN_DELETE_ORDER)
+
+
+def test_no_category_is_aggregate_and_every_review_has_a_reason() -> None:
+    assert all("aggregate" not in by_category for by_category in _REVIEWED.values())
+    assert all(reason.strip() for reason in REVIEWED_AGGREGATE_LOOKING_COLUMNS.values())
+    assert all(reason.strip() for reason in REVIEWED_AGGREGATE_LOOKING_DECISION_FIELDS.values())
+
+
+def test_the_answer_decision_json_holds_per_answer_facts_only() -> None:
+    from scr.DB.schemas.native_library import NativeAnswerDecision
+
+    names = {item.name for item in dataclass_fields(NativeAnswerDecision)}
+    looking = {name for name in names if AGGREGATE_NAME.search(name)}
+    assert looking == set(REVIEWED_AGGREGATE_LOOKING_DECISION_FIELDS)
+    assert len(names) >= 10, "anti-vacuity"
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [
+        ("rag_chat_jobs", "questions_per_hour"),
+        ("model_runs", "avg_latency_ms"),
+        ("chat_events", "daily_question_count"),
+        ("retrieval_results", "citation_rate"),
+        ("message_feedback", "like_ratio"),
+        ("user_memory_facts", "student_rank"),
+    ],
+)
+def test_the_check_fails_on_a_planted_aggregate_column(table: str, column: str) -> None:
+    """Mutation check: plant an aggregate, the checker must report it."""
+
+    columns = _orm_columns()
+    columns[table] = {*columns[table], column}
+    findings = aggregate_findings(columns)
+    assert any(f"{table}.{column}" in finding for finding in findings), findings
+
+
+def test_the_check_fails_on_an_unreviewed_neutral_column_and_on_a_rollup_table() -> None:
+    columns = _orm_columns()
+    columns["model_runs"] = {*columns["model_runs"], "brand_new_column"}
+    columns["question_stats_daily"] = {"id", "day", "questions"}
+    findings = aggregate_findings(columns)
+    assert "model_runs.brand_new_column is not reviewed" in findings
+    assert "table question_stats_daily is named like a rollup" in findings
+
+
+def test_the_check_fails_on_a_stale_review() -> None:
+    columns = _orm_columns()
+    columns["model_runs"] = columns["model_runs"] - {"total_tokens"}
+    findings = aggregate_findings(columns)
+    assert any("model_runs.total_tokens" in finding and "stale" in finding for finding in findings), findings
+
+
+@pytest.mark.non_rag_mariadb
+def test_the_migrated_mariadb_head_stores_no_unreviewed_or_aggregate_column(migrated_native_schema) -> None:
+    """The same review against the schema Alembic actually builds.
+
+    The ORM can drift from the applied revisions; MariaDB is the target
+    (CLAUDE.md §5.2).  Only our owned tables are compared -- ``tabUser``, the
+    disposable sentinel and ``rag_alembic_version`` belong to the harness.
+    """
+
+    from sqlalchemy import inspect
+
+    from test.conftest import OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+
+    with migrated_native_schema.connect() as connection:
+        inspector = inspect(connection)
+        columns = {
+            table: {column["name"] for column in inspector.get_columns(table)}
+            for table in OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+        }
+        rollups = [name for name in inspector.get_table_names() if TABLE_ROLLUP_NAME.search(name)]
+        views = inspector.get_view_names()
+    assert sum(len(names) for names in columns.values()) > 200, "anti-vacuity"
+    assert aggregate_findings(columns) == []
+    assert rollups == []
+    assert views == [], "a VIEW may derive figures, but it must be reviewed here first"

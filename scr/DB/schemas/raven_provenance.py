@@ -11,10 +11,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
+from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_raven_identifier
+
 from ..models.base import normalize_utc
 
 
-MAX_RAVEN_IDENTIFIER_CHARS = 255
+MAX_RAVEN_IDENTIFIER_CHARS = MAX_RAVEN_IDENTIFIER_LENGTH
 
 
 class _StrictModel(BaseModel):
@@ -22,9 +24,9 @@ class _StrictModel(BaseModel):
 
 
 def _native_identifier(value: str, field: str) -> str:
-    if not isinstance(value, str) or not value or value != value.strip() or any(ord(char) < 32 for char in value) or len(value) > MAX_RAVEN_IDENTIFIER_CHARS:
-        raise ValueError(f"{field} must be non-empty UTF-8 text no longer than {MAX_RAVEN_IDENTIFIER_CHARS} characters")
-    return value
+    # The rule lives in ``scr.DB.validation`` so the transport contracts can
+    # import the same one instead of restating a weaker summary of it.
+    return validate_raven_identifier(value, field)
 
 
 class RavenConversationRef(_StrictModel):

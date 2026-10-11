@@ -1,0 +1,815 @@
+"""Trusted API-facing library operations, without extraction or vector access."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from hashlib import sha256
+import json
+from io import BytesIO
+import logging
+import os
+from pathlib import Path
+import socket
+from urllib.parse import urlsplit
+from typing import Any
+from uuid import UUID, uuid4
+import zipfile
+
+from fastapi import HTTPException, Request
+from starlette.concurrency import run_in_threadpool
+from sqlalchemy import func, select
+
+from scr.controllers.basecontroller import BadRequest, DependencyUnavailable
+from scr.integrations.library_access import (
+    IsolatedLibraryRuntime,
+    LibraryIdentityDenied,
+    LibraryIdentityUnavailable,
+)
+from scr.integrations.service_auth import require_service_request
+from scr.stores.library.contracts import (
+    LibraryAccessDenied,
+    LibraryActor,
+    LibraryConflict,
+    LibraryError,
+    LibraryCorrelation,
+    LibraryNotFound,
+    ResourceDraft,
+    SourceVersionDraft,
+)
+from scr.stores.documents.safe_web import SafeWebFetchError, validate_public_url
+from scr.stores.library.core import LibraryRepository
+from scr.stores.library.management import LibraryManagementService
+from scr.DB.schemas.native_library import NativeLibraryCourseSelection
+from scr.shared.service_auth import ServicePurpose
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
+from scr.helper import MAX_UPLOAD_BYTES
+from scr.observability import current_correlation_context
+
+
+_SUPPORTED_FILES: dict[str, tuple[str, ...]] = {
+    ".txt": ("text/plain",),
+    ".pdf": ("application/pdf",),
+    ".docx": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ),
+    ".pptx": (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ),
+}
+logger = logging.getLogger("rag.library.api")
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryJobAcceptance:
+    job_id: UUID
+    resource_id: UUID
+    version_id: UUID
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedLibraryActor:
+    actor: LibraryActor
+    runtime: IsolatedLibraryRuntime
+
+
+async def resolve_library_actor_for_owner(
+    request: Request, *, owner_user_id: str
+) -> ResolvedLibraryActor:
+    """Resolve fresh library grants after another trusted adapter proved owner identity."""
+
+    runtime = _runtime(request)
+    if not isinstance(owner_user_id, str) or not owner_user_id:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    try:
+        actor = await run_in_threadpool(runtime.identity_resolver.resolve, owner_user_id=owner_user_id)
+    except LibraryIdentityUnavailable as error:
+        raise HTTPException(status_code=503, detail="library_identity_unavailable") from error
+    except LibraryIdentityDenied as error:
+        raise HTTPException(status_code=403, detail="forbidden") from error
+    return ResolvedLibraryActor(actor=actor, runtime=runtime)
+
+
+async def resolve_library_actor(
+    request: Request, *, purpose: ServicePurpose
+) -> ResolvedLibraryActor:
+    """Verify the scoped service caller then fresh Frappe identity evidence."""
+
+    settings = getattr(request.app.state, "raven_chat_settings", None)
+    site = getattr(settings, "site", None)
+    if not isinstance(site, str) or not site:
+        raise HTTPException(status_code=503, detail="library_not_configured")
+    principal = await require_service_request(
+        request,
+        purpose=purpose,
+        expected_site=site,
+        legacy_token=getattr(settings, "service_token", None),
+        require_owner_channel=False,
+        require_owner=True,
+        allow_owner_without_channel=True,
+    )
+    owner = principal.owner_user_id
+    if not isinstance(owner, str):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner)
+    if purpose is ServicePurpose.LIBRARY_ADMIN and not resolved.actor.is_moderator():
+        raise HTTPException(status_code=403, detail="forbidden")
+    return resolved
+
+
+async def resolve_native_library_selection(
+    request: Request,
+    *,
+    owner_user_id: str,
+    course_ref: str | None = None,
+    chapter_refs: tuple[str, ...] | list[str] = (),
+    private_resource_ids: tuple[UUID, ...] | list[UUID] = (),
+    course_selections: tuple[NativeLibraryCourseSelection, ...] | list[NativeLibraryCourseSelection] = (),
+    images=(),
+):
+    """Build a server-authorized immutable selection for native Raven acceptance."""
+
+    resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+    service = LibraryManagementService(resolved.runtime.session_factory)
+    try:
+        if course_selections:
+            if course_ref is not None or chapter_refs or private_resource_ids:
+                raise ValueError("library selection cannot mix legacy and multi-course fields")
+            return await run_in_threadpool(
+                service.validate_native_raven_multi_selection,
+                actor=resolved.actor, course_selections=tuple(course_selections), images=images,
+            )
+        if course_ref is None:
+            raise ValueError("library selection course is required")
+        return await run_in_threadpool(service.validate_native_raven_selection, actor=resolved.actor,
+            course_ref=course_ref, chapter_refs=chapter_refs,
+            private_resource_ids=private_resource_ids, images=images)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="invalid_library_selection") from error
+    except Exception as error:
+        raise library_error_http(error) from error
+
+
+def configured_ingestion_index_profile() -> str:
+    """Server-owned choice for new versions; never supplied by upload clients."""
+    value = os.getenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")
+    if value not in {"dense-v1", "hybrid-v1"}:
+        raise ValueError("RAVEN_LIBRARY_INGEST_INDEX_PROFILE must be dense-v1 or hybrid-v1")
+    return value
+
+
+class LibraryApiService:
+    """Stages file bytes only after the signed, server-derived actor is known."""
+
+    def __init__(self, runtime: IsolatedLibraryRuntime) -> None:
+        self._runtime = runtime
+        self.management = LibraryManagementService(runtime.session_factory)
+
+    def stage_file(
+        self,
+        *,
+        actor: LibraryActor,
+        scope: str,
+        course_ref: str,
+        chapter_ref: str | None,
+        title: str | None,
+        filename: str,
+        content_type: str | None,
+        content: bytes,
+        idempotency_key: str,
+        resource_id: UUID | None = None,
+    ) -> LibraryJobAcceptance:
+        index_profile = configured_ingestion_index_profile()
+        media_type = _validate_file(filename=filename, content_type=content_type, content=content)
+        if scope not in {"private", "public"}:
+            raise BadRequest("library scope is invalid")
+        digest = sha256(content).hexdigest()
+        display_title = _title(title, filename)
+        key = _idempotency_key(idempotency_key)
+        request_digest = _request_digest(
+            actor=actor,
+            scope=scope,
+            course_ref=course_ref,
+            chapter_ref=chapter_ref,
+            resource_id=resource_id,
+            title=display_title,
+            filename=Path(filename).name,
+            media_type=media_type,
+            original_digest=digest,
+        )
+        # Three phases, so that no transaction stays open across the upload
+        # write.  The previous single transaction held ``FOR UPDATE`` locks on
+        # the resource row -- and therefore on every concurrent upload to the
+        # same resource -- for as long as it took to fsync megabytes to disk.
+        #
+        #   1. resolve or create the resource  (short transaction)
+        #   2. write the original              (no transaction held)
+        #   3. stage the version + queue work  (short transaction)
+        #
+        # Writing before staging is what makes the split safe: a committed
+        # version row therefore always has its original on disk.  The reverse
+        # order would leave a retry unable to tell "staged, bytes written" from
+        # "staged, process died before the write".
+        version_id = uuid4()
+        retention = "private" if scope == "private" else "academic_ephemeral"
+        written_path: str | None = None
+        committed = False
+        resource, created_resource, replayed_version_id = self._staged_resource(
+            actor=actor,
+            scope=scope,
+            course_ref=course_ref,
+            chapter_ref=chapter_ref,
+            title=display_title,
+            digest=digest,
+            key=key,
+            request_digest=request_digest,
+            resource_id=resource_id,
+        )
+        planned_path = self._runtime.original_store.relative_path_for(
+            retention=retention,
+            resource_id=resource.id,
+            version_id=version_id,
+            filename=filename,
+        )
+        try:
+            if replayed_version_id is None:
+                writer = (
+                    self._runtime.original_store.write_private_original
+                    if scope == "private"
+                    else self._runtime.original_store.write_academic_original
+                )
+                written_path, stored_digest = writer(
+                    resource_id=resource.id,
+                    version_id=version_id,
+                    filename=filename,
+                    content=content,
+                )
+                if written_path != planned_path or stored_digest != digest:
+                    raise LibraryConflict("staged original digest does not match accepted bytes")
+            with self._runtime.session_factory() as session:
+                with session.begin():
+                    repository = LibraryRepository(session)
+                    version = repository.stage_source_version(
+                        index_profile=index_profile,
+                        actor=actor,
+                        resource_id=resource.id,
+                        version_id=version_id,
+                        idempotency_key=key,
+                        request_digest=request_digest,
+                        draft=SourceVersionDraft(
+                            original_relative_path=planned_path,
+                            original_digest=digest,
+                            source_name=Path(filename).name,
+                            source_media_type=media_type,
+                        ),
+                    )
+                    job = repository.accept_index_job(
+                        actor=actor,
+                        resource_id=resource.id,
+                        version_id=version.id,
+                        correlation=_library_correlation(),
+                    )
+                # A retry under the same scoped idempotency key is bound to the
+                # version the first attempt staged, so the original this attempt
+                # just wrote under its own fresh version id is unreferenced and
+                # must be removed rather than left to accumulate.
+                committed = version.id == version_id
+                acceptance = LibraryJobAcceptance(
+                    job_id=job.id,
+                    resource_id=resource.id,
+                    version_id=version.id,
+                    status=job.state,
+                )
+            self._discard_unreferenced_original(
+                committed=committed,
+                relative_path=written_path,
+                resource_id=resource.id,
+                version_id=version_id,
+            )
+            return acceptance
+        except BaseException:
+            self._discard_unreferenced_original(
+                committed=committed,
+                relative_path=written_path,
+                resource_id=resource.id,
+                version_id=version_id,
+            )
+            # Phase 1 committed on its own, so a failure here must undo it.
+            # Without this the student's private listing would show an entry
+            # with no source at all -- a visible artefact of a failed upload
+            # that the previous single transaction never produced.
+            self._discard_empty_resource(
+                actor=actor, resource_id=resource.id, created_resource=created_resource
+            )
+            raise
+
+    def _staged_resource(
+        self,
+        *,
+        actor: LibraryActor,
+        scope: str,
+        course_ref: str,
+        chapter_ref: str | None,
+        title: str,
+        digest: str,
+        key: str,
+        request_digest: str,
+        resource_id: UUID | None,
+    ) -> tuple[Any, bool, UUID | None]:
+        """Resolve or create the owning resource in one short transaction.
+
+        Returns the resource, whether this call created it, and the id of an
+        already-staged version bound to this scoped idempotency key, if any.
+
+        ``create_resource`` is idempotent under ``(owner, scope, key)`` and
+        refuses a key already bound to a different request digest, so a retry
+        of an upload that failed later in the flow resolves to the same row
+        instead of creating a second one.  Reporting the replayed version here
+        lets a retry skip rewriting bytes that are already on disk.
+        """
+
+        with self._runtime.session_factory() as session:
+            with session.begin():
+                repository = LibraryRepository(session)
+                existing_count = 0
+                if resource_id is None:
+                    _validate_chapter(
+                        session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref
+                    )
+                    resource = repository.create_resource(
+                        actor=actor,
+                        draft=ResourceDraft(
+                            scope=scope,
+                            course_ref=course_ref,
+                            chapter_ref=chapter_ref,
+                            title=title,
+                            original_digest=digest,
+                            retention="private" if scope == "private" else "academic_ephemeral",
+                            idempotency_key=key,
+                            request_digest=request_digest,
+                        ),
+                    )
+                else:
+                    resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
+                    if (resource.scope, resource.course_ref, resource.chapter_ref) != (
+                        scope,
+                        course_ref,
+                        chapter_ref,
+                    ):
+                        raise LibraryConflict(
+                            "replacement version cannot change resource scope or catalog location"
+                        )
+                existing_count = int(
+                    session.scalar(
+                        select(func.count())
+                        .select_from(RagLibraryVersion)
+                        .where(RagLibraryVersion.resource_id == resource.id)
+                    )
+                    or 0
+                )
+                replayed = session.scalar(
+                    select(RagLibraryVersion.id).where(
+                        RagLibraryVersion.resource_id == resource.id,
+                        RagLibraryVersion.idempotency_key == key,
+                        RagLibraryVersion.request_digest == request_digest,
+                    )
+                )
+            # ``created_resource`` is true only for a resource this call brought
+            # into existence with no versions at all; an idempotent hit on an
+            # existing row must never be compensated away.
+            return resource, resource_id is None and existing_count == 0, replayed
+
+    def _discard_empty_resource(
+        self, *, actor: LibraryActor, resource_id: UUID, created_resource: bool
+    ) -> None:
+        """Undo a phase-1 resource that never acquired a version.
+
+        The row is locked before the check so a concurrent retry that has just
+        staged a version cannot have its resource deleted underneath it.  The
+        audit row recorded by ``create_resource`` is intentionally preserved:
+        its foreign key is ``ON DELETE SET NULL``.
+        """
+
+        if not created_resource:
+            return
+        try:
+            with self._runtime.session_factory() as session:
+                with session.begin():
+                    locked = session.scalar(
+                        select(RagLibraryResource)
+                        .where(
+                            RagLibraryResource.id == resource_id,
+                            RagLibraryResource.created_by_user_id == actor.owner_user_id,
+                            RagLibraryResource.active_version_id.is_(None),
+                        )
+                        .with_for_update()
+                    )
+                    if locked is None:
+                        return
+                    versions = int(
+                        session.scalar(
+                            select(func.count())
+                            .select_from(RagLibraryVersion)
+                            .where(RagLibraryVersion.resource_id == resource_id)
+                        )
+                        or 0
+                    )
+                    if versions:
+                        return
+                    session.delete(locked)
+        except Exception:
+            # The original exception stays authoritative.  A surviving empty
+            # resource is recoverable: the same idempotency key resolves to it.
+            logger.warning("library_staged_resource_compensation_failed resource_id=%s", resource_id)
+
+    def _discard_unreferenced_original(
+        self,
+        *,
+        committed: bool,
+        relative_path: str | None,
+        resource_id: UUID,
+        version_id: UUID,
+    ) -> None:
+        """Remove only the exact original this attempt wrote, if nothing uses it."""
+
+        if committed or relative_path is None:
+            return
+        try:
+            self._runtime.original_store.remove_uncommitted_original(
+                relative_path=relative_path,
+                resource_id=resource_id,
+                version_id=version_id,
+            )
+        except Exception:
+            # The original exception remains authoritative. The store accepts
+            # only the exact resource/version path, so this best-effort
+            # compensation cannot remove a prior version.
+            logger.warning("library_staged_original_compensation_failed version_id=%s", version_id)
+
+    def stage_web(
+        self, *, actor: LibraryActor, scope: str, course_ref: str, chapter_ref: str | None, title: str,
+        source_url: str, idempotency_key: str, resource_id: UUID | None = None,
+    ) -> LibraryJobAcceptance:
+        """Durably stage private or public URL metadata; only the worker fetches it."""
+
+        index_profile = configured_ingestion_index_profile()
+        url = _validate_web_url(source_url)
+        # Front-line SSRF refusal, before anything is staged.  Defence in
+        # depth only: the worker's fetch-time check stays authoritative (see
+        # ``_refuse_non_public_web_url`` for why it must never be removed).
+        _refuse_non_public_web_url(url)
+        key = _idempotency_key(idempotency_key)
+        display_title = _title(title, "web-source")
+        url_digest = sha256(url.encode("utf-8")).hexdigest()
+        request_digest = _request_digest(
+            actor=actor, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref,
+            resource_id=resource_id, title=display_title, filename=url,
+            media_type="text/html", original_digest=url_digest,
+        )
+        version_id = uuid4()
+        with self._runtime.session_factory() as session:
+            with session.begin():
+                repository = LibraryRepository(session)
+                if scope not in {"private", "public"}:
+                    raise BadRequest("library scope is invalid")
+                if resource_id is None:
+                    _validate_chapter(session, scope=scope, course_ref=course_ref, chapter_ref=chapter_ref)
+                    resource = repository.create_resource(
+                        actor=actor,
+                        draft=ResourceDraft(
+                            scope=scope, course_ref=course_ref, chapter_ref=chapter_ref,
+                            title=display_title, original_digest=url_digest,
+                            retention="private" if scope == "private" else "academic_ephemeral",
+                            idempotency_key=key, request_digest=request_digest,
+                        ),
+                    )
+                else:
+                    resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
+                    if (resource.scope, resource.course_ref, resource.chapter_ref) != (scope, course_ref, chapter_ref):
+                        raise LibraryConflict("replacement version cannot change resource scope or catalog location")
+                version = repository.stage_source_version(
+                    index_profile=index_profile,
+                    actor=actor, resource_id=resource.id, version_id=version_id,
+                    idempotency_key=key, request_digest=request_digest,
+                    draft=SourceVersionDraft(
+                        original_relative_path=None, original_digest=None, source_name=url,
+                        source_media_type="text/html", source_kind="url", source_url=url,
+                    ),
+                )
+                job = repository.accept_index_job(
+                    actor=actor, resource_id=resource.id, version_id=version.id,
+                    correlation=_library_correlation(),
+                )
+        return LibraryJobAcceptance(job.id, resource.id, version.id, job.state)
+
+
+    def retry_job(self, *, actor: LibraryActor, job_id: UUID) -> LibraryJobAcceptance:
+        job = self.management.retry_job(
+            actor=actor, job_id=job_id, correlation=_library_correlation()
+        )
+        return LibraryJobAcceptance(job.id, job.resource_id, job.version_id, job.state)
+
+    def private_download(self, *, actor: LibraryActor, resource_id: UUID):
+        download = self.management.private_download(actor=actor, resource_id=resource_id)
+        content = self._runtime.original_store.read_original(
+            relative_path=download.relative_path, max_bytes=MAX_UPLOAD_BYTES
+        )
+        return download, content
+
+
+    def retry_active_resource(self, *, actor: LibraryActor, resource_id: UUID) -> LibraryJobAcceptance:
+        active = self.management.active_version(actor=actor, resource_id=resource_id)
+        accepted = self.management.retry_index(
+            actor=actor,
+            resource_id=resource_id,
+            version_id=active.id,
+            correlation=_library_correlation(),
+        )
+        return LibraryJobAcceptance(
+            job_id=accepted.job_id,
+            resource_id=resource_id,
+            version_id=accepted.version_id,
+            status=accepted.status,
+        )
+
+    def approve_public_version(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID):
+        return self.management.approve_public_version(
+            actor=actor, resource_id=resource_id, version_id=version_id
+        )
+
+
+    def list_private_resources_page(self, *, actor: LibraryActor, course_ref: str, cursor, limit: int):
+        page = self.management.list_private_resources_page(
+            actor=actor, course_ref=course_ref, cursor=cursor, limit=limit
+        )
+        if not page.items:
+            return page
+        sizes = self._listed_original_sizes(page.items)
+        return replace(
+            page,
+            items=tuple(
+                replace(item, original_size_bytes=sizes.get(item.resource_id)) for item in page.items
+            ),
+        )
+
+    def _listed_original_sizes(self, items) -> dict[UUID, int]:
+        """Byte size of the stored original each listed file shows.
+
+        The size is not a database column; the retained private original is
+        the only record of it, written byte-for-byte from the upload (or the
+        worker's web snapshot).  The listing has already authorized every
+        item for this actor, so this reads nothing it did not return: one
+        query for the DB-recorded original path of the version the listing
+        names (the active one, else the latest, exactly as the listing picks
+        ``source_name``), then one ``stat`` per item through the store's own
+        path guard.  No content is read.  A version with no private original
+        yet (a web source before its fetch) or a missing file answers
+        ``None`` rather than a guess.
+        """
+
+        active_by_resource = {item.resource_id: item.active_version_id for item in items}
+        with self._runtime.session_factory() as session:
+            rows = session.execute(
+                select(
+                    RagLibraryVersion.resource_id,
+                    RagLibraryVersion.id,
+                    RagLibraryVersion.version_number,
+                    RagLibraryVersion.original_retention,
+                    RagLibraryVersion.original_relative_path,
+                ).where(RagLibraryVersion.resource_id.in_(tuple(active_by_resource)))
+            ).all()
+        shown: dict[UUID, Any] = {}
+        for row in rows:
+            active_id = active_by_resource.get(row.resource_id)
+            if active_id is not None:
+                if row.id == active_id:
+                    shown[row.resource_id] = row
+                continue
+            current = shown.get(row.resource_id)
+            if current is None or row.version_number > current.version_number:
+                shown[row.resource_id] = row
+        sizes: dict[UUID, int] = {}
+        for resource_id, row in shown.items():
+            path = row.original_relative_path
+            if row.original_retention != "private" or not isinstance(path, str) or not path.startswith("private/"):
+                continue
+            size = self._original_size(path)
+            if size is not None:
+                sizes[resource_id] = size
+        return sizes
+
+    def _original_size(self, relative_path: str) -> int | None:
+        # ``LibraryOriginalStore`` exposes reads and writes but no size query,
+        # so this resolves through its private path guard -- the same
+        # traversal check every read and write uses -- rather than rebuilding
+        # the root.  A public ``original_size`` on the store is the cleaner
+        # home; until it exists, this is the only caller.
+        try:
+            size = self._runtime.original_store._resolve(relative_path).stat().st_size
+        except (LibraryError, OSError):
+            return None
+        return size if size > 0 else None
+
+
+    def job_status(self, *, actor: LibraryActor, job_id: UUID):
+        return self.management.job_status(actor=actor, job_id=job_id)
+
+
+    def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> tuple[LibraryJobAcceptance, ...]:
+        jobs = self.management.request_resource_deletion(actor=actor, resource_id=resource_id)
+        return tuple(
+            LibraryJobAcceptance(
+                job_id=job.id,
+                resource_id=job.resource_id,
+                version_id=job.version_id,
+                status=job.state,
+            )
+            for job in jobs
+        )
+
+
+def library_error_http(error: Exception) -> HTTPException:
+    """Map only durable library errors to safe route statuses."""
+
+    if isinstance(error, LibraryAccessDenied):
+        return HTTPException(status_code=403, detail="forbidden")
+    if isinstance(error, LibraryNotFound):
+        return HTTPException(status_code=404, detail="not_found")
+    if isinstance(error, (LibraryConflict, BadRequest)):
+        return HTTPException(status_code=400 if isinstance(error, BadRequest) else 409, detail="library_conflict")
+    if isinstance(error, LibraryError):
+        return HTTPException(status_code=409, detail="library_conflict")
+    if isinstance(error, DependencyUnavailable):
+        return HTTPException(status_code=503, detail="library_unavailable")
+    return HTTPException(status_code=503, detail="library_unavailable")
+
+
+def _runtime(request: Request) -> IsolatedLibraryRuntime:
+    runtime = getattr(request.app.state, "rag_library_runtime", None)
+    if not isinstance(runtime, IsolatedLibraryRuntime):
+        raise HTTPException(status_code=503, detail="library_not_configured")
+    return runtime
+
+
+def _validate_file(*, filename: str, content_type: str | None, content: bytes) -> str:
+    if not isinstance(content, bytes) or not content:
+        raise BadRequest("library file is empty")
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise BadRequest("library file exceeds upload limit")
+    safe_name = Path(filename).name
+    suffix = Path(safe_name).suffix.lower()
+    accepted = _SUPPORTED_FILES.get(suffix)
+    normalized_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if not safe_name or safe_name != filename.replace("\\", "/").split("/")[-1] or accepted is None:
+        raise BadRequest("library file type is unsupported")
+    if normalized_type not in accepted:
+        raise BadRequest("library media type is unsupported")
+    if suffix == ".txt":
+        try:
+            content.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise BadRequest("library text must be UTF-8") from error
+        if b"\x00" in content:
+            raise BadRequest("library text contains a NUL byte")
+    elif suffix == ".pdf":
+        if not content.startswith(b"%PDF-"):
+            raise BadRequest("library PDF signature is invalid")
+    elif suffix in {".docx", ".pptx"} and not zipfile.is_zipfile(BytesIO(content)):
+        raise BadRequest("library Office Open XML container is invalid")
+    return normalized_type
+
+
+def _validate_web_url(value: str) -> str:
+    """Validate only stable URL syntax; DNS and fetching are worker-owned."""
+
+    if not isinstance(value, str) or len(value) > 2_048 or not value.isascii():
+        raise BadRequest("library web URL is invalid")
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as error:
+        raise BadRequest("library web URL is invalid") from error
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or (port is not None and port not in {80, 443})
+        or parsed.fragment
+    ):
+        raise BadRequest("library web URL is invalid")
+    return value
+
+
+def _refuse_non_public_web_url(url: str) -> None:
+    """Refuse a URL that is not public at submit time, reusing the one validator.
+
+    ``scr.stores.documents.safe_web.validate_public_url`` is the system's only
+    SSRF validator.  It is *called* here, never re-implemented: two validators
+    that can disagree about what "public" means are how bypasses happen.  It
+    refuses ``localhost``, credentialed URLs, and any host whose resolved
+    addresses are not all ``ip.is_global`` -- loopback, RFC 1918 private,
+    link-local (including the cloud metadata address), CGNAT, reserved and
+    IPv4-mapped loopback alike, whether written as a literal or reached by a
+    DNS name.
+
+    This check is defence in depth and does NOT make the fetch-time check
+    redundant.  DNS is resolved here at submit time and again by the worker
+    when it fetches, which can be much later and can get a different answer:
+    a name that resolves to a public address now can resolve to 127.0.0.1 or
+    169.254.169.254 at fetch time (DNS rebinding, or a short-TTL record that
+    changed after acceptance).  ``safe_web.load_public_webpage`` re-validates
+    at fetch time and pins the connection to the addresses it resolved
+    itself, so the fetch-time check is the authoritative one.  Never remove it
+    as a duplicate of this one.
+
+    The refusal is a fixed message: it never echoes the URL or the
+    validator's reason.  A *temporary* resolver failure (``EAI_AGAIN``) says
+    nothing about the URL, so it is a 503 rather than a 4xx refusal.
+    """
+
+    try:
+        validate_public_url(url)
+    except SafeWebFetchError as error:
+        cause = error.__cause__
+        if isinstance(cause, socket.gaierror) and cause.errno == socket.EAI_AGAIN:
+            raise DependencyUnavailable("library web URL could not be checked") from None
+        raise BadRequest("library web URL is not allowed") from None
+
+
+def _title(value: str | None, filename: str) -> str:
+    title = value.strip() if isinstance(value, str) else Path(filename).stem.strip()
+    if not title or len(title) > 512:
+        raise BadRequest("library title is invalid")
+    return title
+
+
+def _idempotency_key(value: str) -> str:
+    """Return a bounded opaque key that arrived in the signed multipart body."""
+
+    if (
+        not isinstance(value, str)
+        or not value.isascii()
+        or not 16 <= len(value) <= 128
+        or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~" for character in value)
+    ):
+        raise BadRequest("library idempotency_key is invalid")
+    return value
+
+
+def _request_digest(
+    *,
+    actor: LibraryActor,
+    scope: str,
+    course_ref: str,
+    chapter_ref: str | None,
+    resource_id: UUID | None,
+    title: str,
+    filename: str,
+    media_type: str,
+    original_digest: str,
+) -> str:
+    """Bind one idempotency key to its exact actor, target, metadata, and bytes."""
+
+    canonical = json.dumps(
+        {
+            "actor": actor.owner_user_id,
+            "scope": scope,
+            "course_ref": course_ref,
+            "chapter_ref": chapter_ref,
+            "resource_id": str(resource_id) if resource_id is not None else None,
+            "title": title,
+            "filename": filename,
+            "media_type": media_type,
+            "original_digest": original_digest,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8")
+    return sha256(canonical).hexdigest()
+
+
+def _validate_chapter(session: Any, *, scope: str, course_ref: str, chapter_ref: str | None) -> None:
+    """Bind a staged resource to the imported course/chapter tree before I/O."""
+
+    if scope == "public" and not chapter_ref:
+        raise BadRequest("public library resources require a chapter_ref")
+    if chapter_ref is None:
+        return
+    node = session.scalar(
+        select(RagLibraryNode).where(RagLibraryNode.local_alias == chapter_ref)
+    )
+    if node is None or node.kind != "chapter" or node.course_ref != course_ref:
+        raise LibraryConflict("library chapter is not part of the verified course")
+
+
+def _library_correlation() -> LibraryCorrelation:
+    """Copy only server-established ambient lineage into a durable job."""
+
+    context = current_correlation_context()
+    return LibraryCorrelation(
+        request_id=context.get("request_id"),
+        trace_id=context.get("trace_id"),
+        traceparent=context.get("traceparent"),
+    )

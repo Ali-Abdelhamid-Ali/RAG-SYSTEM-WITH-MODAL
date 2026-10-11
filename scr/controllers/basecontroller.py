@@ -1,8 +1,10 @@
-"""Framework-independent controller primitives.
+"""Framework-independent domain errors mapped to HTTP at application level.
 
-The parent FastAPI application owns authentication and persistence.  Controllers
-only receive already-verified context and explicit ports, which keeps this RAG
-module mountable in another application and straightforward to unit test.
+``scr.main`` maps every ``DomainError`` to the canonical
+``{error, detail, request_id}`` envelope.  The library routes, the library API
+service and the access layer raise these.  The legacy RAG controllers that
+gave this module its name (and their ``BaseController`` guard helpers) were
+retired on 2026-10-06; only the error types remain, and they are live.
 """
 
 from __future__ import annotations
@@ -42,19 +44,3 @@ class Conflict(DomainError):
 class DependencyUnavailable(DomainError):
     status_code = 503
     error_code = "dependency_unavailable"
-
-
-class BaseController:
-    """Common validation used by domain controllers; contains no HTTP parsing."""
-
-    @staticmethod
-    def require_admin(is_admin: bool) -> None:
-        if not is_admin:
-            raise Forbidden("This operation requires an administrator role")
-
-    @staticmethod
-    def require_nonempty(value: str, field_name: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise BadRequest(f"{field_name} is required")
-        return normalized

@@ -225,5 +225,13 @@ def test_native_postflight_reads_only_the_guarded_disposable_native_head(
     module.main()
 
     output = capsys.readouterr().out
-    assert f"revision={module.EXPECTED_REVISION}" in output
+    # The fixture upgrades to ``head``, which is now the identity-boundary
+    # cutover on top of the timestamp-default repair; the verifier accepts any
+    # revision in its compatible set rather than one hard-coded head.  Each new
+    # head is *added* to that set, never promoted over the required one, so a
+    # deployment at an older compatible head still verifies.
+    assert "revision=20261014_local_identity_boundary" in output
+    assert "20261014_local_identity_boundary" in module.COMPATIBLE_REVISIONS
+    assert "20261013_library_utc_default" in module.COMPATIBLE_REVISIONS
+    assert "20261012_library_multicourse" in module.COMPATIBLE_REVISIONS
     assert "table=rag_chat_jobs columns_ok=" in output

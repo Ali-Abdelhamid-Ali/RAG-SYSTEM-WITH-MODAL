@@ -1,10 +1,18 @@
-"""Standalone Raven-to-MedMo chat service with no RAG or Qdrant dependency."""
+"""Standalone Raven-to-MedMo chat service with no RAG or Qdrant dependency.
+
+The ``answering`` slice owns this module (``MODULE_BY_PREFIX`` in
+``test/inventory/non_rag_inventory.py``): the gateway client
+``MedMoHttpChatClient``, the generation telemetry helpers and the signed
+``/v1/raven/jobs*`` routes.  It builds no application.  The wiring that
+composes it with the other slices -- ``create_raven_chat_app``,
+``initialize_raven_chat_service`` and ``install_raven_chat_routes`` -- is in
+the composition root, ``scr/integrations/raven_chat_app.py``.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import codecs
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 import json
 import logging
@@ -14,23 +22,26 @@ import secrets
 import time
 from functools import partial
 from typing import Any, Awaitable, Callable, Literal, Protocol
-from uuid import UUID, uuid4, uuid5
+from uuid import UUID
 
 import anyio
 import httpx
 
 from scr.observability import current_correlation_context, log_metric
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
-from fastapi.openapi.utils import get_openapi
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from scr.integrations.raven_persistence import (
-    RAVEN_PERSISTENCE_NAMESPACE,
     RavenPersistenceAdapter,
-    RavenPersistenceError,
-    RavenPersistenceSettings,
     SQLAlchemyRavenChatCrud,
+)
+from scr.DB.validation import (
+    MAX_RAVEN_IDENTIFIER_LENGTH,
+    AnswerFallbackStatus,
+    AnswerFinishReason,
+    AnswerOutcome,
+    validate_access_user_id,
+    validate_raven_identifier,
 )
 from scr.integrations.api_contracts import ApiErrorResponse
 from scr.integrations.raven_job_contract import (
@@ -40,25 +51,21 @@ from scr.integrations.raven_job_contract import (
     canonical_question_digest,
 )
 from scr.integrations.raven_job_service import (
-    RavenJobRuntimeSettings,
     RavenJobQueueFull,
-    RavenJobService,
     RavenJobServiceError,
 )
+from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
+from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
+from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
-from scr.integrations.raven_analytics_service import initialize_raven_analytics_service
+from scr.integrations.library_api import resolve_native_library_selection
 from scr.integrations.service_auth import (
-    SignedServiceAuthMiddleware,
-    close_service_auth,
-    documentation_urls,
-    initialize_service_auth,
     require_claims,
     require_service_request,
 )
 from scr.observability import outbound_trace_headers
 
 from scr.shared.service_auth import (
-    MAX_SIGNED_BODY_BYTES,
     ServiceAuthConfigurationError,
     ServiceAuthError,
     ServiceAuthSettings,
@@ -75,14 +82,9 @@ from scr.integrations.model_telemetry import (
     PromptMessageSnapshot,
     ProviderUsage,
     RequestParametersSnapshot,
-    SQLAlchemyModelRunRecorder,
 )
-from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
-from scr.stores.Orchestration.memory_store import (
-    ApprovedMemoryFact,
-    PersistentChatMemory,
-    SQLChatMemoryOrchestrator,
-)
+from scr.stores.access import ChatMessage, StudentAccessContext
+from scr.stores.Orchestration.memory_store import SQLChatMemoryOrchestrator
 
 LOGGER = logging.getLogger("raven.chat_service")
 MAX_HISTORY_MESSAGES = 40
@@ -91,6 +93,7 @@ MAX_TEXT_BYTES = 60_000
 MAX_SSE_EVENT_BYTES = 65_536
 MAX_SSE_LINE_BYTES = 65_536
 GATEWAY_DISPATCH_STATE_HEADER = "X-RAG-Dispatch-State"
+GATEWAY_STREAM_TIMEOUT_ERROR_CODE = "stream_timeout"
 raven_router = APIRouter()
 
 
@@ -123,6 +126,10 @@ class AnalyticsCaptureUnavailable(ModelUnavailableError):
     """The pre-dispatch audit write failed, so no Gateway POST was attempted."""
 
 
+class GatewaySigningUnavailable(AnalyticsCaptureUnavailable):
+    """The exact Gateway request could not be signed before any HTTP POST."""
+
+
 @dataclass(frozen=True)
 class ModelAnswer:
     text: str
@@ -145,6 +152,10 @@ StreamDeltaCallback = Callable[[str], Awaitable[None]]
 
 class _SSEProtocolError(ValueError):
     """A bounded Gateway SSE stream was malformed or ended incompletely."""
+
+
+class _SSEGatewayTimeout(RuntimeError):
+    """The authenticated gateway timed out after it had begun an SSE reply."""
 
 
 class _SSEEventDecoder:
@@ -382,6 +393,8 @@ class RavenChatServiceSettings:
     redis_url: str
     model_gateway_url: str
     model_gateway_api_key: str
+    gateway_key_id: str = ""
+    auxiliary_gateway_key_id: str = ""
     cursor_secret: str = ""
     medmo_model: str = "medmo-8b-fp8"
     request_timeout_seconds: float = 420.0
@@ -407,6 +420,8 @@ class RavenChatServiceSettings:
             redis_url=os.getenv("RAVEN_CHAT_REDIS_URL", "").strip(),
             model_gateway_url=os.getenv("MODEL_GATEWAY_URL", "").strip().rstrip("/"),
             model_gateway_api_key=os.getenv("MODEL_GATEWAY_API_KEY", "").strip(),
+            gateway_key_id=os.getenv("RAVEN_CHAT_GATEWAY_KEY_ID", "").strip(),
+            auxiliary_gateway_key_id=os.getenv("RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID", "").strip(),
             cursor_secret=os.getenv("RAVEN_CHAT_CURSOR_SECRET", "").strip(),
             medmo_model=os.getenv("MEDMO_SERVED_MODEL_NAME", "medmo-8b-fp8").strip(),
             request_timeout_seconds=_positive_float("RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS", "420"),
@@ -443,6 +458,22 @@ class RavenChatServiceSettings:
             raise ServiceConfigurationError("MODEL_GATEWAY_URL must be an HTTP(S) base URL without credentials, query or fragment")
         if not self.model_gateway_api_key or any(c in self.model_gateway_api_key for c in "\r\n"):
             raise ServiceConfigurationError("MODEL_GATEWAY_API_KEY is required")
+        for name, key_id in (
+            ("RAVEN_CHAT_GATEWAY_KEY_ID", self.gateway_key_id),
+            ("RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID", self.auxiliary_gateway_key_id),
+        ):
+            if key_id and (
+                len(key_id) > 128 or not key_id.isascii()
+                or any(character.isspace() or ord(character) < 33 for character in key_id)
+            ):
+                raise ServiceConfigurationError(f"{name} is invalid")
+        budget_enabled = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").strip().lower()
+        if budget_enabled not in {"true", "false"}:
+            raise ServiceConfigurationError("RAVEN_EVALUATION_BUDGET_V2_ENABLED is invalid")
+        if budget_enabled == "true" and (not self.gateway_key_id or not self.auxiliary_gateway_key_id):
+            raise ServiceConfigurationError(
+                "RAVEN_CHAT_GATEWAY_KEY_ID and RAVEN_CHAT_AUXILIARY_GATEWAY_KEY_ID are required when v2 evaluation budget enforcement is enabled"
+            )
         if not self.medmo_model:
             raise ServiceConfigurationError("MEDMO_SERVED_MODEL_NAME is required")
         if not 1 <= self.history_limit <= MAX_HISTORY_MESSAGES:
@@ -451,8 +482,26 @@ class RavenChatServiceSettings:
             raise ServiceConfigurationError(
                 f"RAVEN_CHAT_HISTORY_CHAR_BUDGET must be {MAX_QUESTION_CHARS}..{MAX_TEXT_BYTES}"
             )
-        if not 1 <= self.max_new_tokens <= 2048:
-            raise ServiceConfigurationError("RAVEN_CHAT_MAX_NEW_TOKENS must be 1..2048")
+        # The accepted range was 1..2048 while the MedMo client rejected
+        # anything above the 512-token answer reservation, so 513..2048 was
+        # legal here and refused downstream.  The ceiling is the completion
+        # reservation that ``input_token_capacity()`` withholds from the proven
+        # serving window, so this is the largest answer the budget can honour;
+        # the API now returns a configuration error for exactly what the client
+        # would reject.  It is imported, never redeclared, so the two layers
+        # cannot drift apart again.
+        if not 1 <= self.max_new_tokens <= MAX_ANSWER_TOKENS:
+            # The value itself is never echoed: it comes from an operator's
+            # private runtime file.  The message names both spellings because
+            # the isolated stack sets this variable from
+            # RAVEN_ISOLATED_MAX_NEW_TOKENS (api.compose.yml), and an operator
+            # who only sees the container-side name cannot find the line.
+            raise ServiceConfigurationError(
+                f"RAVEN_CHAT_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}: the allowed maximum is "
+                f"{MAX_ANSWER_TOKENS} (the answer token reservation, scr/prompt_budget.py MAX_ANSWER_TOKENS); "
+                "in the isolated stack it is set from RAVEN_ISOLATED_MAX_NEW_TOKENS in .api.runtime.env; "
+                "the configured value is not shown"
+            )
         if not 1 <= self.memory_token_budget <= 12_000:
             raise ServiceConfigurationError("RAVEN_CHAT_MEMORY_TOKEN_BUDGET must be 1..12000")
         if not 1 <= self.summary_source_limit <= 40:
@@ -472,54 +521,55 @@ class RavenChatServiceSettings:
             )
 
 
-class RavenChatRequest(BaseModel):
-    """Payload accepted only from the authenticated Frappe bridge."""
+class _RepositoryBoundedJobLocator(BaseModel):
+    """Owner and Raven identifiers bounded exactly as persistence bounds them.
+
+    The repository validators are imported, never restated.  Before they were
+    applied here, a signed body whose ``reply_message_id`` carried a control
+    character, or whose owner carried an inner space, passed this contract and
+    then raised ``ValueError`` (or a Pydantic ``ValidationError``) inside the
+    metadata service or the job repository, which the app answered with 500.
+    """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     owner_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    question_message_id: str = Field(min_length=1, max_length=255)
-    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    channel_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+
+    @field_validator("owner_user_id")
+    @classmethod
+    def _repository_bounded_owner(cls, value: str) -> str:
+        return validate_access_user_id(value)
+
+    @field_validator("channel_id")
+    @classmethod
+    def _repository_bounded_channel(cls, value: str) -> str:
+        return validate_raven_identifier(value, "channel_id")
 
 
-class RavenChatResponse(BaseModel):
-    reply: str
-    replayed: bool
-    reply_message_id: str
-
-
-class RavenMemoryFactRequest(BaseModel):
-    """S2S-only record of the student's explicit approval in Raven."""
-
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    owner_user_id: str = Field(min_length=1, max_length=140)
-    approved_by_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    source_message_id: str = Field(min_length=1, max_length=255)
-    fact: str = Field(min_length=1, max_length=2_048)
-    kind: Literal["preference", "profile"] = "preference"
-
-
-class RavenMemoryFactResponse(BaseModel):
-    fact_id: str
-
-
-class RavenMemoryForgetRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    owner_user_id: str = Field(min_length=1, max_length=140)
-    fact_id: UUID
-
-
-class RavenJobStatusRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-
-    owner_user_id: str = Field(min_length=1, max_length=140)
-    channel_id: str = Field(min_length=1, max_length=255)
-    question_message_id: str = Field(min_length=1, max_length=255)
+class RavenJobStatusRequest(_RepositoryBoundedJobLocator):
+    question_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
     source_revision: StrictInt = Field(default=0, ge=0, le=2_147_483_647)
+
+    @field_validator("question_message_id")
+    @classmethod
+    def _repository_bounded_question(cls, value: str) -> str:
+        return validate_raven_identifier(value, "question_message_id")
+
+
+class RavenReplyCitationsRequest(_RepositoryBoundedJobLocator):
+    """A bridge-verified durable assistant reply identifier.
+
+    The browser never supplies this to the API directly. The bridge derives
+    owner and channel from its current Frappe session before signing it.
+    """
+
+    reply_message_id: str = Field(min_length=1, max_length=MAX_RAVEN_IDENTIFIER_LENGTH)
+
+    @field_validator("reply_message_id")
+    @classmethod
+    def _repository_bounded_reply(cls, value: str) -> str:
+        return validate_raven_identifier(value, "reply_message_id")
 
 
 class RavenJobStatusResponse(BaseModel):
@@ -529,10 +579,67 @@ class RavenJobStatusResponse(BaseModel):
     # public state rather than rejecting an otherwise valid owner response.
     status: str
     updated_at: str
+    terminal: "RavenTerminalAnswerMetadata | None" = None
+
+
+class RavenTerminalAnswerMetadata(BaseModel):
+    """Small durable terminal projection for the trusted Raven bridge only."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: AnswerOutcome
+    finish_reason: AnswerFinishReason | None = None
+    fallback_status: AnswerFallbackStatus
+    observation_kind: Literal["visual_observation"] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def visual_observation_is_a_model_terminal_only(self) -> "RavenTerminalAnswerMetadata":
+        if self.observation_kind is not None and (
+            self.outcome != "model"
+            or self.finish_reason is None
+            or self.fallback_status in {"no_context", "clarification"}
+        ):
+            raise ValueError("visual observation terminal metadata is invalid")
+        return self
 
 
 class RavenCancelledResponse(BaseModel):
     status: Literal["cancelled"]
+
+
+class RavenLibraryCitationResponse(BaseModel):
+    label: str
+    title: str
+    # Always emitted, null for an unpaginated or cross-page source: the bridge
+    # rejects a citation key set without it.
+    page_number_zero_based: StrictInt | None = Field(default=None, ge=0)
+    # Omitted for legacy/single-page citations.  A cross-page answer carries
+    # the complete ordered page list while preserving the old nullable field.
+    page_numbers_zero_based: list[StrictInt] | None = Field(default=None, exclude_if=lambda value: value is None)
+    rank: StrictInt = Field(ge=1)
+    scope: Literal["public", "private"]
+
+
+class RavenLibraryCitationsResponse(BaseModel):
+    state: Literal["pending", "available", "none"] = "available"
+    citations: list[RavenLibraryCitationResponse]
+
+
+class RavenLibraryRelevanceSourceResponse(BaseModel):
+    label: str
+    reranker_score: float | None = None
+    reranker_relevance: float | None = Field(default=None, ge=0, le=1)
+    reranker_relevance_transform: Literal["sigmoid-v1"] | None = None
+
+
+class RavenLibraryRelevanceResponse(BaseModel):
+    state: Literal["pending", "available", "none"]
+    sources: list[RavenLibraryRelevanceSourceResponse]
+
+
+class RavenReplyTerminalResponse(BaseModel):
+    state: Literal["pending", "available", "none"]
+    terminal: RavenTerminalAnswerMetadata | None = None
 
 
 class RavenHealthResponse(BaseModel):
@@ -641,6 +748,27 @@ def _model_stage(event: str, *, stage: str, invocation: ModelInvocation | None, 
     log_metric(event, **payload)
 
 
+#: Which serving-ledger category each completion kind is priced under.  An
+#: answer is ``answer``; the conversation metadata a delivered answer enqueues
+#: (title, summary) is ``auxiliary``.  ``scr.model_cost_ledger`` caps and
+#: prices every category separately, so moving metadata off ``answer`` changes
+#: which allowance it draws from, never whether it is reserved.
+COMPLETION_LEDGER_CATEGORY_BY_KIND: dict[str, str] = {
+    "answer": "answer",
+    "title": "auxiliary",
+    "summary": "auxiliary",
+}
+
+
+def _require_completion_ledger_category(category: str, invocation: ModelInvocation | None) -> None:
+    """Refuse a category that does not match the instrumented run's kind."""
+
+    if category not in {"answer", "auxiliary"}:
+        raise ValueError("completion ledger category is invalid")
+    if invocation is not None and COMPLETION_LEDGER_CATEGORY_BY_KIND.get(invocation.kind) != category:
+        raise ValueError("completion ledger category does not match the model run kind")
+
+
 class MedMoHttpChatClient:
     """Bounded Raven-to-gateway client.  It imports no RAG graph or Modal SDK."""
 
@@ -653,6 +781,7 @@ class MedMoHttpChatClient:
         service_auth_settings: ServiceAuthSettings | None = None,
     ) -> None:
         self._settings = settings
+        self._validate_auxiliary_gateway_principal(service_auth_settings)
         self._own_client = http_client is None
         self._http = http_client or httpx.AsyncClient(
             follow_redirects=False,
@@ -666,6 +795,36 @@ class MedMoHttpChatClient:
         """Set lifecycle-owned S2S settings after standalone startup validation."""
 
         self._service_auth_settings = settings
+        self._validate_auxiliary_gateway_principal(settings)
+
+    def _validate_auxiliary_gateway_principal(self, auth: ServiceAuthSettings | None) -> None:
+        """Fail closed for an armed auxiliary budget before a title can sign."""
+
+        budget_enabled = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").strip().lower() == "true"
+        if not budget_enabled:
+            return
+        if auth is None or auth.mode != "signed":
+            raise ServiceConfigurationError("signed Gateway service authentication is required for v2 evaluation budget enforcement")
+        try:
+            primary = auth.key(self._settings.gateway_key_id, purpose=ServicePurpose.GATEWAY, site=self._settings.site)
+            auxiliary = auth.key(self._settings.auxiliary_gateway_key_id, purpose=ServicePurpose.GATEWAY, site=self._settings.site)
+        except ServiceAuthError as error:
+            raise ServiceConfigurationError("configured auxiliary Gateway principal is unavailable") from error
+        if auxiliary.key_id == primary.key_id or auxiliary.status != "active" or primary.status != "active":
+            raise ServiceConfigurationError("configured auxiliary Gateway principal must be a distinct active key")
+        try:
+            from scr.stores.library.evaluation_budget import approved_allocation, require_configured_v2_budget
+
+            allocation_path = require_configured_v2_budget()
+            allocation, _ = approved_allocation(
+                allocation_path,
+                policy_digest=os.getenv("RAVEN_EVALUATION_POLICY_DIGEST", ""),
+            )
+        except Exception as error:
+            raise ServiceConfigurationError("v2 evaluation allocation is unavailable") from error
+        auxiliary_ids = allocation.get("auxiliary_key_ids", [])
+        if self._settings.auxiliary_gateway_key_id not in auxiliary_ids or self._settings.gateway_key_id in auxiliary_ids:
+            raise ServiceConfigurationError("v2 evaluation allocation does not bind the configured auxiliary Gateway principal")
 
     def _gateway_request(self, *, payload: dict[str, Any], invocation: ModelInvocation | None) -> tuple[str, dict[str, str], bytes]:
         """Serialize once and, in signed mode, bind exact bytes to the Gateway."""
@@ -676,6 +835,12 @@ class MedMoHttpChatClient:
         auth = self._service_auth_settings
         if auth is not None and auth.mode == "signed":
             try:
+                key_id = (
+                    self._settings.auxiliary_gateway_key_id
+                    if invocation is not None and invocation.kind in {"title", "summary"}
+                    and self._settings.auxiliary_gateway_key_id
+                    else self._settings.gateway_key_id or None
+                )
                 headers = sign_service_request(
                     settings=auth,
                     purpose=ServicePurpose.GATEWAY,
@@ -685,12 +850,18 @@ class MedMoHttpChatClient:
                     body=body,
                     owner_user_id=invocation.native_ref.owner_user_id if invocation and invocation.native_ref else None,
                     channel_id=invocation.native_ref.channel_id if invocation and invocation.native_ref else None,
+                    key_id=key_id,
                 )
                 # Correlation is metadata, not an authority claim. The Gateway
                 # reads it only after this RFC 9421 request has authenticated.
                 headers.update(outbound_trace_headers())
             except (ServiceAuthConfigurationError, ServiceAuthError) as exc:
-                raise AnalyticsCaptureUnavailable("Gateway service signing is unavailable") from exc
+                # This happens before ``httpx`` receives a request object.  It
+                # is therefore safe for the fenced dispatcher to use its
+                # confirmed-pre-dispatch retry path.  Do not merge this with a
+                # generic analytics write failure, which can occur after an
+                # actual provider response has been received.
+                raise GatewaySigningUnavailable("Gateway service signing is unavailable") from exc
         else:
             if not legacy_development_mode_enabled():
                 raise AnalyticsCaptureUnavailable("Gateway service authentication is not configured")
@@ -699,8 +870,8 @@ class MedMoHttpChatClient:
             headers["X-Request-ID"] = str(invocation.run_id)
         return str(target), headers, body
 
-    async def generate(self, *, user_id: str, chat_id: UUID, messages: list[ChatMessage]) -> ModelAnswer:
-        return await self._generate(messages=messages, invocation=None)
+    async def generate(self, *, user_id: str, chat_id: UUID, messages: list[ChatMessage], response_format: dict[str, Any] | None = None) -> ModelAnswer:
+        return await self._generate(messages=messages, invocation=None, response_format=response_format)
 
     async def generate_with_telemetry(
         self,
@@ -710,9 +881,12 @@ class MedMoHttpChatClient:
         messages: list[ChatMessage],
         invocation: ModelInvocation,
         on_delta: StreamDeltaCallback | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelAnswer:
         """Generate one answer, using SSE only when an ordered delta sink is supplied."""
-        return await self._generate(messages=messages, invocation=invocation, on_delta=on_delta)
+        return await self._generate(
+            messages=messages, invocation=invocation, on_delta=on_delta, response_format=response_format,
+        )
 
     async def _generate(
         self,
@@ -720,16 +894,25 @@ class MedMoHttpChatClient:
         messages: list[ChatMessage],
         invocation: ModelInvocation | None,
         on_delta: StreamDeltaCallback | None = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelAnswer:
         """Run one answer POST.  A replay never reaches this method."""
         payload = {
             "model": self._settings.medmo_model,
             "messages": [
                 {"role": "system", "content": "You are the university assistant. Answer the student's question clearly."},
-                *[{"role": item.role, "content": item.content} for item in messages],
+                *[_gateway_chat_message(item) for item in messages],
             ],
             "max_tokens": self._settings.max_new_tokens,
         }
+        if invocation is not None:
+            # The durable run UUID is server-generated before the signed POST.
+            # The co-resident Gateway maps this opaque field to SGLang's
+            # internal ``rid`` and rejects caller-supplied ``rid`` values, so
+            # a bounded cancellation can target only this exact generation.
+            payload["request_id"] = str(invocation.run_id)
+        if response_format is not None:
+            payload["response_format"] = _validated_structured_answer_response_format(response_format)
         if on_delta is not None:
             payload["stream"] = True
             # SGLang/OpenAI-compatible servers send the final provider usage
@@ -756,7 +939,12 @@ class MedMoHttpChatClient:
         timeout_seconds: float,
         invocation: ModelInvocation | None,
         maximum_bytes: int,
+        ledger_category: str = "answer",
     ) -> ModelAnswer:
+        # Refused before admission, the analytics gate and any reservation:
+        # the category is fixed by the calling method, never by caller data,
+        # and can never let an answer be priced as auxiliary work.
+        _require_completion_ledger_category(ledger_category, invocation)
         invocation = _with_actual_request_snapshot(invocation, payload)
         admission_started = time.monotonic()
         try:
@@ -768,166 +956,196 @@ class MedMoHttpChatClient:
         generation_started: float | None = None
         try:
             if invocation is not None and not await self._model_run_recorder.start(invocation):
-                # The durable job dispatcher can safely requeue this as a
-                # pre-dispatch condition.  Do not risk a paid POST without an
-                # intended audit record.
+                # No POST is attempted without its intended audit record.
+                # Callers must still keep generic analytics failures
+                # quarantined: a custom model implementation may raise the
+                # same class after it has already contacted a provider.
                 raise AnalyticsCaptureUnavailable("model analytics start is unavailable")
             started = time.monotonic()
             generation_started = started
             _model_stage("stage_begin", stage="generation", invocation=invocation)
-            target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
             try:
-                response = await self._http.post(
-                    target,
-                    headers=headers,
-                    content=raw_body,
-                    timeout=httpx.Timeout(
-                        timeout_seconds,
-                        connect=self._settings.connect_timeout_seconds,
-                        pool=0.05,
-                    ),
-                )
-            except asyncio.CancelledError:
-                await self._record_unknown(
-                    invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000)
+                target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
+            except GatewaySigningUnavailable:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    failure_kind="gateway_signing_unavailable",
                 )
                 raise
-            except httpx.TimeoutException as exc:
-                await self._record_unknown(
-                    invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000)
-                )
-                raise ModelUnavailableError("MedMo request timed out") from exc
-            except httpx.HTTPError as exc:
-                await self._record_unknown(
-                    invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000)
-                )
-                raise ModelUnavailableError("MedMo is unavailable") from exc
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            # ``http.post`` has already consumed the complete non-stream body.
-            # Keep this distinct from the streaming response-header milestone.
-            _model_stage("stage_end", stage="body_received", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0)
-            if (
-                response.status_code in {429, 503}
-                and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
-            ):
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=elapsed_ms,
-                    upstream_http_status=response.status_code,
-                    failure_kind="gateway_admission_rejected",
-                    gateway_request_id=_gateway_request_id(response),
-                )
-                raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
-            if response.status_code != 200:
-                # A 5xx response may follow an upstream timeout after work was
-                # accepted. Mark the analytic outcome explicitly uncertain;
-                # the durable job remains quarantined and is never regenerated.
-                if 400 <= response.status_code < 500:
+            # Reserve immediately before the paid dispatch and settle after
+            # the response has been handled.  Admission, the analytics gate
+            # and local request signing above all issue no network call, so
+            # they are deliberately outside the reservation.  One completion
+            # is one gateway call, which is the unit the envelope prices.
+            # Title and summary completions are priced under ``auxiliary``
+            # (first-question fixes, 2026-10-11); the answer stays ``answer``.
+            try:
+                with paid_call_guard(ledger_category):
+                    try:
+                        response = await self._http.post(
+                            target,
+                            headers=headers,
+                            content=raw_body,
+                            timeout=httpx.Timeout(
+                                timeout_seconds,
+                                connect=self._settings.connect_timeout_seconds,
+                                pool=0.05,
+                            ),
+                        )
+                    except asyncio.CancelledError:
+                        await self._record_unknown(
+                            invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000)
+                        )
+                        raise
+                    except httpx.TimeoutException as exc:
+                        await self._record_unknown(
+                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000)
+                        )
+                        raise ModelUnavailableError("MedMo request timed out") from exc
+                    except httpx.HTTPError as exc:
+                        await self._record_unknown(
+                            invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000)
+                        )
+                        raise ModelUnavailableError("MedMo is unavailable") from exc
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    # ``http.post`` has already consumed the complete non-stream body.
+                    # Keep this distinct from the streaming response-header milestone.
+                    _model_stage("stage_end", stage="body_received", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0)
+                    if (
+                        response.status_code in {429, 503}
+                        and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
+                    ):
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=elapsed_ms,
+                            upstream_http_status=response.status_code,
+                            failure_kind="gateway_admission_rejected",
+                            gateway_request_id=_gateway_request_id(response),
+                        )
+                        raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+                    if response.status_code != 200:
+                        # A 5xx response may follow an upstream timeout after work was
+                        # accepted. Mark the analytic outcome explicitly uncertain;
+                        # the durable job remains quarantined and is never regenerated.
+                        if 400 <= response.status_code < 500:
+                            await self._record_terminal(
+                                invocation,
+                                outcome="failed",
+                                latency_ms=elapsed_ms,
+                                upstream_http_status=response.status_code,
+                                failure_kind="gateway_http_rejection",
+                                gateway_request_id=_gateway_request_id(response),
+                            )
+                        else:
+                            await self._record_unknown(
+                                invocation,
+                                "upstream_5xx",
+                                latency_ms=elapsed_ms,
+                                upstream_http_status=response.status_code,
+                                gateway_request_id=_gateway_request_id(response),
+                            )
+                        raise ModelUnavailableError("MedMo rejected the request")
+                    try:
+                        decoded = response.json()
+                    except ValueError as exc:
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=elapsed_ms,
+                            upstream_http_status=response.status_code,
+                            failure_kind="invalid_provider_response",
+                            gateway_request_id=_gateway_request_id(response),
+                        )
+                        raise ModelUnavailableError("MedMo returned an invalid response") from exc
+                    usage = _provider_usage(decoded, invocation=invocation)
+                    returned_model = _bounded_provider_text(decoded.get("model") if isinstance(decoded, dict) else None, 255)
+                    choices = decoded.get("choices") if isinstance(decoded, dict) else None
+                    finish_reason = _bounded_provider_text(
+                        choices[0].get("finish_reason") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None,
+                        64,
+                    )
+                    try:
+                        answer = decoded["choices"][0]["message"]["content"]
+                    except (KeyError, IndexError, TypeError) as exc:
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=elapsed_ms,
+                            upstream_http_status=response.status_code,
+                            failure_kind="invalid_provider_response",
+                            gateway_request_id=_gateway_request_id(response),
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelUnavailableError("MedMo returned an invalid response") from exc
+                    if not isinstance(answer, str) or not answer.strip():
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=elapsed_ms,
+                            upstream_http_status=response.status_code,
+                            failure_kind="incomplete_provider_output",
+                            gateway_request_id=_gateway_request_id(response),
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
+                    if len(answer.encode("utf-8")) > maximum_bytes:
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=elapsed_ms,
+                            upstream_http_status=response.status_code,
+                            failure_kind="provider_output_too_large",
+                            gateway_request_id=_gateway_request_id(response),
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelUnavailableError("MedMo answer exceeds the chat storage limit")
+                    # ``length`` means the provider stopped at its output budget.  A
+                    # nonempty, syntactically valid response is still real model
+                    # output: preserve it and retain the exact finish reason in the
+                    # model run.  We never continue or retry the paid request here.
                     await self._record_terminal(
                         invocation,
-                        outcome="failed",
-                        latency_ms=elapsed_ms,
-                        upstream_http_status=response.status_code,
-                        failure_kind="gateway_http_rejection",
-                        gateway_request_id=_gateway_request_id(response),
-                    )
-                else:
-                    await self._record_unknown(
-                        invocation,
-                        "upstream_5xx",
+                        outcome="succeeded",
                         latency_ms=elapsed_ms,
                         upstream_http_status=response.status_code,
                         gateway_request_id=_gateway_request_id(response),
+                        returned_model=returned_model,
+                        finish_reason=finish_reason,
+                        usage=usage,
                     )
-                raise ModelUnavailableError("MedMo rejected the request")
-            try:
-                decoded = response.json()
-            except ValueError as exc:
+                    _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
+                    return ModelAnswer(
+                        text=answer,
+                        completion_tokens=usage.output_tokens or 0,
+                        output_tokens=usage.output_tokens,
+                        input_tokens=usage.input_tokens,
+                        total_tokens=usage.total_tokens,
+                        cached_tokens=usage.cached_tokens,
+                        usage_source=usage.usage_source,
+                        returned_model=returned_model,
+                        finish_reason=finish_reason,
+                        gateway_request_id=_gateway_request_id(response),
+                    )
+            except PaidCallRefused:
+                # Budget is proven after the admission and analytics gates and
+                # before the first byte: the refusal spends nothing, but the
+                # model run is already open, so close it honestly.
                 await self._record_terminal(
                     invocation,
                     outcome="failed",
-                    latency_ms=elapsed_ms,
-                    upstream_http_status=response.status_code,
-                    failure_kind="invalid_provider_response",
-                    gateway_request_id=_gateway_request_id(response),
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    failure_kind="paid_budget_refused",
                 )
-                raise ModelUnavailableError("MedMo returned an invalid response") from exc
-            usage = _provider_usage(decoded, invocation=invocation)
-            returned_model = _bounded_provider_text(decoded.get("model") if isinstance(decoded, dict) else None, 255)
-            choices = decoded.get("choices") if isinstance(decoded, dict) else None
-            finish_reason = _bounded_provider_text(
-                choices[0].get("finish_reason") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None,
-                64,
-            )
-            try:
-                answer = decoded["choices"][0]["message"]["content"]
-            except (KeyError, IndexError, TypeError) as exc:
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=elapsed_ms,
-                    upstream_http_status=response.status_code,
-                    failure_kind="invalid_provider_response",
-                    gateway_request_id=_gateway_request_id(response),
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                )
-                raise ModelUnavailableError("MedMo returned an invalid response") from exc
-            if not isinstance(answer, str) or not answer.strip():
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=elapsed_ms,
-                    upstream_http_status=response.status_code,
-                    failure_kind="incomplete_provider_output",
-                    gateway_request_id=_gateway_request_id(response),
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                )
-                raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
-            if len(answer.encode("utf-8")) > maximum_bytes:
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=elapsed_ms,
-                    upstream_http_status=response.status_code,
-                    failure_kind="provider_output_too_large",
-                    gateway_request_id=_gateway_request_id(response),
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                )
-                raise ModelUnavailableError("MedMo answer exceeds the chat storage limit")
-            # ``length`` means the provider stopped at its output budget.  A
-            # nonempty, syntactically valid response is still real model
-            # output: preserve it and retain the exact finish reason in the
-            # model run.  We never continue or retry the paid request here.
-            await self._record_terminal(
-                invocation,
-                outcome="succeeded",
-                latency_ms=elapsed_ms,
-                upstream_http_status=response.status_code,
-                gateway_request_id=_gateway_request_id(response),
-                returned_model=returned_model,
-                finish_reason=finish_reason,
-                usage=usage,
-            )
-            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
-            return ModelAnswer(
-                text=answer,
-                completion_tokens=usage.output_tokens or 0,
-                output_tokens=usage.output_tokens,
-                input_tokens=usage.input_tokens,
-                total_tokens=usage.total_tokens,
-                cached_tokens=usage.cached_tokens,
-                usage_source=usage.usage_source,
-                returned_model=returned_model,
-                finish_reason=finish_reason,
-                gateway_request_id=_gateway_request_id(response),
-            )
+                raise
         except asyncio.CancelledError:
             if generation_started is not None:
                 _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - generation_started) * 1000), retry_count=0, transport_result="consumer_closed")
@@ -970,7 +1188,16 @@ class MedMoHttpChatClient:
         try:
             if invocation is not None and not await self._model_run_recorder.start(invocation):
                 raise AnalyticsCaptureUnavailable("model analytics start is unavailable")
-            target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
+            try:
+                target, headers, raw_body = self._gateway_request(payload=payload, invocation=invocation)
+            except GatewaySigningUnavailable:
+                await self._record_terminal(
+                    invocation,
+                    outcome="failed",
+                    latency_ms=int((time.monotonic() - started) * 1000),
+                    failure_kind="gateway_signing_unavailable",
+                )
+                raise
             decoder = _SSEEventDecoder()
             text_parts: list[str] = []
             output_bytes = 0
@@ -980,218 +1207,252 @@ class MedMoHttpChatClient:
             returned_model: str | None = None
             usage = ProviderUsage()
             gateway_request_id: str | None = None
+            # The paid dispatch is the streaming POST below.  It is issued
+            # when this coroutine body runs, not when the coroutine object is
+            # created, so the reservation is committed immediately before the
+            # first byte leaves — a guard around the *call* would have
+            # reserved nothing at dispatch time.  Every exit reconciles
+            # exactly once: a complete answer, a consumer disconnect (which
+            # arrives as a cancellation or a consumer exception) and any
+            # mid-stream protocol or transport error all leave this one
+            # ``with`` block once.  A stream is one gateway call, which is the
+            # unit the envelope prices — tokens are not metered here.
             try:
-                async with asyncio.timeout(timeout_seconds):
-                    async with self._http.stream(
-                        "POST",
-                        target,
-                        headers=headers,
-                        content=raw_body,
-                        timeout=httpx.Timeout(
-                            timeout_seconds,
-                            connect=self._settings.connect_timeout_seconds,
-                            pool=0.05,
-                        ),
-                    ) as response:
-                        gateway_request_id = _gateway_request_id(response)
-                        elapsed_ms = int((time.monotonic() - started) * 1000)
-                        _model_stage("stage_end", stage="upstream_headers", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, retry_count=0)
-                        if (
-                            response.status_code in {429, 503}
-                            and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
-                        ):
-                            await response.aread()
-                            await self._record_terminal(
-                                invocation,
-                                outcome="failed",
-                                latency_ms=elapsed_ms,
-                                upstream_http_status=response.status_code,
-                                failure_kind="gateway_admission_rejected",
-                                gateway_request_id=gateway_request_id,
-                            )
-                            raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
-                        if response.status_code != 200:
-                            await response.aread()
-                            if 400 <= response.status_code < 500:
-                                await self._record_terminal(
-                                    invocation,
-                                    outcome="failed",
-                                    latency_ms=elapsed_ms,
-                                    upstream_http_status=response.status_code,
-                                    failure_kind="gateway_http_rejection",
-                                    gateway_request_id=gateway_request_id,
-                                )
-                            else:
-                                await self._record_unknown(
-                                    invocation,
-                                    "upstream_5xx",
-                                    latency_ms=elapsed_ms,
-                                    upstream_http_status=response.status_code,
-                                    gateway_request_id=gateway_request_id,
-                                )
-                            raise ModelUnavailableError("MedMo rejected the request")
-                        async for raw_chunk in response.aiter_bytes():
-                            transport_bytes += len(raw_chunk)
-                            transport_chunks += 1
-                            for raw_event in decoder.feed(raw_chunk):
-                                if raw_event == "[DONE]":
+                with paid_call_guard("answer"):
+                    try:
+                        async with asyncio.timeout(timeout_seconds):
+                            async with self._http.stream(
+                                "POST",
+                                target,
+                                headers=headers,
+                                content=raw_body,
+                                timeout=httpx.Timeout(
+                                    timeout_seconds,
+                                    connect=self._settings.connect_timeout_seconds,
+                                    pool=0.05,
+                                ),
+                            ) as response:
+                                gateway_request_id = _gateway_request_id(response)
+                                elapsed_ms = int((time.monotonic() - started) * 1000)
+                                _model_stage("stage_end", stage="upstream_headers", invocation=invocation, outcome="success" if response.status_code < 400 else "failure", duration_ms=elapsed_ms, http_status=response.status_code, retry_count=0)
+                                if (
+                                    response.status_code in {429, 503}
+                                    and response.headers.get(GATEWAY_DISPATCH_STATE_HEADER) == "not-dispatched"
+                                ):
+                                    await response.aread()
+                                    await self._record_terminal(
+                                        invocation,
+                                        outcome="failed",
+                                        latency_ms=elapsed_ms,
+                                        upstream_http_status=response.status_code,
+                                        failure_kind="gateway_admission_rejected",
+                                        gateway_request_id=gateway_request_id,
+                                    )
+                                    raise GatewayAdmissionRejected("Gateway rejected before model dispatch")
+                                if response.status_code != 200:
+                                    await response.aread()
+                                    if 400 <= response.status_code < 500:
+                                        await self._record_terminal(
+                                            invocation,
+                                            outcome="failed",
+                                            latency_ms=elapsed_ms,
+                                            upstream_http_status=response.status_code,
+                                            failure_kind="gateway_http_rejection",
+                                            gateway_request_id=gateway_request_id,
+                                        )
+                                    else:
+                                        await self._record_unknown(
+                                            invocation,
+                                            "upstream_5xx",
+                                            latency_ms=elapsed_ms,
+                                            upstream_http_status=response.status_code,
+                                            gateway_request_id=gateway_request_id,
+                                        )
+                                    raise ModelUnavailableError("MedMo rejected the request")
+                                async for raw_chunk in response.aiter_bytes():
+                                    transport_bytes += len(raw_chunk)
+                                    transport_chunks += 1
+                                    for raw_event in decoder.feed(raw_chunk):
+                                        if raw_event == "[DONE]":
+                                            if done:
+                                                raise _SSEProtocolError("stream emitted more than one terminal event")
+                                            done = True
+                                            break
+                                        if done:
+                                            raise _SSEProtocolError("stream emitted data after [DONE]")
+                                        try:
+                                            event = json.loads(raw_event)
+                                        except json.JSONDecodeError as exc:
+                                            raise _SSEProtocolError("stream event is not valid JSON") from exc
+                                        if not isinstance(event, dict):
+                                            raise _SSEProtocolError("stream event must be an object")
+                                        if "error" in event:
+                                            error = event.get("error")
+                                            if (
+                                                isinstance(error, dict)
+                                                and error.get("code") == GATEWAY_STREAM_TIMEOUT_ERROR_CODE
+                                            ):
+                                                raise _SSEGatewayTimeout()
+                                            raise _SSEProtocolError("stream emitted an error payload")
+                                        returned_model = _bounded_provider_text(event.get("model"), 255) or returned_model
+                                        event_usage = _provider_usage(event, invocation=invocation)
+                                        if any(value is not None for value in event_usage.__dict__.values()):
+                                            usage = event_usage
+                                        choices = event.get("choices")
+                                        if choices is None or choices == []:
+                                            continue
+                                        if finish_reason is not None:
+                                            raise _SSEProtocolError("stream emitted choices after terminal finish")
+                                        if not isinstance(choices, list) or not isinstance(choices[0], dict):
+                                            raise _SSEProtocolError("stream choices are invalid")
+                                        choice = choices[0]
+                                        if choice.get("index", 0) != 0:
+                                            raise _SSEProtocolError("stream first choice is not index zero")
+                                        candidate_finish = _bounded_provider_text(choice.get("finish_reason"), 64)
+                                        delta = choice.get("delta")
+                                        if delta is not None:
+                                            if not isinstance(delta, dict):
+                                                raise _SSEProtocolError("stream delta is invalid")
+                                            content = delta.get("content")
+                                            if content is not None:
+                                                if not isinstance(content, str):
+                                                    raise _SSEProtocolError("stream content is invalid")
+                                                if content:
+                                                    output_bytes += len(content.encode("utf-8"))
+                                                    if output_bytes > maximum_bytes:
+                                                        raise _SSEProtocolError("stream output exceeds the chat storage limit")
+                                                    # Awaiting makes callback order and backpressure explicit; only
+                                                    # answer text reaches the consumer, never reasoning/tool deltas.
+                                                    if not first_content_logged:
+                                                        first_content_logged = True
+                                                        _model_stage("stage_end", stage="first_content_received", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks)
+                                                    await on_delta(content)
+                                                    text_parts.append(content)
+                                        # OpenAI-compatible providers may put the final
+                                        # content delta and finish reason in the same event.
+                                        # It becomes terminal only after that delta is kept.
+                                        if candidate_finish is not None:
+                                            finish_reason = candidate_finish
                                     if done:
-                                        raise _SSEProtocolError("stream emitted more than one terminal event")
-                                    done = True
-                                    break
-                                if done:
-                                    raise _SSEProtocolError("stream emitted data after [DONE]")
-                                try:
-                                    event = json.loads(raw_event)
-                                except json.JSONDecodeError as exc:
-                                    raise _SSEProtocolError("stream event is not valid JSON") from exc
-                                if not isinstance(event, dict):
-                                    raise _SSEProtocolError("stream event must be an object")
-                                if "error" in event:
-                                    raise _SSEProtocolError("stream emitted an error payload")
-                                returned_model = _bounded_provider_text(event.get("model"), 255) or returned_model
-                                event_usage = _provider_usage(event, invocation=invocation)
-                                if any(value is not None for value in event_usage.__dict__.values()):
-                                    usage = event_usage
-                                choices = event.get("choices")
-                                if choices is None or choices == []:
-                                    continue
-                                if finish_reason is not None:
-                                    raise _SSEProtocolError("stream emitted choices after terminal finish")
-                                if not isinstance(choices, list) or not isinstance(choices[0], dict):
-                                    raise _SSEProtocolError("stream choices are invalid")
-                                choice = choices[0]
-                                if choice.get("index", 0) != 0:
-                                    raise _SSEProtocolError("stream first choice is not index zero")
-                                candidate_finish = _bounded_provider_text(choice.get("finish_reason"), 64)
-                                delta = choice.get("delta")
-                                if delta is not None:
-                                    if not isinstance(delta, dict):
-                                        raise _SSEProtocolError("stream delta is invalid")
-                                    content = delta.get("content")
-                                    if content is not None:
-                                        if not isinstance(content, str):
-                                            raise _SSEProtocolError("stream content is invalid")
-                                        if content:
-                                            output_bytes += len(content.encode("utf-8"))
-                                            if output_bytes > maximum_bytes:
-                                                raise _SSEProtocolError("stream output exceeds the chat storage limit")
-                                            # Awaiting makes callback order and backpressure explicit; only
-                                            # answer text reaches the consumer, never reasoning/tool deltas.
-                                            if not first_content_logged:
-                                                first_content_logged = True
-                                                _model_stage("stage_end", stage="first_content_received", invocation=invocation, outcome="success", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks)
-                                            await on_delta(content)
-                                            text_parts.append(content)
-                                # OpenAI-compatible providers may put the final
-                                # content delta and finish reason in the same event.
-                                # It becomes terminal only after that delta is kept.
-                                if candidate_finish is not None:
-                                    finish_reason = candidate_finish
-                            if done:
-                                break
-                        if not done:
-                            for raw_event in decoder.finish():
-                                if raw_event == "[DONE]":
-                                    if done:
-                                        raise _SSEProtocolError("stream emitted more than one terminal event")
-                                    done = True
-                                else:
-                                    raise _SSEProtocolError("stream ended with an incomplete SSE event")
-            except asyncio.CancelledError:
-                await self._record_unknown(
-                    invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                )
-                raise
-            except (TimeoutError, httpx.TimeoutException):
-                await self._record_unknown(
-                    invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                )
-                raise ModelUnavailableError("MedMo stream timed out") from None
-            except httpx.HTTPError as exc:
-                await self._record_unknown(
-                    invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                )
-                raise ModelUnavailableError("MedMo is unavailable") from exc
-            except _SSEProtocolError as exc:
+                                        break
+                                if not done:
+                                    for raw_event in decoder.finish():
+                                        if raw_event == "[DONE]":
+                                            if done:
+                                                raise _SSEProtocolError("stream emitted more than one terminal event")
+                                            done = True
+                                        else:
+                                            raise _SSEProtocolError("stream ended with an incomplete SSE event")
+                    except asyncio.CancelledError:
+                        await self._record_unknown(
+                            invocation, "cancelled", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                        )
+                        raise
+                    except (TimeoutError, httpx.TimeoutException):
+                        await self._record_unknown(
+                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                        )
+                        raise ModelUnavailableError("MedMo stream timed out") from None
+                    except _SSEGatewayTimeout:
+                        await self._record_unknown(
+                            invocation, "timeout", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                        )
+                        raise ModelUnavailableError("MedMo stream timed out") from None
+                    except httpx.HTTPError as exc:
+                        await self._record_unknown(
+                            invocation, "transport", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                        )
+                        raise ModelUnavailableError("MedMo is unavailable") from exc
+                    except _SSEProtocolError as exc:
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            upstream_http_status=200,
+                            failure_kind="invalid_provider_response",
+                            gateway_request_id=gateway_request_id,
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelUnavailableError("MedMo returned an invalid stream") from exc
+                    except GatewayAdmissionRejected:
+                        raise
+                    except ModelUnavailableError:
+                        raise
+                    except Exception as exc:
+                        # A consumer failure can close a live response after dispatch;
+                        # it must not be recorded as a failed model answer or retried.
+                        await self._record_unknown(
+                            invocation, "stream_consumer", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
+                        )
+                        raise ModelUnavailableError("MedMo stream was interrupted") from exc
+                    if not done or finish_reason is None:
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            upstream_http_status=200,
+                            failure_kind="invalid_provider_response",
+                            gateway_request_id=gateway_request_id,
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelUnavailableError("MedMo stream ended without a complete answer")
+                    if not "".join(text_parts).strip():
+                        await self._record_terminal(
+                            invocation,
+                            outcome="failed",
+                            latency_ms=int((time.monotonic() - started) * 1000),
+                            upstream_http_status=200,
+                            failure_kind="incomplete_provider_output",
+                            gateway_request_id=gateway_request_id,
+                            returned_model=returned_model,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                        )
+                        raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
+                    # An explicit output-budget finish with collected text is a
+                    # completed transport result, even when its prose may be
+                    # truncated.  Persist it once and expose ``finish_reason`` for
+                    # honest downstream presentation; do not generate a continuation.
+                    elapsed_ms = int((time.monotonic() - started) * 1000)
+                    await self._record_terminal(
+                        invocation,
+                        outcome="succeeded",
+                        latency_ms=elapsed_ms,
+                        upstream_http_status=200,
+                        gateway_request_id=gateway_request_id,
+                        returned_model=returned_model,
+                        finish_reason=finish_reason,
+                        usage=usage,
+                    )
+                    _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
+                    _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
+                    return ModelAnswer(
+                        text="".join(text_parts),
+                        completion_tokens=usage.output_tokens or 0,
+                        output_tokens=usage.output_tokens,
+                        input_tokens=usage.input_tokens,
+                        total_tokens=usage.total_tokens,
+                        cached_tokens=usage.cached_tokens,
+                        usage_source=usage.usage_source,
+                        returned_model=returned_model,
+                        finish_reason=finish_reason,
+                        gateway_request_id=gateway_request_id,
+                    )
+            except PaidCallRefused:
+                # Budget is proven after the admission and analytics gates and
+                # before the first byte: the refusal spends nothing, but the
+                # model run is already open, so close it honestly.
                 await self._record_terminal(
                     invocation,
                     outcome="failed",
                     latency_ms=int((time.monotonic() - started) * 1000),
-                    upstream_http_status=200,
-                    failure_kind="invalid_provider_response",
-                    gateway_request_id=gateway_request_id,
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
+                    failure_kind="paid_budget_refused",
                 )
-                raise ModelUnavailableError("MedMo returned an invalid stream") from exc
-            except GatewayAdmissionRejected:
                 raise
-            except ModelUnavailableError:
-                raise
-            except Exception as exc:
-                # A consumer failure can close a live response after dispatch;
-                # it must not be recorded as a failed model answer or retried.
-                await self._record_unknown(
-                    invocation, "stream_consumer", latency_ms=int((time.monotonic() - started) * 1000), gateway_request_id=gateway_request_id
-                )
-                raise ModelUnavailableError("MedMo stream was interrupted") from exc
-            if not done or finish_reason is None:
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    upstream_http_status=200,
-                    failure_kind="invalid_provider_response",
-                    gateway_request_id=gateway_request_id,
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                )
-                raise ModelUnavailableError("MedMo stream ended without a complete answer")
-            if not "".join(text_parts).strip():
-                await self._record_terminal(
-                    invocation,
-                    outcome="failed",
-                    latency_ms=int((time.monotonic() - started) * 1000),
-                    upstream_http_status=200,
-                    failure_kind="incomplete_provider_output",
-                    gateway_request_id=gateway_request_id,
-                    returned_model=returned_model,
-                    finish_reason=finish_reason,
-                    usage=usage,
-                )
-                raise ModelOutputIncompleteError("MedMo returned an incomplete answer")
-            # An explicit output-budget finish with collected text is a
-            # completed transport result, even when its prose may be
-            # truncated.  Persist it once and expose ``finish_reason`` for
-            # honest downstream presentation; do not generate a continuation.
-            elapsed_ms = int((time.monotonic() - started) * 1000)
-            await self._record_terminal(
-                invocation,
-                outcome="succeeded",
-                latency_ms=elapsed_ms,
-                upstream_http_status=200,
-                gateway_request_id=gateway_request_id,
-                returned_model=returned_model,
-                finish_reason=finish_reason,
-                usage=usage,
-            )
-            _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
-            _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
-            return ModelAnswer(
-                text="".join(text_parts),
-                completion_tokens=usage.output_tokens or 0,
-                output_tokens=usage.output_tokens,
-                input_tokens=usage.input_tokens,
-                total_tokens=usage.total_tokens,
-                cached_tokens=usage.cached_tokens,
-                usage_source=usage.usage_source,
-                returned_model=returned_model,
-                finish_reason=finish_reason,
-                gateway_request_id=gateway_request_id,
-            )
         except asyncio.CancelledError:
             _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, transport_result="consumer_closed")
             _model_stage("stage_end", stage="generation", invocation=invocation, outcome="cancelled", duration_ms=int((time.monotonic() - started) * 1000), retry_count=0, transport_result="consumer_closed")
@@ -1215,6 +1476,7 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=None,
             maximum_bytes=12_000,
+            ledger_category="auxiliary",
         )
         return answer.text.strip()
 
@@ -1237,6 +1499,7 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=invocation,
             maximum_bytes=12_000,
+            ledger_category="auxiliary",
         )
 
     async def complete_metadata(self, *, messages: list[ChatMessage], max_tokens: int) -> str:
@@ -1251,6 +1514,7 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=None,
             maximum_bytes=1024,
+            ledger_category="auxiliary",
         )
         return answer.text
 
@@ -1266,6 +1530,7 @@ class MedMoHttpChatClient:
             timeout_seconds=self._settings.summary_timeout_seconds,
             invocation=invocation,
             maximum_bytes=1024,
+            ledger_category="auxiliary",
         )
 
     async def _record_terminal(
@@ -1403,12 +1668,29 @@ def _with_actual_request_snapshot(
             return invocation
         role = message.get("role")
         content = message.get("content")
-        if role not in {"system", "user", "assistant", "tool"} or not isinstance(content, str) or not content:
+        if role not in {"system", "user", "assistant", "tool"}:
             return invocation
-        total_bytes += len(content.encode("utf-8"))
+        if isinstance(content, str):
+            text_content = content
+        elif isinstance(content, list):
+            # Preserve only prompt text for durable analytics.  Image bytes/data
+            # URIs are deliberately never recorded in ModelRun snapshots.
+            text_parts = [
+                part.get("text")
+                for part in content
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            ]
+            if len(text_parts) != 1:
+                return invocation
+            text_content = text_parts[0]
+        else:
+            return invocation
+        if not text_content:
+            return invocation
+        total_bytes += len(text_content.encode("utf-8"))
         if len(snapshots) >= 64 or total_bytes > 65_535:
             return invocation
-        snapshots.append(PromptMessageSnapshot(role=role, content=content))
+        snapshots.append(PromptMessageSnapshot(role=role, content=text_content))
     return replace(
         invocation,
         prompt_messages=tuple(snapshots),
@@ -1463,6 +1745,22 @@ def _summary_text_and_output_tokens(result: ModelAnswer | str) -> tuple[str, int
     return str(result), None
 
 
+def _gateway_chat_message(message: ChatMessage) -> dict[str, Any]:
+    """Render text plus at most one server-verified native image for Gateway."""
+
+    if message.image is None:
+        return {"role": message.role, "content": message.content}
+    if message.role != "user":
+        raise ValueError("only a user question may carry a native image")
+    return {
+        "role": message.role,
+        "content": [
+            {"type": "text", "text": message.content},
+            {"type": "image_url", "image_url": {"url": message.image.data_uri}},
+        ],
+    }
+
+
 def _gateway_request_id(response: httpx.Response) -> str | None:
     value = response.headers.get("X-Request-ID", "").strip()
     return value[:255] if value else None
@@ -1476,6 +1774,7 @@ async def stream_chat_answer(
     messages: list[ChatMessage],
     invocation: ModelInvocation,
     on_delta: StreamDeltaCallback,
+    response_format: dict[str, Any] | None = None,
 ) -> ModelAnswer:
     """Run the chat-only LangGraph stream for a durable worker callback.
 
@@ -1493,12 +1792,22 @@ async def stream_chat_answer(
         message_type = message_types.get(message.role)
         if message_type is None:
             raise ValueError(f"unsupported MedMo stream role: {message.role}")
-        rendered.append(message_type(content=message.content))
+        if message.image is None:
+            rendered.append(message_type(content=message.content))
+        else:
+            rendered.append(message_type(
+                content=[
+                    {"type": "text", "text": message.content},
+                    {"type": "image_url", "image_url": {"url": message.image.data_uri}},
+                ],
+                additional_kwargs={"raven_verified_image": message.image},
+            ))
     model = MedMoChatModel(
         client=client,
         user_id=user_id,
         chat_id=chat_id,
         invocation=invocation,
+        response_format=response_format,
     )
     return await run_graph_stream(model=model, messages=rendered, on_delta=on_delta)
 
@@ -1511,6 +1820,7 @@ async def _generate_with_telemetry(
     messages: list[ChatMessage],
     invocation: ModelInvocation,
     on_delta: StreamDeltaCallback | None = None,
+    response_format: dict[str, Any] | None = None,
 ) -> ModelAnswer | str:
     method = getattr(llm, "generate_with_telemetry", None)
     if callable(method):
@@ -1522,10 +1832,44 @@ async def _generate_with_telemetry(
         }
         if on_delta is not None:
             arguments["on_delta"] = on_delta
+        if response_format is not None:
+            arguments["response_format"] = response_format
         return await method(**arguments)
+    if response_format is not None:
+        raise ModelUnavailableError("This model client does not support structured output")
     if on_delta is not None:
         raise ModelUnavailableError("This model client does not support streaming")
     return await llm.generate(user_id=user_id, chat_id=chat_id, messages=messages)
+
+
+def _validated_structured_answer_response_format(value: object) -> dict[str, Any]:
+    """Allow only the one reviewed provider JSON-schema envelope.
+
+    The environment capability gate chooses whether this is sent; this
+    validation is not evidence that the serving SGLang build honors it.
+    """
+
+    from scr.stores.library.answer_contract import structured_answer_json_schema
+
+    expected = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "raven_library_answer_v1",
+            "strict": True,
+            "schema": structured_answer_json_schema(),
+        },
+    }
+    visual_only_expected = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "raven_library_answer_v2",
+            "strict": True,
+            "schema": structured_answer_json_schema(allow_visual_observation=True),
+        },
+    }
+    if value not in (expected, visual_only_expected):
+        raise ValueError("structured answer response format is invalid")
+    return value
 
 
 async def _summarize_rendered_with_telemetry(
@@ -1543,33 +1887,6 @@ async def _summarize_rendered_with_telemetry(
     return await llm.summarize(messages=prompt, max_tokens=max_tokens)
 
 
-async def _summarize_with_telemetry(
-    llm: AsyncMedMoClient,
-    *,
-    transcript: list[ChatMessage],
-    prior_summary: str | None,
-    max_tokens: int,
-    invocation: ModelInvocation,
-) -> ModelAnswer | str:
-    return await _summarize_rendered_with_telemetry(
-        llm,
-        rendered_transcript=_render_summary_transcript(transcript),
-        prior_summary=prior_summary,
-        max_tokens=max_tokens,
-        invocation=invocation,
-    )
-
-
-async def _bind_model_answer(llm: AsyncMedMoClient, invocation: ModelInvocation) -> bool:
-    """Best-effort binding only after the authoritative reply has committed."""
-
-    recorder = getattr(llm, "_model_run_recorder", None)
-    bind = getattr(recorder, "bind_answer", None)
-    if callable(bind):
-        return bool(await bind(invocation))
-    return True
-
-
 async def _complete_metadata_with_telemetry(
     llm: AsyncMedMoClient,
     *,
@@ -1585,75 +1902,15 @@ async def _complete_metadata_with_telemetry(
 
 
 class RavenChatStore:
-    """Short SQL transactions around the existing two-table repositories."""
+    """Readiness checks over the native assistant schema.
 
-    def __init__(self, crud: SQLAlchemyRavenChatCrud, *, model_used: str) -> None:
+    The legacy projection reads and writes this store used to front
+    (``prepare``/``persist_reply``/summaries/facts) were removed with the
+    non-native mode; readiness and the dispatchers still need these two.
+    """
+
+    def __init__(self, crud: SQLAlchemyRavenChatCrud) -> None:
         self._crud = crud
-        self._model_used = model_used
-
-    def prepare(
-        self,
-        *,
-        adapter: RavenPersistenceAdapter,
-        access: StudentAccessContext,
-        channel_id: str,
-        question_id: str,
-        question: str,
-        reply_id: UUID,
-        history_limit: int,
-        history_char_budget: int,
-    ) -> tuple[str | None, PersistentChatMemory]:
-        chat_id = adapter.chat_id_for_channel(channel_id)
-        # The acceptance transaction already created the owned chat and
-        # source message under its durable job identity. A worker must only
-        # load them: re-creating source state after a stale lease could revive
-        # a chat the student deleted while generation was in flight.
-        existing = self._crud.existing_message(access=access, chat_id=chat_id, message_id=reply_id)
-        if existing is not None:
-            if existing.role != "assistant":
-                raise RavenPersistenceError("reply identifier is not an assistant message")
-            return existing.content, PersistentChatMemory(None, (), (), question)
-        loaded = self._crud.load_memory_context(
-            access=access,
-            chat_id=chat_id,
-            recent_limit=history_limit,
-            through_message_id=adapter.message_id_for_source(channel_id, question_id),
-        )
-        return None, PersistentChatMemory(
-            summary=loaded.summary,
-            recent_messages=tuple(
-                ChatMessage(role=record.role, content=record.content)
-                for record in loaded.recent_messages
-            ),
-            approved_facts=tuple(
-                ApprovedMemoryFact(id=str(fact.id), kind=fact.kind, content=fact.content)
-                for fact in loaded.facts
-            ),
-            question=question,
-        )
-
-    def persist_reply(
-        self,
-        *,
-        adapter: RavenPersistenceAdapter,
-        access: StudentAccessContext,
-        channel_id: str,
-        reply_id: UUID,
-        answer: str,
-        elapsed_ms: int,
-        completion_tokens: int | None,
-    ) -> str:
-        chat_id = adapter.chat_id_for_channel(channel_id)
-        return self._crud.persist_message(
-            access=access,
-            chat_id=chat_id,
-            message_id=reply_id,
-            role="assistant",
-            content=answer,
-            response_time_ms=elapsed_ms,
-            model_used=self._model_used,
-            token_count=completion_tokens,
-        ).content
 
     def ping(self) -> None:
         self._crud.ping()
@@ -1661,30 +1918,16 @@ class RavenChatStore:
     def verify_schema(self) -> None:
         self._crud.verify_schema()
 
-    def summarize_work(self, *, access: StudentAccessContext, chat_id: UUID, recent_limit: int, source_limit: int):
-        return self._crud.load_summary_work(
-            access=access,
-            chat_id=chat_id,
-            recent_limit=recent_limit,
-            source_limit=source_limit,
-        )
-
-    def save_summary(self, **kwargs: Any) -> bool:
-        return self._crud.compare_and_set_summary(**kwargs)
-
-    def add_approved_fact(self, **kwargs: Any):
-        return self._crud.add_approved_memory_fact(**kwargs)
-
-    def delete_approved_fact(self, **kwargs: Any) -> None:
-        self._crud.delete_memory_fact(**kwargs)
-
-    def touch_used_memory_facts(self, **kwargs: Any) -> None:
-        """Record only fact IDs included in the bounded prompt, never candidates."""
-
-        self._crud.touch_memory_facts(**kwargs)
-
 
 class RavenChatService:
+    """Shared chat-model plumbing for the native handler.
+
+    It owns no request flow of its own any more: the synchronous ``answer`` and
+    the projection memory-fact chain were caller-less and went with the legacy
+    mode.  The native job handler reads ``_adapter``, ``_llm``, ``_leases``,
+    ``_settings`` and ``_memory`` from it; readiness reads ``_store``.
+    """
+
     def __init__(
         self,
         *,
@@ -1697,212 +1940,10 @@ class RavenChatService:
         self._adapter, self._store, self._llm, self._leases, self._settings = adapter, store, llm, leases, settings
         self._memory = SQLChatMemoryOrchestrator(token_budget=settings.memory_token_budget)
 
-    async def answer(self, request: RavenChatRequest) -> RavenChatResponse:
-        request_started = time.monotonic()
-        access = StudentAccessContext(user_id=request.owner_user_id, role="student", course_offering_ids=())
-        channel = request.channel_id.strip()
-        reply_id = _reply_id(self._adapter.site, channel, request.question_message_id)
-        lease = await self._leases.acquire(key=f"raven-chat:{self._adapter.site}:{channel}", lease_seconds=self._settings.lock_lease_seconds)
-        if lease is None:
-            raise ChatBusyError("This channel is already being processed")
-        try:
-            with anyio.fail_after(self._settings.request_timeout_seconds):
-                await lease.assert_held()
-                # Compatibility path only: native Raven now uses durable
-                # `/v1/raven/jobs`, whose acceptance transaction owns this
-                # source write. Keep legacy sync callers working without
-                # letting the worker path recreate stale source state.
-                await anyio.to_thread.run_sync(
-                    partial(
-                        self._adapter.persist_question,
-                        access=access,
-                        channel_id=channel,
-                        source_message_id=request.question_message_id,
-                        content=request.question,
-                    )
-                )
-                existing, persistent_memory = await anyio.to_thread.run_sync(
-                    partial(
-                        self._store.prepare,
-                        adapter=self._adapter,
-                        access=access,
-                        channel_id=channel,
-                        question_id=request.question_message_id,
-                        question=request.question,
-                        reply_id=reply_id,
-                        history_limit=self._settings.history_limit,
-                        history_char_budget=self._settings.history_char_budget,
-                    )
-                )
-                await lease.assert_held()
-                if existing is not None:
-                    return RavenChatResponse(reply=existing, replayed=True, reply_message_id=str(reply_id))
-                history = self._memory.assemble(access=access, persistent=persistent_memory)
-                started = time.monotonic()
-                chat_id = self._adapter.chat_id_for_channel(channel)
-                invocation = ModelInvocation(
-                    run_id=uuid4(),
-                    chat_id=chat_id,
-                    kind="answer",
-                    configured_model=self._settings.medmo_model,
-                    owner=access,
-                    logical_request_id=request.question_message_id,
-                    triggering_message_id=self._adapter.message_id_for_source(channel, request.question_message_id),
-                    answer_message_id=reply_id,
-                    prompt_version="raven-answer-v1",
-                )
-                model_answer = await _generate_with_telemetry(
-                    self._llm,
-                    user_id=access.user_id,
-                    chat_id=chat_id,
-                    messages=history,
-                    invocation=invocation,
-                )
-                if isinstance(model_answer, ModelAnswer):
-                    answer, completion_tokens = model_answer.text, model_answer.output_tokens
-                elif isinstance(model_answer, str):  # test/legacy adapter contract
-                    answer, completion_tokens = model_answer, None
-                else:
-                    raise ModelUnavailableError("MedMo returned an invalid answer")
-                if not answer.strip() or len(answer.encode("utf-8")) > MAX_TEXT_BYTES:
-                    raise ModelUnavailableError("MedMo returned an invalid answer")
-                await lease.assert_held()
-                persisted = await anyio.to_thread.run_sync(
-                    partial(
-                        self._store.persist_reply,
-                        adapter=self._adapter,
-                        access=access,
-                        channel_id=channel,
-                        reply_id=reply_id,
-                        answer=answer,
-                        elapsed_ms=int((time.monotonic() - started) * 1000),
-                        completion_tokens=completion_tokens,
-                    )
-                )
-                await _bind_model_answer(self._llm, invocation)
-                await lease.assert_held()
-        except TimeoutError as exc:
-            raise ModelUnavailableError("Raven chat request exceeded its timeout") from exc
-        finally:
-            await lease.release()
-
-        # The durable reply above is already committed. Summary refresh uses a
-        # small separate budget and may fail without changing the successful
-        # answer returned to Raven; it is never a background fire-and-forget.
-        remaining = max(0.0, self._settings.request_timeout_seconds - (time.monotonic() - request_started))
-        await self._refresh_summary(
-            access=access,
-            channel_id=channel,
-            time_budget=min(self._settings.summary_total_timeout_seconds, remaining),
-        )
-        return RavenChatResponse(reply=persisted, replayed=False, reply_message_id=str(reply_id))
-
-    async def _refresh_summary(
-        self, *, access: StudentAccessContext, channel_id: str, time_budget: float
-    ) -> None:
-        if time_budget <= 0:
-            return
-        try:
-            with anyio.move_on_after(time_budget) as scope:
-                work = await anyio.to_thread.run_sync(
-                    partial(
-                        self._store.summarize_work,
-                        access=access,
-                        chat_id=self._adapter.chat_id_for_channel(channel_id),
-                        recent_limit=self._settings.history_limit,
-                        source_limit=self._settings.summary_source_limit,
-                    )
-                )
-                if work is None:
-                    return
-                chat, records, prior_summary = work
-                selected_records = select_summary_records(records, source_byte_budget=self._settings.summary_char_budget)
-                if not selected_records:
-                    return
-                transcript = [
-                    ChatMessage(role=record.role, content=record.content)
-                    for record in selected_records
-                ]
-                chunked = await summarize_records_with_telemetry(
-                    self._llm,
-                    transcript=transcript,
-                    prior_summary=prior_summary,
-                    max_tokens=self._settings.summary_max_tokens,
-                    source_byte_budget=self._settings.summary_char_budget,
-                    invocation_for_chunk=lambda index: ModelInvocation(
-                        run_id=uuid4(),
-                        chat_id=self._adapter.chat_id_for_channel(channel_id),
-                        kind="summary",
-                        configured_model=self._settings.medmo_model,
-                        owner=access,
-                        logical_request_id=f"{channel_id}:summary:{chat.summary_version}:chunk:{index}",
-                        triggering_message_id=selected_records[-1].id,
-                        prompt_version="raven-summary-v2",
-                    ),
-                )
-                if scope.cancel_called or chunked is None:
-                    return
-                summary, summary_output_tokens = chunked
-                await anyio.to_thread.run_sync(
-                    partial(
-                        self._store.save_summary,
-                        access=access,
-                        chat_id=self._adapter.chat_id_for_channel(channel_id),
-                        expected_version=chat.summary_version,
-                        expected_through_message_id=chat.summary_through_message_id,
-                        summary=summary,
-                        summary_token_count=summary_output_tokens,
-                        through_message_id=selected_records[-1].id,
-                    )
-                )
-        except Exception as exc:
-            LOGGER.warning("raven_chat_summary_refresh_failed type=%s", type(exc).__name__)
-
-    async def approve_memory_fact(self, request: RavenMemoryFactRequest) -> RavenMemoryFactResponse:
-        if request.owner_user_id != request.approved_by_user_id:
-            raise PermissionError("memory approval must be made by the owning student")
-        access = StudentAccessContext(user_id=request.owner_user_id, role="student", course_offering_ids=())
-        channel = request.channel_id.strip()
-        source_message_id = self._adapter.message_id_for_source(channel, request.source_message_id)
-        fact_id = uuid5(
-            RAVEN_PERSISTENCE_NAMESPACE,
-            json.dumps(
-                ["raven-memory-fact-v1", self._adapter.site, channel, request.source_message_id, request.kind, request.fact],
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ),
-        )
-        await anyio.to_thread.run_sync(
-            partial(
-                self._store.add_approved_fact,
-                access=access,
-                fact_id=fact_id,
-                source_chat_id=self._adapter.chat_id_for_channel(channel),
-                source_message_id=source_message_id,
-                approved_by_user_id=request.approved_by_user_id,
-                content=request.fact,
-                kind=request.kind,
-            )
-        )
-        return RavenMemoryFactResponse(fact_id=str(fact_id))
-
-    async def forget_memory_fact(self, request: RavenMemoryForgetRequest) -> None:
-        access = StudentAccessContext(user_id=request.owner_user_id, role="student", course_offering_ids=())
-        await anyio.to_thread.run_sync(
-            partial(self._store.delete_approved_fact, access=access, fact_id=request.fact_id)
-        )
-
 
 def _mounted_service(request: Request) -> RavenChatService:
     service = getattr(request.app.state, "chat_service", None)
     if not isinstance(service, RavenChatService):
-        raise HTTPException(status_code=503, detail="chat_not_configured")
-    return service
-
-
-def _mounted_job_service(request: Request) -> RavenJobService:
-    service = getattr(request.app.state, "raven_job_service", None)
-    if not isinstance(service, RavenJobService):
         raise HTTPException(status_code=503, detail="chat_not_configured")
     return service
 
@@ -1932,24 +1973,43 @@ async def _require_mounted_bridge(request: Request) -> ServicePrincipal:
     )
 
 
-async def _verify_native_job_subject(request: Request, payload: RavenJobStatusRequest) -> None:
-    """Recheck live native ownership before status or cancellation reads."""
+def _native_source_http_error(error: Exception) -> HTTPException:
+    """Map a native Raven resolver failure to the bridge's existence-oracle rule.
 
-    if not getattr(request.app.state, "raven_native_persistence_enabled", False):
-        return
+    A denied source answers exactly like an absent one (404 ``not_found``), so
+    a caller cannot learn whether another student's channel or message
+    exists.  A bridge outage is retryable (503 with ``Retry-After``) and must
+    not be cached as an absence.  Neither body echoes an identifier.
+    """
+
+    if isinstance(error, RavenNativeSourceUnavailable):
+        return HTTPException(
+            status_code=503,
+            detail="native_source_unavailable",
+            headers={"Retry-After": str(error.retry_after_seconds)},
+        )
+    return HTTPException(status_code=404, detail="not_found")
+
+
+async def _verify_native_job_subject(request: Request, payload: RavenJobStatusRequest):
+    """Recheck live native ownership before status, cancellation, or citations."""
+
     lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
     if lifecycle is None:
         raise HTTPException(status_code=503, detail="native_persistence_not_configured")
-    source = await anyio.to_thread.run_sync(
-        partial(
-            lifecycle.resolve_question,
-            access=StudentAccessContext(
-                user_id=payload.owner_user_id, role="student", course_offering_ids=()
-            ),
-            channel_id=payload.channel_id,
-            message_id=payload.question_message_id,
+    try:
+        source = await anyio.to_thread.run_sync(
+            partial(
+                lifecycle.resolve_question,
+                access=StudentAccessContext(
+                    user_id=payload.owner_user_id, role="student", course_offering_ids=()
+                ),
+                channel_id=payload.channel_id,
+                message_id=payload.question_message_id,
+            )
         )
-    )
+    except (RavenNativeSourceDenied, RavenNativeSourceUnavailable) as exc:
+        raise _native_source_http_error(exc) from exc
     if (
         source.owner_user_id != payload.owner_user_id
         or source.site != _mounted_settings(request).site
@@ -1958,6 +2018,7 @@ async def _verify_native_job_subject(request: Request, payload: RavenJobStatusRe
         or source.source_revision != payload.source_revision
     ):
         raise HTTPException(status_code=404, detail="not_found")
+    return source
 
 
 @raven_router.post(
@@ -1970,6 +2031,7 @@ async def _verify_native_job_subject(request: Request, payload: RavenJobStatusRe
     summary="Durably accept a Raven question",
     responses={
         **_S2S_UNAVAILABLE_RESPONSE,
+        404: {"model": ApiErrorResponse, "description": "The source is not available to this owner."},
         409: {"model": ApiErrorResponse, "description": "The immutable job binding conflicts."},
     },
 )
@@ -1980,44 +2042,89 @@ async def mounted_raven_job(
 
     try:
         require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
-        if getattr(request.app.state, "raven_native_persistence_enabled", False):
-            lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
-            if lifecycle is None:
-                # Native mode must be explicitly composed with a server-side
-                # Raven resolver and native ledger.  Never fall back to the
-                # projection path after an operator enables it.
-                raise HTTPException(status_code=503, detail="native_persistence_not_configured")
-            access = StudentAccessContext(
-                user_id=payload.owner_user_id,
-                role="student",
-                course_offering_ids=(),
+        lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
+        if lifecycle is None:
+            # Native acceptance must be explicitly composed with a
+            # server-side Raven resolver and native ledger.  There is no
+            # projection path to fall back to.
+            raise HTTPException(status_code=503, detail="native_persistence_not_configured")
+        access = StudentAccessContext(
+            user_id=payload.owner_user_id,
+            role="student",
+            course_offering_ids=(),
+        )
+        # Resolve and compare all bridge evidence before it can create a
+        # durable job.  A bad S2S payload must leave no pending work.
+        # The concrete Frappe reader is synchronous by design and may
+        # wait on its private S2S endpoint. Keep that I/O off FastAPI's
+        # request loop before any durable acceptance begins.
+        source = await anyio.to_thread.run_sync(
+            partial(
+                lifecycle.resolve_question,
+                access=access,
+                channel_id=payload.channel_id,
+                message_id=payload.question_message_id,
             )
-            # Resolve and compare all bridge evidence before it can create a
-            # durable job.  A bad S2S payload must leave no pending work.
-            # The concrete Frappe reader is synchronous by design and may
-            # wait on its private S2S endpoint. Keep that I/O off FastAPI's
-            # request loop before any durable acceptance begins.
-            source = await anyio.to_thread.run_sync(
-                partial(
-                    lifecycle.resolve_question,
-                    access=access,
-                    channel_id=payload.channel_id,
-                    message_id=payload.question_message_id,
+        )
+        if (
+            source.owner_user_id != payload.owner_user_id
+            or source.site != _mounted_settings(request).site
+            or source.conversation_channel_id != payload.channel_id
+            or source.message_id != payload.question_message_id
+            or source.source_revision != payload.source_revision
+            or source.content != payload.question
+            or source.question_digest != canonical_question_digest(payload.question)
+        ):
+            raise HTTPException(status_code=409, detail="native_source_conflict")
+        library_selection = None
+        if payload.library_selection is not None:
+            images = ()
+            if payload.image_attachment_id is not None:
+                image_reference = await anyio.to_thread.run_sync(
+                    partial(
+                        lifecycle.resolve_image_reference,
+                        access=access,
+                        channel_id=payload.channel_id,
+                        question_message_id=source.message_id,
+                        question_source_revision=source.source_revision,
+                        attachment_id=payload.image_attachment_id,
+                    )
                 )
-            )
-            if (
-                source.owner_user_id != payload.owner_user_id
-                or source.site != _mounted_settings(request).site
-                or source.conversation_channel_id != payload.channel_id
-                or source.message_id != payload.question_message_id
-                or source.source_revision != payload.source_revision
-                or source.content != payload.question
-                or source.question_digest != canonical_question_digest(payload.question)
-            ):
-                raise HTTPException(status_code=409, detail="native_source_conflict")
-            accepted = await lifecycle.accept_verified_source(source)
-            return accepted
-        return await _mounted_job_service(request).accept_answer(payload)
+                # The bridge reader binds its response to the same source,
+                # but keep this API boundary explicit before freezing it.
+                if (
+                    getattr(image_reference, "source_message_id", None) != source.message_id
+                    or getattr(image_reference, "source_revision", None) != source.source_revision
+                ):
+                    raise HTTPException(status_code=409, detail="native_image_source_conflict")
+                images = (image_reference,)
+            selection_request = payload.library_selection
+            if selection_request.courses:
+                from scr.DB.schemas.native_library import NativeLibraryCourseSelection
+                course_selections = tuple(NativeLibraryCourseSelection.from_values(
+                    course_ref=item.course_ref, chapter_refs=item.chapter_refs,
+                    private_resource_ids=item.private_resource_ids,
+                ) for item in selection_request.courses)
+                library_selection = await resolve_native_library_selection(
+                    request, owner_user_id=source.owner_user_id,
+                    course_selections=course_selections, images=images,
+                )
+            else:
+                library_selection = await resolve_native_library_selection(
+                    request, owner_user_id=source.owner_user_id,
+                    course_ref=selection_request.course_ref,
+                    chapter_refs=selection_request.chapter_refs,
+                    private_resource_ids=selection_request.private_resource_ids,
+                    images=images,
+                )
+        accepted = await lifecycle.accept_verified_source(
+            source, library_selection=library_selection
+        )
+        return accepted
+    except (RavenNativeSourceDenied, RavenNativeSourceUnavailable) as exc:
+        # Raised by the source and image resolvers.  A denied source leaves no
+        # durable job and answers like an absent one; an outage is retryable.
+        raise _native_source_http_error(exc) from exc
     except RavenJobQueueFull as exc:
         raise HTTPException(status_code=503, detail="job_queue_full", headers={"Retry-After": "1"}) from exc
     except RavenJobServiceError as exc:
@@ -2050,6 +2157,117 @@ async def mounted_raven_job_status(
 
 
 @raven_router.post(
+    "/v1/raven/jobs/citations",
+    response_model=RavenLibraryCitationsResponse,
+    # No ``response_model_exclude_none``: the Raven bridge accepts only
+    # citation key sets that carry ``page_number_zero_based`` (null for an
+    # unpaginated or cross-page source) and discards the *whole* response
+    # otherwise (raven_chat_bridge/events.py ``library_citations``).
+    # ``page_numbers_zero_based`` is dropped by its own ``exclude_if``.
+    tags=["chat-jobs"],
+    operation_id="raven_get_library_citations",
+    summary="Get display-safe citations for a delivered Raven answer",
+    responses={
+        **_S2S_UNAVAILABLE_RESPONSE,
+        404: {"model": ApiErrorResponse, "description": "No delivered citations are available to this owner."},
+    },
+)
+async def mounted_raven_job_citations(
+    payload: RavenJobStatusRequest, request: Request, principal: ServicePrincipal = Depends(_require_mounted_bridge)
+) -> RavenLibraryCitationsResponse:
+    try:
+        require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+        source = await _verify_native_job_subject(request, payload)
+        if source is None:
+            raise HTTPException(status_code=404, detail="not_found")
+        citations = await _mounted_metadata_service(request).library_citations(question=source)
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="not_found") from exc
+    return RavenLibraryCitationsResponse(citations=citations)
+
+
+@raven_router.post(
+    "/v1/raven/jobs/citations/reply",
+    response_model=RavenLibraryCitationsResponse,
+    # Same exact key set as /v1/raven/jobs/citations; see the note there.
+    tags=["chat-jobs"],
+    operation_id="raven_get_library_citations_for_reply",
+    summary="Get display-safe citations for one durable Raven reply",
+    responses={
+        **_S2S_UNAVAILABLE_RESPONSE,
+        404: {"model": ApiErrorResponse, "description": "No delivered citations are available to this owner."},
+    },
+)
+async def mounted_raven_reply_citations(
+    payload: RavenReplyCitationsRequest,
+    request: Request,
+    principal: ServicePrincipal = Depends(_require_mounted_bridge),
+) -> RavenLibraryCitationsResponse:
+    """Resolve citations from a delivered reply, never from a latest source lookup."""
+
+    try:
+        require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+        result = await _mounted_metadata_service(request).library_citations_for_reply(
+            owner_user_id=payload.owner_user_id,
+            channel_id=payload.channel_id,
+            reply_message_id=payload.reply_message_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="not_found") from exc
+    return RavenLibraryCitationsResponse(**result)
+
+
+@raven_router.post(
+    "/v1/raven/jobs/relevance/reply",
+    response_model=RavenLibraryRelevanceResponse,
+    response_model_exclude_none=True,
+    tags=["chat-jobs"],
+    operation_id="raven_get_library_relevance_for_reply",
+    summary="Get label-only reranker relevance metadata for one delivered Raven reply",
+    responses={**_S2S_UNAVAILABLE_RESPONSE},
+)
+async def mounted_raven_reply_relevance(
+    payload: RavenReplyCitationsRequest, request: Request, principal: ServicePrincipal = Depends(_require_mounted_bridge),
+) -> RavenLibraryRelevanceResponse:
+    try:
+        require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+        result = await _mounted_metadata_service(request).library_relevance_for_reply(**payload.model_dump())
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="not_found") from exc
+    return RavenLibraryRelevanceResponse(**result)
+
+
+@raven_router.post(
+    "/v1/raven/jobs/terminal/reply",
+    response_model=RavenReplyTerminalResponse,
+    tags=["chat-jobs"],
+    operation_id="raven_get_terminal_answer_for_reply",
+    summary="Get safe terminal metadata for one durable Raven reply",
+    responses={
+        **_S2S_UNAVAILABLE_RESPONSE,
+        404: {"model": ApiErrorResponse, "description": "The reply is not available to this owner."},
+    },
+)
+async def mounted_raven_reply_terminal(
+    payload: RavenReplyCitationsRequest,
+    request: Request,
+    principal: ServicePrincipal = Depends(_require_mounted_bridge),
+) -> RavenReplyTerminalResponse:
+    """Resolve one reply identity, never a source's latest answer or content."""
+
+    try:
+        require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+        result = await _mounted_metadata_service(request).terminal_answer_for_reply(
+            owner_user_id=payload.owner_user_id,
+            channel_id=payload.channel_id,
+            reply_message_id=payload.reply_message_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=404, detail="not_found") from exc
+    return RavenReplyTerminalResponse(**result)
+
+
+@raven_router.post(
     "/v1/raven/jobs/cancel-uncertain",
     response_model=RavenCancelledResponse,
     
@@ -2068,7 +2286,14 @@ async def mounted_cancel_uncertain_job(
     try:
         require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
         await _verify_native_job_subject(request, payload)
-        cancelled = await _mounted_metadata_service(request).cancel_uncertain_job(**payload.model_dump())
+        metadata = _mounted_metadata_service(request)
+        cancelled = await metadata.cancel_uncertain_job(**payload.model_dump())
+        if not cancelled:
+            # "No job for this source" and "a job that is not uncertain" both
+            # refuse the cancel; only the second is a conflict.  The owned
+            # status read raises PermissionError when no job exists, which is
+            # the same 404 a foreign or absent source gets.
+            await metadata.job_status(**payload.model_dump())
     except PermissionError as exc:
         raise HTTPException(status_code=404, detail="not_found") from exc
     if not cancelled:
@@ -2108,214 +2333,6 @@ async def mounted_ready(request: Request) -> RavenHealthResponse:
     return RavenHealthResponse(status="ready")
 
 
-def create_raven_chat_app(
-    settings: RavenChatServiceSettings | None = None,
-    *,
-    session_factory: Any | None = None,
-    llm: AsyncMedMoClient | None = None,
-    leases: LeaseManager | None = None,
-) -> FastAPI:
-    """Create the isolated service; no Qdrant/catalog/RAG imports occur."""
-
-    active = settings or RavenChatServiceSettings.from_environment()
-    active.validate()
-    if session_factory is None:
-        # Use the database layer's environment factory so pool capacity and
-        # timeout settings apply to this isolated service as well.  That
-        # factory also hides bind values in SQLAlchemy diagnostics.
-        from scr.DB.config import DatabaseSettings
-        from scr.DB.database import create_session_factory
-
-        session_factory = create_session_factory(DatabaseSettings.from_environment())
-    production_leases = leases is None
-    active_leases = leases or RedisLeaseManager(active.redis_url)
-    active_llm = llm or MedMoHttpChatClient(
-        active, model_run_recorder=SQLAlchemyModelRunRecorder(session_factory)
-    )
-    crud = SQLAlchemyRavenChatCrud(session_factory)
-    adapter = RavenPersistenceAdapter(
-        settings=RavenPersistenceSettings(site=active.site),
-        crud=crud,
-        # The Frappe bridge has already checked the channel's member/user and
-        # assistant exclusion before this S2S-only route is called.
-        ownership_verifier=lambda **_: True,
-    )
-    service = RavenChatService(
-        adapter=adapter,
-        store=RavenChatStore(crud, model_used=active.medmo_model),
-        llm=active_llm,
-        leases=active_leases,
-        settings=active,
-    )
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        # Settings validation plus a real Redis manager are mandatory in
-        # production. Tests may inject an explicit lease manager.
-        if production_leases and not isinstance(active_leases, RedisLeaseManager):
-            raise ServiceConfigurationError("a distributed Redis lease manager is required")
-        await initialize_service_auth(app)
-        active_llm.set_service_auth_settings(getattr(app.state, "raven_service_auth_settings", None))
-        if getattr(app.state.raven_service_auth_settings, "mode", None) == "signed" and len(active.cursor_secret.encode("utf-8")) < 32:
-            await close_service_auth(app)
-            raise ServiceConfigurationError("RAVEN_CHAT_CURSOR_SECRET is required in signed mode")
-        try:
-            yield
-        finally:
-            await close_service_auth(app)
-            native_ports = getattr(app.state, "raven_native_runtime_ports", None)
-            if native_ports is not None:
-                native_ports.close()
-            await active_llm.close()
-            await active_leases.close()
-
-    app = FastAPI(
-        title="Raven chat service",
-        version="1.0.0",
-        lifespan=lifespan,
-        **documentation_urls(),
-    )
-    app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
-    app.state.chat_service = service
-    app.state.chat_store = service._store
-    app.state.raven_chat_session_factory = session_factory
-    app.state.lease_manager = active_leases
-    app.state.raven_chat_settings = active
-    # Native persistence is an explicit injection-only feature.  The default
-    # remains false until a Raven-side resolver and native worker are composed.
-    app.state.raven_native_persistence_enabled = _environment_bool("RAVEN_NATIVE_PERSISTENCE_ENABLED", False)
-    job_runtime = RavenJobRuntimeSettings.from_environment()
-    app.state.raven_job_service = RavenJobService(
-        session_factory=session_factory,
-        adapter=adapter,
-        global_queue_limit=job_runtime.global_queue_limit,
-        owner_queue_limit=job_runtime.owner_queue_limit,
-        stream_publisher=getattr(app.state, "raven_stream_publisher", None),
-    )
-    app.state.raven_metadata_service = RavenMetadataService(
-        session_factory=session_factory, adapter=adapter
-    )
-    if app.state.raven_native_persistence_enabled:
-        from scr.integrations.frappe_native_reader import install_native_raven_job_lifecycle
-
-        install_native_raven_job_lifecycle(app)
-    initialize_raven_analytics_service(app, session_factory=session_factory, adapter=adapter)
-    app.include_router(raven_router)
-    # The standalone service exposes the same canonical resource surface as
-    # the shared app.  It does not mount a local-cookie runtime, so those
-    # alternatives fail closed while trusted Raven bridge access still works.
-    from scr.integrations.chat_api import install_chat_api_routes
-    from scr.integrations.chat_metadata_api import install_chat_metadata_routes
-
-    install_chat_api_routes(app)
-    install_chat_metadata_routes(app)
-
-    # The shared router also supports a local-cookie authority when mounted by
-    # `scr.main`.  This standalone process has no local session runtime, so
-    # publish only the actually supported Raven bridge alternative here.
-    def standalone_openapi() -> dict[str, Any]:
-        if app.openapi_schema:
-            return app.openapi_schema
-        schema = get_openapi(title=app.title, version=app.version, routes=app.routes)
-        schema.setdefault("components", {}).setdefault("securitySchemes", {})["RavenServiceSignature"] = {
-            "type": "http",
-            "scheme": "signature",
-            "description": "RFC 9421 signed service envelope; this standalone app has no local-cookie authority.",
-        }
-        for path, methods in schema.get("paths", {}).items():
-            if not path.startswith("/v1/chats/"):
-                continue
-            for operation in methods.values():
-                if isinstance(operation, dict):
-                    operation["security"] = [{"RavenServiceSignature": []}]
-        app.openapi_schema = schema
-        return schema
-
-    app.openapi = standalone_openapi  # type: ignore[method-assign]
-
-    @app.exception_handler(Exception)
-    async def unexpected(_: Request, error: Exception) -> JSONResponse:
-        # Avoid a traceback because database-driver diagnostics can contain SQL
-        # parameters, including student content.  This service never logs body
-        # fields, tokens, prompts, or model answers.
-        LOGGER.error("raven_chat_request_failed type=%s", type(error).__name__)
-        return JSONResponse(status_code=500, content={"detail": "internal_error"})
-
-    return app
-
-
-def install_raven_chat_routes(app: FastAPI) -> None:
-    """Expose unique Raven jobs, memory, and chat-health routes."""
-    app.include_router(raven_router)
-
-
-def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, LeaseManager] | None:
-    """Install runtime dependencies on a host lifespan without RAG readiness checks."""
-    # Keep the base RAG application importable for deployments that have not
-    # configured the separate Raven worker yet. Its mounted routes fail closed.
-    if not os.getenv("RAVEN_CHAT_SITE", "").strip():
-        return None
-    active = RavenChatServiceSettings.from_environment()
-    if getattr(getattr(app.state, "raven_service_auth_settings", None), "mode", None) == "signed" and len(active.cursor_secret.encode("utf-8")) < 32:
-        raise ServiceConfigurationError("RAVEN_CHAT_CURSOR_SECRET is required in signed mode")
-    from scr.DB.config import DatabaseSettings
-    from scr.DB.database import create_session_factory
-
-    leases = RedisLeaseManager(active.redis_url)
-    session_factory = create_session_factory(DatabaseSettings.from_environment())
-    llm = MedMoHttpChatClient(
-        active,
-        model_run_recorder=SQLAlchemyModelRunRecorder(session_factory),
-        service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
-    )
-    crud = SQLAlchemyRavenChatCrud(session_factory)
-    adapter = RavenPersistenceAdapter(
-        settings=RavenPersistenceSettings(site=active.site),
-        crud=crud,
-        ownership_verifier=lambda **_: True,
-    )
-    app.state.chat_service = RavenChatService(
-        adapter=adapter,
-        store=RavenChatStore(crud, model_used=active.medmo_model),
-        llm=llm,
-        leases=leases,
-        settings=active,
-    )
-    app.state.chat_store = app.state.chat_service._store
-    app.state.raven_chat_session_factory = session_factory
-    app.state.lease_manager = leases
-    app.state.raven_chat_settings = active
-    app.state.raven_native_persistence_enabled = _environment_bool("RAVEN_NATIVE_PERSISTENCE_ENABLED", False)
-    job_runtime = RavenJobRuntimeSettings.from_environment()
-    app.state.raven_job_service = RavenJobService(
-        session_factory=session_factory,
-        adapter=adapter,
-        global_queue_limit=job_runtime.global_queue_limit,
-        owner_queue_limit=job_runtime.owner_queue_limit,
-        stream_publisher=getattr(app.state, "raven_stream_publisher", None),
-    )
-    app.state.raven_metadata_service = RavenMetadataService(
-        session_factory=session_factory, adapter=adapter
-    )
-    if app.state.raven_native_persistence_enabled:
-        from scr.integrations.frappe_native_reader import install_native_raven_job_lifecycle
-
-        install_native_raven_job_lifecycle(app)
-    initialize_raven_analytics_service(app, session_factory=session_factory, adapter=adapter)
-    return llm, leases
-
-
-def _reply_id(site: str, channel_id: str, question_message_id: str) -> UUID:
-    return uuid5(
-        RAVEN_PERSISTENCE_NAMESPACE,
-        json.dumps(
-            ["raven-reply-v1", site, channel_id, question_message_id],
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ),
-    )
-
-
 def _positive_float(name: str, default: str) -> float:
     try:
         value = float(os.getenv(name, default))
@@ -2324,18 +2341,6 @@ def _positive_float(name: str, default: str) -> float:
     if not math.isfinite(value) or value <= 0:
         raise ServiceConfigurationError(f"{name} must be positive")
     return value
-
-
-def _environment_bool(name: str, default: bool) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    normalized = value.strip().lower()
-    if normalized in {"1", "true", "yes"}:
-        return True
-    if normalized in {"0", "false", "no"}:
-        return False
-    raise ValueError(f"{name} must be a boolean")
 
 
 def _positive_int(name: str, default: str) -> int:
@@ -2348,30 +2353,3 @@ def _positive_int(name: str, default: str) -> int:
     return value
 
 
-def _bounded_history(records: list[Any], *, char_budget: int) -> list[ChatMessage]:
-    """Keep newest records within an explicit character budget, chronologically."""
-
-    selected: list[ChatMessage] = []
-    remaining = char_budget
-    for record in reversed(records):
-        content = record.content
-        if len(content) > remaining and selected:
-            continue
-        # The current question is always the newest record.  Its own input
-        # limit is below the minimum history budget, so it can never be cut.
-        selected.append(ChatMessage(role=record.role, content=content))
-        remaining -= len(content)
-    return list(reversed(selected))
-
-
-def _summary_records(records: list[Any], *, char_budget: int) -> list[Any]:
-    """Take a contiguous full-message prefix; never advance coverage over a cut row."""
-    selected: list[Any] = []
-    used = 0
-    for record in records:
-        size = len(record.content)
-        if size > char_budget - used:
-            break
-        selected.append(record)
-        used += size
-    return selected

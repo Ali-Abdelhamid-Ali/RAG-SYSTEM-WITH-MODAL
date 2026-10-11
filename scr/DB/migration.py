@@ -1,75 +1,74 @@
-"""Autogenerate guards: Alembic owns only the RAG chat tables."""
+"""Backward-compatible re-export of :mod:`scr.DB.alembic_ownership`.
+
+The module was renamed because its old name said the wrong thing.  It is not a
+competing migrator -- Alembic is the only migrator -- it is the *ownership
+guard* Alembic runs through: the owned-table sets, the two autogenerate
+guards, the external-ERP foreign-key suppression shim, and the
+``IDENTITY_COLUMNS`` registry with ``purge_retired_identity``, which is the
+explicit replacement for the 14 foreign keys into the university's ``tabUser``
+table that were removed.  ``alembic_ownership.py`` names that.
+
+Why this shim exists instead of rewriting the imports
+-----------------------------------------------------
+``from scr.DB.migration import owned_table_name`` appears in **21 Alembic
+revision files**, every one of them applied history.  A revision that has run
+against a database must keep meaning what it meant when it ran; editing one
+rewrites the past rather than the present, and ``alembic/env.py`` exists
+precisely so applied revisions never have to be touched when the code around
+them moves.  Ten of those 21 files are also untracked in git and exist only on
+this disk, so a bad edit there is unrecoverable.
+
+Re-exporting is therefore the smaller and safer change in both directions: it
+leaves applied history byte-identical, and it leaves the other importers --
+``alembic/env.py``, ``scr/stores/access/identity_retirement.py`` and four test
+modules -- working unchanged.  The shim re-exports; it never redefines.  There
+is exactly one implementation, in ``alembic_ownership.py``, and
+``test/scr/DB/test_migration.py`` asserts that every name here is the *same
+object* as the one there, so the two can never diverge into two sources of
+truth.
+
+New code should import from ``scr.DB.alembic_ownership``.
+
+The row-size recovery is re-exported here too
+---------------------------------------------
+``ER_TOO_BIG_ROWSIZE``, ``is_row_size_error`` and
+``drop_column_reclaiming_row_size`` are implemented in
+``alembic_ownership.py`` and re-exported here for the same reason as
+``owned_table_name``: the four revisions that need them -- ``20261007``,
+``20261008``, ``20261009`` and ``20261011`` -- already import from this
+module, so routing the recovery through the same statement adds no new
+import path to applied history.  As everywhere else here, the shim
+re-exports and never redefines.
+"""
 
 from __future__ import annotations
 
-from typing import Any
+from .alembic_ownership import (
+    ACTIVE_OWNED_TABLES,
+    CLEAR_REFERENCE,
+    ER_TOO_BIG_ROWSIZE,
+    HISTORICAL_OWNED_TABLES,
+    IDENTITY_COLUMNS,
+    LIBRARY_OWNED_TABLES,
+    OWNED_TABLES,
+    PURGE_ROW,
+    RETAIN_ROW,
+    active_metadata,
+    drop_column_reclaiming_row_size,
+    external_user_table,
+    include_name,
+    include_object,
+    is_row_size_error,
+    owned_table_name,
+    purge_retired_identity,
+    suppress_external_erp_foreign_keys,
+)
 
-from sqlalchemy import MetaData
-
-from .external_user import external_user_table
-
-
-HISTORICAL_OWNED_TABLES = frozenset({
-    "chats", "messages", "rag_chat_jobs", "user_memory_facts", "model_runs", "chat_events",
-    "message_feedback", "retrieval_results", "training_examples",
-})
-
-# Historical revisions must retain authority to create and then retire the
-# projection tables on a fresh database.  Active metadata and autogenerate,
-# however, must not propose recreating projections after the cutover.
-ACTIVE_OWNED_TABLES = HISTORICAL_OWNED_TABLES - {"chats", "messages"}
-# Compatibility name for historical tests and handwritten revisions.  It must
-# not be used as the active autogenerate filter.
-OWNED_TABLES = HISTORICAL_OWNED_TABLES
-
-
-def owned_table_name(name: str) -> str:
-    """Fail closed when a handwritten migration names a non-RAG table.
-
-    Alembic's autogenerate filters narrow reflected objects, but they cannot
-    constrain arbitrary SQL in a handwritten revision. Revisions use this
-    helper for every table operation they own.
-    """
-
-    if name not in HISTORICAL_OWNED_TABLES:
-        raise RuntimeError(f"RAG migrations do not own table {name!r}")
-    return name
-
-
-def include_name(name: str | None, type_: str, parent_names: dict[str, str]) -> bool:
-    """Prevent reflection of ERP tables and their dependent objects."""
-
-    if type_ == "table":
-        return name in ACTIVE_OWNED_TABLES
-    table_name = parent_names.get("table_name")
-    return table_name is None or table_name in ACTIVE_OWNED_TABLES
-
-
-def include_object(
-    object_: Any, name: str | None, type_: str, reflected: bool, compare_to: Any
-) -> bool:
-    """Second autogenerate guard for reflected constraints and indexes."""
-
-    if type_ == "table":
-        return name in ACTIVE_OWNED_TABLES
-    table = getattr(object_, "table", None)
-    return table is None or table.name in ACTIVE_OWNED_TABLES
-
-
-def active_metadata(metadata: MetaData) -> MetaData:
-    """Copy only active owned tables for Alembic comparison.
-
-    ``Base.metadata`` intentionally remains complete so historical unit tests
-    and old revisions can build their fixtures.  Alembic's active target must
-    not contain the retired projection models, otherwise an autogenerate pass
-    could propose recreating them after the guarded drop.
-    """
-
-    target = MetaData()
-    # Resolve retained owner foreign keys without making ERP's table active
-    # Alembic metadata. ``include_name``/``include_object`` still reject it.
-    external_user_table.to_metadata(target)
-    for table in metadata.tables.values():
-        if table.name in ACTIVE_OWNED_TABLES:
-            table.to_metadata(target)
-    return target
+__all__ = [
+    "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
+    "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "LIBRARY_OWNED_TABLES",
+    "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "active_metadata",
+    "drop_column_reclaiming_row_size", "external_user_table", "include_name",
+    "include_object", "is_row_size_error", "owned_table_name",
+    "purge_retired_identity", "suppress_external_erp_foreign_keys",
+]

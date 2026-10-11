@@ -7,12 +7,17 @@ import ipaddress
 import socket
 import ssl
 from dataclasses import dataclass
+from time import monotonic
 from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from langchain_core.documents import Document
 
 from scr.helper import MAX_WEB_RESPONSE_BYTES, WEB_FETCH_TIMEOUT_SECONDS
+
+
+MAX_WEB_PINNED_ADDRESSES = 4
+_WEB_READ_CHUNK_BYTES = 64 * 1024
 
 
 class SafeWebFetchError(ValueError):
@@ -30,10 +35,24 @@ class PublicUrl:
 
 
 def validate_public_url(url: str) -> PublicUrl:
-    parsed = urlparse(url)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+    if not isinstance(url, str) or not url or any(
+        ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in url
+    ):
         raise SafeWebFetchError("Web input must be an absolute http:// or https:// URL")
-    if parsed.username or parsed.password or parsed.hostname.lower() == "localhost":
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+    except (ValueError, UnicodeError) as error:
+        raise SafeWebFetchError("Web input must be an absolute http:// or https:// URL") from error
+    if parsed.scheme not in {"http", "https"} or not hostname:
+        raise SafeWebFetchError("Web input must be an absolute http:// or https:// URL")
+    path_and_query = (parsed.path or "/") + (f"?{parsed.query}" if parsed.query else "")
+    try:
+        hostname.encode("ascii")
+        path_and_query.encode("ascii")
+    except UnicodeEncodeError as error:
+        raise SafeWebFetchError("Web URL must use an ASCII-encoded host and path") from error
+    if parsed.username or parsed.password or hostname.lower() == "localhost":
         raise SafeWebFetchError("Local or credentialed URLs are not allowed")
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
@@ -42,8 +61,8 @@ def validate_public_url(url: str) -> PublicUrl:
     if port not in {80, 443}:
         raise SafeWebFetchError("Web URLs may use only ports 80 or 443")
     try:
-        resolved = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
-    except socket.gaierror as error:
+        resolved = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, ValueError) as error:
         raise SafeWebFetchError("Web host cannot be resolved") from error
     addresses: list[str] = []
     for item in resolved:
@@ -58,16 +77,20 @@ def validate_public_url(url: str) -> PublicUrl:
             addresses.append(address)
     if not addresses:
         raise SafeWebFetchError("Web host cannot be resolved")
-    host_header = parsed.hostname
+    host_header = hostname
     if (parsed.scheme == "http" and port != 80) or (parsed.scheme == "https" and port != 443):
         host_header = f"{host_header}:{port}"
+    # A DNS answer can legitimately contain several public records, but trying
+    # an unbounded list multiplies the network budget.  DNS resolution itself
+    # is still delegated to the OS resolver and has no portable hard deadline;
+    # only post-resolution connection and body work is bounded here.
     return PublicUrl(
         scheme=parsed.scheme,
-        hostname=parsed.hostname,
+        hostname=hostname,
         port=port,
-        path_and_query=(parsed.path or "/") + (f"?{parsed.query}" if parsed.query else ""),
+        path_and_query=path_and_query,
         host_header=host_header,
-        addresses=tuple(addresses),
+        addresses=tuple(addresses[:MAX_WEB_PINNED_ADDRESSES]),
     )
 
 
@@ -93,25 +116,64 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(raw_socket, server_hostname=self._server_hostname)
 
 
+def _remaining_fetch_seconds(*, deadline: float) -> float:
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise SafeWebFetchError("Web fetch exceeded its total timeout")
+    return remaining
+
+
+def _set_connection_timeout(connection: object, *, timeout: float) -> None:
+    """Tighten socket reads to the remaining whole-fetch deadline when possible."""
+
+    sock = getattr(connection, "sock", None)
+    settimeout = getattr(sock, "settimeout", None)
+    if callable(settimeout):
+        settimeout(timeout)
+
+
+def _read_bounded_body(*, response: object, connection: object, deadline: float) -> bytes:
+    """Read a finite response in chunks without resetting the total deadline."""
+
+    chunks: list[bytes] = []
+    remaining_bytes = MAX_WEB_RESPONSE_BYTES + 1
+    while remaining_bytes:
+        timeout = _remaining_fetch_seconds(deadline=deadline)
+        _set_connection_timeout(connection, timeout=timeout)
+        chunk = response.read(min(_WEB_READ_CHUNK_BYTES, remaining_bytes))
+        if not isinstance(chunk, bytes):
+            raise SafeWebFetchError("Web response body is invalid")
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining_bytes -= len(chunk)
+    body = b"".join(chunks)
+    if len(body) > MAX_WEB_RESPONSE_BYTES:
+        raise SafeWebFetchError("Web response exceeds MAX_WEB_RESPONSE_BYTES")
+    return body
+
+
 def load_public_webpage(url: str) -> list[Document]:
     """Fetch one public page without redirects and with a pinned DNS result."""
     target = validate_public_url(url)
     last_error: Exception | None = None
+    deadline = monotonic() + WEB_FETCH_TIMEOUT_SECONDS
     for address in target.addresses:
+        timeout = _remaining_fetch_seconds(deadline=deadline)
         connection: http.client.HTTPConnection
         if target.scheme == "https":
             connection = _PinnedHTTPSConnection(
                 hostname=target.hostname,
                 connect_ip=address,
                 port=target.port,
-                timeout=WEB_FETCH_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
         else:
             connection = _PinnedHTTPConnection(
                 hostname=target.hostname,
                 connect_ip=address,
                 port=target.port,
-                timeout=WEB_FETCH_TIMEOUT_SECONDS,
+                timeout=timeout,
             )
         try:
             connection.request(
@@ -138,12 +200,13 @@ def load_public_webpage(url: str) -> list[Document]:
                     raise SafeWebFetchError("Web response has an invalid Content-Length") from error
                 if declared_size > MAX_WEB_RESPONSE_BYTES:
                     raise SafeWebFetchError("Web response exceeds MAX_WEB_RESPONSE_BYTES")
-            content_type = (response.getheader("Content-Type") or "").lower()
-            if content_type and not (content_type.startswith("text/") or "html" in content_type):
+            disposition = (response.getheader("Content-Disposition") or "").lower()
+            if "attachment" in disposition:
+                raise SafeWebFetchError("Web downloads are not allowed")
+            content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if content_type not in {"text/html", "text/plain"}:
                 raise SafeWebFetchError("Web response is not a text or HTML document")
-            body = response.read(MAX_WEB_RESPONSE_BYTES + 1)
-            if len(body) > MAX_WEB_RESPONSE_BYTES:
-                raise SafeWebFetchError("Web response exceeds MAX_WEB_RESPONSE_BYTES")
+            body = _read_bounded_body(response=response, connection=connection, deadline=deadline)
             encoding = response.headers.get_content_charset() or "utf-8"
             try:
                 html = body.decode(encoding, errors="replace")
@@ -158,7 +221,7 @@ def load_public_webpage(url: str) -> list[Document]:
             return [Document(page_content=text, metadata={"source": url, "pinned_ip": address})]
         except SafeWebFetchError:
             raise
-        except (OSError, ssl.SSLError, http.client.HTTPException) as error:
+        except (OSError, ssl.SSLError, http.client.HTTPException, UnicodeError) as error:
             last_error = error
         finally:
             connection.close()

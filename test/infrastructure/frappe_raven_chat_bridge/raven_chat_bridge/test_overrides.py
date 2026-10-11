@@ -38,6 +38,7 @@ def _overrides(monkeypatch: pytest.MonkeyPatch, handoffs: list[dict]):
     # an AI thread yet, so the override creates the thread and handoff below.
     events._managed_bot_for_channel = lambda *_args: types.SimpleNamespace(name="student-bot")
     events._text = lambda *_args: "trusted question"
+    events.capture_library_selection_for_source = lambda *_args: None
     events.initial_dm_bot = lambda *_args: types.SimpleNamespace(name="student-bot")
     events.enqueue_verified_handoff = lambda **kwargs: handoffs.append(kwargs)
     monkeypatch.setitem(sys.modules, "raven_chat_bridge.events", events)

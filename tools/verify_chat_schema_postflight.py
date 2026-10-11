@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scr.DB.config import DatabaseSettings
 from scr.DB.database import create_database_engine
 from scr.integrations.raven_persistence import (
+    _COMPATIBLE_NATIVE_SCHEMA_REVISIONS,
     _REQUIRED_NATIVE_SCHEMA,
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 )
@@ -26,6 +27,9 @@ from scr.integrations.raven_persistence import (
 # Reuse the readiness contract used by the native runtime rather than copying
 # a second column/head list into an operational verifier.
 EXPECTED_REVISION = _REQUIRED_NATIVE_SCHEMA_REVISION
+# Native answers now durably write the decision column required by this head.
+# An earlier schema must fail before a worker accepts generation work.
+COMPATIBLE_REVISIONS = _COMPATIBLE_NATIVE_SCHEMA_REVISIONS
 REQUIRED_COLUMNS = {
     table: set(columns)
     for table, columns in _REQUIRED_NATIVE_SCHEMA.items()
@@ -94,7 +98,7 @@ def main() -> None:
         with engine.connect() as connection:
             inspector = inspect(connection)
             revision = connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one_or_none()
-            if revision != EXPECTED_REVISION:
+            if revision not in COMPATIBLE_REVISIONS:
                 raise RuntimeError("native assistant migration head is not current")
             print(f"revision={revision}")
             if not inspector.has_table("tabUser"):

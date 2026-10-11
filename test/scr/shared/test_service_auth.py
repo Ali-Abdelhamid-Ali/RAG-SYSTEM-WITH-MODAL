@@ -25,6 +25,8 @@ from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceKey,
     ServicePurpose,
+    MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES,
+    MAX_SIGNED_BODY_BYTES,
     sign_http_request,
     sign_service_request,
     verify_http_request,
@@ -98,6 +100,163 @@ def _signed_request(*, key: ServiceKey | None = None, request: ServiceAuthReques
         headers=headers,
         body=unsigned.body,
     )
+
+
+def test_library_envelope_allows_a_bounded_upload_and_owner_without_a_channel() -> None:
+    """Library requests need a signed owner, but may precede a Raven thread."""
+
+    key = _key(purpose=ServicePurpose.LIBRARY)
+    unsigned = _request(path="/v1/data/documents", body=b"x" * (MAX_SIGNED_BODY_BYTES + 1))
+    headers = sign_http_request(
+        unsigned,
+        key=key,
+        owner_user_id="student-a",
+        channel_id=None,
+        nonce="l" * 24,
+    )
+    signed = ServiceAuthRequest(
+        method=unsigned.method,
+        scheme=unsigned.scheme,
+        authority=unsigned.authority,
+        path=unsigned.path,
+        query=unsigned.query,
+        headers=headers,
+        body=unsigned.body,
+    )
+
+    principal = asyncio.run(
+        verify_http_request(
+            signed,
+            settings=_settings(key),
+            purpose=ServicePurpose.LIBRARY,
+            expected_site="raven.localhost",
+            replay_store=RecordingReplayStore(),
+            require_owner_channel=False,
+            require_owner=True,
+            allow_owner_without_channel=True,
+        )
+    )
+
+    assert principal.owner_user_id == "student-a"
+    assert principal.channel_id is None
+
+
+def test_gateway_chat_image_envelope_is_route_scoped_for_signing_and_verification() -> None:
+    """Only signed POST chat completions may exceed the generic body cap."""
+
+    key = _key(purpose=ServicePurpose.GATEWAY)
+    body = b"x" * MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES
+    chat = _request(path="/v1/chat/completions", body=body)
+    headers = sign_http_request(
+        chat,
+        key=key,
+        owner_user_id="student-a",
+        channel_id="channel-a",
+        nonce="g" * 24,
+    )
+    signed = ServiceAuthRequest(
+        method=chat.method,
+        scheme=chat.scheme,
+        authority=chat.authority,
+        path=chat.path,
+        query=chat.query,
+        headers=headers,
+        body=chat.body,
+    )
+
+    principal = asyncio.run(
+        verify_http_request(
+            signed,
+            settings=_settings(key),
+            purpose=ServicePurpose.GATEWAY,
+            expected_site="raven.localhost",
+            replay_store=RecordingReplayStore(),
+            require_owner_channel=True,
+        )
+    )
+
+    assert principal.purpose is ServicePurpose.GATEWAY
+    with pytest.raises(ServiceAuthConfigurationError, match="signed-envelope"):
+        sign_http_request(
+            _request(path="/v1/embeddings", body=body),
+            key=key,
+            owner_user_id="student-a",
+            channel_id="channel-a",
+            nonce="h" * 24,
+        )
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/chat/completions"),
+        ("PUT", "/v1/chat/completions"),
+        ("POST", "/v1/chat/completions/"),
+        ("POST", "/v1/chat/completions/other"),
+    ],
+)
+def test_gateway_image_envelope_rejects_nonexact_method_or_path(method: str, path: str) -> None:
+    key = _key(purpose=ServicePurpose.GATEWAY)
+
+    with pytest.raises(ServiceAuthConfigurationError, match="signed-envelope"):
+        sign_http_request(
+            _request(method=method, path=path, body=b"x" * (MAX_SIGNED_BODY_BYTES + 1)),
+            key=key,
+            owner_user_id="student-a",
+            channel_id="channel-a",
+            nonce="p" * 24,
+        )
+
+
+def test_gateway_image_envelope_rejects_body_larger_than_its_hard_limit() -> None:
+    key = _key(purpose=ServicePurpose.GATEWAY)
+
+    with pytest.raises(ServiceAuthConfigurationError, match="signed-envelope"):
+        sign_http_request(
+            _request(
+                path="/v1/chat/completions",
+                body=b"x" * (MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES + 1),
+            ),
+            key=key,
+            owner_user_id="student-a",
+            channel_id="channel-a",
+            nonce="m" * 24,
+        )
+
+
+def test_gateway_verifier_rejects_oversized_nonchat_body_before_digest_validation() -> None:
+    """A valid small signature cannot extend a non-chat request's body limit."""
+
+    key = _key(purpose=ServicePurpose.GATEWAY)
+    small = _request(path="/v1/embeddings", body=b"{}")
+    headers = sign_http_request(
+        small,
+        key=key,
+        owner_user_id="student-a",
+        channel_id="channel-a",
+        nonce="v" * 24,
+    )
+    oversized = ServiceAuthRequest(
+        method=small.method,
+        scheme=small.scheme,
+        authority=small.authority,
+        path=small.path,
+        query=small.query,
+        headers=headers,
+        body=b"x" * (MAX_SIGNED_BODY_BYTES + 1),
+    )
+
+    with pytest.raises(ServiceAuthError, match="signed-envelope"):
+        asyncio.run(
+            verify_http_request(
+                oversized,
+                settings=_settings(key),
+                purpose=ServicePurpose.GATEWAY,
+                expected_site="raven.localhost",
+                replay_store=RecordingReplayStore(),
+                require_owner_channel=True,
+            )
+        )
 
 
 def _keyring_file(tmp_path, *, mode: int = 0o600):

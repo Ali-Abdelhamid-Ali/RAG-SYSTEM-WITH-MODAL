@@ -10,8 +10,11 @@ SQLAlchemy>=2.0,<3.0
 PyMySQL>=1.1,<2.0
 alembic>=1.14,<2.0
 redis>=5,<7
-langgraph>=0.4,<2.0
-langchain-core>=0.3,<2.0
+# Exact pins, identical to requirements-api.txt. api.Dockerfile installs
+# both files in one pip invocation, so an open range here could resolve a
+# different LangGraph/LangChain than the reviewed API image ships.
+langgraph==1.2.12
+langchain-core==1.6.6
 # Required by Uvicorn's --env-file option; the service itself does not load it.
 python-dotenv>=1.2,<2.0
 opentelemetry-api>=1.28,<2.0

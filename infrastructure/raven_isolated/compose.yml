@@ -62,12 +62,17 @@ services:
     working_dir: /home/frappe
     volumes:
       - raven-isolated-bench:/home/frappe/frappe-bench
+      # Gitignored host cache. A clean clone must materialise it first with
+      # the explicit, network-using step `tools/dev/fetch_raven_source.sh`;
+      # bootstrap.sh fetches nothing and refuses any revision but the
+      # reviewed pin it declares.
       - ../../.cache/raven-source:/workspace/raven-source:ro
       - ./bootstrap.sh:/workspace/bootstrap.sh:ro
       - ../frappe_raven_chat_bridge:/workspace/raven-chat-bridge:ro
       - ../../scr/shared:/workspace/raven-service-auth:ro
       - ./.api.runtime.env:/workspace/api.runtime.env:ro
       - ../raven_frontend/apply_raven_bridge_patch.sh:/workspace/apply_raven_bridge_patch.sh:ro
+      - ../raven_frontend/refresh_raven_patch_tree.sh:/workspace/refresh_raven_patch_tree.sh:ro
       - ../raven_frontend/patches:/workspace/patches:ro
     ports:
       - "127.0.0.1:18080:8000"

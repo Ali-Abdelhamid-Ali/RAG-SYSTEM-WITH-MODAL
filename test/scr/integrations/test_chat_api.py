@@ -62,13 +62,21 @@ def test_signed_canonical_header_route_uses_metadata_scope_and_never_uses_a_cook
         assert request.state.raven_service_auth_principal.owner_user_id == "student-a"
         return access
 
-    class _Resources:
-        async def get_header(self, *, access):
-            return SimpleNamespace(chat_id=chat_id, title="Study", title_source="manual")
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    facade = object()
 
+    class _Resources:
+        async def get_header(self, *, access, facade: object):
+            assert facade is facade_sentinel
+            return SimpleNamespace(
+                site="raven.localhost", conversation_channel_id="channel-a", title="Study", title_source="manual",
+                created_at=now, last_activity_at=now, last_activity_is_creation_fallback=False,
+            )
+
+    facade_sentinel = facade
     monkeypatch.setattr(chat_api, "resolve_chat_access", _resolve)
-    monkeypatch.setattr(chat_api, "configured_native_read_facade", lambda request, access: None)
-    monkeypatch.setattr(chat_api, "get_chat_resource_service", lambda: _Resources())
+    monkeypatch.setattr(chat_api, "configured_native_read_facade", lambda request, access: facade_sentinel)
+    monkeypatch.setattr(chat_api, "get_native_chat_resource_service", lambda: _Resources())
     path = f"/v1/chats/{chat_id}"
     signed = sign_http_request(
         ServiceAuthRequest(method="GET", scheme="http", authority="rag-chat-api:8080", path=path, query="", headers={}, body=b""),
@@ -79,8 +87,10 @@ def test_signed_canonical_header_route_uses_metadata_scope_and_never_uses_a_cook
         attempted_cookie_fallback = client.get(path, headers={"X-Chat-Owner": "student-a", "X-Raven-Channel": "channel-a"})
     assert response.status_code == 200
     payload = response.json()
-    assert payload["source"] == "legacy"
-    assert payload["chat_id"] == str(chat_id)
+    # The legacy projection arm is gone: the route always answers natively.
+    assert payload["source"] == "native"
+    assert payload["chat_id"] is None
+    assert payload["native_conversation"] == {"site": "raven.localhost", "conversation_channel_id": "channel-a"}
     assert payload["title"] == "Study"
     assert payload["title_source"] == "manual"
     assert attempted_cookie_fallback.status_code == 401
@@ -110,6 +120,8 @@ def test_signed_title_and_history_route_composition_preserves_page_cursor(monkey
         session_factory=lambda: None, cursor_secret=b"c" * 32,
     )
     resource_calls: list[tuple[str, object]] = []
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    facade = object()
 
     async def _resolve(request, chat_id, *, state_changing):
         if request.state.raven_service_auth_principal.owner_user_id != "student-a":
@@ -119,31 +131,34 @@ def test_signed_title_and_history_route_composition_preserves_page_cursor(monkey
         return access
 
     class _Resources:
-        async def rename(self, *, access, title):
+        async def rename(self, *, access, facade, title):
             resource_calls.append(("rename", title))
-            return SimpleNamespace(chat_id=chat_id, title=title, title_source="manual")
+            return SimpleNamespace(
+                site="raven.localhost", conversation_channel_id="channel-a", title=title, title_source="manual",
+                created_at=now, last_activity_at=now, last_activity_is_creation_fallback=False,
+            )
 
-        async def list_messages(self, *, access, before, limit):
+        async def list_messages(self, *, access, facade, before, limit):
             resource_calls.append(("messages", (before, limit)))
             return SimpleNamespace(
                 messages=[
                     SimpleNamespace(
-                        message_id=user_message_id,
+                        site="raven.localhost",
+                        conversation_channel_id="channel-a",
+                        message_channel_id="channel-a",
+                        message_id=str(user_message_id),
                         role="user",
                         content="Question",
-                        timestamp="2026-09-30T12:00:00Z",
-                        model_used=None,
-                        response_time_ms=None,
-                        feedback=None,
+                        timestamp=now,
                     )
                 ],
-                next_cursor="next-page",
+                next_cursor=NativeHistoryCursor(timestamp=now, message_id=str(user_message_id)),
                 has_more=True,
             )
 
     monkeypatch.setattr(chat_api, "resolve_chat_access", _resolve)
-    monkeypatch.setattr(chat_api, "configured_native_read_facade", lambda request, access: None)
-    monkeypatch.setattr(chat_api, "get_chat_resource_service", lambda: _Resources())
+    monkeypatch.setattr(chat_api, "configured_native_read_facade", lambda request, access: facade)
+    monkeypatch.setattr(chat_api, "get_native_chat_resource_service", lambda: _Resources())
     base = f"/v1/chats/{chat_id}"
 
     def headers(*, method: str, path: str, query: str = "", body: bytes, owner: str, nonce: str) -> dict[str, str]:
@@ -164,8 +179,14 @@ def test_signed_title_and_history_route_composition_preserves_page_cursor(monkey
     assert renamed.status_code == 200
     assert renamed.json()["title"] == "Cardiology review"
     assert page.status_code == 200
-    assert page.json()["messages"][0]["message_id"] == str(user_message_id)
-    assert page.json()["next_cursor"] == "next-page"
+    assert page.json()["messages"][0]["native_message"]["message_id"] == str(user_message_id)
+    from scr.integrations.chat_resources import _decode_native_cursor
+
+    # The route signs the next page with the resolved access, so only the same
+    # owner/site/channel can present it back.
+    assert _decode_native_cursor(page.json()["next_cursor"], access=access) == NativeHistoryCursor(
+        timestamp=now, message_id=str(user_message_id)
+    )
     assert page.json()["has_more"] is True
     # This mock-resolver branch is a route-composition check only. Actual
     # native owner rejection is covered below through the resolver and facade.

@@ -15,10 +15,14 @@ import anyio
 
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.observability import SafeStageTimer
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
+from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
+from scr.DB.crud.model_runs import ModelRunRepository
 
 
-InvocationKind = Literal["answer", "title", "summary"]
+# Query rewriting is an optional, separately ledgered model call.  It is not
+# an answer and therefore can never be bound to a Raven reply.
+InvocationKind = Literal["answer", "title", "summary", "query_rewrite"]
 InvocationOutcome = Literal["succeeded", "failed", "cancelled", "uncertain"]
 
 
@@ -66,8 +70,9 @@ class ModelInvocation:
     owner: object
     provider: str = "gateway"
     logical_request_id: str | None = None
+    # Kept although no call site passes it: ``write`` serialises it into
+    # ``ModelRunStart`` and so into the persisted ``model_runs`` column.
     triggering_message_id: UUID | None = None
-    answer_message_id: UUID | None = None
     prompt_version: str | None = None
     prompt_messages: tuple[PromptMessageSnapshot, ...] | None = None
     request_parameters: RequestParametersSnapshot | None = None
@@ -80,7 +85,7 @@ class ModelInvocation:
             raise ValueError("model invocation requires exactly one legacy chat_id or native_ref")
         if self.native_ref is not None and getattr(self.owner, "user_id", None) != self.native_ref.owner_user_id:
             raise ValueError("native model invocation owner does not match its verified source")
-        if self.native_ref is not None and (self.triggering_message_id is not None or self.answer_message_id is not None):
+        if self.native_ref is not None and self.triggering_message_id is not None:
             raise ValueError("native model invocation cannot carry legacy message UUIDs")
         if isinstance(self.native_source_revision, bool) or not isinstance(self.native_source_revision, int) or not 0 <= self.native_source_revision <= 2_147_483_647:
             raise ValueError("native_source_revision must be a non-negative 32-bit integer")
@@ -120,12 +125,6 @@ class ModelRunRecorder(Protocol):
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
         """Best-effort terminal update after a known outcome."""
 
-    async def bind_answer(self, invocation: ModelInvocation) -> bool:
-        """Attach the reply only after the owning chat transaction committed it."""
-
-    async def bind_native_answer(self, invocation: ModelInvocation, native_answer: RavenMessageRef) -> bool:
-        """Bind only the callback-confirmed native Raven message after commit."""
-
     async def reconcile_native_answer(
         self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
     ) -> bool:
@@ -139,12 +138,6 @@ class NullModelRunRecorder:
         return True
 
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
-        return True
-
-    async def bind_answer(self, invocation: ModelInvocation) -> bool:
-        return True
-
-    async def bind_native_answer(self, invocation: ModelInvocation, native_answer: RavenMessageRef) -> bool:
         return True
 
     async def reconcile_native_answer(
@@ -168,8 +161,6 @@ class SQLAlchemyModelRunRecorder:
         timer = SafeStageTimer.begin("analytics_start", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
 
         def write() -> None:
-            from scr.DB.crud.analytics import AnalyticsRepository
-            from scr.DB.schemas.analytics import ModelRunStart
 
             with self._session_factory() as session:
                 with session.begin():
@@ -217,7 +208,7 @@ class SQLAlchemyModelRunRecorder:
                     }
                     if invocation.native_ref is not None:
                         payload_values["native_ref"] = invocation.native_ref
-                    AnalyticsRepository(session).start_model_run(
+                    ModelRunRepository(session).start_model_run(
                         owner=invocation.owner,
                         payload=ModelRunStart(**payload_values),
                     )
@@ -232,7 +223,6 @@ class SQLAlchemyModelRunRecorder:
 
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
         timer = SafeStageTimer.begin("analytics_finish", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
-        from scr.DB.schemas.analytics import ModelRunFinish
 
         # Keep the terminal payload immutable across the bounded retry.  This
         # retries only the short analytics transaction; it never repeats the
@@ -253,7 +243,6 @@ class SQLAlchemyModelRunRecorder:
         )
 
         def write() -> None:
-            from scr.DB.crud.analytics import AnalyticsRepository
 
             with self._session_factory() as session:
                 with session.begin():
@@ -265,7 +254,7 @@ class SQLAlchemyModelRunRecorder:
                     if invocation.native_ref is not None:
                         finish_values["native_ref"] = invocation.native_ref
                         finish_values["native_source_revision"] = invocation.native_source_revision
-                    AnalyticsRepository(session).finish_model_run(**finish_values)
+                    ModelRunRepository(session).finish_model_run(**finish_values)
 
         for attempt in range(1, 3):
             try:
@@ -281,54 +270,6 @@ class SQLAlchemyModelRunRecorder:
                 await asyncio.sleep(0)
         return False
 
-    async def bind_answer(self, invocation: ModelInvocation) -> bool:
-        if invocation.answer_message_id is None:
-            return True
-        timer = SafeStageTimer.begin("analytics_bind", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
-
-        def write() -> None:
-            from scr.DB.crud.analytics import AnalyticsRepository
-
-            with self._session_factory() as session:
-                with session.begin():
-                    AnalyticsRepository(session).finalize_model_run_answer(
-                        owner=invocation.owner,
-                        run_id=invocation.run_id,
-                        answer_message_id=invocation.answer_message_id,
-                    )
-
-        try:
-            await anyio.to_thread.run_sync(write)
-            timer.end(outcome="success")
-            return True
-        except Exception as error:
-            timer.fail(error)
-            return False
-
-    async def bind_native_answer(self, invocation: ModelInvocation, native_answer: RavenMessageRef) -> bool:
-        if invocation.native_ref is None:
-            return False
-        timer = SafeStageTimer.begin("analytics_bind", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
-
-        def write() -> None:
-            from scr.DB.crud.analytics import AnalyticsRepository
-
-            with self._session_factory() as session:
-                with session.begin():
-                    AnalyticsRepository(session).bind_native_model_run_answer(
-                        owner=invocation.owner,
-                        run_id=invocation.run_id,
-                        native_answer=native_answer,
-                    )
-
-        try:
-            await anyio.to_thread.run_sync(write)
-            timer.end(outcome="success")
-            return True
-        except Exception as error:
-            timer.fail(error)
-            return False
-
     async def reconcile_native_answer(
         self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
     ) -> bool:
@@ -336,11 +277,10 @@ class SQLAlchemyModelRunRecorder:
         timer = SafeStageTimer.begin("analytics_bind", run_id=logical_request_id, kind="answer")
 
         def write() -> bool:
-            from scr.DB.crud.analytics import AnalyticsRepository
 
             with self._session_factory() as session:
                 with session.begin():
-                    return AnalyticsRepository(session).reconcile_native_answer_run(
+                    return ModelRunRepository(session).reconcile_native_answer_run(
                         owner=owner,
                         logical_request_id=logical_request_id,
                         native_answer=native_answer,
@@ -367,11 +307,10 @@ class SQLAlchemyModelRunRecorder:
         timer = SafeStageTimer.begin("analytics_reconcile")
 
         def write() -> int:
-            from scr.DB.crud.analytics import AnalyticsRepository
 
             with self._session_factory() as session:
                 with session.begin():
-                    return AnalyticsRepository(session).reconcile_unbound_raven_answer_runs(
+                    return ModelRunRepository(session).reconcile_unbound_raven_answer_runs(
                         limit=limit, native_only=native_only
                     )
 

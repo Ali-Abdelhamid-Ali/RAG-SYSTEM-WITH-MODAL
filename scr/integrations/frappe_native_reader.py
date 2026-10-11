@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from base64 import b64decode
 import json
+import os
+from binascii import Error as Base64Error
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from scr.integrations.raven_job_contract import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
 from scr.shared.service_auth import ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthSettings, ServicePurpose, legacy_development_mode_enabled, sign_service_request
 from scr.integrations.raven_native_source import (
     RavenNativeSourceCandidate,
@@ -24,7 +26,78 @@ from scr.integrations.raven_native_source import (
     RavenNativeSourceAdapter,
     VerifiedRavenSource,
 )
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
+from scr.stores.access import StudentAccessContext
+from scr.integrations.raven_native_history import (
+    NativeConversationMetadata,
+    NativeHistoryCursor,
+    NativeHistoryPage,
+)
+
+
+# The private Frappe bridge callback destination: URL, token and optional
+# Host routing.  Moved here from ``raven_job_contract`` (``answering``) on
+# 2026-10-06 so that the Frappe anti-corruption layer depends on no business
+# slice; ``raven_job_contract`` imports both names from here, so every
+# existing ``from scr.integrations.raven_job_contract import ...`` still
+# resolves to the same objects.
+CALLBACK_TOKEN_HEADER = "X-Raven-Callback-Token"
+
+
+@dataclass(frozen=True)
+class RavenDeliverySettings:
+    callback_url: str
+    callback_token: str = field(repr=False)
+    connect_timeout_seconds: float = 10.0
+    request_timeout_seconds: float = 30.0
+    # Optional Frappe site routing for a private Compose transport.  It is
+    # deployment configuration, never a request-controlled header.
+    callback_host: str | None = None
+
+    @classmethod
+    def from_environment(cls) -> "RavenDeliverySettings":
+        value = os.getenv("RAVEN_BRIDGE_CALLBACK_URL", "").strip()
+        token = os.getenv("RAVEN_BRIDGE_CALLBACK_TOKEN", "").strip()
+        callback_host = _configured_callback_host(os.getenv("RAVEN_BRIDGE_CALLBACK_HOST", ""))
+        if len(token) < 32 or any(character in token for character in "\r\n"):
+            raise ValueError("RAVEN_BRIDGE_CALLBACK_TOKEN must contain at least 32 characters")
+        parsed = urlsplit(value)
+        # A callback destination is deployment configuration, never a request
+        # field.  Private HTTP is restricted to the dedicated Compose service.
+        if parsed.username or parsed.password or parsed.query or parsed.fragment or not parsed.hostname:
+            raise ValueError("RAVEN_BRIDGE_CALLBACK_URL is invalid")
+        if parsed.scheme == "https":
+            pass
+        elif parsed.scheme == "http" and parsed.hostname == "raven-bridge":
+            pass
+        else:
+            raise ValueError("RAVEN_BRIDGE_CALLBACK_URL must be HTTPS or the private raven-bridge service")
+        return cls(callback_url=value.rstrip("/"), callback_token=token, callback_host=callback_host)
+
+
+def _configured_callback_host(value: str) -> str | None:
+    candidate = value.strip()
+    if not candidate:
+        return None
+    # RFC Host is deliberately constrained here: no scheme, path, credentials,
+    # query, whitespace, or controls can reach an upstream proxy.
+    parsed = urlsplit("//" + candidate)
+    if (
+        not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or any(character.isspace() or ord(character) < 32 for character in candidate)
+    ):
+        raise ValueError("RAVEN_BRIDGE_CALLBACK_HOST is invalid")
+    try:
+        _ = parsed.port
+    except ValueError:
+        raise ValueError("RAVEN_BRIDGE_CALLBACK_HOST is invalid") from None
+    return candidate
+
 
 
 class NativeVerifiedHistoryWindow(tuple):
@@ -50,6 +123,10 @@ class FrappeNativeReaderSettings:
     site: str | None = None
     connect_timeout_seconds: float = 10.0
     request_timeout_seconds: float = 30.0
+    # Defaults retain construction compatibility for older text-only tests and
+    # injected ports.  Production composition derives both from callback_url.
+    image_reference_url: str = ""
+    image_content_url: str = ""
 
     @classmethod
     def from_delivery_settings(
@@ -64,6 +141,8 @@ class FrappeNativeReaderSettings:
             history_url=_bridge_method_url(settings.callback_url, "native_history_window"),
             conversation_url=_bridge_method_url(settings.callback_url, "native_conversation"),
             page_url=_bridge_method_url(settings.callback_url, "native_history_page"),
+            image_reference_url=_bridge_method_url(settings.callback_url, "resolve_native_image_reference"),
+            image_content_url=_bridge_method_url(settings.callback_url, "read_native_image"),
             callback_token=settings.callback_token,
             callback_host=settings.callback_host,
             service_auth_settings=service_auth_settings,
@@ -104,6 +183,72 @@ class FrappeNativeRavenClient:
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
+
+    def resolve_image_reference(
+        self,
+        *,
+        access: StudentAccessContext,
+        channel_id: str,
+        question_message_id: str,
+        question_source_revision: int,
+        attachment_id: str,
+    ) -> NativeImageAttachmentReference:
+        """Build an immutable image reference from bridge-held evidence only."""
+
+        if not self._settings.image_reference_url:
+            raise RavenNativeSourceDenied("native Raven image reader is not configured")
+        value = self._post(
+            self._settings.image_reference_url,
+            {
+                "owner_user_id": access.user_id,
+                "channel_id": channel_id,
+                "question_message_id": question_message_id,
+                "question_source_revision": question_source_revision,
+                "attachment_id": attachment_id,
+            },
+        )
+        attachment = value.get("attachment") if isinstance(value, dict) else None
+        return _image_reference(attachment)
+
+    def read_verified_image(
+        self,
+        *,
+        access: StudentAccessContext,
+        channel_id: str,
+        reference: NativeImageAttachmentReference,
+    ) -> VerifiedNativeImageAttachment:
+        """Re-fetch exact bytes immediately before one worker dispatch."""
+
+        if not self._settings.image_content_url:
+            raise RavenNativeSourceDenied("native Raven image reader is not configured")
+        value = self._post(
+            self._settings.image_content_url,
+            {
+                "owner_user_id": access.user_id,
+                "channel_id": channel_id,
+                "question_message_id": reference.source_message_id,
+                "question_source_revision": reference.source_revision,
+                "attachment_id": reference.attachment_id,
+                "server_handle": reference.server_handle,
+                "media_type": reference.media_type,
+                "byte_size": reference.byte_size,
+                "sha256": reference.sha256,
+            },
+        )
+        attachment = value.get("attachment") if isinstance(value, dict) else None
+        if _image_reference(attachment) != reference:
+            raise RavenNativeSourceDenied("native Raven bridge image evidence changed")
+        encoded = value.get("content_base64") if isinstance(value, dict) else None
+        if not isinstance(encoded, str) or len(encoded) > ((reference.byte_size + 2) // 3) * 4 + 8:
+            raise RavenNativeSourceDenied("native Raven bridge returned invalid image bytes")
+        try:
+            content = b64decode(encoded.encode("ascii"), validate=True)
+        except (UnicodeEncodeError, Base64Error) as error:
+            raise RavenNativeSourceDenied("native Raven bridge returned invalid image bytes") from error
+        try:
+            return VerifiedNativeImageAttachment(reference=reference, content=content)
+        except ValueError as error:
+            raise RavenNativeSourceDenied("native Raven bridge image evidence changed") from error
 
     def _headers(self, *, url: str, payload: dict[str, Any], body: bytes) -> dict[str, str]:
         auth = self._settings.service_auth_settings
@@ -224,7 +369,6 @@ class FrappeNativeRavenHistory:
     ) -> Any:
         """Return a verified, newest-first page for the canonical native facade."""
 
-        from scr.integrations.raven_native_history import NativeHistoryCursor, NativeHistoryPage
 
         if not 1 <= limit <= 100:
             raise RavenNativeSourceDenied("native history limit is invalid")
@@ -295,7 +439,6 @@ class FrappeNativeRavenHistory:
     def get_conversation(self, *, access: StudentAccessContext, channel_id: str) -> Any:
         """Supply C's read facade without inventing a channel title."""
 
-        from scr.integrations.raven_native_history import NativeConversationMetadata
 
         payload = self._resolver._post(
             self._resolver._settings.conversation_url,
@@ -353,6 +496,23 @@ def _candidate(value: Any, *, site: str) -> RavenNativeSourceCandidate:
         )
     except (TypeError, ValueError) as error:
         raise RavenNativeSourceDenied("native Raven bridge returned invalid evidence") from error
+
+
+def _image_reference(value: Any) -> NativeImageAttachmentReference:
+    if not isinstance(value, dict):
+        raise RavenNativeSourceDenied("native Raven bridge returned invalid image evidence")
+    try:
+        return NativeImageAttachmentReference(
+            attachment_id=_required_identifier(value.get("attachment_id"), "attachment_id"),
+            source_message_id=_required_identifier(value.get("source_message_id"), "source_message_id"),
+            source_revision=value.get("source_revision"),
+            server_handle=_required_identifier(value.get("server_handle"), "server_handle"),
+            media_type=value.get("media_type"),
+            byte_size=value.get("byte_size"),
+            sha256=value.get("sha256"),
+        )
+    except (TypeError, ValueError) as error:
+        raise RavenNativeSourceDenied("native Raven bridge returned invalid image evidence") from error
 
 
 def _validate_newest_page(sources: tuple[VerifiedRavenSource, ...], *, before: Any | None) -> None:
@@ -441,67 +601,6 @@ def build_native_raven_runtime_ports(
         history_provider=FrappeNativeRavenHistory(adapter=adapter, resolver=reader),
         client=reader,
     )
-
-
-def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
-    """Install the native acceptance lifecycle only when its feature gate is on.
-
-    The caller already constructed normal Raven dependencies. This replacement
-    has no generic-owner fallback: all native acceptance first traverses the
-    bridge callback-token reader.
-    """
-
-    if not getattr(app.state, "raven_native_persistence_enabled", False):
-        raise RuntimeError("native Raven persistence is disabled")
-    session_factory = getattr(app.state, "raven_chat_session_factory", None)
-    chat_service = getattr(app.state, "chat_service", None)
-    settings = getattr(app.state, "raven_chat_settings", None)
-    if session_factory is None or chat_service is None or settings is None:
-        raise RuntimeError("native Raven lifecycle requires configured chat runtime")
-    from scr.DB.crud.jobs import RagChatJobNativeStore
-    from scr.integrations.raven_job_service import RavenJobRuntimeSettings, RavenJobService
-    from scr.integrations.raven_native_source import RavenNativeJobLifecycle
-
-    ports = build_native_raven_runtime_ports(
-        site=settings.site,
-        service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
-    )
-    runtime = RavenJobRuntimeSettings.from_environment()
-    job_service = RavenJobService(
-        session_factory=session_factory,
-        adapter=chat_service._adapter,
-        global_queue_limit=runtime.global_queue_limit,
-        owner_queue_limit=runtime.owner_queue_limit,
-        native_acceptor_factory=lambda: RagChatJobNativeStore(session_factory),
-        stream_publisher=getattr(app.state, "raven_stream_publisher", None),
-    )
-    app.state.raven_job_service = job_service
-    app.state.raven_native_job_lifecycle = RavenNativeJobLifecycle(
-        source_adapter=ports.source_adapter,
-        job_service=job_service,
-    )
-    # Canonical native routes consume this complete verified read facade.  It
-    # has no projection-ID or browser-owner fallback and shares the same
-    # callback-token bridge client as acceptance and worker context.
-    from scr.integrations.raven_native_history import (
-        NativeRavenReadFacade,
-        SqlAlchemyNativeConversationStateReader,
-    )
-
-    app.state.raven_native_history_provider = ports.history_provider
-    app.state.raven_native_read_facade = NativeRavenReadFacade(
-        site=settings.site,
-        conversation_provider=ports.history_provider,
-        history_provider=ports.history_provider,
-        state_reader=SqlAlchemyNativeConversationStateReader(session_factory),
-    )
-    # Native persistence has now installed the complete, callback-token-backed
-    # reader used by the canonical chat resources.  Set this only after the
-    # facade exists: a partially configured native runtime must fail closed
-    # rather than silently read legacy Chat/Message projections.
-    app.state.raven_native_read_enabled = True
-    app.state.raven_native_runtime_ports = ports
-    return ports
 
 
 def _retry_after_seconds(value: str | None) -> int:

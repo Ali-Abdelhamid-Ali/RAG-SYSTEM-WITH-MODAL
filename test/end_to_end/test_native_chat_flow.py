@@ -28,10 +28,10 @@ from scr.DB.models.model_run import ModelRun
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
+from scr.integrations.raven_chat_app import install_raven_chat_routes
 from scr.integrations.raven_chat_service import (
     MedMoHttpChatClient,
     RavenChatServiceSettings,
-    install_raven_chat_routes,
 )
 from scr.integrations.raven_job_contract import RavenDeliveryReceipt
 from scr.integrations.raven_job_service import (
@@ -47,6 +47,7 @@ from scr.integrations.raven_native_source import (
     RavenNativeSourceCandidate,
     VerifiedRavenSource,
 )
+from scr.model_cost_ledger import LEDGER_PATH_ENV
 from scr.integrations.service_auth import SignedServiceAuthMiddleware
 from scr.shared.service_auth import (
     MAX_SIGNED_BODY_BYTES,
@@ -58,6 +59,7 @@ from scr.shared.service_auth import (
 )
 from scr.stores.Orchestration.memory_store import SQLChatMemoryOrchestrator
 from scr.stores.access.backend_client import StudentAccessContext
+from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 _SITE = "synthetic.e2e.test"
@@ -66,6 +68,36 @@ _CHANNEL = "thread-native-flow"
 _SOURCE = "message-native-flow"
 _QUESTION = "What is the synthetic answer?"
 _ANSWER = "The synthetic answer is durable."
+
+
+@pytest.fixture(autouse=True)
+def _reserved_paid_call_budget(tmp_path_factory, monkeypatch) -> None:
+    """Supply the throwaway paid-call allocation this flow has to reserve from.
+
+    ``scr/model_cost_ledger.py`` fails closed: with no allocation configured
+    ``reserve_paid_call`` raises ``PaidCallRefused`` *before* a request is
+    built.  The dispatcher handles that correctly -- it requeues the job as
+    ``pending`` with ``failure_kind='paid_budget_unavailable'`` and
+    ``available_at = now + 1s`` -- so the second ``run_once()`` below found
+    neither a claimable generation (the retry is not yet due) nor an
+    ``answered`` job to deliver, and returned ``False``.  That was this test
+    never having had a budget, not a defect in the claim query: this file is
+    the one end-to-end test that drives the real generation path, and it had
+    never executed before the MariaDB job existed (the suite-wide
+    ``--disable-socket`` blocked every TCP driver).
+
+    The allocation is a mode-0600 throwaway under ``tmp_path`` and the
+    provider itself is an ``httpx.MockTransport``, so nothing is spent.  It is
+    deliberately per-file, matching the other provider test files: a global
+    autouse ledger in the shared ``conftest`` would silently permit paid
+    dispatch for every test in the suite.
+    """
+    envelope = approved_test_envelope(
+        tmp_path_factory.mktemp("paid-call-ledger"),
+        limits={"answer": 4, "auxiliary": 2, "embedding": 0, "rerank": 0},
+        rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
+    )
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
 
 
 class _ReplayStore:
@@ -261,7 +293,6 @@ def _app_and_runtime(migrated_native_schema):
     app.state.raven_service_auth_replay_store = _ReplayStore()
     app.state.raven_chat_settings = _settings()
     app.state.raven_job_service = service
-    app.state.raven_native_persistence_enabled = True
     app.state.raven_native_job_lifecycle = lifecycle
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
     install_raven_chat_routes(app)

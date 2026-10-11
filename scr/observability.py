@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import asyncio
 import json
 import logging
+from pathlib import Path
 from queue import Empty, Full, Queue
 import re
 import sys
@@ -32,7 +33,7 @@ _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
 _EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "medmo_gateway", "medmo_generation", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
-_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "delivery", "dispatch", "embedding", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "memory_write", "metadata_event", "metadata_feedback", "pending", "preparing", "queued", "readiness", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
+_STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "delivered", "failed", "generating", "pending", "ready", "uncertain"})
 _SAFE_OPAQUE_ID = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
@@ -45,10 +46,10 @@ _OPAQUE_ID_FIELDS = frozenset({"error_code", "job_id", "reply_message_id", "requ
 _FINITE_VALUES = {
     "failure_kind": frozenset({"cancelled", "gateway_admission", "incomplete_provider_output", "invalid_provider_response", "source_denied", "timeout", "transport", "unknown"}),
     "kind": frozenset({"answer", "summary", "title", "unknown"}),
-    "model": frozenset({"medmo", "medmo-8b", "medmo-8b-fp8", "unknown"}),
+    "model": frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "unknown"}),
     "provider": frozenset({"frappe", "gateway", "medmo", "qdrant", "redis", "unknown"}),
-    "source_collection": frozenset({"academic_resources", "private_uploads", "unknown"}),
-    "source_group": frozenset({"academic_resources", "private_uploads", "unknown"}),
+    "source_collection": frozenset({"academic_resources", "private_uploads", "student_materials", "university_materials", "unknown"}),
+    "source_group": frozenset({"academic_resources", "private_uploads", "student_materials", "university_materials", "unknown"}),
     "subject_type": frozenset({"academic_resource", "private_file", "unknown"}),
     "finish_reason": frozenset({"length", "stop", "unknown"}),
     "transport_result": frozenset({"closed", "consumer_closed", "stream_error", "close_error", "unknown"}),
@@ -57,6 +58,45 @@ _FINITE_VALUES = {
     "job_phase": frozenset({"accept", "claim", "prepare", "memory", "gateway", "persist", "native_first_delta", "delivery_claim", "delivery_callback", "delivery_receipt", "delivery", "preview_snapshot_publish", "preview_started_publish", "preview_delta_publish", "preview_generation_finished_publish", "preview_committed_publish", "preview_failed_publish", "preview_uncertain_publish", "native_history", "native_memory_load", "native_memory_assemble", "native_model_call", "native_persist"}),
 }
 _EXCEPTION_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
+_APP_CODE_ROOT = Path(__file__).resolve().parent
+_ERROR_MODULE = re.compile(r"^scr(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+_ERROR_LOCATION_FIELDS = frozenset({"error_module", "error_function", "error_line"})
+_SAFE_FIELDS = _SAFE_FIELDS | _ERROR_LOCATION_FIELDS
+_MAX_ERROR_FRAMES = 64
+
+
+def _safe_exception_location(error: BaseException) -> dict[str, str | int]:
+    """Find the deepest app frame in a bounded scan, without rendering a traceback.
+
+    Only code metadata under this installed ``scr`` package is eligible.
+    External paths, source lines, exception text, locals and chained exception
+    values are never read or emitted. Diagnostics must not alter error handling.
+    """
+
+    location: dict[str, str | int] = {}
+    try:
+        frame = error.__traceback__
+        for _ in range(_MAX_ERROR_FRAMES):
+            if frame is None:
+                break
+            code = frame.tb_frame.f_code
+            try:
+                relative = Path(code.co_filename).resolve().relative_to(_APP_CODE_ROOT)
+            except (OSError, RuntimeError, ValueError):
+                frame = frame.tb_next
+                continue
+            if relative.suffix == ".py":
+                candidate = {
+                    "error_module": "scr." + ".".join(relative.with_suffix("").parts),
+                    "error_function": code.co_name,
+                    "error_line": frame.tb_lineno,
+                }
+                if all(_safe_scalar(key, value) not in (None, _REDACTED) for key, value in candidate.items()):
+                    location = candidate
+            frame = frame.tb_next
+    except Exception:
+        pass
+    return location
 
 # A request/task owns this immutable mapping.  It intentionally holds only
 # opaque identifiers already accepted by the allowlist below; neither a prompt
@@ -290,10 +330,11 @@ class _JsonMetricFormatter(logging.Formatter):
                     payload = _safe_payload(event, candidate)
             except (TypeError, ValueError):
                 pass
-        if record.exc_info and "error_class" not in payload:
+        if record.exc_info:
             error = record.exc_info[1]
             if error is not None:
-                payload["error_class"] = type(error).__name__
+                payload.setdefault("error_class", _safe_scalar("error_class", type(error).__name__))
+                payload.update(_safe_exception_location(error))
         payload.setdefault("level", record.levelname.lower())
         payload.setdefault("logger", record.name if _SAFE_OPAQUE_ID.fullmatch(record.name) else "unknown")
         payload.setdefault("timestamp_utc", _utc_timestamp())
@@ -376,6 +417,8 @@ def configure_observability_identity(*, service_name: str, environment: str) -> 
     global _SERVICE_NAME, _ENVIRONMENT
     _SERVICE_NAME = service_name if isinstance(service_name, str) and _SAFE_OPAQUE_ID.fullmatch(service_name) else "unknown"
     _ENVIRONMENT = environment if environment in {"production", "isolated", "development"} else "unknown"
+    from scr.operational_metrics import configure_private_exporter
+    configure_private_exporter()
 
 
 def suppress_unsafe_transport_loggers() -> None:
@@ -496,6 +539,12 @@ def validate_traceparent(value: str | None) -> str | None:
 
 def _safe_scalar(key: str, value: Any) -> int | str | bool | None:
     """Return constrained metadata, never an arbitrary input representation."""
+    if key == "error_module":
+        return value if isinstance(value, str) and len(value) <= 256 and _ERROR_MODULE.fullmatch(value) else _REDACTED
+    if key == "error_function":
+        return value if isinstance(value, str) and (_EXCEPTION_NAME.fullmatch(value) or value in {"<module>", "<lambda>", "<listcomp>", "<dictcomp>", "<setcomp>", "<genexpr>"}) else _REDACTED
+    if key == "error_line":
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= 10_000_000 else None
     if key in _INTEGER_FIELDS:
         return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
     if key == "outcome":
@@ -533,6 +582,23 @@ def _safe_payload(event: str, fields: dict[str, Any]) -> dict[str, int | str | b
     return payload
 
 
+def safe_field_value(key: str, value: Any) -> int | str | bool | None:
+    """Return ``value`` exactly as this module's field policy emits it, else ``None``.
+
+    The public, read-only view of the one safe-field policy, for an outbound
+    exporter that must not write a second one (``scr/trace_redaction.py``,
+    plan rule ق-د).  Unknown keys, rejected values and values this policy
+    would render as ``[redacted]`` all come back as ``None``: a caller can
+    only drop a field, never forward a placeholder that implies a value.
+    Unlike ``log_metric`` it merges no ambient correlation context.
+    """
+
+    if not isinstance(key, str) or key not in _SAFE_FIELDS:
+        return None
+    safe = _safe_scalar(key, value)
+    return None if safe is None or safe == _REDACTED else safe
+
+
 def log_metric(event: str, **fields: Any) -> bool:
     """Emit allowlisted scalar metadata and never raise on handler failure."""
     try:
@@ -540,6 +606,8 @@ def log_metric(event: str, **fields: Any) -> bool:
         # web processes do not depend on a root logger configuration.
         configure_safe_namespace_logging(logger.name)
         payload = _safe_payload(event, fields)
+        from scr.operational_metrics import observe_safe_event
+        observe_safe_event(payload)
         is_failure = event == "stage_failure" or payload.get("outcome") == "failure"
         idle_sql = (
             payload.get("stage") in {"sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope"}
@@ -601,10 +669,11 @@ class SafeStageTimer:
         )
 
     def fail(self, error: BaseException | None = None, **fields: Any) -> bool:
-        """Log exception class only; error messages and locals never cross the boundary."""
+        """Log class and bounded app location; never error messages or locals."""
         fields.pop("outcome", None)
         if error is not None:
             fields["error_type"] = error.__class__.__name__
+            fields.update(_safe_exception_location(error))
         return self.end(outcome="failure", **fields)
 
     def __enter__(self) -> "SafeStageTimer":

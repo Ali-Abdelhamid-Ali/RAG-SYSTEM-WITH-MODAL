@@ -7,13 +7,16 @@ import modal
 
 from ..shared.modal_config import HttpServiceConfig
 from ..shared.model_files import validate_model_artifacts
+from .model_provenance import validate_pinned_model_provenance
 from ..shared.server_process import stop_server_process, wait_for_server
 
 PORT = 8000
 MODEL_PATH = "/models/source/bge-reranker-v2-m3"
 PREFIX = "RERANKER_SERVER"
 app = modal.App("bge-reranker-v2-m3-inference")
-image = modal.Image.from_dockerfile(Path(__file__).with_name("Dockerfile"))
+image = modal.Image.from_dockerfile(Path(__file__).with_name("Dockerfile")).add_local_file(
+    Path(__file__).with_name("http_server.py"), remote_path="/app/http_server.py", copy=True
+)
 volume = modal.Volume.from_name("rag-models")
 config = HttpServiceConfig.from_env(PREFIX)
 
@@ -25,14 +28,12 @@ class BGERerankerServer:
     @modal.enter()
     def start(self) -> None:
         validate_model_artifacts(Path(MODEL_PATH))
+        validate_pinned_model_provenance(Path(MODEL_PATH))
         self.process = subprocess.Popen([
-            "sglang", "serve", "--model-path", MODEL_PATH, "--served-model-name", "bge-reranker-v2-m3",
-            "--host", "0.0.0.0", "--port", str(PORT), "--is-embedding",
-            "--context-length", "8192", "--mem-fraction-static", "0.5",
-            "--disable-radix-cache", "--chunked-prefill-size", "-1",
+            "python", "/app/http_server.py",
         ], start_new_session=True)
         try:
-            wait_for_server(self.process, PORT, config.startup_timeout, engine="SGLang BGE reranker service")
+            wait_for_server(self.process, PORT, config.startup_timeout, engine="BGE reranker service")
         except BaseException:
             stop_server_process(self.process)
             raise

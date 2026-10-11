@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from fastapi import HTTPException, Request, WebSocket
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse
 
 from scr.shared.service_auth import (
     CHANNEL_HEADER,
@@ -24,12 +24,67 @@ from scr.shared.service_auth import (
     ServicePrincipal,
     ServicePurpose,
     RedisReplayStore,
+    MAX_SIGNED_BODY_BYTES,
     SIGNED_BODY_READ_TIMEOUT_SECONDS,
+    signed_body_limit,
     verify_http_request,
 )
 
 
-SERVICE_AUTH_PATH_PREFIXES = ("/v1/raven/", "/v1/chats", "/v1/admin/")
+SERVICE_AUTH_PATH_PREFIXES = ("/v1/raven/", "/v1/chats", "/v1/data/", "/v1/processes/", "/v1/admin/")
+
+# The ``error`` field of the canonical envelope for a status that carries no
+# domain-specific code.  A fixed vocabulary keyed on the status alone, so the
+# field can never carry anything from the request.
+ERROR_CODE_BY_STATUS: dict[int, str] = {
+    400: "bad_request",
+    401: "unauthorized",
+    403: "forbidden",
+    404: "not_found",
+    405: "method_not_allowed",
+    408: "request_timeout",
+    409: "conflict",
+    413: "payload_too_large",
+    415: "unsupported_media_type",
+    422: "validation_error",
+    429: "rate_limited",
+    500: "internal_error",
+    503: "service_unavailable",
+}
+
+
+def error_code_for_status(status_code: int) -> str:
+    """Map a status to the envelope's ``error`` code; unknown statuses are generic."""
+
+    return ERROR_CODE_BY_STATUS.get(status_code, "http_error")
+
+
+def error_envelope(*, error: str, detail: str, request_id: str | None) -> dict[str, str | None]:
+    """The one error body every refusal uses: ``error``, ``detail``, ``request_id``.
+
+    ``detail`` must already be a fixed code or a fixed sentence chosen by the
+    server.  Callers never pass request-derived text: no student identifier,
+    query, path parameter or URL may reach an error body.  ``request_id`` is
+    the server-minted correlation id, never a client-supplied value.
+    """
+
+    return {"error": error, "detail": detail, "request_id": request_id}
+
+
+def _gate_refusal(scope, *, status_code: int, detail: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    """A pre-parse refusal in the canonical envelope.
+
+    Built from constants and the correlation id the observability middleware
+    already placed in ``scope['state']``, so it stays as cheap as the empty
+    body it replaces: no request body is read or parsed to produce it.
+    """
+
+    request_id = scope.get("state", {}).get("request_id")
+    return JSONResponse(
+        error_envelope(error=error_code_for_status(status_code), detail=detail, request_id=request_id),
+        status_code=status_code,
+        headers=headers,
+    )
 
 
 def documentation_urls() -> dict[str, str | None]:
@@ -97,6 +152,8 @@ async def require_service_request(
     expected_site: str,
     legacy_token: str | None,
     require_owner_channel: bool,
+    require_owner: bool = False,
+    allow_owner_without_channel: bool = False,
 ) -> ServicePrincipal:
     """Return the pre-body-verified principal or verify a standalone route call.
 
@@ -110,17 +167,30 @@ async def require_service_request(
     if isinstance(cached, ServicePrincipal) and cached_purpose == purpose.value:
         if cached.site != expected_site:
             raise HTTPException(status_code=401, detail="unauthorized")
+        _require_principal_claims(
+            cached,
+            require_owner_channel=require_owner_channel,
+            require_owner=require_owner,
+            allow_owner_without_channel=allow_owner_without_channel,
+        )
         return cached
     settings = _settings(request.app)
     if settings.mode == "development":
         _require_legacy_bearer(request.headers.get("authorization"), legacy_token)
-        return ServicePrincipal(
+        principal = ServicePrincipal(
             key_id="development-legacy",
             purpose=purpose,
             site=expected_site,
             owner_user_id=request.headers.get(OWNER_HEADER),
             channel_id=request.headers.get(CHANNEL_HEADER),
         )
+        _require_principal_claims(
+            principal,
+            require_owner_channel=require_owner_channel,
+            require_owner=require_owner,
+            allow_owner_without_channel=allow_owner_without_channel,
+        )
+        return principal
     try:
         return await verify_http_request(
             _http_request(request, body=await request.body()),
@@ -129,6 +199,8 @@ async def require_service_request(
             expected_site=expected_site,
             replay_store=getattr(request.app.state, "raven_service_auth_replay_store", None),
             require_owner_channel=require_owner_channel,
+            require_owner=require_owner,
+            allow_owner_without_channel=allow_owner_without_channel,
         )
     except Exception as exc:
         raise authentication_error(exc) from exc
@@ -270,9 +342,18 @@ def authentication_error(error: Exception) -> HTTPException:
 class SignedServiceAuthMiddleware:
     """Bound and authenticate signed HTTP bodies before FastAPI can decode them.
 
-    Only S2S route families are intercepted. Local cookie paths without an
-    Authorization header remain with their dedicated resolver; they never
-    inherit an S2S principal by accident.
+    Only S2S route families are intercepted, and each one unconditionally:
+    which family a request belongs to is decided by its path alone, never by
+    the headers it chooses to carry.  (``/v1/chats*`` used to be intercepted
+    only when a request carried a signature, ``Authorization`` or routing
+    header, so that the loopback local-cookie caller could reach its own
+    resolver.  That caller was retired with the legacy persistence mode, and
+    the carve-out had become a way for an unauthenticated body to reach
+    FastAPI's decoder.)
+
+    A request that carries no credential at all is refused before a single
+    body byte is received; one that does is read up to the purpose's cap
+    only so the verifier can check its content digest.
     """
 
     def __init__(self, app, *, maximum_bytes: int) -> None:
@@ -287,18 +368,32 @@ class SignedServiceAuthMiddleware:
         if route is None:
             await self.app(scope, receive, send)
             return
-        try:
-            body = await _read_limited_body(scope, receive, self.maximum_bytes)
-        except TimeoutError:
-            await PlainTextResponse("", status_code=408)(scope, receive, send)
-            return
-        if body is None:
-            await PlainTextResponse("", status_code=413)(scope, receive, send)
+        if _declared_length_refused(scope, route.maximum_bytes):
+            await _gate_refusal(scope, status_code=413, detail="request_too_large")(scope, receive, send)
             return
         app = scope.get("app")
         try:
+            # Everything that can be decided from configuration and headers is
+            # decided before ``receive`` is first awaited, so a caller with no
+            # credential never gets its body read (or the read deadline spent).
             settings = _settings(app)
             expected_site, legacy_token = _route_site_and_legacy_token(app, route.purpose)
+            _require_credential_headers(scope, settings)
+        except Exception as exc:
+            error = authentication_error(exc)
+            await _gate_refusal(
+                scope, status_code=error.status_code, detail=error.detail, headers=error.headers
+            )(scope, receive, send)
+            return
+        try:
+            body = await _read_limited_body(scope, receive, route.maximum_bytes)
+        except TimeoutError:
+            await _gate_refusal(scope, status_code=408, detail="request_timeout")(scope, receive, send)
+            return
+        if body is None:
+            await _gate_refusal(scope, status_code=413, detail="request_too_large")(scope, receive, send)
+            return
+        try:
             if settings.mode == "development":
                 _require_legacy_bearer(_header_from_scope(scope, "authorization"), legacy_token)
                 principal = ServicePrincipal(
@@ -316,10 +411,20 @@ class SignedServiceAuthMiddleware:
                     expected_site=expected_site,
                     replay_store=getattr(app.state, "raven_service_auth_replay_store", None),
                     require_owner_channel=route.require_owner_channel,
+                    require_owner=route.require_owner,
+                    allow_owner_without_channel=route.allow_owner_without_channel,
                 )
+            _require_principal_claims(
+                principal,
+                require_owner_channel=route.require_owner_channel,
+                require_owner=route.require_owner,
+                allow_owner_without_channel=route.allow_owner_without_channel,
+            )
         except Exception as exc:
             error = authentication_error(exc)
-            await JSONResponse({"detail": error.detail}, status_code=error.status_code)(scope, receive, send)
+            await _gate_refusal(
+                scope, status_code=error.status_code, detail=error.detail, headers=error.headers
+            )(scope, receive, send)
             return
         state = scope.setdefault("state", {})
         state["raven_service_auth_principal"] = principal
@@ -340,25 +445,96 @@ class SignedServiceAuthMiddleware:
 class _RoutePolicy:
     purpose: ServicePurpose
     require_owner_channel: bool
+    require_owner: bool = False
+    allow_owner_without_channel: bool = False
+    maximum_bytes: int = MAX_SIGNED_BODY_BYTES
+
+
+PRE_PARSE_JOBS_PATHS = frozenset(
+    {
+        "/v1/raven/jobs",
+        "/v1/raven/jobs/status",
+        "/v1/raven/jobs/cancel-uncertain",
+        # Every signed jobs route belongs here, not only the three that accept
+        # or cancel work.  The four reply/citation readers below also take a
+        # JSON body carrying the owner and channel they claim to speak for;
+        # leaving them out meant FastAPI decoded that untrusted body before any
+        # signature proved who sent it.  All four already demand both routing
+        # claims in their handler, so the shared jobs policy applies unchanged
+        # and no signed path is renamed.
+        "/v1/raven/jobs/citations",
+        "/v1/raven/jobs/citations/reply",
+        "/v1/raven/jobs/relevance/reply",
+        "/v1/raven/jobs/terminal/reply",
+    }
+)
 
 
 def _route_policy(scope) -> _RoutePolicy | None:
     path = scope.get("path", "")
-    authorization = _header_from_scope(scope, "authorization")
-    if path in {"/v1/raven/jobs", "/v1/raven/jobs/status", "/v1/raven/jobs/cancel-uncertain"}:
+    if path in PRE_PARSE_JOBS_PATHS:
         return _RoutePolicy(ServicePurpose.JOBS, True)
+    if path.startswith("/v1/admin/academic-resources"):
+        return _RoutePolicy(
+            ServicePurpose.LIBRARY_ADMIN,
+            False,
+            require_owner=True,
+            allow_owner_without_channel=True,
+            maximum_bytes=signed_body_limit(ServicePurpose.LIBRARY_ADMIN),
+        )
+    if path == "/v1/nlp/search" or path.startswith("/v1/data/") or path.startswith("/v1/processes/"):
+        return _RoutePolicy(
+            ServicePurpose.LIBRARY,
+            False,
+            require_owner=True,
+            allow_owner_without_channel=True,
+            maximum_bytes=signed_body_limit(ServicePurpose.LIBRARY),
+        )
     if path.startswith("/v1/admin/"):
         return _RoutePolicy(ServicePurpose.ADMIN, False)
-    signed_metadata_headers = (
-        authorization is not None
-        or _header_from_scope(scope, "signature") is not None
-        or _header_from_scope(scope, "signature-input") is not None
-        or _header_from_scope(scope, OWNER_HEADER) is not None
-        or _header_from_scope(scope, CHANNEL_HEADER) is not None
-    )
-    if (path == "/v1/chats" or path.startswith("/v1/chats/")) and signed_metadata_headers:
+    # Unconditional, like every family above.  The canonical chat routers have
+    # exactly one authority, the signed bridge, so a request that presents no
+    # credential is refused here instead of having its body decoded first.
+    if path == "/v1/chats" or path.startswith("/v1/chats/"):
         return _RoutePolicy(ServicePurpose.CHAT_METADATA, True)
     return None
+
+
+def _require_credential_headers(scope, settings: ServiceAuthSettings) -> None:
+    """Refuse, before any body byte is read, a request that cannot authenticate.
+
+    Presence only: the verifier still checks every value.  Signed mode needs
+    both RFC 9421 headers; the explicit development mode needs its bearer.
+    Configuration is validated first so a broken keyring stays a 503 and is
+    never reported to the caller as a missing credential.
+    """
+
+    if settings.mode == "development":
+        required: tuple[str, ...] = ("authorization",)
+    else:
+        settings.validate()
+        required = ("signature", "signature-input")
+    if any(_header_from_scope(scope, name) is None for name in required):
+        raise ServiceAuthError("no service credential was presented")
+
+
+def _require_principal_claims(
+    principal: ServicePrincipal,
+    *,
+    require_owner_channel: bool,
+    require_owner: bool,
+    allow_owner_without_channel: bool,
+) -> None:
+    """Mirror verifier claim rules for middleware-cached principals."""
+
+    if require_owner_channel and (principal.owner_user_id is None or principal.channel_id is None):
+        raise HTTPException(status_code=401, detail="unauthorized")
+    if require_owner and principal.owner_user_id is None:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    if principal.owner_user_id is None and principal.channel_id is not None:
+        raise HTTPException(status_code=401, detail="unauthorized")
+    if principal.owner_user_id is not None and principal.channel_id is None and not allow_owner_without_channel:
+        raise HTTPException(status_code=401, detail="unauthorized")
 
 
 def _route_site_and_legacy_token(app, purpose: ServicePurpose) -> tuple[str, str | None]:
@@ -372,18 +548,25 @@ def _route_site_and_legacy_token(app, purpose: ServicePurpose) -> tuple[str, str
     return site, getattr(chat, "service_token", None)
 
 
-async def _read_limited_body(scope, receive, maximum_bytes: int) -> bytes | None:
-    raw_headers = scope.get("headers", ())
-    lengths = [value for key, value in raw_headers if key.lower() == b"content-length"]
+def _declared_length_refused(scope, maximum_bytes: int) -> bool:
+    """Report a missing-or-bad ``Content-Length`` verdict without reading the body."""
+
+    lengths = [value for key, value in scope.get("headers", ()) if key.lower() == b"content-length"]
     if len(lengths) > 1:
-        return None
+        return True
     if lengths:
         try:
             declared = int(lengths[0].decode("ascii"))
         except (UnicodeDecodeError, ValueError):
-            return None
+            return True
         if declared < 0 or declared > maximum_bytes:
-            return None
+            return True
+    return False
+
+
+async def _read_limited_body(scope, receive, maximum_bytes: int) -> bytes | None:
+    if _declared_length_refused(scope, maximum_bytes):
+        return None
     chunks: list[bytes] = []
     total = 0
     # The deadline covers the entire ASGI body, not each fragment. Otherwise

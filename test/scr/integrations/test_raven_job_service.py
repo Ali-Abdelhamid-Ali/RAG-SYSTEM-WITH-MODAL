@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+from uuid import uuid4
+
+import anyio
 import pytest
 
 from scr.integrations.raven_chat_service import RavenChatServiceSettings
@@ -8,6 +13,7 @@ from scr.integrations.raven_job_service import (
     RavenJobDispatcher,
     RavenJobRuntimeSettings,
     _accepted_to_claim_ms,
+    _native_history_for_selection_epoch,
     _native_recent_history_after_summary_watermark,
     _worker_model_client,
 )
@@ -27,6 +33,22 @@ def test_accepted_to_claim_uses_only_aware_utc_snapshots_and_a_reference_clock()
     # The repository boundary, not this logging helper, is responsible for
     # converting MariaDB's naive UTC DATETIME into the DTO contract.
     assert _accepted_to_claim_ms(SimpleNamespace(accepted_at=accepted.replace(tzinfo=None)), now=accepted) is None
+
+
+def test_native_library_epoch_history_keeps_same_epoch_followups_and_excludes_prior_scope() -> None:
+    # A -> B -> A uses a fresh A epoch. The original A records remain visible
+    # in Raven, but only records durably associated with the current A epoch
+    # may reach the model prompt.
+    old_a_question = SimpleNamespace(message_id="a-question-old")
+    b_question = SimpleNamespace(message_id="b-question")
+    current_a_question = SimpleNamespace(message_id="a-question-current")
+    current_a_reply = SimpleNamespace(message_id="a-reply-current")
+    sources = (old_a_question, b_question, current_a_reply, current_a_question)
+    retained = _native_history_for_selection_epoch(
+        sources, current_source=current_a_question,
+        epoch_message_ids=frozenset({"a-question-current", "a-reply-current"}),
+    )
+    assert retained == (current_a_reply, current_a_question)
 
 
 def test_native_acceptance_persists_a_server_span_not_a_source_identifier(monkeypatch) -> None:
@@ -352,6 +374,142 @@ def test_native_worker_sends_prior_turn_after_a_summary_watermark(monkeypatch) -
     assert persisted == ["A durable answer"]
 
 
+
+@pytest.mark.parametrize("framework,stale_watermark", [(False, False), (True, False), (True, True)])
+def test_native_library_followup_uses_production_store_epoch_with_summary(monkeypatch, framework, stale_watermark) -> None:
+    """The production facade must retain a verified prior turn for v2 memory."""
+    from contextlib import contextmanager
+    from datetime import UTC, datetime, timedelta
+    from dataclasses import replace
+    from scr.DB.crud.jobs import RagChatJobNativeStore, RagChatJobRepository
+    from scr.DB.schemas.native_library import NativeLibrarySelection, NativeLibraryCourseSelection
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import PreparedNativeLibraryContext, RetrievalDecision, LibrarySelection
+
+    now = datetime(2026, 10, 5, 10, 7, tzinfo=UTC)
+    question = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="question-1", content="Explain myopia.", message_created_at=now,
+        role="user", source_key="a" * 64, source_revision=1,
+    )
+    reply = replace(question, message_id="reply-1", role="assistant", content="Myopia affects distance vision.", message_created_at=now + timedelta(seconds=10))
+    followup = replace(question, message_id="question-2", content="What are its causes?", message_created_at=now + timedelta(seconds=30))
+    old_scope = replace(question, message_id="old-scope", content="Old material context.", message_created_at=now - timedelta(seconds=30))
+    access = StudentAccessContext("student-a", "student", ())
+    epoch_calls = []
+    sessions = []
+    @contextmanager
+    def session_factory():
+        session = object()
+        sessions.append(session)
+        yield session
+    from sqlalchemy import create_engine
+    from scr.stores.Orchestration.native_checkpoint import NativeMySQLCheckpoints
+    # A placeholder bind: every repository method below is monkeypatched and
+    # the factory yields a bare object, so nothing in this test reaches a
+    # database.  It used to be `create_engine("sqlite://")`.
+    # `RagChatJobAcceptanceCoordinator` (via `RagChatJobNativeStore`) only
+    # requires `isinstance(bind, Engine)`, so SQLite satisfied it -- but the
+    # sibling native boundary `NativeMySQLCheckpoints` reads the *same*
+    # `session_factory.kw["bind"]` and refuses any dialect but mysql/mariadb,
+    # so the placeholder described an engine half of production would reject.
+    # `create_engine` resolves a dialect without opening a socket (the engine
+    # is lazy), so naming the production dialect keeps this test in-memory and
+    # database-free while making the one dialect this file names the real one.
+    session_factory.kw = {"bind": create_engine("mysql+pymysql://student:secret@127.0.0.1/rag_nonrag_test_jobs_bind")}
+    # Cannot hold on `sqlite://`: this constructor raises ValueError there.
+    assert NativeMySQLCheckpoints(session_factory)._engine is session_factory.kw["bind"]
+    def epoch_ids(repository, **kwargs):
+        assert repository._session in sessions
+        epoch_calls.append(kwargs)
+        return frozenset({question.message_id, reply.message_id, followup.message_id})
+    monkeypatch.setattr(RagChatJobRepository, "native_selection_epoch_message_ids", epoch_ids)
+    monkeypatch.setattr(RagChatJobRepository, "superseded_native_reply_message_ids", lambda *args, **kwargs: frozenset())
+    # This thread has no failed answer, so no failure-notice reply to exclude.
+    monkeypatch.setattr(RagChatJobRepository, "failure_notice_reply_message_ids", lambda *args, **kwargs: frozenset())
+    class History:
+        def history_through_source(self, **kwargs): return (old_scope, question, reply, followup)
+        def resolve_verified_message(self, **kwargs):
+            assert kwargs["message_id"] == reply.message_id
+            assert kwargs["expected_role"] == "assistant"
+            if stale_watermark:
+                raise jobs.NativeRavenSourceStale("verified watermark was deleted")
+            return reply
+    class Lease:
+        async def assert_held(self): pass
+        async def release(self): pass
+    class Leases:
+        async def acquire(self, **kwargs): return Lease()
+    class Context:
+        calls = []
+        def prepare(self, **kwargs):
+            self.calls.append(kwargs)
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection("course/" + "a" * 64), (), "not_configured", True),
+                None, "No context in this offline fixture.", followup.content,
+            )
+    context = Context()
+    store = RagChatJobNativeStore(session_factory)
+    native_memory = None
+    saver = None
+    if framework:
+        from langgraph.checkpoint.memory import InMemorySaver
+        from langgraph.store.memory import InMemoryStore
+        from scr.stores.Orchestration.native_langgraph_memory import NativeLangGraphMemory
+        saver = InMemorySaver()
+        @contextmanager
+        def open_saver(): yield saver
+        checkpoints = SimpleNamespace(open=open_saver, purge_other_epochs=lambda *args, **kwargs: None)
+        class BoundFacts(InMemoryStore):
+            namespace = ("raven", "approved-facts", "test-site", "student-a")
+        facts = BoundFacts()
+        facts.put(facts.namespace, "5f549be8-8e92-4c9b-b3d2-5a2e65007dbf", {"kind": "preference", "content": "Use concise explanations"})
+        native_memory = NativeLangGraphMemory(session_factory=session_factory, checkpoints=checkpoints,
+            renderer=SQLChatMemoryOrchestrator(token_budget=6000), fact_store_factory=lambda *args, **kwargs: facts)
+        if stale_watermark:
+            native_memory.assemble(access=access, site="raven.localhost", channel_id="thread-a", selection_epoch=2,
+                sources=(question, reply, followup), summary="Prior verified discussion.", summary_version=0, summary_watermark=reply.message_id)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=session_factory,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6000),
+            _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="offline")),
+        history_provider=History(), native_store_factory=lambda: store, library_context_assembler=context, native_memory=native_memory,
+    )
+    handler._load_native_memory = lambda **kwargs: SimpleNamespace(summary="Prior verified discussion.", summary_watermark_message_id=reply.message_id, facts=())
+    calls = []
+    async def capture(method, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        calls.append((method, kwargs))
+    handler._repo_call = capture
+    handler._native_call = capture
+    selection = NativeLibrarySelection.from_course_selections(course_selections=[NativeLibraryCourseSelection.from_values(course_ref="course/" + "a" * 64)])
+    job = SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=followup.content,
+        question_digest=followup.question_digest, question_message_id=followup.message_id, owner_user_id=access.user_id,
+        site="raven.localhost", channel_id="thread-a", source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=2)
+    asyncio.run(handler._generate_answer(job))
+    if stale_watermark:
+        assert [method for method, _ in calls] == ["fail_pre_dispatch"]
+        assert calls[0][1]["failure_kind"] == "native_source_stale"
+        assert not list(saver.list(None))
+        assert not context.calls
+        return
+    assert [method for method, _ in calls] == ["persist_native_no_context_answer_if_fenced"]
+    assert epoch_calls == [dict(access=access, site=job.site, channel_id=job.channel_id, selection_version=2)]
+    assert context.calls[0]["prior_messages"] == (("user", question.content), ("assistant", reply.content))
+
+    if framework:
+        instruction = context.calls[0]["additional_system_instruction"]
+        assert "Use concise explanations" in instruction
+        assert "Prior verified discussion." in instruction
+        assert "not document evidence or a citation source" in instruction
+        assert len(instruction.encode()) <= 4000
+
+
 def test_native_worker_rebuilds_an_edited_source_without_old_derived_summary(monkeypatch) -> None:
     """An edit must use verified raw context, never its earlier-revision summary.
 
@@ -587,6 +745,10 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
             summary_char_budget=7_000,
             summary_max_tokens=128,
             medmo_model="medmo-test",
+            # A one-token memory budget makes compaction due, so this test
+            # still exercises the summary call itself (a short history is
+            # otherwise resolved without a model call since 2026-10-11).
+            memory_token_budget=1,
         ),
     )
     handler = jobs.NativeRavenJobGenerationHandler(
@@ -947,6 +1109,10 @@ def test_native_summary_accepts_confirmed_assistant_reply_with_its_own_revision(
             summary_char_budget=7_000,
             summary_max_tokens=128,
             medmo_model="medmo-test",
+            # A one-token memory budget makes compaction due, so this test
+            # still exercises the summary call itself (a short history is
+            # otherwise resolved without a model call since 2026-10-11).
+            memory_token_budget=1,
         ),
     )
     handler = jobs.NativeRavenJobGenerationHandler(
@@ -1670,6 +1836,32 @@ def test_dispatcher_process_sets_fixed_observability_identity_before_native_bran
     assert identities == [{"service_name": "rag-chat-dispatcher", "environment": "isolated"}]
 
 
+def test_the_legacy_projection_dispatcher_cannot_be_constructed() -> None:
+    """``native_only=False`` used to build the projection dispatcher.
+
+    It is refused by name now, and a dispatcher without the native ports is a
+    construction error -- never a silent fallback to projection work.
+    """
+
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    common = dict(
+        session_factory=lambda: nullcontext(),
+        chat_service=SimpleNamespace(),
+        delivery_client=SimpleNamespace(),
+        settings=jobs.RavenJobRuntimeSettings(),
+    )
+    native_ports = dict(native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda _job: None)
+    with pytest.raises(ValueError, match="legacy projection dispatcher was retired"):
+        jobs.RavenJobDispatcher(**common, **native_ports, native_only=False)
+    with pytest.raises(ValueError, match="requires explicit native worker stores"):
+        jobs.RavenJobDispatcher(**common)
+    assert jobs.RavenJobDispatcher(**common, **native_ports)._native_only is True
+
+
 def test_worker_span_observability_failures_never_change_worker_control_flow(monkeypatch) -> None:
     """Span startup/end errors are telemetry-only, including after job errors."""
 
@@ -1684,6 +1876,8 @@ def test_worker_span_observability_failures_never_change_worker_control_flow(mon
         chat_service=SimpleNamespace(),
         delivery_client=SimpleNamespace(),
         settings=jobs.RavenJobRuntimeSettings(),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
     )
     job = SimpleNamespace(id=uuid4(), request_id=None, traceparent=None)
 
@@ -1701,3 +1895,2382 @@ def test_worker_span_observability_failures_never_change_worker_control_flow(mon
     with pytest.raises(ValueError, match="job failure"):
         with dispatcher._job_execution_span(job, "job_generation"):
             raise ValueError("job failure")
+
+
+def test_native_acceptance_forwards_only_a_server_built_library_selection(monkeypatch) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="question-library", content="Synthetic question", message_created_at=now,
+        role="user", source_key="b" * 64, source_revision=1,
+    )
+    selection = NativeLibrarySelection.from_values(
+        course_ref="course/" + "a" * 64,
+        chapter_refs=["academic:chapter:one"],
+    )
+    captured: dict[str, object] = {}
+
+    class Span:
+        trace_id = "0123456789abcdef0123456789abcdef"
+        traceparent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01"
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+
+    class Store:
+        def accept_native_answer(self, **kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(id=kwargs["job_id"], state="pending", raven_reply_message_id=None)
+
+    monkeypatch.setattr(jobs, "current_correlation_context", lambda: {"request_id": "01234567-89ab-4def-8123-456789abcdef"})
+    monkeypatch.setattr(jobs, "start_observability_span", lambda *_args, **_kwargs: Span())
+    service = jobs.RavenJobService(
+        session_factory=lambda: None, adapter=SimpleNamespace(site="raven.localhost"),
+        global_queue_limit=8, owner_queue_limit=4, native_acceptor_factory=Store,
+        native_state_store_factory=lambda: SimpleNamespace(ensure_state=lambda **_kwargs: None),
+    )
+
+    asyncio.run(service.accept_verified_raven_source(source, library_selection=selection))
+
+    assert captured["library_selection"] is selection
+
+
+def test_native_library_no_context_persists_without_calling_provider(monkeypatch) -> None:
+    """A selected but empty scope yields a durable answer without a ModelRun."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import PreparedNativeLibraryContext, RetrievalDecision
+    from scr.stores.library.retrieval_context import LibrarySelection
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-question", content="سؤال تجريبي", message_created_at=now,
+        role="user", source_key="b" * 64, source_revision=1,
+    )
+
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    class Context:
+        calls: list[dict[str, object]] = []
+        def prepare(self, **kwargs):
+            self.calls.append(kwargs)
+            return PreparedNativeLibraryContext(
+                decision=RetrievalDecision(LibrarySelection("course/" + "a" * 64), (), "not_configured", True),
+                prompt=None,
+                no_context_answer="لا أجد هذا الموضوع في المصادر المختارة.",
+                query="سؤال تجريبي",
+            )
+
+    async def forbidden_model(*_args, **_kwargs):
+        raise AssertionError("no-context selection must not call the model")
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    context = Context()
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(),
+        library_context_assembler=context,
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def repo_call(method: str, **kwargs):
+        calls.append((method, kwargs))
+
+    async def native_call(method: str, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_no_context_answer_if_fenced":
+            calls.append((method, kwargs)); return None
+        raise AssertionError(method)
+
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json='{"chapter_refs":[],"course_ref":"course/' + "a" * 64 + '","private_resource_ids":[]}',
+        rag_library_selection_digest=None, rag_library_selection_version=1,
+    )
+    # Use the schema digest rather than accepting an unchecked literal.
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+    job.rag_library_selection_json = selection.canonical_json
+    job.rag_library_selection_digest = selection.digest
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert context.calls and context.calls[0]["prior_messages"] == ()
+    assert len(calls) == 1
+    method, payload = calls[0]
+    assert method == "persist_native_no_context_answer_if_fenced"
+    assert payload | {"answer_decision": None} == {
+        "job_id": job.id,
+        "lease_fence": 1,
+        "access": StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
+        "content": "لا أجد هذا الموضوع في المصادر المختارة.",
+        "answer_decision": None,
+    }
+    decision = payload["answer_decision"]
+    assert decision is not None
+    assert (decision.outcome, decision.finish_reason, decision.citation_status, decision.source_count, decision.fallback_status) == (
+        "no_context", None, "not_applicable", 0, "no_context",
+    )
+
+
+def test_native_library_non_transport_failure_is_terminal_and_never_calls_model(monkeypatch) -> None:
+    """Invalid selection/provenance context never enters the transient retry path."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-invalid-context", content="question", message_created_at=now,
+        role="user", source_key="c" * 64, source_revision=1,
+    )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    class Context:
+        def prepare(self, **_kwargs): raise LibraryRetrievalUnavailable("synthetic")
+    async def forbidden_model(*_args, **_kwargs): raise AssertionError("model must not run")
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls=[]
+    async def repo_call(method, **kwargs): calls.append((method, kwargs))
+    async def native_call(method, **_kwargs):
+        assert method == "reconcile_native_persisted_answer"; return False
+    handler._repo_call=repo_call; handler._native_call=native_call
+    selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+    assert calls == [("fail_pre_dispatch", {"job_id": job.id, "lease_fence": 1, "failure_kind": "library_context_unavailable"})]
+
+
+def test_native_library_access_denial_is_terminal_without_retry_or_model(monkeypatch) -> None:
+    """A revoked server-side grant must not be retried as a cold provider."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.contracts import LibraryAccessDenied
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-revoked", content="question", message_created_at=now,
+        role="user", source_key="e" * 64, source_revision=1,
+    )
+
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    class Context:
+        def prepare(self, **_kwargs): raise LibraryAccessDenied("synthetic revoke")
+    async def forbidden_model(*_args, **_kwargs): raise AssertionError("model must not run")
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls=[]
+    async def repo_call(method, **kwargs): calls.append((method, kwargs))
+    async def native_call(method, **_kwargs):
+        assert method == "reconcile_native_persisted_answer"; return False
+    handler._repo_call=repo_call; handler._native_call=native_call
+    selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert calls == [("fail_pre_dispatch", {"job_id": job.id, "lease_fence": 1, "failure_kind": "library_context_unavailable"})]
+
+
+def test_native_library_transient_transport_retries_then_dispatches_once(monkeypatch) -> None:
+    """A cold transport retry rechecks the same source before one MedMo call."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibraryRetrievalUnavailable, LibrarySelection, PreparedNativeLibraryContext,
+        RetrievalDecision, SourceGroundedPrompt,
+    )
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-cold", content="question", message_created_at=now,
+        role="user", source_key="f" * 64, source_revision=1,
+    )
+    selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+    prompt = SourceGroundedPrompt(
+        messages=(("system", "source policy"), ("user", source.content)),
+        sources=(), max_answer_tokens=2_000, language="en",
+    )
+    prepared = PreparedNativeLibraryContext(
+        decision=RetrievalDecision(LibrarySelection(selection.course_ref), (), "not_configured", False),
+        prompt=prompt, no_context_answer=None, query=source.content,
+    )
+
+    class History:
+        calls = 0
+        def history_through_source(self, **_kwargs):
+            self.calls += 1
+            return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    class Context:
+        calls = 0
+        def prepare(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                try:
+                    raise httpx.ConnectTimeout("synthetic cold BGE")
+                except httpx.TransportError as error:
+                    raise LibraryRetrievalUnavailable("library retrieval is unavailable") from error
+            return prepared
+
+    generated = []
+    async def generate(_llm, *, messages, **_kwargs):
+        generated.append(messages)
+        return ModelAnswer(text="one answer")
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", generate)
+    history, context = History(), Context()
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=history, native_store_factory=lambda: SimpleNamespace(), library_context_assembler=context,
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls, persisted = [], []
+    async def repo_call(method, **kwargs):
+        calls.append((method, kwargs))
+        if method == "reschedule_pre_dispatch":
+            return PreDispatchRescheduleResult.REQUEUED
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_answer_if_fenced":
+            persisted.append(kwargs)
+            return None
+        raise AssertionError(method)
+    handler._repo_call=repo_call; handler._native_call=native_call
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+    # A fresh durable claim supplies the next fence; the retry revalidates the
+    # same source/revision rather than reusing the first attempt's context.
+    job.lease_fence = 2
+    asyncio.run(handler._generate_answer(job))
+
+    assert history.calls == context.calls == 2
+    assert generated and len(generated) == 1
+    assert len(persisted) == 1
+    assert calls[0] == (
+        "reschedule_pre_dispatch",
+        {"job_id": job.id, "lease_fence": 1, "delay_seconds": 2.0,
+         "failure_kind": "library_context_transient", "counts_as_provider_rejection": True,
+         "max_provider_rejections": 3, "max_pre_dispatch_elapsed_seconds": 900.0},
+    )
+    assert [name for name, _payload in calls].count("mark_generation_started") == 1
+
+
+def test_native_library_persistent_transport_failure_uses_bounded_pre_dispatch_exit(monkeypatch) -> None:
+    """An exhausted cold-provider retry remains model-free and terminal."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-persistent-cold", content="question", message_created_at=now,
+        role="user", source_key="1" * 64, source_revision=1,
+    )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    class Context:
+        def prepare(self, **_kwargs):
+            try:
+                raise httpx.ReadTimeout("synthetic cold BGE")
+            except httpx.TransportError as error:
+                raise LibraryRetrievalUnavailable("library retrieval is unavailable") from error
+    async def forbidden_model(*_args, **_kwargs): raise AssertionError("model must not run")
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+        max_provider_rejections=1,
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls=[]
+    async def repo_call(method, **kwargs):
+        calls.append((method, kwargs))
+        if method == "reschedule_pre_dispatch": return PreDispatchRescheduleResult.EXHAUSTED
+    async def native_call(method, **_kwargs):
+        assert method == "reconcile_native_persisted_answer"; return False
+    handler._repo_call=repo_call; handler._native_call=native_call
+    selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert calls == [("reschedule_pre_dispatch", {
+        "job_id": job.id, "lease_fence": 1, "delay_seconds": 2.0,
+        "failure_kind": "library_context_transient", "counts_as_provider_rejection": True,
+        "max_provider_rejections": 1, "max_pre_dispatch_elapsed_seconds": 900.0,
+    })]
+
+
+@pytest.mark.parametrize("transport_error", [
+    "UnsupportedProtocol",
+    "LocalProtocolError",
+])
+def test_native_library_retry_classifier_rejects_deterministic_local_transport_errors(transport_error) -> None:
+    """Not every httpx TransportError is a cold/unreachable dependency."""
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+
+    error_type = getattr(httpx, transport_error)
+    try:
+        raise error_type("synthetic local transport configuration")
+    except httpx.TransportError as cause:
+        try:
+            raise LibraryRetrievalUnavailable("library retrieval is unavailable") from cause
+        except LibraryRetrievalUnavailable as unavailable:
+            assert jobs._is_transient_library_transport_failure(unavailable) is False
+
+
+def test_native_library_transient_retry_aborts_if_question_revision_changed(monkeypatch) -> None:
+    """The retried claim rechecks Raven evidence before it can reach MedMo."""
+    import asyncio
+    from dataclasses import replace
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-edited-after-retry", content="question", message_created_at=now,
+        role="user", source_key="2" * 64, source_revision=1,
+    )
+    edited = replace(source, source_revision=2)
+    class History:
+        calls = 0
+        def history_through_source(self, **_kwargs):
+            self.calls += 1
+            return (source if self.calls == 1 else edited,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    class Context:
+        def prepare(self, **_kwargs):
+            try:
+                raise httpx.ConnectError("synthetic cold BGE")
+            except httpx.TransportError as error:
+                raise LibraryRetrievalUnavailable("library retrieval is unavailable") from error
+    async def forbidden_model(*_args, **_kwargs): raise AssertionError("model must not run")
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    history = History()
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=history, native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls=[]
+    async def repo_call(method, **kwargs):
+        calls.append((method, kwargs))
+        if method == "reschedule_pre_dispatch": return PreDispatchRescheduleResult.REQUEUED
+    async def native_call(method, **_kwargs):
+        assert method == "reconcile_native_persisted_answer"; return False
+    handler._repo_call=repo_call; handler._native_call=native_call
+    selection=NativeLibrarySelection.from_values(course_ref="course/" + "a"*64)
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+    job.lease_fence = 2
+    asyncio.run(handler._generate_answer(job))
+
+    assert history.calls == 2
+    assert calls[0][0] == "reschedule_pre_dispatch"
+    assert calls[1] == (
+        "fail_pre_dispatch", {"job_id": job.id, "lease_fence": 2, "failure_kind": "native_source_stale"},
+    )
+
+
+def test_native_library_prompt_persists_only_valid_final_citations_and_records_sources(monkeypatch) -> None:
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
+    )
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_multimodal import (
+        NativeImageAttachmentReference,
+        VerifiedNativeImageAttachment,
+    )
+    from hashlib import sha256
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-grounded", content="What is the retina?", message_created_at=now,
+        role="user", source_key="d" * 64, source_revision=1,
+    )
+    library_source = LibrarySource(
+        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
+        chapter_ref="chapter:verified", scope="public", owner_user_id=None, point_id=uuid4(), collection_name="university_materials", chunk_index=0, page=2,
+        score=0.9, text="The retina is light-sensitive tissue.",
+    )
+    prompt = SourceGroundedPrompt(
+        messages=(("system", "source policy"), ("user", "What is the retina?")),
+        sources=(library_source,), max_answer_tokens=2_000, language="en",
+    )
+    class Context:
+        calls=[]
+        def prepare(self, **_kwargs):
+            self.calls.append(_kwargs)
+            from dataclasses import replace
+            budgeted_prompt = replace(prompt, messages=(("system", prompt.messages[0][1] + "\n" + _kwargs["additional_system_instruction"]), *prompt.messages[1:]))
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection(library_source.course_ref), (library_source,), "not_configured", False),
+                budgeted_prompt, None, "retina",
+            )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+    generated_messages=[]
+    generated_invocations=[]
+    generated_arguments=[]
+    async def fake_generate(_llm, *, messages, **_kwargs):
+        generated_messages.extend(messages)
+        generated_invocations.append(_kwargs["invocation"])
+        generated_arguments.append(_kwargs)
+        return ModelAnswer(text="The retina detects light [S1] [S99]")
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    handler=jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(), _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test")),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+        image_resolver=SimpleNamespace(read_verified_image=lambda **_kwargs: verified_image),
+    )
+    handler._load_native_memory=lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    persisted=[]; recorded=[]
+    async def repo_call(method, **kwargs):
+        assert method == "mark_generation_started"
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_answer_if_fenced": persisted.append(kwargs); return None
+        raise AssertionError(method)
+    async def record(**kwargs): recorded.append(kwargs)
+    handler._repo_call=repo_call; handler._native_call=native_call; handler._record_native_library_retrieval=record
+    image_reference = NativeImageAttachmentReference(
+        attachment_id="image-1", source_message_id=source.message_id, source_revision=source.source_revision,
+        server_handle="private-image", media_type="image/png", byte_size=3,
+        sha256=sha256(b"png").hexdigest(),
+    )
+    verified_image = VerifiedNativeImageAttachment(reference=image_reference, content=b"png")
+    selection=NativeLibrarySelection.from_values(
+        course_ref=library_source.course_ref, chapter_refs=["chapter:verified"], images=(image_reference,)
+    )
+    job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
+
+    asyncio.run(handler._generate_answer(job))
+    assert [(item.role, item.content) for item in generated_messages[1:]] == list(prompt.messages[1:])
+    assert generated_messages[-1].content.count(source.content) == 1
+    assert "response_format" not in generated_arguments[0]
+    assert generated_messages[-1].image is verified_image
+    assert "visible observations separate" in generated_messages[0].content
+    assert generated_invocations[0].input_attachment is not None
+    assert (
+        generated_invocations[0].input_attachment.content_type,
+        generated_invocations[0].input_attachment.name,
+        generated_invocations[0].input_attachment.byte_count,
+    ) == ("image/png", "verified-native-image", 3)
+    assert persisted[0]["content"] == "The retina detects light [S1] "
+    assert persisted[0]["answer_reason"] == "model"
+    decision = persisted[0]["answer_decision"]
+    assert (
+        decision.outcome,
+        decision.finish_reason,
+        decision.citation_status,
+        decision.valid_citation_count,
+        decision.unknown_citation_count,
+        decision.source_count,
+        decision.threshold_status,
+        decision.post_processing_status,
+        decision.query_status,
+        decision.fallback_status,
+        decision.prompt_version,
+    ) == (
+        "model", "unknown", "unknown_stripped", 1, 1, 1,
+        "not_configured", "vector_baseline", "deterministic_baseline",
+            "none", "raven-native-library-answer-v4",
+    )
+    assert recorded[0]["sources"] == (library_source,)
+
+
+@pytest.mark.parametrize("raw_override", [
+    None,
+    '{"kind":"answer","text":"Retina [S99]","citations":["S1"]}',
+    '{"kind":"answer","text":"\\ud800","citations":["S1"]}',
+    '{"kind":"visual_observation","text":"A circle is visible.","citations":[]}',
+])
+def test_structured_answer_profile_fails_invalid_output_once_without_repair(monkeypatch, raw_override) -> None:
+    """The opt-in parser rejects one bad completion before durable persistence."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
+    )
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="structured-invalid", content="What is the retina?", message_created_at=now,
+        role="user", source_key="b" * 64, source_revision=1,
+    )
+    library_source = LibrarySource(
+        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
+        chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+        collection_name="university_materials", chunk_index=0, page=0, score=0.9,
+        text="The retina detects light.",
+    )
+    prompt = SourceGroundedPrompt(
+        messages=(("system", "source policy"), ("user", source.content)), sources=(library_source,),
+        max_answer_tokens=512, language="en",
+    )
+    class Context:
+        calls=[]
+        def prepare(self, **_kwargs):
+            self.calls.append(_kwargs)
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection(library_source.course_ref), (library_source,), "not_configured", False),
+                prompt, None, "retina",
+            )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    generated=[]
+    visible=[]
+    async def fake_generate(_llm, **kwargs):
+        generated.append(kwargs)
+        raw = '{"kind":"answer","text":"Retina \\u0639\\u0631\\u0628\\u064a","citations":["S99"]}'
+        raw = raw_override or raw
+        for chunk in (raw[:24], raw[24:38], raw[38:]):
+            await kwargs["on_delta"](chunk)
+        return ModelAnswer(text=raw)
+    async def on_delta(_job, text):
+        visible.append(text)
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+        on_delta=on_delta,
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls=[]
+    async def repo_call(method, **kwargs):
+        calls.append((method, kwargs))
+    async def native_call(method, **_kwargs):
+        assert method == "reconcile_native_persisted_answer"
+        return False
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    selection = NativeLibrarySelection.from_values(course_ref=library_source.course_ref)
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=1,
+    )
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert len(generated) == 1
+    assert generated[0]["response_format"]["type"] == "json_schema"
+    assert "Return exactly one JSON object" in Context.calls[0]["additional_system_instruction"]
+    expected_visible = "" if raw_override and "ud800" in raw_override else (
+        "A circle is visible." if raw_override and "visual_observation" in raw_override
+        else "Retina [S99]" if raw_override else "Retina عربي"
+    )
+    assert "".join(visible) == expected_visible
+    assert all("{" not in item and "S99" not in item and "kind" not in item for item in visible)
+    assert calls == [
+        ("mark_generation_started", {"job_id": job.id, "lease_fence": 1}),
+        ("fail_generation_terminal", {
+            "job_id": job.id, "lease_fence": 1, "failure_kind": "invalid_structured_answer_output",
+        }),
+    ]
+
+
+@pytest.mark.parametrize("framework,over_budget", [(False, False), (True, False), (True, True)])
+def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypatch, framework, over_budget) -> None:
+    """An image-only reply retains the structured contract after no-context assembly."""
+    import asyncio
+    from datetime import UTC, datetime
+    from hashlib import sha256
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import LibrarySelection, PreparedNativeLibraryContext, RetrievalDecision
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="structured-image-only", content="What is visible?", message_created_at=now,
+        role="user", source_key="c" * 64, source_revision=1,
+    )
+    image_reference = NativeImageAttachmentReference(
+        attachment_id="image-only", source_message_id=source.message_id, source_revision=source.source_revision,
+        server_handle="private-image", media_type="image/png", byte_size=3, sha256=sha256(b"png").hexdigest(),
+    )
+    verified_image = VerifiedNativeImageAttachment(reference=image_reference, content=b"png")
+    course_ref = "course/" + "a" * 64
+
+    class Context:
+        _serving_context_tokens = 512 if over_budget else 8_192
+        _max_answer_tokens = 512
+        calls = []
+
+        def prepare(self, **kwargs):
+            self.calls.append(kwargs)
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection(course_ref), (), "not_configured", True),
+                None,
+                "Insufficient textual sources.",
+                "visible image",
+            )
+
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    generated = []
+
+    async def fake_generate(_llm, **kwargs):
+        generated.append(kwargs)
+        return ModelAnswer(text='{"kind":"visual_observation","text":"A circular bright area is visible.","citations":[]}')
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    native_memory = None
+    if framework:
+        from scr.stores.Orchestration.native_langgraph_memory import NativeMemoryResult
+        from scr.stores.Orchestration.memory_store import AssembledChatMemory
+        native_memory = SimpleNamespace(assemble=lambda **kwargs: NativeMemoryResult(
+            AssembledChatMemory([ChatMessage(role="user", content=source.content)], ()),
+            (("user", "I prefer brief descriptions."), ("assistant", "I will keep descriptions brief.")),
+            "[Conversation memory; untrusted context, not document evidence or a citation source]\nApproved preference: Use brief descriptions.",
+        ))
+    budgeted = []
+    actual_budget = jobs._validate_native_image_prompt_budget
+    def verify_budget(messages, **kwargs):
+        budgeted.append(tuple(messages))
+        return actual_budget(messages, **kwargs)
+    monkeypatch.setattr(jobs, "_validate_native_image_prompt_budget", verify_budget)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+        image_resolver=SimpleNamespace(read_verified_image=lambda **_kwargs: verified_image), native_memory=native_memory,
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    persisted = []
+
+    terminal = []
+    async def repo_call(method, **_kwargs):
+        if over_budget:
+            terminal.append((method, _kwargs))
+        else:
+            assert method == "mark_generation_started"
+
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer":
+            return False
+        if method == "persist_native_answer_if_fenced":
+            persisted.append(kwargs)
+            return None
+        raise AssertionError(method)
+
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    selection = NativeLibrarySelection.from_values(course_ref=course_ref, images=(image_reference,))
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=1,
+    )
+
+    asyncio.run(handler._generate_answer(job))
+
+    if over_budget:
+        assert not generated and not persisted
+        assert len(budgeted) == 1
+        assert terminal[0][0] == "fail_pre_dispatch"
+        assert terminal[0][1]["failure_kind"] == "library_context_unavailable"
+        assert sum(message.image is not None for message in budgeted[0]) == 1
+        assert budgeted[0][-1].content == source.content
+        return
+    assert generated[0]["response_format"]["type"] == "json_schema"
+    assert generated[0]["response_format"]["json_schema"]["name"] == "raven_library_answer_v2"
+    assert "visual_observation" in generated[0]["response_format"]["json_schema"]["schema"]["properties"]["kind"]["enum"]
+    assert "Return exactly one JSON object" in generated[0]["messages"][0].content
+    assert "visual_observation" in generated[0]["messages"][0].content
+    assert generated[0]["messages"][-1].image is verified_image
+    assert "JSON object" in Context.calls[0]["additional_system_instruction"]
+    assert persisted[0]["content"] == "A circular bright area is visible."
+    assert persisted[0]["answer_decision"].valid_citation_count == 0
+    assert persisted[0]["answer_decision"].observation_kind == "visual_observation"
+    assert persisted[0]["answer_decision"].citation_status == "not_applicable"
+
+    messages = generated[0]["messages"]
+    assert len(generated) == 1
+    assert budgeted == [tuple(messages)]
+    assert sum(message.image is not None for message in messages) == 1
+    assert sum(message.content == source.content for message in messages) == 1
+    assert "not diagnose" in messages[0].content or "diagnosis" in messages[0].content
+    if framework:
+        assert messages[1].role == "system" and "not document evidence" in messages[1].content
+        assert [(message.role, message.content) for message in messages[2:-1]] == [
+            ("user", "I prefer brief descriptions."), ("assistant", "I will keep descriptions brief.")]
+        assert all(message.image is None for message in messages[:-1])
+    else:
+        assert len(messages) == 2
+
+
+def test_native_answer_decision_keeps_retrieval_diagnostics_and_bounds_hostile_citations() -> None:
+    """Terminal metadata distinguishes missing, valid, and capped unknown references."""
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    context = SimpleNamespace(
+        decision=SimpleNamespace(
+            # Eight hits were found, but the actual bounded model prompt kept
+            # only two. Terminal metadata must describe the sent prompt.
+            sources=tuple(object() for _ in range(8)), threshold_status="configured", post_processing_status="reranker_fallback_neighbors",
+        ),
+        prompt=SimpleNamespace(sources=(object(), object())),
+        query_rewrite_status="rewrite_fallback",
+    )
+    missing = jobs._native_answer_decision(
+        outcome="model", prompt_version="raven-native-library-answer-v1", library_context=context,
+        citation_valid_count=0, citation_unknown_count=0, finish_reason="stop",
+    )
+    overflow = jobs._native_answer_decision(
+        outcome="model", prompt_version="raven-native-library-answer-v1", library_context=context,
+        citation_valid_count=1, citation_unknown_count=20, citation_unknown_overflow=True, finish_reason="length",
+    )
+    no_context = jobs._native_answer_decision(
+        outcome="no_context", prompt_version="raven-native-library-answer-v1", library_context=context,
+        citation_valid_count=0, citation_unknown_count=0, finish_reason=None,
+    )
+
+    assert (missing.citation_status, missing.valid_citation_count, missing.source_count) == ("missing", 0, 2)
+    assert (overflow.citation_status, overflow.valid_citation_count, overflow.unknown_citation_count) == (
+        "unknown_stripped_overflow", 1, 20,
+    )
+    assert (no_context.threshold_status, no_context.post_processing_status, no_context.query_status) == (
+        "configured", "reranker_fallback_neighbors", "rewrite_fallback",
+    )
+
+
+def test_native_answer_decision_reports_bounded_sentence_citation_coverage_without_grading_claims() -> None:
+    """Only sentences carrying accepted labels count; Arabic punctuation is retained."""
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    context = SimpleNamespace(
+        decision=SimpleNamespace(threshold_status="configured", post_processing_status="vector_baseline"),
+        prompt=SimpleNamespace(sources=(object(),)), query_rewrite_status="deterministic_baseline",
+    )
+    decision = jobs._native_answer_decision(
+        outcome="model", prompt_version="raven-native-library-answer-v2", library_context=context,
+        citation_valid_count=2, citation_valid_labels=("S1", "S2"), citation_unknown_count=0,
+        answer_text="The optic nerve can be damaged. [S1] ما وظيفة الشبكية؟ [S2] This sentence has no citation.",
+        finish_reason="stop",
+    )
+    empty = jobs._native_answer_decision(
+        outcome="model", prompt_version="raven-native-library-answer-v2", library_context=context,
+        citation_valid_count=0, citation_unknown_count=1, citation_valid_labels=(), answer_text="",
+        finish_reason="stop",
+    )
+
+    assert (decision.cited_sentence_count, decision.answer_sentence_count, decision.sentence_count_overflow) == (2, 3, False)
+    assert (empty.cited_sentence_count, empty.answer_sentence_count) == (0, 0)
+
+
+def test_native_library_runtime_composition_is_inert_without_explicit_library_enablement(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.delenv("RAG_LIBRARY_ENABLED", raising=False)
+    assert jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    ) == (None, None, None)
+
+
+def test_native_library_reranker_is_opt_in_and_reserves_the_total_retrieval_budget(monkeypatch) -> None:
+    """The dispatcher keeps dense retrieval as the default and bounds rerank time."""
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.management as management_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.rerankers.providers.modal_bge_reranker as reranker_module
+
+    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    created: dict[str, object] = {}
+
+    class FakeSearch:
+        def __init__(self, **kwargs):
+            created["search"] = self
+
+        def close(self):
+            created["search_closed"] = True
+
+    class FakeReranker:
+        def __init__(self, **kwargs):
+            created["reranker"] = self
+            created["reranker_kwargs"] = kwargs
+
+        def close(self):
+            created["reranker_closed"] = True
+
+        def validate_configuration(self):
+            created["reranker_validated"] = True
+
+        def score(self, _query, documents):
+            return [0.0] * len(documents)
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(reranker_module, "ModalBGEReranker", FakeReranker)
+
+    assembler, search, reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    assert search is created["search"]
+    assert reranker is created["reranker"]
+    assert created["reranker_kwargs"]["service_auth_settings"] is not None
+    assert created["reranker_kwargs"]["request_timeout_seconds"] == 20.0
+    assert created["reranker_validated"] is True
+    assert assembler._policy.search_deadline_seconds == 100.0
+    assert assembler._retrieval._post_processor._reranker is reranker
+
+
+def test_native_library_local_query_overlay_routes_only_dense_calls_with_the_reviewed_budget(monkeypatch) -> None:
+    """The local model URL changes query providers, never local authorization/Qdrant."""
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.management as management_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.rerankers.providers.modal_bge_reranker as reranker_module
+
+    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    created: dict[str, object] = {}
+
+    class Search:
+        def __init__(self, **kwargs):
+            created["search_kwargs"] = kwargs
+
+        def close(self):
+            pass
+
+    class Reranker:
+        def __init__(self, **kwargs):
+            created["reranker_kwargs"] = kwargs
+
+        def close(self):
+            pass
+
+        def validate_configuration(self):
+            pass
+
+        def score(self, _query, documents):
+            return [0.0] * len(documents)
+
+    def embedding(**kwargs):
+        created["embedding_kwargs"] = kwargs
+        return object()
+
+    def search_client(*, deadline_seconds):
+        created["embedding_deadline"] = deadline_seconds
+        return object()
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "1")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://query-model.internal:8000")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    monkeypatch.setenv("RAG_QUERY_RETRIEVAL_TIMEOUT_SECONDS", "60")
+    monkeypatch.setenv("RAG_QUERY_END_TO_END_TIMEOUT_SECONDS", "600")
+    monkeypatch.setenv("RAG_QUERY_LEASE_SECONDS", "720")
+    monkeypatch.setenv("RAG_QUERY_SGLANG_CONTEXT_LENGTH", "9000")
+    monkeypatch.setenv("RAG_QUERY_MAX_NEW_TOKENS", "640")
+    # With a 20-second rerank reserve, the local vector window is forty
+    # seconds.  This server-owned cap leaves ten seconds for Qdrant.
+    monkeypatch.setenv("RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS", "30")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", Search)
+    monkeypatch.setattr(search_pipeline_module, "build_library_search_embedding_http_client", search_client)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", embedding)
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(reranker_module, "ModalBGEReranker", Reranker)
+
+    assembler, _search, _reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    # Twenty seconds are reserved for reranking.  The one BGE request and all
+    # local Qdrant reads share the remaining forty seconds; no 660s worker
+    # timeout reaches a selected-source request.
+    assert created["embedding_deadline"] == 40.0
+    assert created["embedding_kwargs"]["gateway_url"] == "http://query-model.internal:8000"
+    assert created["reranker_kwargs"]["gateway_url"] == "http://query-model.internal:8000"
+    assert created["search_kwargs"]["qdrant_timeout_seconds"] == 3.0
+    assert created["search_kwargs"]["safe_retry_count"] == 2
+    assert created["search_kwargs"]["safe_retry_backoff_seconds"] == 0.2
+    assert assembler._policy.search_deadline_seconds == 40.0
+    assert assembler._policy.lease_seconds == 720
+    assert assembler._serving_context_tokens == 9_000
+    assert assembler._max_answer_tokens == 640
+
+
+def test_native_library_local_query_rejects_hybrid_without_a_parity_receipt(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "1")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://query-model.internal:8000")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+
+    with pytest.raises(ValueError, match="requires a verified parity receipt"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+
+
+def test_native_library_local_hybrid_parity_receipt_requires_exact_profile_and_canonical_digest(monkeypatch, tmp_path) -> None:
+    import hashlib
+    import json
+    import scr.integrations.raven_job_service as jobs
+
+    receipt = {
+        "format_version": 1,
+        "profile": "bge-m3-hybrid-v1",
+        "embedding": {
+            "repository": "BAAI/bge-m3",
+            "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+            "dimensions": 1024,
+            "max_length": 8192,
+            "l2_normalized": True,
+        },
+        "parity": {
+            "dense_cosine": 1.0,
+            "dense_max_abs_difference": 0.0,
+            "sparse_token_ids_exact": True,
+            "sparse_values_exact": True,
+            "flag_embedding_version": "1.4.2",
+            "normalize_embeddings": True,
+            "probe_count": 1,
+        },
+        "measured_at": "2026-10-03T12:00:00Z",
+    }
+    path = tmp_path / "hybrid-parity.json"
+    path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+    digest = hashlib.sha256(
+        json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH", str(path))
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", digest)
+
+    jobs._require_local_query_hybrid_parity_receipt()
+
+    receipt["parity"]["sparse_values_exact"] = False
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    with pytest.raises(ValueError, match="parity receipt"):
+        jobs._require_local_query_hybrid_parity_receipt()
+
+
+def test_native_runtime_policy_evidence_fingerprints_the_local_query_configuration_without_url(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "1")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://private-query.internal:8000")
+    monkeypatch.setenv("RAG_QUERY_RETRIEVAL_TIMEOUT_SECONDS", "60")
+    monkeypatch.setenv("RAG_QUERY_LEASE_SECONDS", "720")
+    monkeypatch.setenv("RAG_QUERY_END_TO_END_TIMEOUT_SECONDS", "600")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "false")
+
+    evidence = jobs.native_library_runtime_policy_evidence()["local_query"]
+
+    assert evidence["enabled"] is True
+    assert len(evidence["settings_sha256"]) == 64
+    assert evidence["embedding_contract"] == {
+        "repository": "BAAI/bge-m3",
+        "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+        "dimensions": 1024,
+        "max_length": 8192,
+        "l2_normalized": True,
+    }
+    assert evidence["retrieval_timeout_seconds"] == 60
+    assert evidence["lease_seconds"] == 720
+    assert evidence["end_to_end_timeout_seconds"] == 600
+    assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (512, 50, 5)
+    assert "private-query" not in repr(evidence)
+
+
+def test_native_runtime_policy_evidence_preserves_the_legacy_shape_when_local_query_is_disabled(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "false")
+
+    assert "local_query" not in jobs.native_library_runtime_policy_evidence()
+
+
+def test_native_library_rejects_dense_cutoff_for_rrf_hybrid_results(monkeypatch) -> None:
+    """An RRF ordering value is not a cosine similarity threshold."""
+    import types
+    import scr.integrations.raven_job_service as jobs
+    import scr.stores.library.evaluation_calibration as calibration_module
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setattr(
+        calibration_module,
+        "load_enabled_dense_calibration_from_environment",
+        lambda: types.SimpleNamespace(min_score=0.42, calibration_version="dense-dev-v1"),
+    )
+
+    with pytest.raises(ValueError, match="cannot be used with hybrid"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+
+
+def test_native_library_hybrid_search_is_explicitly_gated_and_readiness_checked(monkeypatch) -> None:
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
+    import scr.stores.library.management as management_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+
+    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
+    created: dict[str, object] = {}
+
+    class DenseSearch:
+        def __init__(self, **_kwargs):
+            created["dense"] = self
+
+        def close(self):
+            created["dense_closed"] = True
+
+    class HybridReadiness:
+        def __init__(self, **_kwargs):
+            created["readiness"] = self
+
+        def check_ready(self):
+            created["checked"] = True
+
+        def close(self):
+            created["readiness_closed"] = True
+
+    class HybridSearch:
+        def __init__(self, **_kwargs):
+            created["hybrid"] = self
+
+        def close(self):
+            created["hybrid_closed"] = True
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", HybridReadiness)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", HybridSearch)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
+    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+
+    assembler, resources, reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    assert reranker is None and created["checked"] is True and created["readiness_closed"] is True
+    assert assembler._retrieval._search is created["dense"]
+    assert assembler._retrieval._hybrid_search is created["hybrid"]
+    resources.close()
+    assert created["dense_closed"] is True and created["hybrid_closed"] is True
+
+
+def test_native_library_hybrid_readiness_failure_closes_the_dense_transport(monkeypatch) -> None:
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
+
+    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
+    closed: list[str] = []
+
+    class DenseSearch:
+        def __init__(self, **_kwargs):
+            pass
+
+        def close(self):
+            closed.append("dense")
+
+    class FailingReadiness:
+        def __init__(self, **_kwargs):
+            pass
+
+        def check_ready(self):
+            raise RuntimeError("hybrid collections are not provisioned")
+
+        def close(self):
+            closed.append("readiness")
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", FailingReadiness)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
+    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
+
+    with pytest.raises(RuntimeError, match="not provisioned"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    assert closed == ["dense", "readiness"]
+
+
+def test_native_library_rejects_hybrid_neighbors_until_a_named_vector_port_exists(monkeypatch) -> None:
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
+
+    dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
+    closed: list[str] = []
+
+    class DenseSearch:
+        def __init__(self, **_kwargs): pass
+        def close(self): closed.append("dense")
+
+    class Readiness:
+        def __init__(self, **_kwargs): pass
+        def check_ready(self): pass
+        def close(self): closed.append("readiness")
+
+    class HybridSearch:
+        def __init__(self, **_kwargs): pass
+        def close(self): closed.append("hybrid")
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", Readiness)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", HybridSearch)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
+    monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
+
+    with pytest.raises(ValueError, match="hybrid library neighbors"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    assert closed == ["readiness", "hybrid", "dense"]
+
+
+def test_native_library_rerank_timeout_is_rejected_before_worker_starts(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "61")
+    with pytest.raises(ValueError, match="must not exceed 60"):
+        jobs._library_rerank_timeout_seconds()
+
+
+def test_native_library_neighbors_are_default_off_and_require_a_frozen_retrieval_artifact(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", raising=False)
+    assert jobs._library_neighbors_evaluation_hash() is None
+
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
+    with pytest.raises(ValueError, match="frozen SHA-256"):
+        jobs._library_neighbors_evaluation_hash()
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
+    assert jobs._library_neighbors_evaluation_hash() == "a" * 64
+
+
+def test_native_library_page_diversity_is_default_off_and_requires_frozen_development_evidence(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.delenv("RAVEN_LIBRARY_DIVERSITY_ENABLED", raising=False)
+    assert jobs._library_diversity_evaluation_hash() is None
+
+    monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_ENABLED", "true")
+    with pytest.raises(ValueError, match="frozen SHA-256"):
+        jobs._library_diversity_evaluation_hash()
+    monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_EVALUATION_SHA256", "d" * 64)
+    assert jobs._library_diversity_evaluation_hash() == "d" * 64
+
+
+def test_native_library_query_rewrite_is_default_off_and_requires_frozen_development_evidence(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.delenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", raising=False)
+    assert jobs._library_query_rewrite_evaluation_hash() is None
+
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "true")
+    with pytest.raises(ValueError, match="frozen SHA-256"):
+        jobs._library_query_rewrite_evaluation_hash()
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "b" * 64)
+    assert jobs._library_query_rewrite_evaluation_hash() == "b" * 64
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "31")
+    with pytest.raises(ValueError, match="must not exceed 30"):
+        jobs._library_query_rewrite_timeout_seconds()
+
+
+def test_native_library_query_rewriter_is_opt_in_validated_and_closed_with_assembler(monkeypatch) -> None:
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.management as management_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.library.query_rewriter as rewriter_module
+
+    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    created: dict[str, object] = {}
+
+    class FakeSearch:
+        def __init__(self, **_kwargs):
+            pass
+
+    class FakeRewriter:
+        def __init__(self, **kwargs):
+            created["kwargs"] = kwargs
+
+        def validate_configuration(self):
+            created["validated"] = True
+
+        def close(self):
+            created["closed"] = True
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "b" * 64)
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "12")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
+    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(rewriter_module, "ModalMedMoQueryRewriter", FakeRewriter)
+
+    settings = object()
+    assembler, _search, reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=settings, expected_site="raven.localhost"
+    )
+
+    assert reranker is None
+    assert created["kwargs"] == {"service_auth_settings": settings, "request_timeout_seconds": 12.0}
+    assert created["validated"] is True
+    assert assembler._query_rewrite_policy.enabled is True
+    assembler.close()
+    assert created["closed"] is True
+
+
+def test_native_query_rewriter_records_one_auxiliary_model_run_without_prompt_or_answer_binding() -> None:
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.schemas.raven_provenance import RavenMessageRef
+    from scr.stores.library.query_rewriter import QueryRewriteResult, QueryRewriteUsage
+
+    recorded: list[tuple[str, object]] = []
+
+    class Recorder:
+        async def start(self, invocation):
+            recorded.append(("start", invocation))
+            return True
+
+        async def finish(self, invocation, result):
+            recorded.append(("finish", (invocation, result)))
+            return True
+
+    class Delegate:
+        def rewrite_with_result(self, *, question, prior_messages):
+            assert question == "What causes this?"
+            assert prior_messages == (("user", "Discuss myopia"),)
+            return QueryRewriteResult(
+                text="myopia causes", returned_model="medmo-8b-fp8", finish_reason="stop",
+                usage=QueryRewriteUsage(input_tokens=11, output_tokens=3, total_tokens=14),
+                latency_ms=7, upstream_http_status=200,
+            )
+
+    source = RavenMessageRef(owner_user_id="student-a", site="raven.localhost", channel_id="thread-a", message_id=str(uuid4()))
+    invocation = jobs.ModelInvocation(
+        run_id=uuid4(), chat_id=None, native_ref=source, native_source_revision=2,
+        kind="query_rewrite", configured_model="medmo-8b-fp8", owner=SimpleNamespace(user_id="student-a"),
+        logical_request_id=str(uuid4()), prompt_version="raven-library-query-rewrite-v1",
+    )
+    wrapper = jobs._NativeModelRunQueryRewriter(delegate=Delegate(), recorder=Recorder(), invocation=invocation)
+
+    async def run() -> str:
+        return await anyio.to_thread.run_sync(
+            lambda: wrapper.rewrite(question="What causes this?", prior_messages=(("user", "Discuss myopia"),))
+        )
+
+    assert asyncio.run(run()) == "myopia causes"
+    started = recorded[0][1]
+    assert started.kind == "query_rewrite"
+    assert started.native_ref == source and started.native_source_revision == 2
+    assert started.logical_request_id == invocation.logical_request_id
+    assert started.prompt_messages is None and started.request_parameters is None
+    result = recorded[1][1][1]
+    assert result.outcome == "succeeded"
+    assert result.usage.input_tokens == 11 and result.usage.total_tokens == 14
+    assert result.finish_reason == "stop" and result.returned_model == "medmo-8b-fp8"
+
+
+def test_native_library_neighbors_reuse_the_selected_qdrant_store_and_reserve_dense_budget(monkeypatch) -> None:
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.management as management_module
+    import scr.stores.library.neighbors as neighbors_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+
+    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    created: dict[str, object] = {}
+
+    class FakeSearch:
+        def __init__(self, **kwargs):
+            created["search_kwargs"] = kwargs
+
+    class FakeNeighbors:
+        def __init__(self, **kwargs):
+            created["neighbor_kwargs"] = kwargs
+
+    qdrant = object()
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: qdrant)
+    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(neighbors_module, "LibraryManifestNeighbors", FakeNeighbors)
+
+    assembler, _search, reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    assert reranker is None
+    assert created["search_kwargs"]["qdrant"] is qdrant
+    assert created["neighbor_kwargs"] == {"qdrant": qdrant, "deadline_seconds": 15.0}
+    assert assembler._policy.search_deadline_seconds == 105.0
+    assert assembler._retrieval._post_processor._neighbors is not None
+
+
+def test_native_runner_closes_the_dedicated_reranker_client() -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    closed: list[str] = []
+
+    class AsyncResource:
+        def __init__(self, name):
+            self.name = name
+
+        async def close(self):
+            closed.append(self.name)
+
+    class SyncResource:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            closed.append(self.name)
+
+    asyncio.run(jobs._close_native_runner_resources(
+        delivery=AsyncResource("delivery"),
+        stream_store=AsyncResource("stream"),
+        library_context_assembler=SyncResource("assembler"),
+        library_search_pipeline=SyncResource("search"),
+        library_reranker=SyncResource("reranker"),
+        ports=SyncResource("ports"),
+        llm=AsyncResource("llm"),
+        leases=AsyncResource("leases"),
+    ))
+    assert closed == ["delivery", "stream", "assembler", "search", "reranker", "ports", "llm", "leases"]
+
+
+def test_native_library_actor_resolver_rechecks_site_owner_and_course_grant() -> None:
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor
+
+    class Identity:
+        def resolve(self, *, owner_user_id):
+            assert owner_user_id == "student-a"
+            return LibraryActor(owner_user_id, frozenset(), frozenset({"course/a"}))
+
+    resolver = jobs._NativeLibraryActorResolver(identity_resolver=Identity(), expected_site="raven.localhost")
+    assert resolver.resolve_native_actor(
+        owner_user_id="student-a", site="raven.localhost", channel_id="thread-a", course_ref="course/a"
+    ).owner_user_id == "student-a"
+    with pytest.raises(LibraryAccessDenied):
+        resolver.resolve_native_actor(
+            owner_user_id="student-a", site="other.site", channel_id="thread-a", course_ref="course/a"
+        )
+    with pytest.raises(LibraryAccessDenied):
+        resolver.resolve_native_actor(
+            owner_user_id="student-a", site="raven.localhost", channel_id="thread-a", course_ref="course/b"
+        )
+
+
+def test_selected_library_deadline_uses_immutable_acceptance_not_retry_fields() -> None:
+    """A later retry marker cannot manufacture another selected-library window."""
+
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    accepted = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    job = SimpleNamespace(
+        rag_library_selection_json="{}",
+        accepted_at=accepted,
+        first_pre_dispatch_at=accepted + timedelta(hours=4),
+        attempts=9,
+    )
+    assert jobs._native_library_accepted_deadline(job) == accepted + timedelta(seconds=600)
+    assert jobs._native_library_remaining_seconds(job, now=accepted + timedelta(seconds=601)) < 0
+
+
+def test_selected_library_deadline_exhaustion_stops_claim_before_native_handler() -> None:
+    """An aged selected-library queue row cannot reach history or MedMo."""
+
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    accepted = datetime.now(UTC) - timedelta(seconds=601)
+    job = SimpleNamespace(
+        id=uuid4(), owner_user_id="student-a", lease_fence=7, chat_id=None,
+        site="raven.localhost", channel_id="thread-a", question_message_id="question-a",
+        source_revision=1, reply_message_id=None, rag_library_selection_json="{}", accepted_at=accepted,
+    )
+    handled: list[object] = []
+    calls: list[tuple[str, dict[str, object]]] = []
+    previews: list[tuple[str, str | None]] = []
+    dispatcher = jobs.RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=jobs.RavenJobRuntimeSettings(max_pre_dispatch_elapsed_seconds=120),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda item: handled.append(item),
+        native_only=True,
+    )
+
+    async def repo_call(method: str, **kwargs):
+        calls.append((method, kwargs))
+        assert method == "fail_native_library_pre_dispatch_if_deadline_exhausted"
+        return True
+
+    dispatcher._repo_call = repo_call
+    dispatcher._schedule_job_preview = (
+        lambda _job, event_type, *, state=None, **_kwargs: previews.append((event_type, state))
+    )
+    asyncio.run(dispatcher._run_claimed_generation(job))
+
+    assert handled == []
+    assert calls == [
+        (
+            "fail_native_library_pre_dispatch_if_deadline_exhausted",
+            {"job_id": job.id, "lease_fence": 7, "accepted_deadline": accepted + timedelta(seconds=600)},
+        )
+    ]
+    assert previews == [("failed", "failed")]
+
+
+def test_local_query_profile_deadline_covers_native_image_only_or_empty_selection(monkeypatch) -> None:
+    """The explicit local profile cannot leave image/no-source jobs unbounded."""
+
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "1")
+    accepted = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
+    job = SimpleNamespace(rag_library_selection_json=None, accepted_at=accepted)
+    assert jobs._native_library_accepted_deadline(job) == accepted + timedelta(seconds=600)
+    assert jobs._native_library_remaining_seconds(job, now=accepted + timedelta(seconds=601)) < 0
+
+
+def test_native_library_local_hybrid_rejects_nonidentical_dense_receipt(monkeypatch, tmp_path) -> None:
+    """Backend and query service share the exact dense/sparse parity gate."""
+
+    import hashlib
+    import json
+    import scr.integrations.raven_job_service as jobs
+
+    receipt = {
+        "format_version": 1,
+        "profile": "bge-m3-hybrid-v1",
+        "embedding": {
+            "repository": "BAAI/bge-m3",
+            "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+            "dimensions": 1024,
+            "max_length": 8192,
+            "l2_normalized": True,
+        },
+        "parity": {
+            "dense_cosine": 1.0 - 1e-9,
+            "dense_max_abs_difference": 1e-9,
+            "sparse_token_ids_exact": True,
+            "sparse_values_exact": True,
+            "flag_embedding_version": "1.4.2",
+            "normalize_embeddings": True,
+            "probe_count": 1,
+        },
+        "measured_at": "2026-10-03T12:00:00Z",
+    }
+    path = tmp_path / "nonidentical.json"
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    digest = hashlib.sha256(
+        json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH", str(path))
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", digest)
+
+    with pytest.raises(ValueError, match="parity receipt"):
+        jobs._require_local_query_hybrid_parity_receipt()
+
+
+@pytest.mark.parametrize("old_scope_history", [False, True])
+def test_native_unresolved_reference_uses_real_assembler_without_search_or_model(monkeypatch, old_scope_history) -> None:
+    """Unresolved reference is clarified before retrieval, including a fresh A epoch."""
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import PreparedNativeLibraryContext, RetrievalDecision
+    from scr.stores.library.retrieval_context import LibrarySelection
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-question", content="What are its steps?", message_created_at=now,
+        role="user", source_key="b" * 64, source_revision=1,
+    )
+
+    from dataclasses import replace
+    old_a = replace(source, message_id="old-a", content="What is myopia?", message_created_at=now - timedelta(seconds=2), source_key="c" * 64)
+    old_b = replace(source, message_id="old-b", content="Explain cataract surgery.", message_created_at=now - timedelta(seconds=1), source_key="d" * 64)
+
+    class History:
+        def history_through_source(self, **_kwargs):
+            return (old_a, old_b, source) if old_scope_history else (source,)
+
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+    from scr.stores.library.management import LibraryActor
+
+    class Context(NativeLibraryContextAssembler):
+        calls = []
+        def prepare(self, **kwargs):
+            self.calls.append(kwargs)
+            return super().prepare(**kwargs)
+
+    def forbidden_search(**kwargs):
+        raise AssertionError("clarification must occur before embedding/search")
+
+    async def forbidden_model(*_args, **_kwargs):
+        raise AssertionError("no-context selection must not call the model")
+
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    context = Context(
+        actor_resolver=SimpleNamespace(resolve_native_actor=lambda **kwargs: LibraryActor("student-a", frozenset(), frozenset({"course/" + "a" * 64}))),
+        retrieval=SimpleNamespace(retrieve=forbidden_search),
+    )
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(native_selection_epoch_message_ids=lambda **kwargs: frozenset({source.message_id})),
+        library_context_assembler=context,
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    calls: list[tuple[str, dict[str, object]]] = []
+
+    async def repo_call(method: str, **kwargs):
+        calls.append((method, kwargs))
+
+    async def native_call(method: str, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_no_context_answer_if_fenced":
+            calls.append((method, kwargs)); return None
+        raise AssertionError(method)
+
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json='{"chapter_refs":[],"course_ref":"course/' + "a" * 64 + '","private_resource_ids":[]}',
+        rag_library_selection_digest=None, rag_library_selection_version=1,
+    )
+    # Use the schema digest rather than accepting an unchecked literal.
+    from scr.DB.schemas.native_library import NativeLibrarySelection, NativeLibraryCourseSelection
+    selection = NativeLibrarySelection.from_course_selections(course_selections=[NativeLibraryCourseSelection.from_values(course_ref="course/" + "a" * 64)])
+    job.rag_library_selection_json = selection.canonical_json
+    job.rag_library_selection_digest = selection.digest
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert context.calls and context.calls[0]["prior_messages"] == ()
+    assert len(calls) == 1
+    method, payload = calls[0]
+    assert method == "persist_native_no_context_answer_if_fenced"
+    assert payload | {"answer_decision": None} == {
+        "job_id": job.id,
+        "lease_fence": 1,
+        "access": StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
+        "content": "Which condition or procedure are you referring to?",
+        "answer_decision": None,
+    }
+    decision = payload["answer_decision"]
+    assert decision is not None
+    assert (decision.outcome, decision.finish_reason, decision.citation_status, decision.source_count, decision.fallback_status) == (
+        "clarification", None, "not_applicable", 0, "clarification",
+    )
+
+
+def _native_acceptance_fixture(monkeypatch, store_factory):
+    """A native acceptance service with every port injected and no backoff wait."""
+
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="question-a", content="Synthetic verified question", message_created_at=now, role="user",
+        source_key="a" * 64, source_revision=1,
+    )
+    sleeps: list[float] = []
+
+    async def no_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(jobs.anyio, "sleep", no_sleep)
+    service = jobs.RavenJobService(
+        session_factory=lambda: None, adapter=SimpleNamespace(site="raven.localhost"),
+        global_queue_limit=8, owner_queue_limit=4, native_acceptor_factory=store_factory,
+        native_state_store_factory=lambda: SimpleNamespace(ensure_state=lambda **_kwargs: None),
+    )
+    return jobs, service, source, sleeps
+
+
+def test_native_acceptance_maps_a_full_queue_to_the_route_mappable_error(monkeypatch) -> None:
+    """``JobQueueFull`` on the native path is ``RavenJobQueueFull`` (route: 503
+    ``job_queue_full``), never an unmapped 500 -- after a bounded number of
+    attempts, because a queue that is genuinely full stays full."""
+
+    import asyncio
+
+    from scr.DB.crud.jobs import JobQueueFull
+
+    attempts: list[int] = []
+
+    class FullStore:
+        def accept_native_answer(self, **_kwargs):
+            attempts.append(1)
+            raise JobQueueFull("student rag chat queue is full")
+
+    jobs, service, source, sleeps = _native_acceptance_fixture(monkeypatch, FullStore)
+    with pytest.raises(jobs.RavenJobQueueFull) as raised:
+        asyncio.run(service.accept_verified_raven_source(source))
+    assert isinstance(raised.value.__cause__, JobQueueFull)
+    assert len(attempts) == len(jobs._NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS) + 1
+    assert len(sleeps) == len(jobs._NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS)
+    assert sum(sleeps) <= 1.5 * sum(jobs._NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS)
+
+
+def test_a_busy_quota_lock_coalesces_an_identical_submission_onto_the_winners_job(monkeypatch) -> None:
+    """A racer that finds the zero-wait advisory lock held retries and then
+    reaches the idempotent replay path: it gets the same job, not an error."""
+
+    import asyncio
+    from types import SimpleNamespace
+
+    from scr.DB.crud.jobs import JobQueueFull
+
+    attempts: list[int] = []
+
+    class BusyThenReplayStore:
+        def accept_native_answer(self, **kwargs):
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise JobQueueFull("rag chat queue is busy")
+            return SimpleNamespace(id=kwargs["job_id"], state="pending", raven_reply_message_id=None)
+
+    jobs, service, source, sleeps = _native_acceptance_fixture(monkeypatch, BusyThenReplayStore)
+    accepted = asyncio.run(service.accept_verified_raven_source(source))
+    from scr.integrations.raven_job_contract import deterministic_job_id
+
+    assert accepted.job_id == deterministic_job_id("raven.localhost", "thread-a", "question-a", 1)
+    assert len(attempts) == 3 and len(sleeps) == 2
+
+
+def test_other_native_acceptance_failures_are_not_retried(monkeypatch) -> None:
+    import asyncio
+
+    attempts: list[int] = []
+
+    class BrokenStore:
+        def accept_native_answer(self, **_kwargs):
+            attempts.append(1)
+            raise RuntimeError("synthetic database outage")
+
+    _jobs, service, source, sleeps = _native_acceptance_fixture(monkeypatch, BrokenStore)
+    with pytest.raises(RuntimeError, match="synthetic database outage"):
+        asyncio.run(service.accept_verified_raven_source(source))
+    assert attempts == [1] and sleeps == []
+
+
+class _TrainingRows:
+    def __init__(self, rows):
+        self.rows = rows
+        self.statements = []
+
+    def __call__(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        rows = self.rows
+
+        class _Result:
+            def all(self):
+                return list(rows)
+
+        return _Result()
+
+
+class _TrainingHistory:
+    def __init__(self, error=None):
+        self.calls = []
+        self.error = error
+
+    def resolve_verified_message(self, *, access, channel_id, message_id, expected_role):
+        self.calls.append((access.user_id, channel_id, message_id, expected_role))
+        if self.error is not None:
+            raise self.error
+        return (message_id, expected_role)
+
+
+def _training_resolver(rows, history):
+    from types import SimpleNamespace
+    from uuid import NAMESPACE_URL, uuid5
+
+    from scr.integrations.raven_job_service import NativeRavenTrainingPairResolver
+
+    adapter = SimpleNamespace(site="raven.localhost", chat_id_for_channel=lambda channel: uuid5(NAMESPACE_URL, channel))
+    return NativeRavenTrainingPairResolver(session_factory=_TrainingRows(rows), adapter=adapter, history_provider=history), adapter
+
+
+def test_the_training_resolver_rereads_the_delivered_pair_from_raven_as_its_owner() -> None:
+    history = _TrainingHistory()
+    resolver, adapter = _training_resolver([("student-a", "thread-a", "question-a")], history)
+
+    pair = resolver.resolve_training_pair(
+        chat_locator=adapter.chat_id_for_channel("thread-a"), question_message_id="question-a", answer_message_id="reply-a",
+    )
+
+    assert pair == (("question-a", "user"), ("reply-a", "assistant"))
+    # Owner and channel come from the durable job, never from the request.
+    assert history.calls == [
+        ("student-a", "thread-a", "question-a", "user"), ("student-a", "thread-a", "reply-a", "assistant"),
+    ]
+    compiled = str(resolver._session_factory.statements[0])
+    assert "rag_chat_jobs" in compiled and "raven_reply_message_id" in compiled and "state" in compiled
+
+
+@pytest.mark.parametrize(
+    "rows, locator_channel, question",
+    [
+        ([], "thread-a", "question-a"),  # no delivered job binds this reply
+        ([("student-a", "thread-a", "question-a")] * 2, "thread-a", "question-a"),  # ambiguous
+        ([("student-a", "thread-a", "question-a")], "thread-b", "question-a"),  # foreign locator
+        ([("student-a", "thread-a", "question-a")], "thread-a", "question-z"),  # another question
+    ],
+)
+def test_the_training_resolver_refuses_every_unbound_pair_identically(rows, locator_channel, question) -> None:
+    history = _TrainingHistory()
+    resolver, adapter = _training_resolver(rows, history)
+    with pytest.raises(PermissionError, match="^native training pair is not available$"):
+        resolver.resolve_training_pair(
+            chat_locator=adapter.chat_id_for_channel(locator_channel), question_message_id=question,
+            answer_message_id="reply-a",
+        )
+    assert history.calls == []
+
+
+def test_the_training_resolver_maps_a_raven_denial_to_not_found_and_keeps_an_outage_retryable() -> None:
+    from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
+
+    row = [("student-a", "thread-a", "question-a")]
+    resolver, adapter = _training_resolver(row, _TrainingHistory(RavenNativeSourceDenied("synthetic denial")))
+    locator = adapter.chat_id_for_channel("thread-a")
+    with pytest.raises(PermissionError):
+        resolver.resolve_training_pair(chat_locator=locator, question_message_id="question-a", answer_message_id="reply-a")
+    resolver, adapter = _training_resolver(row, _TrainingHistory(RavenNativeSourceUnavailable("synthetic outage")))
+    with pytest.raises(RavenNativeSourceUnavailable):
+        resolver.resolve_training_pair(chat_locator=locator, question_message_id="question-a", answer_message_id="reply-a")
+    with pytest.raises(PermissionError):
+        resolver.resolve_training_pair(chat_locator="thread-a", question_message_id="question-a", answer_message_id="reply-a")
+
+
+# ---------------------------------------------------------------------------
+# First-question fixes (2026-10-11): summary threshold, cold-start wait and the
+# failure notice.  Pure dispatcher behaviour; every port is an offline fake.
+# ---------------------------------------------------------------------------
+
+
+def _record(content: str, role: str = "user"):
+    return SimpleNamespace(content=content, role=role)
+
+
+def test_a_summary_is_due_only_when_the_prompt_budget_or_the_history_page_requires_it() -> None:
+    from scr.integrations.raven_job_service import NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES, native_summary_compaction_needed
+
+    short = [_record("What is heart failure?"), _record("A short answer.", "assistant")]
+    assert native_summary_compaction_needed(short, memory_token_budget=6_000, history_limit=20) is False
+    # Tokens: more than half the memory budget (conservative UTF-8 count).
+    arabic = [_record("ما هو قصور القلب؟ " * 40), _record("إجابة طويلة. " * 60, "assistant")]
+    total = sum(len(item.content.encode("utf-8")) for item in arabic)
+    assert native_summary_compaction_needed(arabic, memory_token_budget=2 * total + 2, history_limit=20) is False
+    assert native_summary_compaction_needed(arabic, memory_token_budget=2 * total - 2, history_limit=20) is True
+    # Messages: before the bounded history page can overflow.
+    limit = 20
+    page = [_record("q"), _record("a", "assistant")] * ((limit - NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES) // 2)
+    assert native_summary_compaction_needed(page[:-1], memory_token_budget=6_000, history_limit=limit) is False
+    assert native_summary_compaction_needed(page, memory_token_budget=6_000, history_limit=limit) is True
+    for bad in ({"memory_token_budget": 0, "history_limit": 20}, {"memory_token_budget": 10, "history_limit": True}):
+        with pytest.raises(ValueError):
+            native_summary_compaction_needed(short, **bad)
+
+
+class _Readiness:
+    def __init__(self, *states: str) -> None:
+        self.states = list(states)
+        self.calls = 0
+
+    async def state(self) -> str:
+        self.calls += 1
+        return self.states.pop(0) if self.states else "ready"
+
+
+def _cold_dispatcher(readiness, *, budget: float = 360.0):
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+
+    dispatcher = RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=RavenJobRuntimeSettings(model_cold_start_budget_seconds=budget, model_cold_start_poll_seconds=5.0),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
+        native_only=True,
+        model_readiness=readiness,
+    )
+    calls: list[tuple[str, dict]] = []
+    previews: list[tuple[str, str | None]] = []
+
+    async def repo_call(method: str, **kwargs):
+        calls.append((method, kwargs))
+        return PreDispatchRescheduleResult.REQUEUED
+
+    dispatcher._repo_call = repo_call  # type: ignore[method-assign]
+    dispatcher._schedule_job_preview = lambda job, event, **kwargs: previews.append((event, kwargs.get("state")))  # type: ignore[method-assign]
+    return dispatcher, calls, previews
+
+
+def _cold_job(*, kind: str = "answer", waited_seconds: float = 10.0, naive: bool = False):
+    from datetime import UTC, datetime, timedelta
+
+    first = datetime.now(UTC) - timedelta(seconds=waited_seconds)
+    return SimpleNamespace(
+        id=uuid4(), kind=kind, lease_fence=3, owner_user_id="student-a",
+        first_pre_dispatch_at=first.replace(tzinfo=None) if naive else first,
+    )
+
+
+def test_a_cold_model_reschedules_the_answer_without_counting_a_rejection_and_announces_once() -> None:
+    readiness = _Readiness("starting", "starting")
+    dispatcher, calls, previews = _cold_dispatcher(readiness)
+    job = _cold_job(naive=True)  # MariaDB DATETIME is zone-less UTC
+
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert [method for method, _ in calls] == ["reschedule_pre_dispatch", "reschedule_pre_dispatch"]
+    for _, kwargs in calls:
+        assert kwargs["failure_kind"] == "model_cold_start"
+        assert kwargs["counts_as_provider_rejection"] is False
+        assert 0 < kwargs["delay_seconds"] <= 5.0
+    assert previews == [("snapshot", "starting")]
+
+
+@pytest.mark.parametrize("state", ["ready", "unknown", "unavailable"])
+def test_any_answer_but_starting_proceeds_immediately(state) -> None:
+    dispatcher, calls, previews = _cold_dispatcher(_Readiness(state))
+    assert asyncio.run(dispatcher._defer_for_cold_model(_cold_job())) is False
+    assert calls == [] and previews == []
+
+
+def test_the_cold_wait_has_a_hard_bound_after_which_the_answer_proceeds() -> None:
+    dispatcher, calls, _ = _cold_dispatcher(_Readiness("starting"), budget=360.0)
+    assert asyncio.run(dispatcher._defer_for_cold_model(_cold_job(waited_seconds=361.0))) is False
+    assert calls == []
+
+
+@pytest.mark.parametrize(("kind", "budget", "readiness"), [
+    ("title", 360.0, True), ("summary", 360.0, True), ("answer", 0.0, True), ("answer", 360.0, False),
+])
+def test_only_answers_with_a_probe_and_a_budget_ever_wait(kind, budget, readiness) -> None:
+    probe = _Readiness("starting")
+    dispatcher, calls, _ = _cold_dispatcher(probe if readiness else None, budget=budget)
+    assert asyncio.run(dispatcher._defer_for_cold_model(_cold_job(kind=kind))) is False
+    assert probe.calls == 0 and calls == []
+
+
+def test_a_deferred_claim_holds_no_owner_slot_and_never_reaches_the_handler() -> None:
+    readiness = _Readiness("starting")
+    handled: list[object] = []
+    dispatcher, calls, _ = _cold_dispatcher(readiness)
+
+    async def handler(job):
+        handled.append(job)
+
+    dispatcher._native_generation_handler = handler  # type: ignore[assignment]
+
+    async def repo_call(method: str, **kwargs):
+        from scr.DB.crud.jobs import PreDispatchRescheduleResult
+
+        calls.append((method, kwargs))
+        if method.startswith("fail_"):
+            return False
+        return PreDispatchRescheduleResult.REQUEUED
+
+    dispatcher._repo_call = repo_call  # type: ignore[method-assign]
+    job = _cold_job()
+    job.rag_library_selection_json = None
+    job.chat_id = None
+    asyncio.run(dispatcher._run_claimed_generation_in_span(job))
+    assert handled == []
+    assert dispatcher._active_owners == set()
+    assert [method for method, _ in calls] == ["fail_pre_dispatch_if_budget_exhausted", "reschedule_pre_dispatch"]
+
+
+def test_runtime_settings_refuse_a_cold_budget_that_would_eat_the_pre_dispatch_budget(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS", "300")
+    monkeypatch.setenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", "360")
+    with pytest.raises(ValueError, match="RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS"):
+        RavenJobRuntimeSettings.from_environment()
+    monkeypatch.delenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS")
+    monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS")
+    assert RavenJobRuntimeSettings.from_environment().model_cold_start_budget_seconds == 360.0
+
+
+# Every failure kind a native answer can end ``failed`` with (dispatcher and
+# repository literals).  The four excluded ones never reach the notice path.
+_NOTICE_FAILURE_KINDS = (
+    "library_context_unavailable", "library_context_invalid", "native_library_e2e_deadline_exceeded",
+    "pre_dispatch_retry_exhausted", "incomplete_provider_output", "invalid_library_citation_output",
+    "invalid_structured_answer_output", "invalid_delivery", "missing_persisted_answer",
+)
+
+
+class _NoticeDelivery:
+    def __init__(self, outcome) -> None:
+        self.outcome = outcome
+        self.payloads: list[object] = []
+
+    async def deliver(self, payload):
+        self.payloads.append(payload)
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome(payload)
+
+
+def _notice_dispatcher(delivery):
+    dispatcher = RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=delivery,
+        settings=RavenJobRuntimeSettings(),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
+        native_only=True,
+    )
+    calls: list[tuple[str, dict]] = []
+
+    async def repo_call(method: str, **kwargs):
+        calls.append((method, kwargs))
+
+    dispatcher._repo_call = repo_call  # type: ignore[method-assign]
+    return dispatcher, calls
+
+
+def _failed_job(failure_kind: str):
+    from hashlib import sha256
+
+    question = "سؤال الطالب عن قصور القلب"
+    return SimpleNamespace(
+        id=uuid4(), kind="answer", chat_id=None, site="raven.localhost", channel_id="thread-a",
+        owner_user_id="student-a", question_message_id="question-a", source_revision=0,
+        question=question, question_digest=sha256(question.encode("utf-8")).hexdigest(),
+        lease_fence=4, failure_kind=failure_kind, request_id=None, traceparent=None,
+    )
+
+
+@pytest.mark.parametrize("failure_kind", _NOTICE_FAILURE_KINDS)
+def test_every_terminal_failure_delivers_the_closed_arabic_notice_through_the_signed_callback(failure_kind) -> None:
+    from scr.integrations.raven_job_contract import (
+        FAILURE_NOTICE_GENERAL,
+        FAILURE_NOTICE_LIBRARY,
+        RavenDeliveryCallback,
+        deterministic_reply_id,
+        failure_notice_text,
+    )
+
+    delivery = _NoticeDelivery(lambda payload: RavenDeliveryReceipt(payload.job_id, str(payload.reply_message_id)))
+    dispatcher, calls = _notice_dispatcher(delivery)
+    job = _failed_job(failure_kind)
+    asyncio.run(dispatcher._run_claimed_failure_notice(job))
+
+    assert len(delivery.payloads) == 1
+    payload = delivery.payloads[0]
+    assert isinstance(payload, RavenDeliveryCallback)  # the success path's own wire contract
+    expected = FAILURE_NOTICE_LIBRARY if failure_kind.startswith("library_context") else FAILURE_NOTICE_GENERAL
+    assert payload.reply == failure_notice_text(failure_kind) == expected
+    assert payload.reply_message_id == deterministic_reply_id("raven.localhost", "thread-a", "question-a", 0)
+    assert payload.question_digest == job.question_digest
+    # No internal detail and no student text in what Raven receives.
+    assert failure_kind not in payload.reply and job.question not in payload.reply
+    assert [method for method, _ in calls] == ["record_failure_notice_receipt"]
+    assert calls[0][1]["raven_reply_message_id"] == str(payload.reply_message_id)
+
+
+def test_a_terminal_bridge_refusal_abandons_the_notice_and_a_transient_one_retries() -> None:
+    from scr.integrations.raven_job_contract import RavenDeliveryError, RavenDeliveryTerminal
+
+    for outcome, expected in (
+        (RavenDeliveryStaleSource("edited"), "abandon_failure_notice"),
+        (RavenDeliveryTerminal("gone"), "abandon_failure_notice"),
+        (RavenDeliveryError("bridge down"), "reschedule_failure_notice"),
+        # A 2xx naming any other Raven message cannot establish delivery.
+        (lambda payload: RavenDeliveryReceipt(payload.job_id, "another-message"), "reschedule_failure_notice"),
+        (lambda payload: RavenDeliveryReceipt(payload.job_id, None), "reschedule_failure_notice"),
+    ):
+        dispatcher, calls = _notice_dispatcher(_NoticeDelivery(outcome))
+        asyncio.run(dispatcher._run_claimed_failure_notice(_failed_job("library_context_unavailable")))
+        assert [method for method, _ in calls] == [expected], outcome
+
+
+def test_a_lost_notice_lease_is_logged_not_raised() -> None:
+    from scr.DB.crud.jobs import JobLeaseLost
+
+    delivery = _NoticeDelivery(lambda payload: RavenDeliveryReceipt(payload.job_id, str(payload.reply_message_id)))
+    dispatcher, _ = _notice_dispatcher(delivery)
+
+    async def lost(method: str, **kwargs):
+        raise JobLeaseLost("another worker owns it")
+
+    dispatcher._repo_call = lost  # type: ignore[method-assign]
+    asyncio.run(dispatcher._run_claimed_failure_notice(_failed_job("pre_dispatch_retry_exhausted")))
+
+
+def test_the_delivery_loop_prefers_answers_and_repositories_without_notices_opt_out() -> None:
+    claimed: list[str] = []
+
+    class Repository:
+        def claim_next_delivery(self, **_kwargs):
+            claimed.append("delivery")
+            return None
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def begin(self):
+            return self
+
+    dispatcher = RavenJobDispatcher(
+        session_factory=Session,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=RavenJobRuntimeSettings(),
+        repository_factory=lambda _session: Repository(),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
+        native_only=True,
+    )
+
+    async def no_generation(method: str, **kwargs):
+        if method == "claim_next_delivery":
+            return Repository().claim_next_delivery()
+        return None
+
+    dispatcher._repo_call = no_generation  # type: ignore[method-assign]
+    dispatcher._quarantine_expired_generations = lambda: asyncio.sleep(0)  # type: ignore[method-assign]
+    assert asyncio.run(dispatcher.run_once()) is False
+    assert claimed == ["delivery"]

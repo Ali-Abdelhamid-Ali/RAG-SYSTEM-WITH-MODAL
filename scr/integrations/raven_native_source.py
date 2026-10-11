@@ -15,7 +15,7 @@ import json
 from typing import Literal, Protocol
 from uuid import UUID, uuid5
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
 
 
@@ -272,9 +272,13 @@ class RavenNativeJobLifecycle:
     internal acceptance call once its additive schema is available.
     """
 
-    def __init__(self, *, source_adapter: RavenNativeSourceAdapter, job_service: object) -> None:
+    def __init__(
+        self, *, source_adapter: RavenNativeSourceAdapter, job_service: object,
+        image_resolver: object | None = None,
+    ) -> None:
         self._source_adapter = source_adapter
         self._job_service = job_service
+        self._image_resolver = image_resolver
 
     async def accept_question(
         self, *, access: StudentAccessContext, channel_id: str, message_id: str
@@ -293,12 +297,38 @@ class RavenNativeJobLifecycle:
             expected_role="user",
         )
 
-    async def accept_verified_source(self, source: VerifiedRavenSource) -> object:
+    def resolve_image_reference(
+        self,
+        *,
+        access: StudentAccessContext,
+        channel_id: str,
+        question_message_id: str,
+        question_source_revision: int,
+        attachment_id: str,
+    ) -> object:
+        """Resolve an opaque Raven Image ID without admitting bytes to HTTP."""
+
+        resolve = getattr(self._image_resolver, "resolve_image_reference", None)
+        if not callable(resolve):
+            raise RavenNativeSourceError("native image resolver is not configured")
+        return resolve(
+            access=access,
+            channel_id=channel_id,
+            question_message_id=question_message_id,
+            question_source_revision=question_source_revision,
+            attachment_id=attachment_id,
+        )
+
+    async def accept_verified_source(
+        self, source: VerifiedRavenSource, *, library_selection: object | None = None
+    ) -> object:
         """Persist only a source the caller has already compared to its request."""
         accept = getattr(self._job_service, "accept_verified_raven_source", None)
         if not callable(accept):
             raise RavenNativeSourceError("native durable acceptance is not configured")
-        return await accept(source)
+        if library_selection is None:
+            return await accept(source)
+        return await accept(source, library_selection=library_selection)
 
     def revalidate_delivery_source(
         self,

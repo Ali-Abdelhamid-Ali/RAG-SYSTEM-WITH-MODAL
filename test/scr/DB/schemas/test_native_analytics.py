@@ -1,23 +1,16 @@
-"""Mirrors strict native analytics payload validation."""
+"""Mirrors strict native analytics (training draft) payload validation.
+
+The event and feedback contract tests moved to ``test_conversation_activity.py``
+on 2026-10-11.
+"""
 from __future__ import annotations
+
+from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
 
-from scr.DB.schemas.native_analytics import NativeChatEventCreate, NativeMessageFeedbackUpsert, NativeTrainingDraftCreate
-from uuid import uuid4
-
-
-def test_native_event_accepts_only_bounded_ui_event_kinds() -> None:
-    event = NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="focus")
-    assert event.event_type == "focus"
-    with pytest.raises(ValidationError):
-        NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="heartbeat")
-
-
-def test_native_feedback_rejects_an_unbounded_reason_code() -> None:
-    with pytest.raises(ValidationError):
-        NativeMessageFeedbackUpsert(feedback="like", reason_code="x" * 65)
+from scr.DB.schemas.native_analytics import NativeTrainingDraftCreate
 
 
 def test_native_training_draft_requires_a_uuid_run_identifier_and_nonempty_dataset_version() -> None:

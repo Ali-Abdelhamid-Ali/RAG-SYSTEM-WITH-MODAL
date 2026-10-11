@@ -1,0 +1,1140 @@
+"""One step per operation, walked in the rendered ``x-tagGroups`` order.
+
+api-flow-marker: p15-journey-v1
+
+``STEPS`` is the explicit coverage declaration: an operation the schema
+renders with no step here fails ``test_00_coverage.py`` *and* the journey run.
+Each step is runtime-aware -- the same operation is expected to succeed in a
+runtime that composes its dependency and to fail closed (with the canonical
+envelope, never a 500) in one that does not.  Every runtime is native: the
+legacy (non-native) profiles and their local-development steps were retired
+on 2026-10-06 with the persistence mode they exercised.
+
+The background workers are the production entry points, running
+continuously; ``ctx.api.settle()`` before every step plays the part of time
+passing in a deployed system.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any, Callable
+from uuid import UUID, uuid4
+
+import httpx
+
+from scr.shared.service_auth import ServicePurpose
+
+from . import _harness as h
+
+Step = Callable[["JourneyContext"], None]
+STEPS: dict[tuple[str, str], Step] = {}
+# The runtimes each step was written for.  ``test_00_coverage`` checks that
+# every runtime rendering an operation is one its step declares.
+STEP_RUNTIMES: dict[tuple[str, str], frozenset[str]] = {}
+ALL = frozenset(h.RUNTIME_LABELS)
+
+
+def step(method: str, path: str, *, runtimes: frozenset[str] = ALL):
+    def register(function: Step) -> Step:
+        key = (method, path)
+        assert key not in STEPS, f"duplicate journey step for {key}"
+        STEPS[key] = function
+        STEP_RUNTIMES[key] = runtimes
+        return function
+
+    return register
+
+
+# ---------------------------------------------------------------------------
+# Context and assertion helpers
+# ---------------------------------------------------------------------------
+
+LIB = ServicePurpose.LIBRARY
+LIB_ADMIN = ServicePurpose.LIBRARY_ADMIN
+JOBS = ServicePurpose.JOBS
+META = ServicePurpose.CHAT_METADATA
+ADMIN = ServicePurpose.ADMIN
+
+CHANNEL_A = "dm-api-flow-a"
+CHANNEL_B = "dm-api-flow-b"
+QUESTION_A = "What relieves congestion in heart failure?"
+QUESTION_B = "Explain diuretic resistance for my private revision."
+PRIVATE_A_TEXT = (
+    "Loop diuretics relieve congestion in heart failure by increasing sodium excretion. "
+    "Daily weights guide the dose."
+)
+PRIVATE_B_TEXT = "Private note of student B: diuretic resistance; secret mnemonic BRAVO-SEVEN."
+PUBLIC_TEXT = (
+    "Heart failure guideline. ACE inhibitors reduce mortality. "
+    "Diuretics relieve congestion and breathlessness in heart failure."
+)
+ARABIC_TITLE = ("مراجعة قصور القلب " * 12)[:200]  # 200 characters, ~370 UTF-8 bytes
+
+
+@dataclass
+class JourneyContext:
+    api: h.ApiSession
+    runtime: h.Runtime
+    ids: dict[str, Any] = field(default_factory=dict)
+    observations: list[str] = field(default_factory=list)
+
+    @property
+    def library(self) -> bool:
+        return self.runtime.library
+
+    @property
+    def bridge(self):
+        return self.api.world.bridge
+
+    @property
+    def gateway(self):
+        return self.api.world.gateway
+
+    def sensitive(self) -> list[str]:
+        """Values an error body must never echo back."""
+
+        return [h.STUDENT_A, h.STUDENT_B, h.MODERATOR, QUESTION_A, QUESTION_B, PRIVATE_B_TEXT, "BRAVO-SEVEN"]
+
+
+# Product defects this harness found.  A journey step that observes one of
+# these exact conditions records it and carries on, so one run reports every
+# step; ``test_90_known_defects.py`` pins each one with ``xfail(strict=True)``
+# so it fails loudly the day it is fixed and the entry must be removed.
+#
+# Empty now.  The last entry, ``LEGACY_RETIRED_SCHEMA_500`` (defect 6: the
+# legacy runtime answered 500 on chat routes against the retired projection),
+# was resolved by retiring the legacy (non-native) persistence mode: no
+# runtime can reach the retired ``chats``/``messages`` tables any more, and a
+# runtime without the native reader answers 503 ``native_read_not_configured``.
+KNOWN_DEFECTS: dict[str, str] = {}
+
+# The one error body every refusal carries (scr/integrations/service_auth.py
+# ``error_envelope``): pre-parse gate refusals, ``HTTPException``, domain,
+# validation and unhandled errors alike.
+ERROR_ENVELOPE_KEYS = frozenset({"error", "detail", "request_id"})
+
+
+def known_defect(ctx: "JourneyContext", defect_id: str, manifested: bool) -> bool:
+    assert defect_id in KNOWN_DEFECTS
+    if manifested:
+        ctx.observations.append(defect_id)
+    return manifested
+
+
+def body_json(response: httpx.Response) -> Any:
+    try:
+        return response.json()
+    except ValueError as error:
+        raise AssertionError(f"{response.request.method} {response.request.url.path} returned non-JSON "
+                             f"status={response.status_code}") from error
+
+
+def ok(response: httpx.Response, status: int = 200) -> Any:
+    assert response.status_code == status, (
+        f"{response.request.method} {response.request.url.path}: expected {status}, got "
+        f"{response.status_code} {response.text[:300]}"
+    )
+    return body_json(response) if response.content else None
+
+
+def exact_keys(value: dict, expected: set[str], *, optional: set[str] = frozenset()) -> None:
+    keys = set(value)
+    assert expected <= keys <= expected | optional, f"keys {sorted(keys)} != {sorted(expected)} (+{sorted(optional)})"
+
+
+def refused(ctx: JourneyContext, response: httpx.Response, *statuses: int, detail: str | None = None) -> dict:
+    """A rejection: expected status, canonical envelope, no echo, never 500."""
+
+    assert response.status_code != 500, (
+        f"{response.request.method} {response.request.url.path} answered 500 for a refusal: {response.text[:300]}"
+    )
+    assert response.status_code in statuses, (
+        f"{response.request.method} {response.request.url.path}: expected one of {statuses}, got "
+        f"{response.status_code} {response.text[:300]}"
+    )
+    payload = body_json(response)
+    assert isinstance(payload, dict) and set(payload) == ERROR_ENVELOPE_KEYS, f"non-canonical error keys {sorted(payload)}"
+    assert isinstance(payload["error"], str) and payload["error"], payload
+    assert payload["request_id"] == response.headers.get("x-request-id"), "the envelope must carry the server-minted id"
+    if detail is not None:
+        assert payload["detail"] == detail, payload
+    text = response.text
+    for value in ctx.sensitive():
+        assert value not in text, f"error body echoed a sensitive value ({value[:12]}...)"
+    return payload
+
+
+def envelope_of(response: httpx.Response, *, error: str, detail: str) -> dict:
+    """The exact canonical body a refusal must carry, request id included."""
+
+    return {"error": error, "detail": detail, "request_id": response.headers["x-request-id"]}
+
+
+def multipart(fields: dict[str, str], *, filename: str, content: bytes, media_type: str) -> tuple[bytes, str]:
+    request = httpx.Request("POST", "http://multipart.invalid/", data=fields, files={"file": (filename, content, media_type)})
+    return request.read(), request.headers["content-type"]
+
+
+def upload(ctx: JourneyContext, *, path: str, purpose, owner: str, fields: dict[str, str], filename: str, content: bytes,
+           media_type: str = "text/plain") -> httpx.Response:
+    body, content_type = multipart(fields, filename=filename, content=content, media_type=media_type)
+    return ctx.api.call("POST", path, purpose=purpose, owner=owner, body=body, content_type=content_type)
+
+
+def key(prefix: str) -> str:
+    return f"{prefix}-{uuid4().hex}"[:64]
+
+
+def chat_path(ctx: JourneyContext, channel: str, suffix: str = "") -> str:
+    return f"/v1/chats/{ctx.api.chat_id(channel)}{suffix}"
+
+
+def library_off(ctx: JourneyContext, response: httpx.Response) -> None:
+    """Library routes on a runtime without the isolated library mounted.
+
+    Every library route resolves a signed library actor first, and with no
+    runtime mounted that is the one canonical 503 ``library_not_configured``
+    (``library_api._runtime``).  The legacy parent-catalog branches that used
+    to answer some of these paths were retired on 2026-10-06.  The single
+    exception is the private download, which answers 404 before resolving an
+    actor when no runtime is mounted (``routes/data.py``).
+    """
+
+    if response.request.method == "GET" and response.request.url.path.endswith("/download"):
+        refused(ctx, response, 404, detail="not_found")
+        return
+    refused(ctx, response, 503, detail="library_not_configured")
+
+
+def bootstrap(ctx: JourneyContext) -> None:
+    """Build the Raven side of the world: two students, two DM channels."""
+
+    bridge = ctx.bridge
+    bridge.add_channel(CHANNEL_A, owner=h.STUDENT_A)
+    bridge.add_channel(CHANNEL_B, owner=h.STUDENT_B)
+    ctx.ids["q_a"] = bridge.post(CHANNEL_A, QUESTION_A).message_id
+    ctx.ids["q_b"] = bridge.post(CHANNEL_B, QUESTION_B).message_id
+
+
+# ---------------------------------------------------------------------------
+# 0 . Readiness
+# ---------------------------------------------------------------------------
+
+
+@step("GET", "/v1/health/chat/live")
+def chat_live(ctx: JourneyContext) -> None:
+    assert ok(ctx.api.call("GET", "/v1/health/chat/live")) == {"status": "ok"}
+
+
+@step("GET", "/v1/health/chat/ready")
+def chat_ready(ctx: JourneyContext) -> None:
+    response = ctx.api.call("GET", "/v1/health/chat/ready")
+    assert ok(response) == {"status": "ready"}
+
+
+# ---------------------------------------------------------------------------
+# 1a . data
+# ---------------------------------------------------------------------------
+
+_NODE_KEYS = {"id", "local_alias", "kind", "title", "display_title", "parent_id", "course_ref"}
+_ACCEPTED_KEYS = {"job_id", "status", "file_id", "resource_id", "version_id"}
+
+
+@step("GET", "/v1/data/library/tree")
+def library_tree(ctx: JourneyContext) -> None:
+    response = ctx.api.call("GET", "/v1/data/library/tree", purpose=LIB, owner=h.STUDENT_A)
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    items = ok(response)["items"]
+    for item in items:
+        exact_keys(item, _NODE_KEYS)
+    aliases = {item["local_alias"] for item in items}
+    assert {"course:api-flow", h.CHAPTER} <= aliases
+    assert {item["course_ref"] for item in items} == {h.COURSE_REF}
+    # A student without an enrolment sees no catalogue at all.
+    refused(ctx, ctx.api.call("GET", "/v1/data/library/tree", purpose=LIB, owner=h.OUTSIDER), 403)
+
+
+@step("POST", "/v1/data/documents")
+def submit_document(ctx: JourneyContext) -> None:
+    fields = {"course_ref": h.COURSE_REF, "title": "My cardiology notes", "idempotency_key": key("upload-a")}
+    # The same valid library request in every runtime: without the library
+    # mounted the refusal is the missing runtime, never validation.
+    response = upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A, fields=fields,
+                      filename="cardiology-notes.txt", content=PRIVATE_A_TEXT.encode())
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    accepted = ok(response, 202)
+    exact_keys(accepted, _ACCEPTED_KEYS)
+    assert accepted["status"] == "pending" and accepted["file_id"] is None
+    UUID(accepted["job_id"]), UUID(accepted["resource_id"]), UUID(accepted["version_id"])
+    ctx.ids.update(a_file=accepted["resource_id"], a_job=accepted["job_id"], a_version=accepted["version_id"])
+    # Idempotent replay under the same key returns the same staged version.
+    replay = upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A, fields=fields,
+                    filename="cardiology-notes.txt", content=PRIVATE_A_TEXT.encode())
+    assert ok(replay, 202)["version_id"] == accepted["version_id"]
+    # Student B's own private note: it must never surface for student A.
+    b = ok(upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_B,
+                  fields={"course_ref": h.COURSE_REF, "title": "B secret notes", "idempotency_key": key("upload-b")},
+                  filename="b-notes.txt", content=PRIVATE_B_TEXT.encode()), 202)
+    ctx.ids.update(b_file=b["resource_id"], b_job=b["job_id"])
+    # Negative paths: unsupported type, missing course, unenrolled student.
+    refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
+                        fields={"course_ref": h.COURSE_REF, "idempotency_key": key("bad-type")},
+                        filename="run.exe", content=b"MZ\x00", media_type="application/octet-stream"), 400)
+    refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
+                        fields={"idempotency_key": key("no-course")},
+                        filename="n.txt", content=b"text"), 400)
+    refused(ctx, upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.OUTSIDER,
+                        fields={"course_ref": h.COURSE_REF, "idempotency_key": key("outsider")},
+                        filename="o.txt", content=b"outsider text"), 403)
+
+
+@step("POST", "/v1/data/web")
+def submit_web(ctx: JourneyContext) -> None:
+    payload = {"url": "https://web-source.api-flow.test/heart-failure", "course_ref": h.COURSE_REF,
+               "title": "Web reading", "idempotency_key": key("web-a")}
+    response = ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body=payload)
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    accepted = ok(response, 202)
+    exact_keys(accepted, _ACCEPTED_KEYS)
+    ctx.ids["web_job"] = accepted["job_id"]
+    # A URL with credentials is refused before anything is staged.
+    refused(ctx, ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body={
+        **payload, "url": "https://user:pw@web-source.api-flow.test/x", "idempotency_key": key("web-bad")}), 400, 422)
+    # SSRF: a URL whose host is, or resolves to, a non-public address is
+    # refused at submit time with the fixed 400 -- literal loopback, private
+    # and link-local (cloud metadata) addresses, and DNS names that point at
+    # them -- and nothing is staged for any of them.
+    before = _library_row_counts(ctx)
+    for index, url in enumerate((
+        "http://127.0.0.1/admin",
+        "http://10.20.30.40/internal",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://[::1]/admin",
+        "https://loopback.api-flow.test/x",
+        "https://intranet.api-flow.test/x",
+        "https://metadata.api-flow.test/latest/meta-data/",
+    )):
+        response = ctx.api.call("POST", "/v1/data/web", purpose=LIB, owner=h.STUDENT_A, json_body={
+            **payload, "url": url, "title": "SSRF probe", "idempotency_key": key(f"web-ssrf-{index}")})
+        refused(ctx, response, 400)
+        assert url not in response.text and "SSRF probe" not in response.text
+    assert _library_row_counts(ctx) == before, "a refused non-public URL staged library rows"
+
+
+def _library_row_counts(ctx: JourneyContext) -> tuple[int, ...]:
+    from sqlalchemy import text
+
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        return tuple(
+            session.execute(text(f"SELECT COUNT(*) FROM {table}")).scalar_one()
+            for table in ("rag_library_resources", "rag_library_versions", "rag_library_jobs")
+        )
+
+
+_FILE_KEYS = {"file_id", "filename", "token_count", "storage_mode", "created_at", "status", "source_size_bytes",
+              "content_type", "origin_chat_id"}
+
+
+@step("GET", "/v1/data/my-files")
+def list_my_files(ctx: JourneyContext) -> None:
+    response = ctx.api.call("GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_A, params={"course_ref": h.COURSE_REF})
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    page = ok(response)
+    exact_keys(page, {"items", "next_cursor", "total"})
+    ids = {item["file_id"] for item in page["items"]}
+    for item in page["items"]:
+        exact_keys(item, _FILE_KEYS)
+        assert item["storage_mode"] == "library"
+    assert ctx.ids["a_file"] in ids and ctx.ids["b_file"] not in ids
+    mine = next(item for item in page["items"] if item["file_id"] == ctx.ids["a_file"])
+    assert mine["filename"] == "cardiology-notes.txt" and mine["content_type"] == "text/plain"
+    ctx.ids["my_files_size"] = mine["source_size_bytes"]
+    assert mine["source_size_bytes"] == len(PRIVATE_A_TEXT.encode())
+    b_ids = {item["file_id"] for item in ok(ctx.api.call(
+        "GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_B, params={"course_ref": h.COURSE_REF}))["items"]}
+    assert ctx.ids["a_file"] not in b_ids and ctx.ids["b_file"] in b_ids
+    refused(ctx, ctx.api.call("GET", "/v1/data/my-files", purpose=LIB, owner=h.STUDENT_A), 400)
+
+
+@step("DELETE", "/v1/data/my-files/{file_id}")
+def delete_my_file(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, ctx.api.call("DELETE", f"/v1/data/my-files/{uuid4()}", purpose=LIB, owner=h.STUDENT_A))
+        return
+    # A disposable upload, so the files the later steps search stay intact.
+    doomed = ok(upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A,
+                       fields={"course_ref": h.COURSE_REF, "idempotency_key": key("doomed")},
+                       filename="doomed.txt", content=b"Temporary note about atrial fibrillation."), 202)
+    ctx.api.settle()
+    # Another student cannot delete it, and learns nothing about it.
+    refused(ctx, ctx.api.call("DELETE", f"/v1/data/my-files/{doomed['resource_id']}", purpose=LIB, owner=h.STUDENT_B), 403, 404)
+    deleted = ok(ctx.api.call("DELETE", f"/v1/data/my-files/{doomed['resource_id']}", purpose=LIB, owner=h.STUDENT_A), 202)
+    exact_keys(deleted, {"status", "jobs"})
+    assert deleted["status"] == "deletion_pending" and deleted["jobs"]
+    assert {job["resource_id"] for job in deleted["jobs"]} == {doomed["resource_id"]}
+    refused(ctx, ctx.api.call("DELETE", "/v1/data/my-files/not-a-uuid", purpose=LIB, owner=h.STUDENT_A), 400)
+
+
+@step("GET", "/v1/data/my-files/{file_id}/download")
+def download_my_file(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, ctx.api.call("GET", f"/v1/data/my-files/{uuid4()}/download", purpose=LIB, owner=h.STUDENT_A))
+        return
+    response = ctx.api.call("GET", f"/v1/data/my-files/{ctx.ids['a_file']}/download", purpose=LIB, owner=h.STUDENT_A)
+    assert response.status_code == 200, response.text[:200]
+    assert response.content == PRIVATE_A_TEXT.encode()
+    assert response.headers["content-disposition"] == 'attachment; filename="cardiology-notes.txt"'
+    assert response.headers["content-type"].startswith("text/plain")
+    refused(ctx, ctx.api.call("GET", f"/v1/data/my-files/{ctx.ids['a_file']}/download", purpose=LIB, owner=h.STUDENT_B), 403, 404)
+
+
+@step("POST", "/v1/data/my-files/{file_id}/reindex")
+def reindex_my_file(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, ctx.api.call("POST", f"/v1/data/my-files/{uuid4()}/reindex", purpose=LIB, owner=h.STUDENT_A))
+        return
+    refused(ctx, ctx.api.call("POST", f"/v1/data/my-files/{ctx.ids['a_file']}/reindex", purpose=LIB, owner=h.STUDENT_B), 403, 404)
+    accepted = ok(ctx.api.call("POST", f"/v1/data/my-files/{ctx.ids['a_file']}/reindex", purpose=LIB, owner=h.STUDENT_A), 202)
+    exact_keys(accepted, _ACCEPTED_KEYS)
+    assert accepted["resource_id"] == ctx.ids["a_file"]
+
+
+# ---------------------------------------------------------------------------
+# 1b . admin-academic-resources (moderator authority)
+# ---------------------------------------------------------------------------
+
+
+def moderator(ctx: JourneyContext, method: str, path: str, **kwargs) -> httpx.Response:
+    return ctx.api.call(method, path, purpose=LIB_ADMIN, owner=h.MODERATOR, **kwargs)
+
+
+@step("GET", "/v1/admin/academic-resources/tree")
+def admin_tree(ctx: JourneyContext) -> None:
+    response = moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": h.COURSE_REF})
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    items = ok(response)["items"]
+    assert {item["local_alias"] for item in items} >= {"course:api-flow", h.CHAPTER}
+    # A service signature alone never proves moderator authority.
+    refused(ctx, ctx.api.call("GET", "/v1/admin/academic-resources/tree", purpose=LIB_ADMIN, owner=h.STUDENT_A), 403)
+
+
+@step("POST", "/v1/admin/academic-resources/chapters")
+def admin_create_chapter(ctx: JourneyContext) -> None:
+    payload = {"course_ref": h.COURSE_REF, "parent_alias": "course:api-flow", "title": "Arrhythmias"}
+    response = moderator(ctx, "POST", "/v1/admin/academic-resources/chapters", json_body=payload)
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    node = ok(response, 201)
+    exact_keys(node, _NODE_KEYS)
+    assert node["kind"] == "chapter" and node["course_ref"] == h.COURSE_REF and node["title"] == "Arrhythmias"
+    ctx.ids["chapter_node"] = node["id"]
+    refused(ctx, ctx.api.call("POST", "/v1/admin/academic-resources/chapters", purpose=LIB_ADMIN, owner=h.STUDENT_A,
+                              json_body=payload), 403)
+
+
+@step("POST", "/v1/admin/academic-resources")
+def admin_submit_resource(ctx: JourneyContext) -> None:
+    fields = {"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Heart failure guideline",
+              "idempotency_key": key("public")}
+    response = upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.MODERATOR, fields=fields,
+                      filename="guideline.txt", content=PUBLIC_TEXT.encode())
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    accepted = ok(response, 202)
+    exact_keys(accepted, _ACCEPTED_KEYS)
+    ctx.ids.update(pub_resource=accepted["resource_id"], pub_version=accepted["version_id"], pub_job=accepted["job_id"])
+    refused(ctx, upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.STUDENT_A,
+                        fields={**fields, "idempotency_key": key("student-public")},
+                        filename="g.txt", content=b"student tries to publish"), 403)
+
+
+_RESOURCE_KEYS = {"id", "scope", "course_ref", "chapter_ref", "title", "publication_state", "active_version_id", "created_at"}
+
+
+@step("GET", "/v1/admin/academic-resources")
+def admin_list_resources(ctx: JourneyContext) -> None:
+    response = moderator(ctx, "GET", "/v1/admin/academic-resources", params={"course_ref": h.COURSE_REF})
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    items = ok(response)["items"]
+    for item in items:
+        exact_keys(item, _RESOURCE_KEYS)
+        assert item["scope"] == "public"
+    assert ctx.ids["pub_resource"] in {item["id"] for item in items}
+    # Private resources never appear in the moderator's public list.
+    assert ctx.ids["a_file"] not in {item["id"] for item in items}
+    refused(ctx, moderator(ctx, "GET", "/v1/admin/academic-resources"), 422)
+
+
+@step("GET", "/v1/admin/academic-resources/{resource_id}/versions/{version_id}/preview")
+def admin_preview(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "GET", f"/v1/admin/academic-resources/{uuid4()}/versions/{uuid4()}/preview"))
+        return
+    preview = ok(moderator(ctx, "GET", f"/v1/admin/academic-resources/{ctx.ids['pub_resource']}/versions/{ctx.ids['pub_version']}/preview"))
+    assert preview["resource_id"] == ctx.ids["pub_resource"] and preview["indexed"] is True
+    assert "ACE inhibitors reduce mortality" in preview["preview_text"]
+    assert preview["chunks"] and all(chunk["text"] for chunk in preview["chunks"])
+    refused(ctx, moderator(ctx, "GET", f"/v1/admin/academic-resources/{ctx.ids['pub_resource']}/versions/{ctx.ids['pub_version']}/preview",
+                           params={"limit": 0}), 422)
+
+
+@step("PATCH", "/v1/admin/academic-resources/{resource_id}/publication")
+def admin_publication(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "PATCH", f"/v1/admin/academic-resources/{uuid4()}/publication", json_body={"published": True}))
+        return
+    path = f"/v1/admin/academic-resources/{ctx.ids['pub_resource']}/publication"
+    refused(ctx, moderator(ctx, "PATCH", path, json_body={"published": True}), 400)
+    published = ok(moderator(ctx, "PATCH", path, json_body={"published": True, "version_id": ctx.ids["pub_version"]}))
+    exact_keys(published, {"resource_id", "resource_type", "title", "course_offering_id", "published", "status", "created_at"},
+               optional={"exam_id"})
+    assert published["published"] is True and published["status"] == "published"
+
+
+@step("POST", "/v1/admin/academic-resources/{resource_id}/reindex")
+def admin_reindex(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "POST", f"/v1/admin/academic-resources/{uuid4()}/reindex"))
+        return
+    accepted = ok(moderator(ctx, "POST", f"/v1/admin/academic-resources/{ctx.ids['pub_resource']}/reindex"), 202)
+    assert accepted["resource_id"] == ctx.ids["pub_resource"]
+
+
+@step("DELETE", "/v1/admin/academic-resources/{resource_id}")
+def admin_delete_resource(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/{uuid4()}"))
+        return
+    doomed = ok(upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.MODERATOR,
+                       fields={"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Withdrawn handout",
+                               "idempotency_key": key("public-doomed")},
+                       filename="withdrawn.txt", content=b"A handout that will be withdrawn."), 202)
+    ctx.api.settle()
+    deleted = ok(moderator(ctx, "DELETE", f"/v1/admin/academic-resources/{doomed['resource_id']}"), 202)
+    assert deleted["status"] == "deletion_pending"
+
+
+@step("PATCH", "/v1/admin/academic-resources/nodes/{node_id}")
+def admin_rename_node(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "PATCH", f"/v1/admin/academic-resources/nodes/{uuid4()}", json_body={"title": "x"}))
+        return
+    node = ok(moderator(ctx, "PATCH", f"/v1/admin/academic-resources/nodes/{ctx.ids['chapter_node']}",
+                        json_body={"title": "Arrhythmias (revised)"}))
+    assert node["display_title"] == "Arrhythmias (revised)" and node["title"] == "Arrhythmias"
+
+
+@step("DELETE", "/v1/admin/academic-resources/nodes/{node_id}")
+def admin_delete_node(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{uuid4()}"))
+        return
+    spare = ok(moderator(ctx, "POST", "/v1/admin/academic-resources/chapters",
+                         json_body={"course_ref": h.COURSE_REF, "parent_alias": "course:api-flow", "title": "Spare"}), 201)
+    response = moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{spare['id']}")
+    assert response.status_code == 204 and response.content == b""
+    # An imported (non-local) chapter that holds resources cannot be deleted.
+    tree = ok(moderator(ctx, "GET", "/v1/admin/academic-resources/tree", params={"course_ref": h.COURSE_REF}))["items"]
+    imported = next(item for item in tree if item["local_alias"] == h.CHAPTER)
+    refused(ctx, moderator(ctx, "DELETE", f"/v1/admin/academic-resources/nodes/{imported['id']}"), 409, 400, 403)
+
+
+@step("POST", "/v1/admin/academic-resources/web")
+def admin_submit_web(ctx: JourneyContext) -> None:
+    payload = {"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Society guideline (web)",
+               "url": "https://guideline.api-flow.test/hf", "idempotency_key": key("public-web")}
+    response = moderator(ctx, "POST", "/v1/admin/academic-resources/web", json_body=payload)
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    exact_keys(ok(response, 202), _ACCEPTED_KEYS)
+
+
+@step("GET", "/v1/admin/academic-resources/{resource_id}/versions")
+def admin_versions(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, moderator(ctx, "GET", f"/v1/admin/academic-resources/{uuid4()}/versions"))
+        return
+    items = ok(moderator(ctx, "GET", f"/v1/admin/academic-resources/{ctx.ids['pub_resource']}/versions"))["items"]
+    assert items, "a published resource lists its versions"
+    for item in items:
+        exact_keys(item, {"id", "version_number", "state", "source_name", "source_media_type", "source_kind", "indexed", "created_at"})
+    assert any(item["id"] == ctx.ids["pub_version"] and item["indexed"] for item in items)
+
+
+# ---------------------------------------------------------------------------
+# 1c . processes
+# ---------------------------------------------------------------------------
+
+
+@step("GET", "/v1/processes/{job_id}")
+def process_status(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, ctx.api.call("GET", f"/v1/processes/{uuid4()}", purpose=LIB, owner=h.STUDENT_A))
+        return
+    status = ok(ctx.api.call("GET", f"/v1/processes/{ctx.ids['a_job']}", purpose=LIB, owner=h.STUDENT_A))
+    exact_keys(status, {"job_id", "status", "subject_id", "subject_type", "error_code"})
+    assert status == {"job_id": ctx.ids["a_job"], "status": "completed", "subject_id": ctx.ids["a_file"],
+                      "subject_type": "library_resource", "error_code": None}
+    refused(ctx, ctx.api.call("GET", f"/v1/processes/{ctx.ids['a_job']}", purpose=LIB, owner=h.STUDENT_B), 403, 404)
+
+
+@step("POST", "/v1/processes/{job_id}/retry")
+def process_retry(ctx: JourneyContext) -> None:
+    if not ctx.library:
+        library_off(ctx, ctx.api.call("POST", f"/v1/processes/{uuid4()}/retry", purpose=LIB, owner=h.STUDENT_A))
+        return
+    # The web import cannot be fetched (the network guard refuses the host),
+    # so it ends failed; a completed job is not retryable.
+    web = ok(ctx.api.call("GET", f"/v1/processes/{ctx.ids['web_job']}", purpose=LIB, owner=h.STUDENT_A))
+    ctx.ids["web_job_state"] = web["status"]
+    refused(ctx, ctx.api.call("POST", f"/v1/processes/{ctx.ids['a_job']}/retry", purpose=LIB, owner=h.STUDENT_A), 409, 400)
+    refused(ctx, ctx.api.call("POST", f"/v1/processes/{ctx.ids['web_job']}/retry", purpose=LIB, owner=h.STUDENT_B), 403, 404)
+    if web["status"] == "failed":
+        retried = ok(ctx.api.call("POST", f"/v1/processes/{ctx.ids['web_job']}/retry", purpose=LIB, owner=h.STUDENT_A))
+        assert retried["subject_type"] == "library_resource" and retried["status"] in {"pending", "processing"}
+
+
+# ---------------------------------------------------------------------------
+# 2 . Retrieval
+# ---------------------------------------------------------------------------
+
+
+@step("POST", "/v1/nlp/search")
+def nlp_search(ctx: JourneyContext) -> None:
+    query = {"course_ref": h.COURSE_REF, "query": "diuretics relieve congestion heart failure",
+             "chapter_refs": [h.CHAPTER], "limit": 10}
+    if ctx.library:
+        query["private_resource_ids"] = [ctx.ids["a_file"]]
+    response = ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A, json_body=query)
+    if not ctx.library:
+        library_off(ctx, response)
+        return
+    items = ok(response)["items"]
+    assert items, "retrieval over indexed, authorized sources returned nothing"
+    resources = {item["resource_id"] for item in items}
+    assert resources <= {ctx.ids["a_file"], ctx.ids["pub_resource"]}, "a hit came from an unselected source"
+    assert ctx.ids["b_file"] not in resources
+    assert {ctx.ids["a_file"], ctx.ids["pub_resource"]} <= resources
+    for item in items:
+        assert "owner_user_id" not in item
+        assert item["score_basis"] == "raw_dense_cosine" and -1.0 <= item["score"] <= 1.0
+        assert "BRAVO-SEVEN" not in item["text"]
+    scores = [item["score"] for item in items]
+    assert scores == sorted(scores, reverse=True), "hits are not ranked by score"
+    # Someone else's private resource id is refused, not silently ignored.
+    refused(ctx, ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A,
+                              json_body={**query, "private_resource_ids": [ctx.ids["b_file"]]}), 403, 404)
+    refused(ctx, ctx.api.call("POST", "/v1/nlp/search", purpose=LIB, owner=h.STUDENT_A,
+                              json_body={**query, "limit": 51}), 422)
+
+
+# ---------------------------------------------------------------------------
+# 3 . Ask a question
+# ---------------------------------------------------------------------------
+
+
+def job_body(ctx: JourneyContext, *, owner: str, channel: str, message_id: str, question: str, selection: bool) -> dict:
+    payload = {"owner_user_id": owner, "channel_id": channel, "question_message_id": message_id,
+               "source_revision": 0, "question": question}
+    if selection and ctx.library:
+        payload["library_selection"] = {
+            "course_ref": h.COURSE_REF,
+            "chapter_refs": [h.CHAPTER],
+            "private_resource_ids": [ctx.ids["a_file"]] if owner == h.STUDENT_A else [],
+        }
+    return payload
+
+
+def jobs(ctx: JourneyContext, path: str, payload: dict, *, owner: str, channel: str) -> httpx.Response:
+    return ctx.api.call("POST", path, purpose=JOBS, owner=owner, channel=channel, json_body=payload)
+
+
+def status_body(owner: str, channel: str, message_id: str) -> dict:
+    return {"owner_user_id": owner, "channel_id": channel, "question_message_id": message_id, "source_revision": 0}
+
+
+def reply_body(owner: str, channel: str, reply: str) -> dict:
+    return {"owner_user_id": owner, "channel_id": channel, "reply_message_id": reply}
+
+
+@step("POST", "/v1/raven/jobs")
+def ask_question(ctx: JourneyContext) -> None:
+    payload = job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A, message_id=ctx.ids["q_a"], question=QUESTION_A, selection=True)
+    response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    accepted = ok(response, 202)
+    exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
+    assert accepted["status"] == "pending" and accepted["source_revision"] == 0
+    ctx.ids.update(job_a=accepted["job_id"], reply_uuid_a=accepted["reply_message_id"])
+    # A resubmission of the same verified source is the same durable job.
+    again = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+    assert again["job_id"] == accepted["job_id"]
+    # A question text that differs from what Raven stored is a conflict.
+    refused(ctx, jobs(ctx, "/v1/raven/jobs", {**payload, "question": "something else"}, owner=h.STUDENT_A, channel=CHANNEL_A), 409)
+    # Student B asks too (plain chat, no library selection).
+    b = ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_B, channel=CHANNEL_B, message_id=ctx.ids["q_b"],
+                                                question=QUESTION_B, selection=False), owner=h.STUDENT_B, channel=CHANNEL_B), 202)
+    ctx.ids["job_b"] = b["job_id"]
+    ctx.api.settle()
+    deliveries = {d["job_id"]: d for d in ctx.bridge.deliveries}
+    assert accepted["job_id"] in deliveries, "the answer was never delivered to Raven"
+    delivered = deliveries[accepted["job_id"]]
+    assert delivered["owner_user_id"] == h.STUDENT_A and delivered["channel_id"] == CHANNEL_A
+    assert delivered["question_digest"] == hashlib.sha256(QUESTION_A.encode()).hexdigest()
+    assert delivered["reply"].strip(), "an empty reply was delivered"
+    assert "BRAVO-SEVEN" not in delivered["reply"], "student B's private note leaked into A's answer"
+    ctx.ids["reply_a"] = str(delivered["reply_message_id"])
+    ctx.ids["reply_text_a"] = delivered["reply"]
+    if ctx.library:
+        # The prompt actually sent to the model held only authorized evidence.
+        prompt = json.dumps([r for r in ctx.gateway.chat_requests if r.get("request_id")], ensure_ascii=False)
+        assert "BRAVO-SEVEN" not in prompt, "student B's private note reached A's model prompt"
+        assert "Loop diuretics relieve congestion" in prompt, "A's selected private evidence never reached the prompt"
+
+
+_STATUS_KEYS = {"job_id", "status", "updated_at", "terminal"}
+
+
+@step("POST", "/v1/raven/jobs/status")
+def job_status(ctx: JourneyContext) -> None:
+    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/status", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    status = ok(response)
+    exact_keys(status, _STATUS_KEYS)
+    assert status["job_id"] == ctx.ids["job_a"] and status["status"] == "delivered"
+    assert status["updated_at"].endswith("Z")
+    terminal = status["terminal"]
+    assert terminal is not None and terminal["outcome"] in {"model", "no_context"}
+    # Student B cannot read A's job, even naming A's channel under B's claims.
+    other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
+                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    refused(ctx, other, 404, detail="not_found")
+    assert QUESTION_A not in other.text and ctx.ids["job_a"] not in other.text
+
+
+@step("POST", "/v1/raven/jobs/cancel-uncertain")
+def cancel_uncertain(ctx: JourneyContext) -> None:
+    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/cancel-uncertain", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    # A delivered answer is not uncertain.
+    refused(ctx, response, 409, detail="job_not_uncertain")
+    # An upstream 5xx after dispatch leaves the outcome uncertain; the student
+    # can then acknowledge it without regenerating.
+    question = ctx.bridge.post(CHANNEL_A, "Is digoxin first line?")
+    ctx.gateway.script.mode = "http_500"
+    try:
+        # A conversation that used a library selection must keep one.
+        ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A, message_id=question.message_id,
+                                                 question=question.content, selection=True),
+                owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+        ctx.api.settle()
+    finally:
+        ctx.gateway.script.mode = "echo"
+    status = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
+                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    ctx.ids["uncertain_state"] = status["status"]
+    assert status["status"] == "uncertain", status
+    cancelled = ok(jobs(ctx, "/v1/raven/jobs/cancel-uncertain", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
+                        owner=h.STUDENT_A, channel=CHANNEL_A))
+    assert cancelled == {"status": "cancelled"}
+    after = ok(jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, question.message_id),
+                    owner=h.STUDENT_A, channel=CHANNEL_A))
+    assert after["status"] == "cancelled"
+
+
+BRIDGE_CITATION_KEY_SETS = (
+    {"label", "title", "page_number_zero_based", "rank", "scope"},
+    {"label", "title", "page_number_zero_based", "page_numbers_zero_based", "rank", "scope"},
+    {"label", "title", "page_numbers_zero_based", "rank", "scope"},
+)
+
+
+def _authorized_titles(ctx: JourneyContext) -> set[str]:
+    return {"My cardiology notes", "Heart failure guideline"}
+
+
+@step("POST", "/v1/raven/jobs/citations")
+def job_citations(ctx: JourneyContext) -> None:
+    payload = status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"])
+    response = jobs(ctx, "/v1/raven/jobs/citations", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
+    if not ctx.library:
+        # Documented: 404 when no delivered library citations exist.
+        refused(ctx, response, 404, detail="not_found")
+        return
+    result = ok(response)
+    exact_keys(result, {"state", "citations"})
+    _check_citations(ctx, result)
+    other = jobs(ctx, "/v1/raven/jobs/citations", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
+                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    refused(ctx, other, 404, detail="not_found")
+    assert "Heart failure guideline" not in other.text
+
+
+def _check_citations(ctx: JourneyContext, result: dict) -> None:
+    citations = result["citations"]
+    if not ctx.library:
+        assert citations == [], "a chat with no library selection cannot cite library sources"
+        return
+    assert result["state"] == "available" and citations, result
+    labels = [item["label"] for item in citations]
+    assert len(set(labels)) == len(labels) and all(label[:1] == "S" and label[1:].isdigit() for label in labels), labels
+    for item in citations:
+        # The Raven bridge accepts exactly these key sets and drops the whole
+        # citation response on any other (events.py ``library_citations``).
+        assert set(item) in BRIDGE_CITATION_KEY_SETS, sorted(item)
+        assert item["title"] in _authorized_titles(ctx), f"citation names a source A was never authorized for: {item['title']!r}"
+        assert item["scope"] in {"public", "private"}
+    assert [item["rank"] for item in citations] == sorted(item["rank"] for item in citations)
+
+
+@step("POST", "/v1/raven/jobs/citations/reply")
+def reply_citations(ctx: JourneyContext) -> None:
+    result = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    exact_keys(result, {"state", "citations"})
+    if ctx.library:
+        _check_citations(ctx, result)
+    else:
+        assert result["citations"] == []
+    # Another student's claim over A's reply yields nothing.
+    other = jobs(ctx, "/v1/raven/jobs/citations/reply", reply_body(h.STUDENT_B, CHANNEL_A, ctx.ids["reply_a"]),
+                 owner=h.STUDENT_B, channel=CHANNEL_A)
+    if other.status_code == 200:
+        assert other.json()["citations"] == [] and other.json()["state"] != "available", other.text
+    else:
+        refused(ctx, other, 404)
+
+
+@step("POST", "/v1/raven/jobs/relevance/reply")
+def reply_relevance(ctx: JourneyContext) -> None:
+    result = ok(jobs(ctx, "/v1/raven/jobs/relevance/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    exact_keys(result, {"state", "sources"})
+    if not ctx.library:
+        assert result["sources"] == []
+        return
+    assert result["state"] == "available" and result["sources"]
+    for source in result["sources"]:
+        exact_keys(source, {"label"}, optional={"reranker_score", "reranker_relevance", "reranker_relevance_transform"})
+        if "reranker_relevance" in source:
+            assert 0.0 <= source["reranker_relevance"] <= 1.0
+            assert source["reranker_relevance_transform"] == "sigmoid-v1"
+        assert set(source) & {"title", "text"} == set(), "relevance must stay label-only"
+
+
+@step("POST", "/v1/raven/jobs/terminal/reply")
+def reply_terminal(ctx: JourneyContext) -> None:
+    result = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
+                     owner=h.STUDENT_A, channel=CHANNEL_A))
+    exact_keys(result, {"state", "terminal"})
+    assert result["state"] == "available"
+    exact_keys(result["terminal"], {"outcome", "finish_reason", "fallback_status"}, optional={"observation_kind"})
+    unknown = jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, "reply-does-not-exist"),
+                   owner=h.STUDENT_A, channel=CHANNEL_A)
+    if unknown.status_code == 200:
+        assert unknown.json() == {"state": "none", "terminal": None}, unknown.text
+    else:
+        refused(ctx, unknown, 404)
+
+
+# ---------------------------------------------------------------------------
+# 4 . Conversation readback
+# ---------------------------------------------------------------------------
+
+
+def meta(ctx: JourneyContext, method: str, path: str, *, owner: str = h.STUDENT_A, channel: str = CHANNEL_A, **kwargs):
+    return ctx.api.call(method, path, purpose=META, owner=owner, channel=channel, **kwargs)
+
+
+@step("GET", "/v1/chats/{chat_id}")
+def chat_header(ctx: JourneyContext) -> None:
+    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A))
+    header = ok(response)
+    exact_keys(header, {"source", "chat_id", "native_conversation", "title", "title_source", "created_at",
+                        "last_activity_at", "last_activity_is_creation_fallback"})
+    assert header["source"] == "native" and header["chat_id"] is None
+    assert header["native_conversation"] == {"site": h.SITE, "conversation_channel_id": CHANNEL_A}
+    assert header["created_at"].endswith("Z") and header["last_activity_at"] >= header["created_at"]
+    # The path's chat id must match the signed channel; B's channel under A's path is 404.
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A), owner=h.STUDENT_B, channel=CHANNEL_B), 404)
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A), owner=h.STUDENT_B, channel=CHANNEL_A), 404)
+    refused(ctx, meta(ctx, "GET", "/v1/chats/not-a-uuid"), 422)
+
+
+@step("PATCH", "/v1/chats/{chat_id}")
+def chat_rename(ctx: JourneyContext) -> None:
+    assert len(ARABIC_TITLE) == 200 and len(ARABIC_TITLE.encode("utf-8")) > 255
+    response = meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": ARABIC_TITLE})
+    renamed = ok(response)
+    assert renamed["title"] == ARABIC_TITLE and renamed["title_source"] == "manual"
+    assert ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A)))["title"] == ARABIC_TITLE
+    # 256 characters is over the repository's 255-character limit.
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": "ق" * 256}), 422)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A), json_body={"title": ARABIC_TITLE, "pinned": True}), 422)
+
+
+@step("GET", "/v1/chats/{chat_id}/messages")
+def chat_messages(ctx: JourneyContext) -> None:
+    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 2})
+    page = ok(response)
+    exact_keys(page, {"messages", "next_cursor", "has_more"})
+    assert len(page["messages"]) == 2 and page["has_more"] is True and page["next_cursor"]
+    seen = list(page["messages"])
+    while page["has_more"]:
+        page = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 2, "before": page["next_cursor"]}))
+        seen.extend(page["messages"])
+    for item in seen:
+        assert item["source"] == "native" and item["message_id"] is None
+        assert item["native_message"]["conversation_channel_id"] == CHANNEL_A
+    timestamps = [item["timestamp"] for item in seen]
+    assert timestamps == sorted(timestamps, reverse=True), "history is not newest-first"
+    contents = [item["content"] for item in seen]
+    assert QUESTION_A in contents and ctx.ids["reply_text_a"] in contents
+    assert QUESTION_B not in contents, "another student's message appeared in A's history"
+    roles = {item["native_message"]["message_id"]: item["role"] for item in seen}
+    assert roles[ctx.ids["q_a"]] == "user" and roles[ctx.ids["reply_a"]] == "assistant"
+    # A cursor minted for A's channel is refused for B's.
+    first = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 1}))
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_B, "/messages"), owner=h.STUDENT_B, channel=CHANNEL_B,
+                      params={"limit": 1, "before": first["next_cursor"]}), 422)
+    refused(ctx, meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/messages"), params={"limit": 101}), 422)
+
+
+# ---------------------------------------------------------------------------
+# 5 . Memory, feedback, activity
+# ---------------------------------------------------------------------------
+
+
+_FACT_KEYS = {"source", "fact_id", "source_chat_id", "source_message_id", "native_source", "kind", "content",
+              "approved_at", "last_used_at", "expires_at"}
+
+
+@step("GET", "/v1/chats/{chat_id}/memory/facts")
+def memory_list(ctx: JourneyContext) -> None:
+    response = meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts"))
+    assert ok(response) == {"facts": []}
+
+
+@step("POST", "/v1/chats/{chat_id}/memory/facts")
+def memory_approve(ctx: JourneyContext) -> None:
+    # A ``legacy`` locator names a retired projection row; the native runtime
+    # refuses it as an invalid fact rather than reading anything.
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+                      json_body={"source": "legacy", "source_message_id": str(uuid4())}), 422)
+    fact = ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+                   json_body={"source": "native", "native_source_message_id": ctx.ids["q_a"], "kind": "preference"}))
+    exact_keys(fact, _FACT_KEYS)
+    assert fact["source"] == "native" and fact["content"] == QUESTION_A
+    assert fact["native_source"] == {"site": h.SITE, "conversation_channel_id": CHANNEL_A, "message_id": ctx.ids["q_a"]}
+    ctx.ids["fact"] = fact["fact_id"]
+    listed = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts")))["facts"]
+    assert [item["fact_id"] for item in listed] == [fact["fact_id"]]
+    # An assistant message is not the student's own statement.
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+                      json_body={"source": "native", "native_source_message_id": ctx.ids["reply_a"]}), 404, 422)
+    # Another student's message cannot become A's memory.
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/memory/facts"),
+                      json_body={"source": "native", "native_source_message_id": ctx.ids["q_b"]}), 404, 422)
+    # B never sees A's fact.
+    b_facts = ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_B, "/memory/facts"), owner=h.STUDENT_B, channel=CHANNEL_B))["facts"]
+    assert ctx.ids["fact"] not in {item["fact_id"] for item in b_facts}
+
+
+@step("PATCH", "/v1/chats/{chat_id}/memory/facts/{fact_id}")
+def memory_expiry(ctx: JourneyContext) -> None:
+    expires = (datetime.now(UTC) + timedelta(days=30)).replace(microsecond=0)
+    fact = ok(meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"),
+                   json_body={"expires_at": expires.isoformat()}))
+    assert fact["fact_id"] == ctx.ids["fact"] and fact["expires_at"] is not None
+    assert datetime.fromisoformat(fact["expires_at"].replace("Z", "+00:00")) == expires
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"),
+                      json_body={"expires_at": "2001-01-01T00:00:00Z"}), 422)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_B, f"/memory/facts/{ctx.ids['fact']}"), owner=h.STUDENT_B,
+                      channel=CHANNEL_B, json_body={"expires_at": None}), 404)
+
+
+@step("DELETE", "/v1/chats/{chat_id}/memory/facts/{fact_id}")
+def memory_delete(ctx: JourneyContext) -> None:
+    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, CHANNEL_B, f"/memory/facts/{ctx.ids['fact']}"), owner=h.STUDENT_B,
+                      channel=CHANNEL_B), 404)
+    assert ok(meta(ctx, "DELETE", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}"))) == {"status": "deleted"}
+    assert ok(meta(ctx, "GET", chat_path(ctx, CHANNEL_A, "/memory/facts"))) == {"facts": []}
+    refused(ctx, meta(ctx, "DELETE", chat_path(ctx, CHANNEL_A, f"/memory/facts/{ctx.ids['fact']}")), 404)
+
+
+@step("PATCH", "/v1/chats/{chat_id}/messages/{message_id}/feedback")
+def message_feedback(ctx: JourneyContext) -> None:
+    path = chat_path(ctx, CHANNEL_A, f"/messages/{ctx.ids['reply_a']}/feedback")
+    assert ok(meta(ctx, "PATCH", path, json_body={"feedback": "like", "reason_code": "helpful"})) == {"status": "updated"}
+    assert ok(meta(ctx, "PATCH", path, json_body={"feedback": None})) == {"status": "updated"}
+    # A user message is not rateable; another student cannot rate A's reply.
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_A, f"/messages/{ctx.ids['q_a']}/feedback"),
+                      json_body={"feedback": "like"}), 404, 409, 422)
+    refused(ctx, meta(ctx, "PATCH", chat_path(ctx, CHANNEL_B, f"/messages/{ctx.ids['reply_a']}/feedback"), owner=h.STUDENT_B,
+                      channel=CHANNEL_B, json_body={"feedback": "dislike"}), 404)
+    refused(ctx, meta(ctx, "PATCH", path, json_body={"feedback": "love"}), 422)
+
+
+@step("POST", "/v1/chats/{chat_id}/events")
+def chat_events(ctx: JourneyContext) -> None:
+    event = {"ui_session_id": str(uuid4()), "event_id": str(uuid4()), "event_type": "open"}
+    response = meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)
+    assert ok(response) == {"status": "recorded"}
+    assert ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)) == {"status": "deduplicated"}
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body={**event, "event_type": "scroll"}), 422)
+
+
+# ---------------------------------------------------------------------------
+# 6 . Administrator authorities
+# ---------------------------------------------------------------------------
+
+
+def admin(ctx: JourneyContext, method: str, path: str, **kwargs):
+    return ctx.api.call(method, path, purpose=ADMIN, **kwargs)
+
+
+@step("POST", "/v1/admin/analytics/report")
+def analytics_report(ctx: JourneyContext) -> None:
+    window = {"start_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
+              "end_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(), "limit": 24}
+    response = admin(ctx, "POST", "/v1/admin/analytics/report", json_body=window)
+    report = ok(response)
+    exact_keys(report, {"window", "chat_events", "questions", "question_scope", "model_runs", "latency_ms", "peak_hours", "chats"})
+    assert report["question_scope"]["native_accepted_count"] >= 2
+    assert report["questions"] == report["question_scope"]["legacy_projection_count"] + report["question_scope"]["native_accepted_count"]
+    assert report["model_runs"]["count"] >= 1
+    text = response.text
+    for secret in (QUESTION_A, QUESTION_B, PRIVATE_A_TEXT, ctx.ids.get("reply_text_a") or "\x00"):
+        assert secret not in text, "the aggregate report carried transcript content"
+    refused(ctx, admin(ctx, "POST", "/v1/admin/analytics/report",
+                       json_body={**window, "start_at": window["end_at"], "end_at": window["start_at"]}), 422)
+
+
+def _delivered_answer_run(ctx: JourneyContext, reply_message_id: str) -> str:
+    """The succeeded answer ``model_runs`` row the worker wrote for one reply."""
+
+    from sqlalchemy import text
+
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        rows = session.execute(text(
+            "SELECT id FROM model_runs WHERE raven_answer_message_id = :reply AND outcome = 'succeeded'"
+            " AND invocation_kind = 'answer'"
+        ), {"reply": reply_message_id}).scalars().all()
+    assert len(rows) == 1, f"expected one succeeded answer run for the delivered reply, found {len(rows)}"
+    return str(UUID(str(rows[0])))
+
+
+@step("POST", "/v1/admin/training/drafts")
+def training_draft(ctx: JourneyContext) -> None:
+    body = {"source": "native", "chat_id": str(ctx.api.chat_id(CHANNEL_A)), "native_question_message_id": ctx.ids["q_a"],
+            "native_answer_message_id": ctx.ids["reply_a"], "dataset_version": "api-flow-v1",
+            "model_run_id": _delivered_answer_run(ctx, ctx.ids["reply_a"])}
+    # A locator for another conversation, and a model run that is not this
+    # pair's, are the same 404 as an absent pair -- never a 503 or a 500.
+    for wrong in ({"chat_id": str(ctx.api.chat_id(CHANNEL_B))}, {"model_run_id": str(uuid4())}):
+        refused(ctx, admin(ctx, "POST", "/v1/admin/training/drafts", json_body={**body, **wrong}), 404)
+    response = admin(ctx, "POST", "/v1/admin/training/drafts", json_body=body)
+    ctx.ids["draft_status"] = response.status_code
+    # The native runtime installs a training-pair resolver, so the delivered
+    # pair becomes a pending draft the review pipeline receives.
+    draft = ok(response)
+    exact_keys(draft, {"example_id", "review_state", "eligible", "review_version"})
+    assert draft["review_state"] == "pending", draft
+    assert QUESTION_A not in response.text and ctx.ids["reply_text_a"] not in response.text
+    ctx.ids["example"] = draft["example_id"]
+
+
+@step("POST", "/v1/admin/training/list")
+def training_list(ctx: JourneyContext) -> None:
+    page = ok(admin(ctx, "POST", "/v1/admin/training/list", json_body={"limit": 10}))
+    exact_keys(page, {"examples", "next_cursor", "has_more"})
+    assert page["has_more"] is False
+    refused(ctx, admin(ctx, "POST", "/v1/admin/training/list", json_body={"cursor": "forged-cursor"}), 422)
+
+
+@step("PATCH", "/v1/admin/training/{example_id}")
+def training_edit(ctx: JourneyContext) -> None:
+    example = ctx.ids.get("example", str(uuid4()))
+    response = admin(ctx, "PATCH", f"/v1/admin/training/{example}",
+                     json_body={"completion_snapshot": "Corrected completion.", "expected_review_version": 0})
+    if "example" in ctx.ids:
+        assert ok(response)["review_state"] == "pending"
+    else:
+        refused(ctx, response, 404)
+
+
+@step("POST", "/v1/admin/training/{example_id}/review")
+def training_review(ctx: JourneyContext) -> None:
+    example = ctx.ids.get("example", str(uuid4()))
+    response = admin(ctx, "POST", f"/v1/admin/training/{example}/review",
+                     json_body={"review_state": "approved", "expected_review_version": 1})
+    if "example" in ctx.ids:
+        assert ok(response)["review_state"] == "approved"
+    else:
+        refused(ctx, response, 404)
+
+
+@step("POST", "/v1/admin/training/export")
+def training_export(ctx: JourneyContext) -> None:
+    page = ok(admin(ctx, "POST", "/v1/admin/training/export", json_body={"dataset_version": "api-flow-v1", "limit": 10}))
+    exact_keys(page, {"examples", "next_cursor", "has_more"})
+    for item in page["examples"]:
+        assert QUESTION_B not in json.dumps(item, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 7 . API health
+# ---------------------------------------------------------------------------
+
+
+@step("GET", "/v1/health/live")
+def rag_live(ctx: JourneyContext) -> None:
+    assert ok(ctx.api.call("GET", "/v1/health/live")) == {"status": "ok"}
+
+
+@step("GET", "/v1/health/ready")
+def rag_ready(ctx: JourneyContext) -> None:
+    # The orchestrator's readiness probe: chat wiring, the database and, when
+    # mounted, the library -- and never a model.  Every outbound request is
+    # recorded by the fake router, so "no model, no GPU" is measured, not
+    # assumed: the probe must leave the gateway's call count where it was.
+    before = len(ctx.api.world.router.calls_to(h.GATEWAY_HOST))
+    response = ctx.api.call("GET", "/v1/health/ready")
+    assert ok(response) == {"status": "ready"}
+    assert len(ctx.api.world.router.calls_to(h.GATEWAY_HOST)) == before, "the readiness probe reached the model gateway"
+
+
+# ---------------------------------------------------------------------------
+# 9 . Identity retirement (last -- it deletes a student's data)
+# ---------------------------------------------------------------------------
+
+
+@step("POST", "/v1/admin/identity-retirements")
+def identity_retirement(ctx: JourneyContext) -> None:
+    refused(ctx, admin(ctx, "POST", "/v1/admin/identity-retirements",
+                       json_body={"user_id": h.STUDENT_B, "confirmation_reference": "ticket-api-flow-1", "state": "active"}),
+            400, detail="invalid_retirement_confirmation")
+    response = admin(ctx, "POST", "/v1/admin/identity-retirements",
+                     json_body={"user_id": h.STUDENT_B, "confirmation_reference": "ticket-api-flow-1", "state": "retired"})
+    result = ok(response)
+    exact_keys(result, {"status", "confirmation_reference", "report"})
+    assert result["status"] == "applied" and result["confirmation_reference"] == "ticket-api-flow-1"
+    assert h.STUDENT_B not in response.text, "the retirement report echoed the retired identity"
+    assert all(isinstance(value, int) and value >= 0 for value in result["report"].values())

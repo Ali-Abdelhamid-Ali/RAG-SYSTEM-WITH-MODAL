@@ -1,3 +1,6 @@
 .api.runtime.env
 .gateway.runtime.env
 .runtime.env
+.library.runtime.env
+.library.policy.runtime.env
+.query.hybrid.policy.runtime.env

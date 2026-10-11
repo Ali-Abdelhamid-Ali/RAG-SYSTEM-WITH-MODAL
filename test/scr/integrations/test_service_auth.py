@@ -22,6 +22,7 @@ from scr.shared.service_auth import (
     ServiceKey,
     ServicePurpose,
     ServiceAuthRequest,
+    MAX_LIBRARY_SIGNED_BODY_BYTES,
     MAX_SIGNED_BODY_BYTES,
     sign_http_request,
 )
@@ -208,7 +209,57 @@ def test_asgi_middleware_verifies_signed_raw_body_before_typed_handler_runs() ->
         # reaches FastAPI's Pydantic decoder or the handler.
         rejected = client.post("/v1/raven/jobs", content=b"not-json")
     assert rejected.status_code == 401
-    assert handled == [7]
+
+
+def test_library_multipart_envelope_has_a_larger_scoped_cap_without_raising_other_routes() -> None:
+    """A library upload can exceed the JSON cap only under the library key."""
+
+    assert MAX_LIBRARY_SIGNED_BODY_BYTES == (50 * 1024 * 1024) + (64 * 1024)
+
+    app = FastAPI()
+    key = ServiceKey(
+        key_id="library-a", purpose=ServicePurpose.LIBRARY, site="raven.localhost", secret=b"l" * 32
+    )
+    app.state.raven_service_auth_settings = ServiceAuthSettings(
+        mode="signed",
+        environment="isolated",
+        authority="rag-chat-api:8080",
+        keys=(key,),
+        replay_redis_url="redis://replay:6379/0",
+        allow_insecure_same_host_http=True,
+    )
+    app.state.raven_service_auth_replay_store = _Replay()
+    app.state.raven_chat_settings = SimpleNamespace(site="raven.localhost", service_token="x" * 32)
+    app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
+
+    @app.post("/v1/data/documents")
+    async def library_upload(request: Request) -> dict[str, str]:
+        return {"purpose": request.state.raven_service_auth_purpose}
+
+    body = b"x" * (MAX_SIGNED_BODY_BYTES + 1)
+    headers = sign_http_request(
+        ServiceAuthRequest(
+            method="POST",
+            scheme="http",
+            authority="rag-chat-api:8080",
+            path="/v1/data/documents",
+            query="",
+            headers={"content-type": "multipart/form-data; boundary=unit"},
+            body=body,
+        ),
+        key=key,
+        owner_user_id="student-a",
+        channel_id=None,
+        nonce="u" * 24,
+        created=datetime.now(UTC),
+    )
+    with TestClient(app, base_url="http://rag-chat-api:8080") as client:
+        accepted = client.post("/v1/data/documents", content=body, headers=headers)
+        rejected = client.post("/v1/data/documents", content=b"x" * (MAX_LIBRARY_SIGNED_BODY_BYTES + 1), headers=headers)
+
+    assert accepted.status_code == 200
+    assert accepted.json() == {"purpose": ServicePurpose.LIBRARY.value}
+    assert rejected.status_code == 413
 
 
 def test_lifespan_fails_closed_and_closes_the_replay_client_when_durability_check_fails(monkeypatch) -> None:
@@ -252,20 +303,25 @@ def test_lifespan_fails_closed_and_closes_the_replay_client_when_durability_chec
 
 
 @pytest.mark.parametrize(
-    ("path", "purpose", "requires_identity"),
+    ("path", "purpose", "requires_identity", "includes_channel"),
     [
-        ("/v1/raven/jobs/status", ServicePurpose.JOBS, True),
-        ("/v1/chats/11111111-1111-1111-1111-111111111111", ServicePurpose.CHAT_METADATA, True),
-        ("/v1/chats/11111111-1111-1111-1111-111111111111/memory/facts", ServicePurpose.CHAT_METADATA, True),
-        ("/v1/admin/analytics/report", ServicePurpose.ADMIN, False),
+        ("/v1/raven/jobs/status", ServicePurpose.JOBS, True, True),
+        ("/v1/chats/11111111-1111-1111-1111-111111111111", ServicePurpose.CHAT_METADATA, True, True),
+        ("/v1/chats/11111111-1111-1111-1111-111111111111/memory/facts", ServicePurpose.CHAT_METADATA, True, True),
+        ("/v1/data/documents", ServicePurpose.LIBRARY, True, False),
+        ("/v1/processes/library-job", ServicePurpose.LIBRARY, True, False),
+        ("/v1/nlp/search", ServicePurpose.LIBRARY, True, False),
+        ("/v1/admin/academic-resources", ServicePurpose.LIBRARY_ADMIN, True, False),
+        ("/v1/admin/analytics/report", ServicePurpose.ADMIN, False, False),
     ],
 )
-def test_signed_middleware_classifies_each_non_rag_service_route_by_its_scope(
+def test_signed_middleware_classifies_each_service_route_by_its_exact_scope(
     path: str,
     purpose: ServicePurpose,
     requires_identity: bool,
+    includes_channel: bool,
 ) -> None:
-    """Jobs, canonical metadata/memory, and admin never share a key scope."""
+    """Library calls have their own purpose and may omit a Raven channel."""
 
     key = ServiceKey(key_id=f"{purpose.value}-a", purpose=purpose, site="raven.localhost", secret=b"k" * 32)
     app = FastAPI()
@@ -293,7 +349,7 @@ def test_signed_middleware_classifies_each_non_rag_service_route_by_its_scope(
         ),
         key=key,
         owner_user_id="student-a" if requires_identity else None,
-        channel_id="channel-a" if requires_identity else None,
+        channel_id="channel-a" if includes_channel else None,
         nonce=(purpose.value[0] * 24),
         created=datetime.now(UTC),
     )

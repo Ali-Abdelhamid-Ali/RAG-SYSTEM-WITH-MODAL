@@ -17,6 +17,11 @@ HANDOFF_QUESTION_DIGEST_FIELD = "rag_chat_question_digest"
 HANDOFF_SOURCE_REVISION_FIELD = "rag_chat_source_revision"
 HANDOFF_ATTEMPTS_FIELD = "rag_chat_handoff_attempts"
 HANDOFF_NEXT_ATTEMPT_FIELD = "rag_chat_next_attempt_at"
+LIBRARY_SELECTION_MESSAGE_FIELD = "rag_library_selection_json"
+LIBRARY_SELECTION_TOKEN_FIELD = "rag_library_selection_token"
+LIBRARY_SELECTION_TOKENS_FIELD = "rag_library_selection_tokens_json"
+LIBRARY_CHAT_SELECTION_FIELD = "rag_library_chat_selection_json"
+LIBRARY_BOUND_COURSE_FIELD = "rag_library_bound_course_ref"
 _HANDOFF_INDEX = "raven_chat_handoff_reconcile"
 _handoff_schema_verified = False
 _MISSING = object()
@@ -84,6 +89,52 @@ _BRIDGE_MESSAGE_ACTIONS = (
                 "default_value": "name",
             },
         ],
+    },
+)
+
+_LIBRARY_SELECTION_FIELDS = (
+    {"dt": "Raven Channel", "fieldname": LIBRARY_CHAT_SELECTION_FIELD,
+     "label": "RAG Library Chat Selection", "fieldtype": "Long Text",
+     "insert_after": "channel_name", "read_only": 1, "hidden": 1, "no_copy": 1},
+    {
+        "dt": "Raven Message",
+        "fieldname": LIBRARY_SELECTION_MESSAGE_FIELD,
+        "label": "RAG Library Selection Snapshot",
+        "fieldtype": "Long Text",
+        "insert_after": HANDOFF_NEXT_ATTEMPT_FIELD,
+        "read_only": 1,
+        "hidden": 1,
+        "no_copy": 1,
+    },
+    {
+        "dt": "Raven Message",
+        "fieldname": LIBRARY_SELECTION_TOKEN_FIELD,
+        "label": "RAG Library Selection Token",
+        "fieldtype": "Data",
+        "insert_after": LIBRARY_SELECTION_MESSAGE_FIELD,
+        "read_only": 1,
+        "hidden": 1,
+        "no_copy": 1,
+    },
+    {
+        "dt": "Raven Channel",
+        "fieldname": LIBRARY_BOUND_COURSE_FIELD,
+        "label": "RAG Library Bound Course",
+        "fieldtype": "Data",
+        "insert_after": "channel_name",
+        "read_only": 1,
+        "hidden": 1,
+        "no_copy": 1,
+    },
+    {
+        "dt": "Raven Channel",
+        "fieldname": LIBRARY_SELECTION_TOKENS_FIELD,
+        "label": "RAG Library Pending Selection Tokens",
+        "fieldtype": "Long Text",
+        "insert_after": "channel_name",
+        "read_only": 1,
+        "hidden": 1,
+        "no_copy": 1,
     },
 )
 
@@ -263,6 +314,30 @@ def _ensure_message_handoff_index() -> None:
         [HANDOFF_STATE_FIELD, HANDOFF_NEXT_ATTEMPT_FIELD, "creation"],
         _HANDOFF_INDEX,
     )
+
+
+def ensure_library_selection_custom_fields() -> None:
+    """Install additive bridge-owned selection state; never alter Raven fields."""
+    for spec in _LIBRARY_SELECTION_FIELDS:
+        filters = {"dt": spec["dt"], "fieldname": spec["fieldname"]}
+        existing = frappe.db.get_value("Custom Field", filters, ["fieldtype", "read_only", "hidden"], as_dict=True)
+        if existing:
+            if existing.get("fieldtype") != spec["fieldtype"] or not existing.get("read_only") or not existing.get("hidden"):
+                raise frappe.ValidationError(f"{spec['dt']} {spec['fieldname']} field is invalid")
+            continue
+        try:
+            frappe.get_doc({"doctype": "Custom Field", **spec}).insert(ignore_permissions=True)
+        except frappe.DuplicateEntryError:
+            ensure_library_selection_custom_fields()
+            return
+
+
+def require_library_selection_custom_fields() -> None:
+    """Fail closed when lifecycle provisioning did not install selection fields."""
+    for spec in _LIBRARY_SELECTION_FIELDS:
+        existing = frappe.db.get_value("Custom Field", {"dt": spec["dt"], "fieldname": spec["fieldname"]}, ["fieldtype", "read_only", "hidden"], as_dict=True)
+        if not existing or existing.get("fieldtype") != spec["fieldtype"] or not existing.get("read_only") or not existing.get("hidden"):
+            raise frappe.ValidationError(f"{spec['dt']} {spec['fieldname']} field is missing or invalid")
 
 
 def ensure_bridge_message_actions() -> None:
@@ -534,10 +609,12 @@ def _assert_student_bot(bot, user: str) -> None:
 def after_install() -> None:
     ensure_student_bot_custom_field()
     ensure_message_handoff_custom_fields()
+    ensure_library_selection_custom_fields()
     ensure_bridge_message_actions()
 
 
 def after_migrate() -> None:
     ensure_student_bot_custom_field()
     ensure_message_handoff_custom_fields()
+    ensure_library_selection_custom_fields()
     ensure_bridge_message_actions()

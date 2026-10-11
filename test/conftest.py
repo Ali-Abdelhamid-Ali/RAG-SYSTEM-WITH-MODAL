@@ -3,6 +3,14 @@
 The suite never reads DATABASE_URL. MariaDB coverage needs a separately
 provisioned disposable schema, a private mode-0600 config file, and a sentinel
 table created by the disposable test bootstrap.
+
+Provision that target with ``tools/dev/provision_non_rag_mariadb.py up``; it
+creates a dedicated throwaway container, a fresh prefix-guarded schema and the
+mode-0600 credential this file requires.
+
+This module deliberately declares no autouse fixture.  In particular it must
+never install a process-wide paid-call allocation: a global ledger envelope
+here would silently permit paid dispatch for every test in the suite.
 """
 from __future__ import annotations
 
@@ -24,6 +32,12 @@ SYNTHETIC_SENTINEL_TABLE = "rag_nonrag_test_sentinel"
 # container created specifically for this suite, never a shared application DB.
 SYNTHETIC_MARIADB_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "rag-nonrag-mariadb"})
 OWNED_NATIVE_TABLES_IN_DELETE_ORDER = (
+    "rag_library_search_leases",
+    "rag_library_audit",
+    "rag_library_jobs",
+    "rag_library_versions",
+    "rag_library_resources",
+    "rag_library_nodes",
     "training_examples",
     "message_feedback",
     "chat_events",
@@ -44,6 +58,29 @@ class SyntheticMariaDBTarget:
     sentinel_table: str = SYNTHETIC_SENTINEL_TABLE
 
 
+MARIADB_MARKER = "non_rag_mariadb"
+# A test carrying the marker must actually reach the guarded target.  One of
+# these fixtures is the only way to get there, so a marked test without one
+# would assert against nothing and still report a pass.
+MARIADB_HARNESS_FIXTURES = frozenset(
+    {"synthetic_mariadb_target", "synthetic_mariadb_engine", "migrated_native_schema"}
+)
+# Set this in CI (or locally, to prove a run really exercised MariaDB).  With
+# it set and no schema configured, collection fails instead of skipping, so a
+# green job can never mean "the MariaDB set quietly did not run".
+MARIADB_REQUIRED_ENV = "NON_RAG_MARIADB_REQUIRED"
+_SKIP_REASON = (
+    "no disposable MariaDB schema is configured: this test did NOT run. "
+    "Provision one with `python tools/dev/provision_non_rag_mariadb.py up`, then "
+    "`eval \"$(python tools/dev/provision_non_rag_mariadb.py env)\"`. "
+    f"Set {MARIADB_REQUIRED_ENV}=1 to make an unconfigured run fail instead of skip."
+)
+
+
+_MARIADB_SELECTED: pytest.StashKey[int] = pytest.StashKey[int]()
+_MARIADB_SKIPPED: pytest.StashKey[int] = pytest.StashKey[int]()
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("non-rag-isolation")
     group.addoption(
@@ -52,6 +89,91 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         default=None,
         help="Mode-0600 JSON config for the dedicated disposable MariaDB schema.",
     )
+
+
+def _configured_mariadb_config(config: pytest.Config) -> str:
+    return config.getoption("--non-rag-mariadb-config") or environ.get("NON_RAG_MARIADB_CONFIG") or ""
+
+
+def pytest_collection_modifyitems(
+    session: pytest.Session, config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    """Make the MariaDB set either run or visibly skip -- never quietly pass.
+
+    Two separate failure modes are closed here:
+
+    1. A marked test that forgot to request a harness fixture.  Without this
+       check it would execute with no database at all and report a pass, which
+       is worse than having no test, because it looks like coverage.
+    2. An unconfigured run.  Every marked test is skipped with one explicit
+       reason naming the provisioning command, rather than relying on each
+       fixture to skip itself.  ``-ra`` is already in ``addopts``, so the
+       reason is printed, and ``pytest_terminal_summary`` below states the
+       census so a reader cannot overlook it.
+    """
+
+    # A test that requests a harness fixture IS a MariaDB test whether or not
+    # its author remembered the marker.  Marking it here keeps the census
+    # honest and keeps `-m non_rag_mariadb` and NON_RAG_MARIADB_REQUIRED from
+    # quietly excluding it.
+    marker = pytest.mark.__getattr__(MARIADB_MARKER)
+    for item in items:
+        if item.get_closest_marker(MARIADB_MARKER) is None and (
+            MARIADB_HARNESS_FIXTURES & set(getattr(item, "fixturenames", ()))
+        ):
+            item.add_marker(marker)
+
+    marked = [item for item in items if item.get_closest_marker(MARIADB_MARKER) is not None]
+    if not marked:
+        return
+
+    unbacked = [
+        item.nodeid
+        for item in marked
+        if not (MARIADB_HARNESS_FIXTURES & set(getattr(item, "fixturenames", ())))
+    ]
+    if unbacked:
+        raise pytest.UsageError(
+            f"these tests are marked {MARIADB_MARKER} but request none of "
+            f"{sorted(MARIADB_HARNESS_FIXTURES)}, so they would assert against no "
+            "database and still pass: " + ", ".join(sorted(unbacked))
+        )
+
+    if not _configured_mariadb_config(config) and environ.get(
+        MARIADB_REQUIRED_ENV, ""
+    ).strip().lower() in {"1", "true", "yes"}:
+        # Raised before the census is stashed, so the terminal summary cannot
+        # claim a run that is about to be aborted.
+        raise pytest.UsageError(
+            f"{MARIADB_REQUIRED_ENV} is set and {len(marked)} {MARIADB_MARKER} tests were "
+            "selected, but no disposable MariaDB schema is configured; refusing to "
+            "report a run that skipped them"
+        )
+    config.stash[_MARIADB_SELECTED] = len(marked)
+    if _configured_mariadb_config(config):
+        return
+    skip = pytest.mark.skip(reason=_SKIP_REASON)
+    for item in marked:
+        item.add_marker(skip)
+    config.stash[_MARIADB_SKIPPED] = len(marked)
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config: pytest.Config) -> None:
+    """State the MariaDB census, so a skipped set is never read as a pass."""
+
+    selected = config.stash.get(_MARIADB_SELECTED, 0)
+    if not selected:
+        return
+    skipped = config.stash.get(_MARIADB_SKIPPED, 0)
+    if skipped:
+        terminalreporter.write_sep(
+            "!", f"{skipped} of {selected} {MARIADB_MARKER} tests DID NOT RUN (no schema configured)"
+        )
+    else:
+        terminalreporter.write_sep(
+            "-", f"{selected} {MARIADB_MARKER} tests ran against the configured disposable schema"
+        )
+
 
 
 def _load_private_config(path_value: str | None) -> str:
@@ -97,13 +219,48 @@ def _synthetic_target_from_url(url: str | None) -> SyntheticMariaDBTarget:
 def synthetic_mariadb_target(request: pytest.FixtureRequest) -> SyntheticMariaDBTarget:
     """Return the explicitly named disposable target; never opens a connection."""
 
-    configured = request.config.getoption("--non-rag-mariadb-config") or environ.get("NON_RAG_MARIADB_CONFIG")
+    configured = _configured_mariadb_config(request.config)
     if not configured:
-        pytest.skip("disposable MariaDB was not configured for this non-RAG run")
+        pytest.skip(_SKIP_REASON)
     return _synthetic_target_from_url(_load_private_config(configured))
 
+
 @pytest.fixture
-def synthetic_mariadb_engine(request: pytest.FixtureRequest, synthetic_mariadb_target: SyntheticMariaDBTarget):
+def _loopback_socket_allowance(synthetic_mariadb_target: SyntheticMariaDBTarget):
+    """Permit TCP to the guarded disposable target for this one test only.
+
+    `pytest.ini` runs the whole suite under `--disable-socket
+    --allow-unix-socket`, which is why the MariaDB-marked tests could not in
+    fact connect: `socket.socket` and `socket.getaddrinfo` are both blocked
+    before a TCP driver reaches the database.  The allowance lives here, on
+    the fixture that needs it, rather than in `addopts` -- where it would
+    apply to every test in the suite -- and rather than on the marker, so a
+    test that uses the harness without the marker is still able to connect.
+
+    `enable_socket()` restores the real `socket`/`getaddrinfo`;
+    `socket_allow_hosts` then re-blocks `connect()` for everything except the
+    loopback forms and the dedicated disposable container name that
+    `_synthetic_target_from_url` has already restricted the URL to.  Teardown
+    puts the suite-wide block back, and pytest-socket's own per-test teardown
+    is a second layer behind that.
+    """
+
+    from pytest_socket import disable_socket, enable_socket, socket_allow_hosts
+
+    enable_socket()
+    socket_allow_hosts(sorted(SYNTHETIC_MARIADB_HOSTS), allow_unix_socket=True)
+    try:
+        yield
+    finally:
+        disable_socket(allow_unix_socket=True)
+
+
+@pytest.fixture
+def synthetic_mariadb_engine(
+    request: pytest.FixtureRequest,
+    synthetic_mariadb_target: SyntheticMariaDBTarget,
+    _loopback_socket_allowance: None,
+):
     """Open only the guarded disposable target and verify its test sentinel."""
 
     from sqlalchemy import create_engine, inspect, text
@@ -164,6 +321,10 @@ def migrated_native_schema(
             tables = set(inspect(connection).get_table_names())
             assert {"tabUser", SYNTHETIC_SENTINEL_TABLE, "rag_alembic_version", *OWNED_NATIVE_TABLES_IN_DELETE_ORDER} <= tables
             for table in OWNED_NATIVE_TABLES_IN_DELETE_ORDER:
+                if table == "rag_library_nodes":
+                    # This guarded disposable schema owns the complete tree.
+                    # MariaDB checks self-FKs per row even in a bulk DELETE.
+                    connection.execute(text("UPDATE rag_library_nodes SET parent_id = NULL"))
                 connection.execute(text(f"DELETE FROM {table}"))
             connection.execute(
                 text(
@@ -180,7 +341,12 @@ def migrated_native_schema(
             # this destructive reset safe for this fixture only.
             with synthetic_mariadb_engine.begin() as connection:
                 for table in OWNED_NATIVE_TABLES_IN_DELETE_ORDER:
-                    connection.execute(text(f"DELETE FROM {table}"))
+                    # A migration downgrade test intentionally removes the
+                    # later library tables; teardown must remain idempotent.
+                    if inspect(connection).has_table(table):
+                        if table == "rag_library_nodes":
+                            connection.execute(text("UPDATE rag_library_nodes SET parent_id = NULL"))
+                        connection.execute(text(f"DELETE FROM {table}"))
     finally:
         try:
             if acquired:

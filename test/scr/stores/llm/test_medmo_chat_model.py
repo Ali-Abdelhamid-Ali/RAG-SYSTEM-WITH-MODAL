@@ -8,6 +8,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from scr.integrations.model_telemetry import ModelInvocation
 from scr.integrations.raven_chat_service import ModelAnswer
+from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
 from scr.stores.access.backend_client import StudentAccessContext
 from scr.stores.llm.medmo_chat_model import MedMoChatModel
 
@@ -70,3 +71,34 @@ def test_async_model_rejects_sync_generation_and_non_text_messages() -> None:
         model._generate([HumanMessage(content="question")])
     with pytest.raises(ValueError, match="non-empty text"):
         model._chat_messages([AIMessage(content="")])
+
+
+def test_async_model_accepts_only_a_typed_verified_user_image() -> None:
+    verified = VerifiedNativeImageAttachment(
+        reference=NativeImageAttachmentReference(
+            attachment_id="raven-image-message",
+            source_message_id="question-message",
+            source_revision=3,
+            server_handle="private-file-id",
+            media_type="image/png",
+            byte_size=4,
+            sha256="9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a",
+        ),
+        content=b"\x01\x02\x03\x04",
+    )
+    rendered = HumanMessage(
+        content=[
+            {"type": "text", "text": "صف الصورة التعليمية"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQIDBA=="}},
+        ],
+        additional_kwargs={"raven_verified_image": verified},
+    )
+
+    [message] = MedMoChatModel._chat_messages([rendered])
+    assert message.role == "user"
+    assert message.content == "صف الصورة التعليمية"
+    assert message.image is verified
+    with pytest.raises(ValueError, match="verified user image"):
+        MedMoChatModel._chat_messages([
+            HumanMessage(content=[{"type": "text", "text": "external"}, {"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}}])
+        ])

@@ -11,7 +11,10 @@ WORKDIR /app
 
 COPY requirements-api.txt requirements-chat.txt /tmp/
 COPY scr/shared /tmp/raven-service-auth
-RUN pip install --no-cache-dir -r /tmp/requirements-api.txt -r /tmp/requirements-chat.txt /tmp/raven-service-auth \
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir -r /tmp/requirements-api.txt -r /tmp/requirements-chat.txt /tmp/raven-service-auth \
     && useradd --create-home --uid 10001 appuser
 
 COPY --chown=appuser:appuser scr /app/scr

@@ -34,6 +34,9 @@ MAX_FRAME_BYTES = 131_072
 MAX_EVENT_TEXT_BYTES = 60_000
 TERMINAL_TYPES = frozenset({"committed", "failed", "uncertain"})
 EVENT_TYPES = frozenset({"snapshot", "gap", "started", "delta", "generation_finished", *TERMINAL_TYPES})
+_ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification"})
+_FINISH_REASONS = frozenset({"stop", "length", "content_filter", "unknown"})
+_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context", "clarification"})
 
 
 class StreamRelayError(RuntimeError):
@@ -93,6 +96,10 @@ class StreamEvent:
     reply_message_id: str | None = None
     text: str | None = None
     state: str | None = None
+    answer_outcome: str | None = None
+    finish_reason: str | None = None
+    fallback_status: str | None = None
+    observation_kind: str | None = None
 
     @classmethod
     def from_wire(cls, raw: Mapping[str, Any]) -> "StreamEvent":
@@ -102,6 +109,10 @@ class StreamEvent:
         seq = raw.get("seq")
         if event_type not in EVENT_TYPES or not isinstance(seq, int) or isinstance(seq, bool) or seq < 0:
             raise StreamRelayError("stream event shape is invalid")
+        answer_outcome, finish_reason, fallback_status = _terminal_answer_metadata(raw, event_type)
+        observation_kind = raw.get("observation_kind")
+        if observation_kind is not None and (observation_kind != "visual_observation" or answer_outcome != "model"):
+            raise StreamRelayError("visual observation metadata is invalid")
         event = cls(
             type=event_type,
             seq=seq,
@@ -116,6 +127,10 @@ class StreamEvent:
             reply_message_id=_optional_text(raw, "reply_message_id", 255),
             text=_optional_text(raw, "text", MAX_EVENT_TEXT_BYTES, bytes_limit=True),
             state=_optional_text(raw, "state", 32),
+            answer_outcome=answer_outcome,
+            finish_reason=finish_reason,
+            fallback_status=fallback_status,
+            observation_kind=observation_kind,
         )
         _uuid(event.job_id, "job")
         _hex_digest(event.question_digest, "question digest")
@@ -513,6 +528,31 @@ def _contains_visible_text(event: StreamEvent) -> bool:
     return event.type in {"snapshot", "delta", "generation_finished"} and bool(event.text and event.text.strip())
 
 
+def _terminal_answer_metadata(raw: Mapping[str, Any], event_type: str) -> tuple[str | None, str | None, str | None]:
+    """Reject partial or browser-shaped terminal decision metadata.
+
+    The relay never interprets a provider payload.  It carries only the
+    finite projection emitted by the API after the answer decision is fenced
+    into the job ledger.
+    """
+
+    outcome = raw.get("answer_outcome")
+    finish_reason = raw.get("finish_reason")
+    fallback_status = raw.get("fallback_status")
+    if outcome is None and finish_reason is None and fallback_status is None:
+        return None, None, None
+    if event_type not in {"generation_finished", "snapshot"}:
+        raise StreamRelayError("terminal answer metadata is invalid")
+    if outcome not in _ANSWER_OUTCOMES or fallback_status not in _FALLBACK_STATUSES:
+        raise StreamRelayError("terminal answer metadata is invalid")
+    if outcome in {"no_context", "clarification"}:
+        if finish_reason is not None or fallback_status != outcome:
+            raise StreamRelayError("terminal answer metadata is invalid")
+    elif finish_reason not in _FINISH_REASONS or fallback_status in {"no_context", "clarification"}:
+        raise StreamRelayError("terminal answer metadata is invalid")
+    return outcome, finish_reason, fallback_status
+
+
 def _event_matches(subscription: StreamSubscription, event: StreamEvent) -> bool:
     return (
         subscription.site == event.site
@@ -538,6 +578,12 @@ def _realtime_event(event: StreamEvent) -> dict[str, Any]:
         result["text"] = event.text
     if event.state is not None:
         result["state"] = event.state
+    if event.answer_outcome is not None:
+        result["answer_outcome"] = event.answer_outcome
+        result["finish_reason"] = event.finish_reason
+        result["fallback_status"] = event.fallback_status
+        if event.observation_kind is not None:
+            result["observation_kind"] = event.observation_kind
     return result
 
 

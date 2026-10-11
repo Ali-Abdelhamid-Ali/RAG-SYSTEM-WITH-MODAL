@@ -20,10 +20,31 @@ def _assignment(path: Path, name: str):
 def test_migration_chain_has_one_contiguous_native_head() -> None:
     revisions = { _assignment(path, "revision"): _assignment(path, "down_revision") for path in VERSIONS.glob("*.py") }
     assert revisions["20261004_job_correlation"] == "20261003_pre_dispatch_retry"
+    assert revisions["20261005_rag_library_core"] == "20261004_job_correlation"
+    assert revisions["20261006_library_select"] == "20261005_rag_library_core"
+    assert revisions["20261007_answer_decision"] == "20261006_library_select"
+    assert revisions["20261008_library_index_profile"] == "20261007_answer_decision"
+    assert revisions["20261009_hybrid_provenance"] == "20261008_library_index_profile"
+    assert revisions["20261010_retrieval_doc_text"] == "20261009_hybrid_provenance"
+    assert revisions["20261011_library_spans"] == "20261010_retrieval_doc_text"
+    assert revisions["20261012_library_multicourse"] == "20261011_library_spans"
+    assert revisions["20261013_library_utc_default"] == "20261012_library_multicourse"
+    # One linear head: exactly one revision is nobody's ``down_revision``.
+    heads = set(revisions) - {down for down in revisions.values() if down is not None}
+    assert revisions["20261014_local_identity_boundary"] == "20261013_library_utc_default"
+    assert heads == {"20261014_local_identity_boundary"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"
     assert len(revisions) == len(set(revisions))
+
+
+def test_migration_revision_identifiers_fit_the_existing_alembic_version_column() -> None:
+    revisions = [_assignment(path, "revision") for path in VERSIONS.glob("*.py")]
+    # ``rag_alembic_version.version_num`` is the existing 32-character
+    # project contract.  A new revision must fit it rather than changing an
+    # operational metadata table solely for a longer descriptive name.
+    assert all(isinstance(revision, str) and len(revision) <= 32 for revision in revisions)
 
 
 def test_projection_retirement_is_explicitly_opt_in_and_irreversible() -> None:

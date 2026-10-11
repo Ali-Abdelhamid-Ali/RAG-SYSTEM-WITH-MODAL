@@ -1,0 +1,1223 @@
+"""Fenced SQLAlchemy persistence for the access-checked RAG library."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from hashlib import sha256
+import json
+from uuid import UUID, uuid4
+
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.orm import Session, aliased
+
+from scr.DB.models.rag_library import (
+    RagLibraryAudit, RagLibraryJob, RagLibraryNode, RagLibraryResource,
+    RagLibrarySearchLease, RagLibraryVersion,
+)
+from scr.DB.models.base import utc_now
+from .contracts import (
+    AcademicNodeInput, ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryAccessDenied, LibraryActor,
+    LibraryConflict, LibraryCorrelation, LibraryNotFound, ResourceDraft, SearchLease, VersionDraft,
+    SourceVersionDraft, LibraryPrivateDownload, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
+    LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
+    validate_relative_original_path,
+)
+from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
+from .chunk_provenance import read_chunk_semantic_metadata
+
+
+_VALID_SCOPE = frozenset({"private", "public"})
+_VALID_RETENTION = frozenset({"private", "academic_ephemeral"})
+_VALID_JOB_KIND = frozenset({"index", "reindex", "cleanup"})
+_VALID_INDEX_PROFILE = frozenset({"dense-v1", "hybrid-v1"})
+_CLEANUP_INFLIGHT_GRACE_SECONDS = 30
+_RETRY_BASE_SECONDS = 5
+_RETRY_MAX_SECONDS = 300
+# A native local-query attempt has a 600-second end-to-end budget.  Its
+# source lease includes the bounded cleanup margin, so core must accept the
+# reviewed 720-second maximum rather than rejecting the backend policy.
+_SEARCH_LEASE_MAX_SECONDS = 720
+
+
+@dataclass(frozen=True, slots=True)
+class SearchCaptureChunkProvenance:
+    """Opaque retained-manifest binding for one leased search chunk."""
+
+    chunk_index: int
+    extraction_manifest_sha256: str
+    chunk_policy_sha256: str
+    text_sha256: str
+
+
+class LibraryRepository:
+    """Database core.  Callers own the surrounding short transaction."""
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+
+    def import_academic_node(self, *, actor: LibraryActor, node: AcademicNodeInput) -> RagLibraryNode:
+        self._require_moderator(actor)
+        self._require_text(node.source_system, "source_system", 32)
+        self._require_text(node.source_id, "source_id", 255)
+        if not isinstance(node.source_context, str) or len(node.source_context) > 255:
+            raise LibraryConflict("source context is invalid")
+        self._require_text(node.local_alias, "local_alias", 255)
+        self._require_text(node.title, "title", 512)
+        if node.kind not in {"program", "year", "semester", "course", "chapter"}:
+            raise LibraryConflict("academic node kind is invalid")
+        parent_id = None
+        if node.parent_alias is not None:
+            parent = self._session.scalar(select(RagLibraryNode).where(RagLibraryNode.local_alias == node.parent_alias).with_for_update())
+            if parent is None:
+                raise LibraryNotFound("academic parent alias is unavailable")
+            parent_id = parent.id
+        existing = self._session.scalar(
+            select(RagLibraryNode).where(
+                RagLibraryNode.source_system == node.source_system,
+                RagLibraryNode.source_id == node.source_id,
+                RagLibraryNode.source_context == node.source_context,
+            ).with_for_update()
+        )
+        if existing is not None:
+            if (existing.local_alias, existing.kind, existing.title, existing.parent_id, existing.course_ref, existing.course_source_id, existing.study_level, existing.semester_ref) != (
+                node.local_alias, node.kind, node.title, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
+            ):
+                raise LibraryConflict("academic source identity is immutable")
+            return existing
+        alias = self._session.scalar(select(RagLibraryNode.id).where(RagLibraryNode.local_alias == node.local_alias))
+        if alias is not None:
+            raise LibraryConflict("academic local alias is already bound")
+        created = RagLibraryNode(
+            source_system=node.source_system, source_id=node.source_id, source_context=node.source_context, local_alias=node.local_alias,
+            kind=node.kind, title=node.title, parent_id=parent_id, course_ref=node.course_ref, course_source_id=node.course_source_id,
+            study_level=node.study_level, semester_ref=node.semester_ref,
+        )
+        self._session.add(created)
+        self._session.flush()
+        self._audit(actor, node_id=created.id, action="academic_node_imported")
+        return created
+
+    def create_resource(self, *, actor: LibraryActor, draft: ResourceDraft) -> RagLibraryResource:
+        self._validate_draft(actor, draft)
+        if draft.idempotency_key is not None:
+            existing = self._session.scalar(select(RagLibraryResource).where(
+                RagLibraryResource.created_by_user_id == actor.owner_user_id,
+                RagLibraryResource.scope == draft.scope,
+                RagLibraryResource.idempotency_key == draft.idempotency_key,
+            ).with_for_update())
+            if existing is not None:
+                if existing.request_digest != draft.request_digest:
+                    raise LibraryConflict("idempotency key is already bound to a different request")
+                return existing
+        resource = RagLibraryResource(
+            scope=draft.scope,
+            owner_user_id=actor.owner_user_id if draft.scope == "private" else None,
+            course_ref=draft.course_ref,
+            chapter_ref=draft.chapter_ref,
+            title=draft.title,
+            idempotency_key=draft.idempotency_key,
+            request_digest=draft.request_digest,
+            publication_state="private" if draft.scope == "private" else "draft",
+            created_by_user_id=actor.owner_user_id,
+        )
+        self._session.add(resource)
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, action="resource_created")
+        return resource
+
+    def stage_source_version(self, *, actor: LibraryActor, resource_id: UUID, draft: SourceVersionDraft, version_id: UUID | None = None, idempotency_key: str | None = None, request_digest: str | None = None, index_profile: str = "dense-v1") -> RagLibraryVersion:
+        """Persist an immutable source reference without extracting it in HTTP."""
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        self._require_index_profile(index_profile)
+        self._validate_idempotency(idempotency_key=idempotency_key, request_digest=request_digest)
+        if idempotency_key is not None:
+            existing = self._session.scalar(select(RagLibraryVersion).where(
+                RagLibraryVersion.resource_id == resource.id,
+                RagLibraryVersion.idempotency_key == idempotency_key,
+            ).with_for_update())
+            if existing is not None:
+                if existing.request_digest != request_digest:
+                    raise LibraryConflict("idempotency key is already bound to a different replacement")
+                return existing
+        self._require_text(draft.source_name, "source name", 255)
+        self._require_text(draft.source_media_type, "source media type", 128)
+        if draft.source_kind not in {"file", "url"}:
+            raise LibraryConflict("source kind is invalid")
+        if draft.source_kind == "url":
+            self._require_text(draft.source_url or "", "source URL", 2_048)
+            if draft.original_relative_path is not None or draft.original_digest is not None:
+                raise LibraryConflict("URL source original is worker-staged")
+        elif draft.source_url is not None:
+            raise LibraryConflict("file source cannot carry a URL")
+        else:
+            if draft.original_relative_path is None or draft.original_digest is None:
+                raise LibraryConflict("file source original is required")
+            self._validate_digest(draft.original_digest, "original digest")
+            validate_relative_original_path(draft.original_relative_path)
+        previous = self._session.scalar(
+            select(RagLibraryVersion.version_number).where(RagLibraryVersion.resource_id == resource.id)
+            .order_by(RagLibraryVersion.version_number.desc()).limit(1).with_for_update()
+        )
+        version = RagLibraryVersion(
+            id=version_id or uuid4(), resource_id=resource.id, version_number=(previous or 0) + 1,
+            original_digest=draft.original_digest,
+            original_relative_path=draft.original_relative_path,
+            source_name=draft.source_name, source_media_type=draft.source_media_type,
+            source_kind=draft.source_kind, source_url=draft.source_url,
+            idempotency_key=idempotency_key, request_digest=request_digest,
+            index_profile=index_profile,
+            original_retention="private" if resource.scope == "private" else "academic_ephemeral",
+            created_by_user_id=actor.owner_user_id,
+        )
+        self._session.add(version)
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_staged")
+        return version
+
+    def accept_index_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, max_attempts: int = 3, correlation: LibraryCorrelation | None = None) -> RagLibraryJob:
+        """Queue extraction/indexing for a source-staged version; HTTP never extracts."""
+        return self.enqueue_job(actor=actor, resource_id=resource_id, version_id=version_id, kind="index", max_attempts=max_attempts, correlation=correlation)
+
+    def accept_reindex_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, max_attempts: int = 3) -> RagLibraryJob:
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        version = self._version_for_resource(version_id, resource.id, lock=True)
+        if version.extracted_text is None or version.text_digest is None:
+            raise LibraryConflict("reindex requires a retained verified text snapshot")
+        active = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version.id, RagLibraryJob.kind == "reindex", RagLibraryJob.state.in_(("pending", "processing"))).with_for_update())
+        if active is not None:
+            return active
+        completed = self._session.scalar(select(RagLibraryJob.id).where(RagLibraryJob.version_id == version.id, RagLibraryJob.kind == "reindex").order_by(RagLibraryJob.created_at.desc()).limit(1))
+        key = sha256(f"reindex:{version.id}:{completed or uuid4()}".encode("utf-8")).hexdigest()
+        job = RagLibraryJob(job_key=key, resource_id=resource.id, version_id=version.id, kind="reindex", max_attempts=max_attempts)
+        self._session.add(job)
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="job_reindex_queued")
+        return job
+
+    def stage_reindex_version(
+        self, *, actor: LibraryActor, resource_id: UUID, source_version_id: UUID, index_profile: str = "dense-v1"
+    ) -> RagLibraryVersion:
+        """Clone only immutable retained extraction into a new version for rechunking.
+
+        Re-embedding never mutates an active version in place, so a search
+        lease can only see one vector manifest at a time.
+        """
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        self._require_index_profile(index_profile)
+        source = self._version_for_resource(source_version_id, resource.id, lock=True)
+        if source.extracted_text is None or source.text_digest is None:
+            raise LibraryConflict("reindex source lacks a retained text snapshot")
+        previous = self._session.scalar(select(RagLibraryVersion.version_number).where(RagLibraryVersion.resource_id == resource.id).order_by(RagLibraryVersion.version_number.desc()).limit(1).with_for_update())
+        version = RagLibraryVersion(
+            resource_id=resource.id, version_number=(previous or 0) + 1,
+            extracted_text=source.extracted_text, text_digest=source.text_digest,
+            original_digest=source.original_digest, original_relative_path=source.original_relative_path,
+            source_name=source.source_name, source_media_type=source.source_media_type,
+            source_kind=source.source_kind, source_url=source.source_url,
+            # Re-embedding uses the same immutable page/chunk provenance.
+            # A different extractor/chunker must stage a new source version;
+            # it may not silently invent boundaries from flattened text.
+            extraction_manifest=source.extraction_manifest,
+            index_profile=index_profile,
+            original_retention=source.original_retention, created_by_user_id=actor.owner_user_id,
+        )
+        self._session.add(version)
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_reindex_staged")
+        return version
+
+    def record_extracted_text(self, *, job_id: UUID, lease_fence: int, draft: VersionDraft) -> RagLibraryVersion:
+        """Fenced worker write before vector indexing; verifies exact text provenance."""
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind not in {"index", "reindex"}:
+            raise LibraryConflict("only an index job may record extraction")
+        self._validate_digest(draft.text_digest, "text digest")
+        if not draft.extracted_text.strip() or sha256(draft.extracted_text.encode("utf-8")).hexdigest() != draft.text_digest:
+            raise LibraryConflict("extracted text is absent or does not match its digest")
+        if draft.extraction_manifest is not None:
+            self._require_text(draft.extraction_manifest, "extraction manifest", 4 * 1024 * 1024)
+        version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
+        if version.state != "staged":
+            raise LibraryConflict("version extraction is immutable")
+        if version.extracted_text is not None:
+            if version.text_digest != draft.text_digest:
+                raise LibraryConflict("version extraction is immutable")
+            if version.extraction_manifest is None:
+                version.extraction_manifest = draft.extraction_manifest
+                self._session.flush()
+                return version
+            if version.extraction_manifest == draft.extraction_manifest:
+                return version
+            raise LibraryConflict("version extraction manifest is immutable")
+        version.extracted_text = draft.extracted_text
+        version.text_digest = draft.text_digest
+        version.extraction_manifest = draft.extraction_manifest
+        self._session.flush()
+        return version
+
+    def record_fetched_url_original(self, *, job_id: UUID, lease_fence: int, original_relative_path: str, original_digest: str) -> RagLibraryVersion:
+        """Fenced worker write that makes a URL snapshot immutable before extraction."""
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind != "index":
+            raise LibraryConflict("only an initial index job may snapshot a URL")
+        validate_relative_original_path(original_relative_path)
+        self._validate_digest(original_digest, "original digest")
+        version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
+        if version.source_kind != "url":
+            raise LibraryConflict("source is not a URL")
+        if version.original_relative_path is not None:
+            if (version.original_relative_path, version.original_digest) == (original_relative_path, original_digest):
+                return version
+            raise LibraryConflict("URL original snapshot is immutable")
+        version.original_relative_path, version.original_digest = original_relative_path, original_digest
+        self._session.flush()
+        return version
+
+    def activate_version(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID) -> RagLibraryVersion:
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        version = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == version_id).with_for_update())
+        if version is None or version.resource_id != resource.id or version.state != "ready" or version.text_digest is None or version.index_verified_at is None or version.indexed_text_digest != version.text_digest:
+            raise LibraryConflict("only a verified ready version of this resource can be activated")
+        if resource.scope == "public":
+            self._require_moderator(actor)
+        if resource.active_version_id is not None:
+            prior = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == resource.active_version_id).with_for_update())
+            if prior is None or prior.resource_id != resource.id or prior.state != "active":
+                raise LibraryConflict("resource active-version pointer is invalid")
+            prior.state = "superseded"
+        version.state = "active"
+        version.approved_by_user_id = actor.owner_user_id if resource.scope == "public" else None
+        version.approved_at = utc_now() if resource.scope == "public" else None
+        resource.active_version_id = version.id
+        resource.publication_state = "published" if resource.scope == "public" else "private"
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_activated")
+        return version
+
+    def enqueue_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, kind: str, max_attempts: int = 3, correlation: LibraryCorrelation | None = None) -> RagLibraryJob:
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        if kind not in _VALID_JOB_KIND or not 1 <= max_attempts <= 10:
+            raise LibraryConflict("library job policy is invalid")
+        version = self._version_for_resource(version_id, resource.id, lock=True)
+        if version.state in {"deleted", "deletion_pending"}:
+            raise LibraryConflict("deleted version cannot receive work")
+        key = sha256(f"{kind}:{version.id}".encode("utf-8")).hexdigest()
+        existing = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.job_key == key).with_for_update())
+        if existing is not None:
+            return existing
+        request_id, trace_id, traceparent = self._validated_correlation(correlation)
+        job = RagLibraryJob(job_key=key, resource_id=resource.id, version_id=version.id, kind=kind, max_attempts=max_attempts, request_id=request_id, trace_id=trace_id, traceparent=traceparent)
+        self._session.add(job)
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action=f"job_{kind}_queued")
+        return job
+
+    def claim_next_job(self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None) -> ClaimedLibraryJob | None:
+        if not 1 <= lease_seconds <= 3_600:
+            raise LibraryConflict("library lease duration is invalid")
+        if allowed_job_ids is not None:
+            if not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids):
+                raise LibraryConflict("library job allowlist is invalid")
+            if not allowed_job_ids:
+                return None
+        scope = () if allowed_job_ids is None else (
+            RagLibraryJob.id.in_(allowed_job_ids), RagLibraryJob.kind.in_(("index", "reindex")),
+        )
+        now = utc_now()
+        expired = self._session.scalar(
+            select(RagLibraryJob).where(
+                RagLibraryJob.state == "processing", RagLibraryJob.lease_expires_at.is_not(None),
+                RagLibraryJob.lease_expires_at <= now, *scope,
+            ).order_by(RagLibraryJob.lease_expires_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
+        )
+        if expired is not None:
+            expired.lease_expires_at = None
+            if expired.attempts >= expired.max_attempts:
+                expired.state, expired.failure_code = "failed", "lease_budget_exhausted"
+            else:
+                expired.state, expired.available_at = "pending", now
+            self._session.flush()
+        job = self._session.scalar(
+            select(RagLibraryJob).where(
+                RagLibraryJob.state == "pending", RagLibraryJob.available_at <= now, *scope,
+            ).order_by(RagLibraryJob.available_at, RagLibraryJob.created_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
+        )
+        if job is None:
+            return None
+        if job.attempts >= job.max_attempts:
+            job.state, job.failure_code = "failed", "attempt_budget_exhausted"
+            return None
+        job.state = "processing"
+        job.attempts += 1
+        job.lease_fence += 1
+        job.lease_expires_at = now + timedelta(seconds=lease_seconds)
+        self._session.flush()
+        return ClaimedLibraryJob(job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts, job.request_id, job.trace_id, job.traceparent)
+
+    def complete_job(
+        self, *, job_id: UUID, lease_fence: int, indexed_text_digest: str | None = None, index_profile: str | None = None
+    ) -> RagLibraryJob:
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind in {"index", "reindex"}:
+            if indexed_text_digest is None:
+                raise LibraryConflict("index completion requires a verified text digest")
+            version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
+            self._require_claimed_index_profile(version, index_profile)
+            self.mark_index_verified(version_id=job.version_id, indexed_text_digest=indexed_text_digest)
+            if version.state == "staged":
+                version.state = "ready"
+            resource = self._resource_locked(job.resource_id)
+            if resource.scope == "private":
+                if resource.active_version_id is not None and resource.active_version_id != version.id:
+                    prior = self._version_for_resource(resource.active_version_id, resource.id, lock=True)
+                    if prior.state == "active":
+                        prior.state = "superseded"
+                version.state = "active"
+                resource.active_version_id = version.id
+                resource.publication_state = "private"
+        elif job.kind == "cleanup":
+            now = utc_now()
+            version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
+            if version.state != "deletion_pending":
+                raise LibraryConflict("cleanup target is not deletion pending")
+            self._session.execute(delete(RagLibrarySearchLease).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at <= now))
+            if self._session.scalar(select(RagLibrarySearchLease.id).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at > now).with_for_update()) is not None:
+                raise LibraryConflict("active search lease prevents cleanup completion")
+            # The worker has already removed the DB-authorized original and
+            # vectors.  Keep only non-content tombstone provenance; a deleted
+            # private source must not remain readable from SQL.
+            version.extracted_text = None
+            version.extraction_manifest = None
+            version.original_relative_path = None
+            version.source_url = None
+            version.state = "deleted"
+        # A retryable external outage is historical attempt state, not a
+        # terminal failure once this fenced completion succeeds. The audit
+        # trail still records the retry/attempt count; the live job status
+        # must not advertise a stale failure to the UI or reconciler.
+        job.state, job.completed_at, job.lease_expires_at, job.failure_code = "completed", utc_now(), None, None
+        self._session.flush()
+        return job
+
+    def verify_claimed_index(
+        self, *, job_id: UUID, lease_fence: int, indexed_text_digest: str, index_profile: str | None = None
+    ) -> RagLibraryVersion:
+        """Persist Qdrant's exact text proof while the worker still holds its fence."""
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind not in {"index", "reindex"}:
+            raise LibraryConflict("only an index job may verify indexed text")
+        version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
+        self._require_claimed_index_profile(version, index_profile)
+        return self.mark_index_verified(version_id=job.version_id, indexed_text_digest=indexed_text_digest)
+
+    def fail_job(self, *, job_id: UUID, lease_fence: int, failure_code: str, retryable: bool) -> RagLibraryJob:
+        job = self._job_fenced(job_id, lease_fence)
+        self._require_text(failure_code, "failure code", 64)
+        if retryable and job.attempts < job.max_attempts:
+            delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** max(0, job.attempts - 1)))
+            job.state, job.available_at, job.lease_expires_at = "pending", utc_now() + timedelta(seconds=delay), None
+        else:
+            job.state, job.lease_expires_at = "failed", None
+        job.failure_code = failure_code
+        self._session.flush()
+        return job
+
+    def acquire_search_lease(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, holder: str, seconds: int) -> SearchLease:
+        if not 1 <= seconds <= _SEARCH_LEASE_MAX_SECONDS:
+            raise LibraryConflict("search lease duration is invalid")
+        self._require_text(holder, "search lease holder", 128)
+        resource = self._resource_locked(resource_id)
+        self._require_resource_reader(actor, resource)
+        version = self._version_for_resource(version_id, resource.id, lock=True)
+        if resource.active_version_id != version.id or version.state != "active":
+            raise LibraryConflict("search requires the active version")
+        now = utc_now()
+        self._session.execute(delete(RagLibrarySearchLease).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at <= now))
+        lease = self._session.scalar(select(RagLibrarySearchLease).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.holder == holder).with_for_update())
+        if lease is None:
+            lease = RagLibrarySearchLease(resource_id=resource.id, version_id=version.id, holder=holder, expires_at=now + timedelta(seconds=seconds))
+            self._session.add(lease)
+        else:
+            lease.expires_at = now + timedelta(seconds=seconds)
+        self._session.flush()
+        return SearchLease(lease.id, resource.id, version.id, holder)
+
+    def release_search_lease(self, *, lease_id: UUID, holder: str) -> None:
+        lease = self._session.scalar(select(RagLibrarySearchLease).where(RagLibrarySearchLease.id == lease_id).with_for_update())
+        if lease is None:
+            return
+        if lease.holder != holder:
+            raise LibraryAccessDenied("search lease holder does not match")
+        self._session.delete(lease)
+
+    def get_search_capture_chunk_provenance(
+        self,
+        *,
+        lease_id: UUID,
+        holder: str,
+        resource_id: UUID,
+        version_id: UUID,
+        chunk_indices: tuple[int, ...],
+    ) -> tuple[SearchCaptureChunkProvenance, ...] | None:
+        """Bind an opt-in capture to the immutable snapshot held by a lease.
+
+        A version may be superseded, unpublished, or awaiting cleanup after a
+        search has acquired its lease.  That does not invalidate the in-flight
+        snapshot: cleanup itself waits for this lease.  We therefore never
+        consult the resource's active-version pointer here.
+        """
+        self._require_text(holder, "search lease holder", 128)
+        if (
+            not 1 <= len(chunk_indices) <= 50
+            or any(isinstance(index, bool) or not isinstance(index, int) or index < 0 for index in chunk_indices)
+            or len(set(chunk_indices)) != len(chunk_indices)
+        ):
+            raise LibraryConflict("capture chunk indices are invalid")
+
+        # Keep the lock order compatible with cleanup (version then lease).
+        # Do not require version.state/active pointer: a live lease deliberately
+        # protects a superseded or deletion-pending snapshot.
+        version = self._version_for_resource(version_id, resource_id, lock=True)
+        lease = self._session.scalar(
+            select(RagLibrarySearchLease)
+            .where(RagLibrarySearchLease.id == lease_id)
+            .with_for_update()
+        )
+        if (
+            lease is None
+            or lease.holder != holder
+            or lease.resource_id != resource_id
+            or lease.version_id != version.id
+            or lease.expires_at <= utc_now()
+        ):
+            raise LibraryConflict("search capture lease is not live")
+        if version.extraction_manifest is None:
+            return None
+        try:
+            manifest = json.loads(version.extraction_manifest)
+            records = manifest["chunks"]
+        except (TypeError, ValueError, KeyError) as error:
+            raise LibraryConflict("library capture manifest is invalid") from error
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("format") not in {"library-extraction-v2", "library-extraction-v3"}
+            or not isinstance(records, list)
+        ):
+            raise LibraryConflict("library capture manifest is invalid")
+        documents = manifest.get("documents")
+        if documents is not None and not isinstance(documents, list):
+            raise LibraryConflict("library capture manifest is invalid")
+        if manifest["format"] == "library-extraction-v3" and documents is None:
+            raise LibraryConflict("library capture manifest is invalid")
+        by_index: dict[int, SearchCaptureChunkProvenance] = {}
+        try:
+            manifest_sha256 = sha256(version.extraction_manifest.encode("utf-8")).hexdigest()
+        except UnicodeError as error:
+            raise LibraryConflict("library capture manifest is invalid") from error
+        for expected_index, record in enumerate(records):
+            if (
+                not isinstance(record, dict)
+                or type(record.get("index")) is not int
+                or record["index"] != expected_index
+            ):
+                raise LibraryConflict("library capture manifest is invalid")
+            if expected_index not in chunk_indices:
+                continue
+            text = record.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise LibraryConflict("library capture manifest is invalid")
+            try:
+                metadata = read_manifest_chunk_page_metadata(record)
+                if documents is not None:
+                    validate_spans_against_documents(
+                        spans=metadata.source_spans, documents=documents,
+                        extracted_length=len(version.extracted_text or ""),
+                    )
+                # Existing semantic validation checks the policy structure and
+                # its SHA-256 fingerprint. Legacy manifests with no policy are
+                # valid for retrieval but cannot make an honest capture.
+                semantic = read_chunk_semantic_metadata(record)
+            except LibraryConflict:
+                raise
+            except (TypeError, ValueError, OverflowError, UnicodeError) as error:
+                raise LibraryConflict("library capture manifest is invalid") from error
+            if semantic.chunking is None or semantic.chunking_fingerprint is None:
+                return None
+            try:
+                text_sha256 = sha256(text.encode("utf-8")).hexdigest()
+            except UnicodeError as error:
+                raise LibraryConflict("library capture manifest is invalid") from error
+            by_index[expected_index] = SearchCaptureChunkProvenance(
+                chunk_index=expected_index,
+                extraction_manifest_sha256=manifest_sha256,
+                chunk_policy_sha256=semantic.chunking_fingerprint,
+                text_sha256=text_sha256,
+            )
+        if set(by_index) != set(chunk_indices):
+            raise LibraryConflict("library capture manifest does not contain requested chunks")
+        return tuple(by_index[index] for index in chunk_indices)
+
+    def request_version_cleanup(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID) -> RagLibraryJob:
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        version = self._version_for_resource(version_id, resource.id, lock=True)
+        if resource.active_version_id == version.id:
+            raise LibraryConflict("active version pointer must change before deletion")
+        if version.state not in {"superseded", "staged", "ready", "failed"}:
+            raise LibraryConflict("version is not eligible for cleanup")
+        # Cancel a queued job immediately, but a process already inside a
+        # remote embedding/upsert call cannot observe its fence until it
+        # returns.  Preserve its last lease deadline before fencing it and do
+        # not permit cleanup before that deadline plus a small bounded grace.
+        in_flight = list(self._session.scalars(select(RagLibraryJob).where(
+            RagLibraryJob.version_id == version.id,
+            RagLibraryJob.kind.in_(("index", "reindex")),
+            RagLibraryJob.state.in_(("pending", "processing")),
+        ).with_for_update()))
+        inflight_until = max(
+            (index_job.lease_expires_at for index_job in in_flight if index_job.state == "processing" and index_job.lease_expires_at is not None),
+            default=None,
+        )
+        for index_job in in_flight:
+            index_job.state, index_job.lease_expires_at, index_job.failure_code = "cancelled", None, "superseded_cleanup"
+            index_job.lease_fence += 1
+        now = utc_now()
+        self._session.execute(delete(RagLibrarySearchLease).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at <= now))
+        live_until = self._session.scalar(select(RagLibrarySearchLease.expires_at).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at > now).order_by(RagLibrarySearchLease.expires_at.desc()).with_for_update())
+        job = self.enqueue_job(actor=actor, resource_id=resource.id, version_id=version.id, kind="cleanup")
+        deferred_until = live_until
+        if inflight_until is not None:
+            safe_after_inflight = inflight_until + timedelta(seconds=_CLEANUP_INFLIGHT_GRACE_SECONDS)
+            deferred_until = max(deferred_until, safe_after_inflight) if deferred_until is not None else safe_after_inflight
+        if deferred_until is not None:
+            job.available_at = deferred_until
+        version.state = "deletion_pending"
+        self._session.flush()
+        return job
+
+    def mark_index_verified(self, *, version_id: UUID, indexed_text_digest: str) -> RagLibraryVersion:
+        self._validate_digest(indexed_text_digest, "indexed text digest")
+        version = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == version_id).with_for_update())
+        if version is None or version.text_digest is None or version.text_digest != indexed_text_digest:
+            raise LibraryConflict("indexed text does not prove this version")
+        version.indexed_text_digest, version.index_verified_at = indexed_text_digest, utc_now()
+        return version
+
+    def mark_academic_original_deleted(self, *, actor: LibraryActor, version_id: UUID) -> RagLibraryVersion:
+        version = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == version_id).with_for_update())
+        if version is None:
+            raise LibraryNotFound("library version not found")
+        resource = self._resource_locked(version.resource_id)
+        self._require_moderator(actor)
+        if resource.scope != "public" or version.original_retention != "academic_ephemeral" or version.indexed_text_digest != version.text_digest:
+            raise LibraryConflict("academic original is not verified for removal")
+        version.original_deleted_at = utc_now()
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="academic_original_deleted")
+        return version
+
+    def mark_claimed_academic_original_deleted(self, *, job_id: UUID, lease_fence: int) -> RagLibraryVersion:
+        """Fenced worker marker after it has removed a verified academic file."""
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind not in {"index", "reindex"}:
+            raise LibraryConflict("only an index job may remove an academic original")
+        resource = self._resource_locked(job.resource_id)
+        version = self._version_for_resource(job.version_id, resource.id, lock=True)
+        if resource.scope != "public" or version.original_retention != "academic_ephemeral" or version.text_digest is None or version.indexed_text_digest != version.text_digest:
+            raise LibraryConflict("academic original is not verified for removal")
+        version.original_deleted_at = utc_now()
+        self._session.flush()
+        return version
+
+    def _resource_locked(self, resource_id: UUID) -> RagLibraryResource:
+        resource = self._session.scalar(select(RagLibraryResource).where(RagLibraryResource.id == resource_id).with_for_update())
+        if resource is None:
+            raise LibraryNotFound("library resource not found")
+        return resource
+
+    def _version_for_resource(self, version_id: UUID, resource_id: UUID, *, lock: bool) -> RagLibraryVersion:
+        statement = select(RagLibraryVersion).where(RagLibraryVersion.id == version_id)
+        if lock:
+            statement = statement.with_for_update()
+        version = self._session.scalar(statement)
+        if version is None or version.resource_id != resource_id:
+            raise LibraryNotFound("library version is not part of this resource")
+        return version
+
+    def _job_fenced(self, job_id: UUID, lease_fence: int) -> RagLibraryJob:
+        job = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.id == job_id).with_for_update())
+        if job is None or job.state != "processing" or job.lease_fence != lease_fence or job.lease_expires_at is None or job.lease_expires_at < utc_now():
+            raise LibraryConflict("library job lease is stale")
+        return job
+
+    @staticmethod
+    def _require_text(value: str, name: str, limit: int) -> None:
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            raise LibraryConflict(f"{name} is invalid")
+
+    @staticmethod
+    def _validate_digest(value: str, name: str) -> None:
+        if not isinstance(value, str) or len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+            raise LibraryConflict(f"{name} is invalid")
+
+    @staticmethod
+    def _require_index_profile(value: str) -> None:
+        if value not in _VALID_INDEX_PROFILE:
+            raise LibraryConflict("library index profile is invalid")
+
+    def _require_claimed_index_profile(self, version: RagLibraryVersion, provided: str | None) -> None:
+        """Ensure a worker verified the same server-owned profile it claimed.
+
+        Legacy callers may omit the dense-v1 value, but a hybrid version can
+        never complete through that compatibility default.  The worker passes
+        its claimed context profile after Qdrant readback.
+        """
+
+        self._require_index_profile(version.index_profile)
+        actual = "dense-v1" if provided is None else provided
+        self._require_index_profile(actual)
+        if actual != version.index_profile:
+            raise LibraryConflict("claimed index profile does not match version profile")
+
+    @staticmethod
+    def _require_moderator(actor: LibraryActor) -> None:
+        if not actor.is_moderator():
+            raise LibraryAccessDenied("moderator approval is required")
+
+    def _validate_draft(self, actor: LibraryActor, draft: ResourceDraft) -> None:
+        if draft.scope not in _VALID_SCOPE or draft.retention not in _VALID_RETENTION:
+            raise LibraryConflict("library scope or retention is invalid")
+        if (draft.scope == "private") != (draft.retention == "private"):
+            raise LibraryConflict("original retention conflicts with resource scope")
+        self._require_text(draft.course_ref, "course reference", 255)
+        self._require_text(draft.title, "title", 512)
+        self._validate_digest(draft.original_digest, "original digest")
+        self._validate_idempotency(idempotency_key=draft.idempotency_key, request_digest=draft.request_digest)
+        if draft.scope == "private" and not actor.permits_course(draft.course_ref):
+            raise LibraryAccessDenied("course access is not verified")
+        if draft.scope == "public":
+            self._require_moderator(actor)
+
+    @classmethod
+    def _validate_idempotency(cls, *, idempotency_key: str | None, request_digest: str | None) -> None:
+        if (idempotency_key is None) != (request_digest is None):
+            raise LibraryConflict("idempotency key and request digest must be supplied together")
+        if idempotency_key is not None:
+            if not idempotency_key.isascii() or not idempotency_key.strip() or len(idempotency_key) > 128:
+                raise LibraryConflict("idempotency key is invalid")
+            cls._validate_digest(request_digest or "", "request digest")
+
+    def _require_resource_reader(self, actor: LibraryActor, resource: RagLibraryResource) -> None:
+        if not actor.permits_course(resource.course_ref) and not actor.is_moderator():
+            raise LibraryAccessDenied("course access is not verified")
+        if resource.scope == "private" and resource.owner_user_id != actor.owner_user_id:
+            raise LibraryAccessDenied("private resource ownership does not match")
+        if resource.scope == "public" and resource.publication_state != "published" and not actor.is_moderator():
+            raise LibraryAccessDenied("public resource is not published")
+
+    def _can_read_resource(self, actor: LibraryActor, resource: RagLibraryResource) -> bool:
+        try:
+            self._require_resource_reader(actor, resource)
+        except LibraryAccessDenied:
+            return False
+        return True
+
+    def _require_resource_writer(self, actor: LibraryActor, resource: RagLibraryResource) -> None:
+        # A withdrawn resource cannot accept a replacement or revive a queued
+        # version while cleanup holds its deletion fence.
+        if resource.publication_state in {"deletion_pending", "deleted"}:
+            raise LibraryConflict("resource is being deleted")
+        if resource.scope == "private":
+            if resource.owner_user_id != actor.owner_user_id or not actor.permits_course(resource.course_ref):
+                raise LibraryAccessDenied("private resource ownership does not match")
+        else:
+            self._require_moderator(actor)
+
+    def list_nodes(self, *, actor: LibraryActor, course_ref: str, parent_alias: str | None = None) -> list[RagLibraryNode]:
+        if not actor.permits_course(course_ref) and not actor.is_moderator():
+            raise LibraryAccessDenied("course access is not verified")
+        statement = select(RagLibraryNode).where(RagLibraryNode.course_ref == course_ref).order_by(RagLibraryNode.kind, RagLibraryNode.title, RagLibraryNode.id)
+        if parent_alias is not None:
+            parent = self._session.scalar(select(RagLibraryNode).where(RagLibraryNode.local_alias == parent_alias))
+            if parent is None or parent.course_ref != course_ref:
+                raise LibraryNotFound("academic parent alias is unavailable")
+            statement = statement.where(RagLibraryNode.parent_id == parent.id)
+        return list(self._session.scalars(statement))
+
+    def get_resource_metadata(self, *, actor: LibraryActor, resource_id: UUID) -> RagLibraryResource:
+        resource = self._resource_locked(resource_id)
+        if resource.publication_state == "deleted":
+            raise LibraryNotFound("library resource is deleted")
+        self._require_resource_reader(actor, resource)
+        return resource
+
+    def get_active_version(self, *, actor: LibraryActor, resource_id: UUID) -> RagLibraryVersion:
+        resource = self.get_resource_metadata(actor=actor, resource_id=resource_id)
+        if resource.active_version_id is None:
+            raise LibraryNotFound("resource has no active version")
+        return self._version_for_resource(resource.active_version_id, resource.id, lock=False)
+
+    def list_resource_versions(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryVersion]:
+        resource = self.get_resource_metadata(actor=actor, resource_id=resource_id)
+        return list(self._session.scalars(select(RagLibraryVersion).where(RagLibraryVersion.resource_id == resource.id).order_by(RagLibraryVersion.version_number.desc())))
+
+    def get_job(self, *, actor: LibraryActor, job_id: UUID) -> RagLibraryJob:
+        job = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.id == job_id))
+        if job is None:
+            raise LibraryNotFound("library job not found")
+        resource = self._resource_locked(job.resource_id)
+        self._require_resource_reader(actor, resource)
+        return job
+
+    def retry_job(
+        self,
+        *,
+        actor: LibraryActor,
+        job_id: UUID,
+        max_attempts: int = 3,
+        correlation: LibraryCorrelation | None = None,
+    ) -> RagLibraryJob:
+        """Explicit owner/moderator retry of one terminal index job.
+
+        A retry reuses its immutable staged version and durable job ID; it
+        never regenerates a completed answer or creates a second job key.
+        """
+        if not 1 <= max_attempts <= 10:
+            raise LibraryConflict("library job policy is invalid")
+        job = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.id == job_id).with_for_update())
+        if job is None:
+            raise LibraryNotFound("library job not found")
+        resource = self._resource_locked(job.resource_id)
+        self._require_resource_writer(actor, resource)
+        version = self._version_for_resource(job.version_id, resource.id, lock=True)
+        if job.kind not in {"index", "reindex"} or job.state != "failed" or version.state in {"deleted", "deletion_pending"}:
+            raise LibraryConflict("library job is not eligible for explicit retry")
+        request_id, trace_id, traceparent = self._validated_correlation(correlation)
+        job.state, job.attempts, job.max_attempts = "pending", 0, max_attempts
+        job.available_at, job.lease_expires_at, job.failure_code, job.completed_at = utc_now(), None, None, None
+        job.lease_fence += 1
+        if correlation is not None:
+            job.request_id, job.trace_id, job.traceparent = request_id, trace_id, traceparent
+        self._audit(actor, resource_id=resource.id, version_id=version.id, action="job_explicit_retry")
+        self._session.flush()
+        return job
+
+    def get_private_download(self, *, actor: LibraryActor, resource_id: UUID) -> LibraryPrivateDownload:
+        """Return internal storage authorization for the caller to stream safely."""
+        resource = self._resource_locked(resource_id)
+        self._require_resource_reader(actor, resource)
+        if resource.scope != "private" or resource.owner_user_id != actor.owner_user_id or resource.active_version_id is None:
+            raise LibraryAccessDenied("private original is not available")
+        version = self._version_for_resource(resource.active_version_id, resource.id, lock=False)
+        if version.state != "active" or version.original_retention != "private" or version.original_relative_path is None or not version.original_relative_path.startswith("private/") or version.source_name is None or version.source_media_type is None:
+            raise LibraryNotFound("private original is unavailable")
+        return LibraryPrivateDownload(resource.id, version.id, version.original_relative_path, version.source_name, version.source_media_type)
+
+    def get_claimed_index_context(self, *, job_id: UUID, lease_fence: int) -> ClaimedIndexContext:
+        """Worker-only fence check; callers never query models around this port."""
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind not in {"index", "reindex"}:
+            raise LibraryConflict("job is not an index job")
+        resource = self._resource_locked(job.resource_id)
+        version = self._version_for_resource(job.version_id, resource.id, lock=True)
+        if version.state not in {"staged", "ready", "active", "superseded"}:
+            raise LibraryConflict("index job source is incomplete")
+        if version.extracted_text is None:
+            if version.source_kind == "file":
+                source_complete = all((version.original_relative_path, version.original_digest, version.source_name, version.source_media_type))
+            else:
+                # URL ingestion has no original snapshot until the worker has
+                # fetched it.  The URL itself is the only permitted source at
+                # this stage; a later fenced write makes the snapshot durable.
+                source_complete = all((version.source_url, version.source_name, version.source_media_type))
+            if not source_complete:
+                raise LibraryConflict("index job source is incomplete")
+        return ClaimedIndexContext(
+            job_id=job.id, lease_fence=lease_fence, resource_id=resource.id, version_id=version.id,
+            scope=resource.scope, owner_user_id=resource.owner_user_id, course_ref=resource.course_ref,
+            chapter_ref=resource.chapter_ref, version_number=version.version_number,
+            original_relative_path=version.original_relative_path, original_digest=version.original_digest,
+            source_name=version.source_name, source_media_type=version.source_media_type,
+            source_kind=version.source_kind, source_url=version.source_url,
+            extracted_text=version.extracted_text, text_digest=version.text_digest,
+            extraction_manifest=version.extraction_manifest, index_profile=version.index_profile,
+        )
+
+    def get_claimed_cleanup_context(self, *, job_id: UUID, lease_fence: int) -> ClaimedCleanupContext:
+        job = self._job_fenced(job_id, lease_fence)
+        if job.kind != "cleanup":
+            raise LibraryConflict("job is not a cleanup job")
+        resource = self._resource_locked(job.resource_id)
+        version = self._version_for_resource(job.version_id, resource.id, lock=True)
+        if version.state != "deletion_pending":
+            raise LibraryConflict("cleanup target is not deletion pending")
+        # Reindex versions can share an immutable original.  If an active or
+        # staged reference remains, cleanup must never unlink it.  If every
+        # surviving reference is deletion-pending, exactly one deterministic
+        # version owns physical removal; parallel cleanup workers otherwise
+        # could each defer to the other and orphan the file.
+        cleanup_path = None
+        if version.original_relative_path is not None:
+            references = list(self._session.execute(
+                select(RagLibraryVersion.id, RagLibraryVersion.state).where(
+                    RagLibraryVersion.original_relative_path == version.original_relative_path,
+                    RagLibraryVersion.state != "deleted",
+                ).order_by(RagLibraryVersion.id)
+            ))
+            if references and all(state == "deletion_pending" for _, state in references):
+                if references[0][0] == version.id:
+                    cleanup_path = version.original_relative_path
+        return ClaimedCleanupContext(
+            job.id, lease_fence, resource.id, version.id, resource.scope,
+            resource.course_ref, version.version_number, version.indexed_text_digest,
+            cleanup_path,
+            version.original_retention,
+            version.index_profile,
+        )
+
+    def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID) -> list[RagLibraryJob]:
+        """Withdraw a resource and durably queue deletion after every live lease expires."""
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        if resource.active_version_id is not None:
+            if resource.scope == "public":
+                self.unpublish_resource(actor=actor, resource_id=resource.id)
+            else:
+                active = self._version_for_resource(resource.active_version_id, resource.id, lock=True)
+                active.state, resource.active_version_id = "superseded", None
+        versions = list(self._session.scalars(select(RagLibraryVersion).where(RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.state != "deleted").with_for_update()))
+        # Queue every cleanup while the resource is still writable.  The
+        # resource deletion fence is installed only after those calls have
+        # obtained their own version locks.
+        jobs = [self.request_version_cleanup(actor=actor, resource_id=resource.id, version_id=version.id) for version in versions]
+        resource.publication_state = "deletion_pending"
+        self._audit(actor, resource_id=resource.id, action="resource_deletion_requested")
+        self._session.flush()
+        return jobs
+
+    def finalize_resource_deletion(self, *, resource_id: UUID) -> None:
+        """Worker-only tombstone after all fenced cleanup jobs finished.
+
+        The resource row remains so its audit FK continues to identify the
+        action, but no source content, active pointer, or readable listing
+        survives deletion.
+        """
+        resource = self._resource_locked(resource_id)
+        if resource.publication_state != "deletion_pending" or resource.active_version_id is not None:
+            raise LibraryConflict("resource deletion was not requested")
+        remaining = self._session.scalar(select(RagLibraryVersion.id).where(RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.state != "deleted").limit(1))
+        if remaining is not None:
+            raise LibraryConflict("resource has versions awaiting cleanup")
+        if self._session.scalar(select(RagLibrarySearchLease.id).where(RagLibrarySearchLease.resource_id == resource.id).limit(1)) is not None:
+            raise LibraryConflict("resource has remaining search leases")
+        resource.publication_state = "deleted"
+        self._session.flush()
+
+    def reconcile_pending_resource_deletions(self, *, limit: int = 8) -> int:
+        """Finish only already-complete deletion tombstones after a DB outage.
+
+        External cleanup is deliberately outside SQL transactions.  If vectors
+        and a DB-authorized original were removed, then ``complete_job``
+        committed but the following resource finalizer lost its transaction,
+        this bounded worker-only pass repairs the durable tombstone.  It never
+        claims a job, calls an external system, or advances a non-deleted
+        version, so a stale worker fence cannot become a cleanup authority.
+        """
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 64:
+            raise LibraryConflict("resource deletion reconciliation limit is invalid")
+        resources = list(self._session.scalars(
+            select(RagLibraryResource).where(
+                RagLibraryResource.publication_state == "deletion_pending",
+            ).order_by(RagLibraryResource.created_at, RagLibraryResource.id).with_for_update(skip_locked=True).limit(limit)
+        ))
+        finalized = 0
+        for resource in resources:
+            if resource.active_version_id is not None:
+                continue
+            versions = list(self._session.scalars(
+                select(RagLibraryVersion).where(
+                    RagLibraryVersion.resource_id == resource.id,
+                ).with_for_update()
+            ))
+            if any(version.state != "deleted" for version in versions):
+                continue
+            now = utc_now()
+            self._session.execute(delete(RagLibrarySearchLease).where(
+                RagLibrarySearchLease.resource_id == resource.id,
+                RagLibrarySearchLease.expires_at <= now,
+            ))
+            if self._session.scalar(select(RagLibrarySearchLease.id).where(
+                RagLibrarySearchLease.resource_id == resource.id,
+                RagLibrarySearchLease.expires_at > now,
+            ).with_for_update().limit(1)) is not None:
+                continue
+            resource.publication_state = "deleted"
+            finalized += 1
+        self._session.flush()
+        return finalized
+
+    def list_resources(self, *, actor: LibraryActor, course_ref: str, scope: str | None = None) -> list[RagLibraryResource]:
+        if not actor.permits_course(course_ref) and not actor.is_moderator():
+            raise LibraryAccessDenied("course access is not verified")
+        statement = select(RagLibraryResource).where(
+            RagLibraryResource.course_ref == course_ref,
+            RagLibraryResource.publication_state != "deleted",
+        ).order_by(RagLibraryResource.created_at.desc(), RagLibraryResource.id)
+        if scope is not None:
+            if scope not in _VALID_SCOPE:
+                raise LibraryConflict("library scope is invalid")
+            statement = statement.where(RagLibraryResource.scope == scope)
+        return [resource for resource in self._session.scalars(statement) if self._can_read_resource(actor, resource)]
+
+    def list_private_resources_page(
+        self,
+        *,
+        actor: LibraryActor,
+        course_ref: str,
+        cursor: tuple[datetime, UUID] | None = None,
+        limit: int = 50,
+    ) -> LibraryPrivateResourcePage:
+        """Owner-scoped, keyset-paginated metadata for the private file list."""
+        if not 1 <= limit <= 100:
+            raise LibraryConflict("private library page limit is invalid")
+        self._require_text(course_ref, "course reference", 255)
+        if not actor.permits_course(course_ref):
+            raise LibraryAccessDenied("course access is not verified")
+        active_version = aliased(RagLibraryVersion)
+        latest_version = aliased(RagLibraryVersion)
+        latest_numbers = (
+            select(
+                RagLibraryVersion.resource_id.label("resource_id"),
+                func.max(RagLibraryVersion.version_number).label("version_number"),
+            )
+            .group_by(RagLibraryVersion.resource_id)
+            .subquery()
+        )
+        latest_job_state = (
+            select(RagLibraryJob.state)
+            .where(
+                RagLibraryJob.version_id == latest_version.id,
+                RagLibraryJob.kind.in_(("index", "reindex")),
+            )
+            .order_by(RagLibraryJob.created_at.desc(), RagLibraryJob.id.desc())
+            .limit(1)
+            .correlate(latest_version)
+            .scalar_subquery()
+        )
+        statement = (
+            select(RagLibraryResource, active_version, latest_version, latest_job_state)
+            .outerjoin(active_version, active_version.id == RagLibraryResource.active_version_id)
+            .outerjoin(latest_numbers, latest_numbers.c.resource_id == RagLibraryResource.id)
+            .outerjoin(
+                latest_version,
+                and_(
+                    latest_version.resource_id == latest_numbers.c.resource_id,
+                    latest_version.version_number == latest_numbers.c.version_number,
+                ),
+            )
+            .where(
+                RagLibraryResource.scope == "private",
+                RagLibraryResource.owner_user_id == actor.owner_user_id,
+                RagLibraryResource.course_ref == course_ref,
+                RagLibraryResource.publication_state != "deleted",
+            )
+            .order_by(RagLibraryResource.created_at.desc(), RagLibraryResource.id.desc())
+            .limit(limit + 1)
+        )
+        if cursor is not None:
+            created_at, resource_id = cursor
+            if not isinstance(resource_id, UUID) or not isinstance(created_at, datetime):
+                raise LibraryConflict("private library cursor is invalid")
+            statement = statement.where(or_(
+                RagLibraryResource.created_at < created_at,
+                and_(RagLibraryResource.created_at == created_at, RagLibraryResource.id < resource_id),
+            ))
+        rows = list(self._session.execute(statement))
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        items = tuple(
+            LibraryPrivateResourceItem(
+                resource_id=resource.id,
+                active_version_id=resource.active_version_id,
+                course_ref=resource.course_ref,
+                chapter_ref=resource.chapter_ref,
+                title=resource.title,
+                state=self._private_resource_state(resource=resource, active=active, latest=latest, latest_job_state=job_state),
+                source_name=(active or latest).source_name if (active or latest) is not None else None,
+                source_media_type=(active or latest).source_media_type if (active or latest) is not None else None,
+                created_at=resource.created_at,
+            )
+            for resource, active, latest, job_state in rows
+        )
+        next_cursor = (rows[-1][0].created_at, rows[-1][0].id) if has_more and rows else None
+        return LibraryPrivateResourcePage(items, next_cursor)
+
+    @staticmethod
+    def _private_resource_state(
+        *, resource: RagLibraryResource, active: RagLibraryVersion | None, latest: RagLibraryVersion | None,
+        latest_job_state: str | None = None,
+    ) -> str:
+        """Expose a truthful file lifecycle state, never a scope label."""
+
+        if resource.publication_state in {"deletion_pending", "deleted"}:
+            return resource.publication_state
+        if (
+            resource.active_version_id is not None
+            and active is not None
+            and active.id == resource.active_version_id
+            and active.index_verified_at is not None
+            and active.state in {"ready", "active"}
+        ):
+            return "active"
+        if latest is None:
+            return "pending"
+        # Index failures leave the immutable source version staged. Consult
+        # its durable job instead of reporting indefinite preparation; an
+        # already verified active version still takes precedence above.
+        if latest.state == "failed" or latest_job_state == "failed":
+            return "failed"
+        if latest.state in {"staged", "processing", "ready", "active", "superseded"}:
+            return "processing"
+        return "pending"
+
+    def unpublish_resource(self, *, actor: LibraryActor, resource_id: UUID) -> RagLibraryResource:
+        resource = self._resource_locked(resource_id)
+        if resource.publication_state in {"deletion_pending", "deleted"}:
+            raise LibraryConflict("resource is being deleted")
+        if resource.scope != "public":
+            raise LibraryConflict("only public resources can be unpublished")
+        self._require_moderator(actor)
+        if resource.active_version_id is not None:
+            version = self._version_for_resource(resource.active_version_id, resource.id, lock=True)
+            if version.state == "active":
+                version.state = "superseded"
+            resource.active_version_id = None
+        resource.publication_state = "draft"
+        self._audit(actor, resource_id=resource.id, action="resource_unpublished")
+        self._session.flush()
+        return resource
+
+    def renew_job_lease(self, *, job_id: UUID, lease_fence: int, lease_seconds: int) -> ClaimedLibraryJob:
+        if not 1 <= lease_seconds <= 3_600:
+            raise LibraryConflict("library lease duration is invalid")
+        job = self._job_fenced(job_id, lease_fence)
+        job.lease_expires_at = utc_now() + timedelta(seconds=lease_seconds)
+        self._session.flush()
+        return ClaimedLibraryJob(job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts, job.request_id, job.trace_id, job.traceparent)
+
+    def get_version_preview(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, limit: int = 4_000) -> LibraryVersionPreview:
+        if not 1 <= limit <= 16_000:
+            raise LibraryConflict("preview limit is invalid")
+        resource = self.get_resource_metadata(actor=actor, resource_id=resource_id)
+        version = self._version_for_resource(version_id, resource.id, lock=False)
+        if resource.active_version_id != version.id and not actor.is_moderator() and resource.owner_user_id != actor.owner_user_id:
+            raise LibraryAccessDenied("version preview is not available")
+        chunks, truncated, chunking, chunking_fingerprint = self._preview_chunks(
+            extraction_manifest=version.extraction_manifest,
+            extracted_text=version.extracted_text,
+            limit=limit,
+        )
+        return LibraryVersionPreview(
+            resource.id, version.id, version.version_number, version.state, version.text_digest,
+            version.indexed_text_digest == version.text_digest and version.text_digest is not None,
+            (version.extracted_text or "")[:limit], chunks, truncated, chunking, chunking_fingerprint,
+        )
+
+    @staticmethod
+    def _preview_chunks(
+        *, extraction_manifest: str | None, extracted_text: str | None, limit: int
+    ) -> tuple[tuple[LibraryVersionPreviewChunk, ...], bool, dict[str, object] | None, str | None]:
+        """Expose a bounded, schema-checked view of retained chunk provenance."""
+
+        if extraction_manifest is None:
+            return (), False, None, None
+        try:
+            manifest = json.loads(extraction_manifest)
+            records = manifest["chunks"]
+        except (TypeError, ValueError, KeyError) as error:
+            raise LibraryConflict("library preview chunk manifest is invalid") from error
+        if not isinstance(manifest, dict) or manifest.get("format") not in {"library-extraction-v2", "library-extraction-v3"}:
+            raise LibraryConflict("library preview chunk manifest is invalid")
+        if not isinstance(records, list):
+            raise LibraryConflict("library preview chunk manifest is invalid")
+        documents = manifest.get("documents")
+        if documents is not None and not isinstance(documents, list):
+            raise LibraryConflict("library preview chunk manifest is invalid")
+        if manifest["format"] == "library-extraction-v3" and documents is None:
+            raise LibraryConflict("library preview chunk manifest is invalid")
+
+        result: list[LibraryVersionPreviewChunk] = []
+        used_text = 0
+        truncated = False
+        common_chunking: dict[str, object] | None = None
+        common_fingerprint: str | None = None
+        missing_chunking_provenance = False
+        for expected_index, record in enumerate(records):
+            if not isinstance(record, dict) or record.get("index") != expected_index:
+                raise LibraryConflict("library preview chunk manifest is invalid")
+            text = record.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise LibraryConflict("library preview chunk manifest is invalid")
+            metadata = read_manifest_chunk_page_metadata(record)
+            semantic = read_chunk_semantic_metadata(record)
+            if documents is not None:
+                validate_spans_against_documents(
+                    spans=metadata.source_spans, documents=documents, extracted_length=len(extracted_text or ""),
+                )
+            if semantic.chunking is not None:
+                if common_chunking is None:
+                    common_chunking, common_fingerprint = semantic.chunking, semantic.chunking_fingerprint
+                elif common_chunking != semantic.chunking or common_fingerprint != semantic.chunking_fingerprint:
+                    raise LibraryConflict("library preview chunk manifest is invalid")
+            else:
+                missing_chunking_provenance = True
+            if len(result) >= 50:
+                truncated = True
+                continue
+            available = limit - used_text
+            if available <= 0:
+                truncated = True
+                continue
+            preview_text = text[:available]
+            if len(preview_text) < len(text):
+                truncated = True
+            result.append(LibraryVersionPreviewChunk(
+                index=expected_index, text=preview_text, page=metadata.page, pages=metadata.pages,
+                source_spans=tuple(
+                    LibraryVersionPreviewSourceSpan(page=span.page, start=span.start, end=span.end)
+                    for span in metadata.source_spans
+                ),
+                token_count=semantic.token_count,
+                boundary_reason=semantic.boundary_reason,
+            ))
+            used_text += len(preview_text)
+        if common_chunking is not None and missing_chunking_provenance:
+            raise LibraryConflict("library preview chunk manifest is invalid")
+        return tuple(result), truncated, common_chunking, common_fingerprint
+
+    def _audit(self, actor: LibraryActor, *, action: str, resource_id: UUID | None = None, version_id: UUID | None = None, node_id: UUID | None = None) -> None:
+        self._session.add(RagLibraryAudit(resource_id=resource_id, version_id=version_id, node_id=node_id, actor_user_id=actor.owner_user_id, action=action))
+
+    @staticmethod
+    def _validated_correlation(correlation: LibraryCorrelation | None) -> tuple[str | None, str | None, str | None]:
+        if correlation is None:
+            return None, None, None
+        from scr.observability import validate_traceparent
+        traceparent = validate_traceparent(correlation.traceparent) if correlation.traceparent is not None else None
+        if correlation.traceparent is not None and traceparent is None:
+            raise LibraryConflict("traceparent is invalid")
+        trace_id = correlation.trace_id
+        if traceparent is not None:
+            decoded = traceparent.split("-")[1]
+            if trace_id is not None and trace_id != decoded:
+                raise LibraryConflict("trace ID conflicts with traceparent")
+            trace_id = decoded
+        if trace_id is not None and (len(trace_id) != 32 or any(char not in "0123456789abcdef" for char in trace_id)):
+            raise LibraryConflict("trace ID is invalid")
+        if correlation.request_id is not None and (len(correlation.request_id) > 128 or not correlation.request_id.isascii()):
+            raise LibraryConflict("request ID is invalid")
+        return correlation.request_id, trace_id, traceparent

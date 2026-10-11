@@ -118,14 +118,17 @@ def test_training_draft_requires_exactly_one_verified_lineage_shape() -> None:
     answer = uuid4()
     run = uuid4()
 
-    legacy = RavenTrainingDraftRequest(
-        source="legacy",
-        chat_id=legacy_chat,
-        question_message_id=question,
-        answer_message_id=answer,
-        dataset_version="synthetic-v1",
-    )
-    assert legacy.source == "legacy"
+    # The retired projection lineage (2026-10-06) is refused at validation --
+    # whether ``legacy`` is explicit or, as before, implied by omitting the
+    # source -- instead of answering 500 from a dropped ``chats`` table.
+    for retired in (
+        {"source": "legacy", "chat_id": legacy_chat, "question_message_id": question,
+         "answer_message_id": answer, "dataset_version": "synthetic-v1"},
+        {"chat_id": legacy_chat, "question_message_id": question,
+         "answer_message_id": answer, "dataset_version": "synthetic-v1"},
+    ):
+        with pytest.raises(ValueError):
+            RavenTrainingDraftRequest(**retired)
 
     native = RavenTrainingDraftRequest(
         source="native",
@@ -145,14 +148,16 @@ def test_training_draft_requires_exactly_one_verified_lineage_shape() -> None:
             native_answer_message_id="native-answer-a",
             dataset_version="synthetic-v1",
         )
-    with pytest.raises(ValueError, match="legacy training cannot include native"):
+    with pytest.raises(ValueError):
         RavenTrainingDraftRequest(
-            source="legacy",
+            source="native",
             chat_id=legacy_chat,
             question_message_id=question,
             answer_message_id=answer,
             native_question_message_id="native-question-a",
+            native_answer_message_id="native-answer-a",
             dataset_version="synthetic-v1",
+            model_run_id=run,
         )
 
 

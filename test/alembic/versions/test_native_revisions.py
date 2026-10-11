@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from scr.DB.config import DatabaseConfigurationError, DatabaseSettings
-from scr.DB.migration import ACTIVE_OWNED_TABLES, HISTORICAL_OWNED_TABLES, owned_table_name
+from scr.DB.migration import ACTIVE_OWNED_TABLES, HISTORICAL_OWNED_TABLES, LIBRARY_OWNED_TABLES, owned_table_name
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,6 +20,7 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
         "message_feedback",
         "retrieval_results",
         "training_examples",
+        *LIBRARY_OWNED_TABLES,
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
@@ -43,7 +44,11 @@ def test_native_readiness_contract_mentions_source_revision_correlation_and_curr
     assert '"source_revision"' in source
     assert '"raven_source_revision"' in source
     assert '"request_id", "trace_id", "traceparent"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261004_job_correlation"' in source
+    # The worker persists terminal decision metadata for every native answer,
+    # so readiness fails closed until that project-owned column is available.
+    assert '"answer_decision_json"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261012_library_multicourse"' in source
+    assert '"rag_library_pages_json", "rag_library_source_spans_json"' in source
 
 
 def test_source_revision_migration_follows_native_refs() -> None:

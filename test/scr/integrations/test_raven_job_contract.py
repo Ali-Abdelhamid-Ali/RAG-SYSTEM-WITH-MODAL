@@ -129,3 +129,94 @@ def test_native_revision_wire_models_accept_zero_and_positive_integers() -> None
         assert RavenJobStatusRequest(
             owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a", source_revision=revision
         ).source_revision == revision
+
+
+def test_library_selection_wire_contract_accepts_only_bounded_identifier_lists() -> None:
+    course_ref = "course/" + "a" * 64
+    selection = RavenJobRequest(
+        owner_user_id="student-a",
+        channel_id="thread-a",
+        question_message_id="source-a",
+        question="synthetic question",
+        source_revision=1,
+        library_selection={
+            "course_ref": course_ref,
+            "chapter_refs": ["chapter:week-1"],
+            "private_resource_ids": [str(uuid4())],
+        },
+    ).library_selection
+    assert selection is not None
+    assert selection.course_ref == course_ref
+
+    with pytest.raises(ValidationError):
+        RavenJobRequest(
+            owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a",
+            question="synthetic question",
+            library_selection={"course_ref": "course/not-a-canonical-ref", "chapter_refs": []},
+        )
+    with pytest.raises(ValidationError):
+        RavenJobRequest(
+            owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a",
+            question="synthetic question",
+            library_selection={"course_ref": course_ref, "chapter_refs": ["chapter:\x00bad"]},
+        )
+
+
+def test_library_selection_wire_contract_accepts_exclusive_bounded_multicourse_entries() -> None:
+    first, second = "course/" + "a" * 64, "course/" + "b" * 64
+    request = RavenJobRequest(
+        owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a", question="synthetic",
+        library_selection={"courses": [
+            {"course_ref": first, "chapter_refs": ["chapter:a"]},
+            {"course_ref": second, "private_resource_ids": [str(uuid4())]},
+        ]},
+    )
+    assert request.library_selection is not None and len(request.library_selection.courses) == 2
+    with pytest.raises(ValidationError, match="exclusive"):
+        RavenJobRequest(owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a", question="synthetic",
+            library_selection={"course_ref": first, "courses": [{"course_ref": first}, {"course_ref": second}]})
+
+
+def test_image_attachment_wire_id_requires_an_explicit_library_selection() -> None:
+    request = {
+        "owner_user_id": "student-a", "channel_id": "thread-a", "question_message_id": "source-a",
+        "question": "Describe the attached diagram", "source_revision": 2,
+        "image_attachment_id": "raven-image-a",
+    }
+    with pytest.raises(ValidationError, match="explicit library selection"):
+        RavenJobRequest(**request)
+    accepted = RavenJobRequest(
+        **request,
+        library_selection={"course_ref": "course/" + "a" * 64},
+    )
+    assert accepted.image_attachment_id == "raven-image-a"
+    with pytest.raises(ValidationError):
+        RavenJobRequest(**{**request, "image_attachment_id": "bad\x00image", "library_selection": {"course_ref": "course/" + "a" * 64}})
+
+
+def test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary() -> None:
+    """First-question fixes: a failed job tells Raven, in Arabic, with no detail."""
+
+    from scr.integrations.raven_job_contract import (
+        FAILURE_NOTICE_GENERAL,
+        FAILURE_NOTICE_LIBRARY,
+        FAILURE_NOTICE_TEXTS,
+        MAX_REPLY_BYTES,
+        RavenDeliveryCallback,
+        failure_notice_text,
+    )
+
+    assert FAILURE_NOTICE_TEXTS == {FAILURE_NOTICE_GENERAL, FAILURE_NOTICE_LIBRARY}
+    assert failure_notice_text("library_context_unavailable") == FAILURE_NOTICE_LIBRARY
+    assert failure_notice_text("library_context_invalid") == FAILURE_NOTICE_LIBRARY
+    for kind in ("pre_dispatch_retry_exhausted", "invalid_structured_answer_output", None, "", "unexpected"):
+        assert failure_notice_text(kind) == FAILURE_NOTICE_GENERAL
+    for notice in FAILURE_NOTICE_TEXTS:
+        assert notice == notice.strip() and "<" not in notice and ">" not in notice
+        assert len(notice.encode("utf-8")) < min(300, MAX_REPLY_BYTES)
+        assert not any(character.isascii() and character.isalpha() for character in notice)
+        # It fits the success path's own callback contract unchanged.
+        RavenDeliveryCallback(
+            job_id=uuid4(), owner_user_id="student-a", channel_id="thread-a", question_message_id="question-a",
+            reply_message_id=uuid4(), question_digest="a" * 64, reply=notice,
+        )

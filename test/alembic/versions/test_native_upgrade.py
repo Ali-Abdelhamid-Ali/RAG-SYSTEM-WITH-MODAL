@@ -9,6 +9,32 @@ from sqlalchemy import inspect
 from test.conftest import SYNTHETIC_SENTINEL_TABLE
 
 
+# The guarded end-to-end Frappe fixture creates these external tables to
+# exercise authoritative actor resolution.  They are not Alembic-owned and
+# this cutover assertion must prove the migration leaves them alone.
+EXTERNAL_FIXTURE_TABLES = {
+    "tabHas Role",
+    "tabStudent",
+    "tabProgram Enrollment",
+    "tabProgram Enrollment Course",
+}
+
+
+# LangGraph's ``PyMySQLSaver`` creates these on first use and never drops
+# them, so a suite that has already run the framework-memory tests leaves them
+# in the disposable schema.  They are not Alembic-owned -- that is precisely
+# what this assertion is about -- and excluding them by name keeps the
+# assertion a statement about *migration* ownership rather than about which
+# tests happened to run first.  Without this, the test passes on a fresh schema
+# and fails on the second consecutive full run.
+CHECKPOINTER_TABLES = {
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+}
+
+
 RETAINED_TABLES = {
     "rag_chat_jobs",
     "user_memory_facts",
@@ -17,11 +43,17 @@ RETAINED_TABLES = {
     "message_feedback",
     "retrieval_results",
     "training_examples",
+    "rag_library_nodes",
+    "rag_library_resources",
+    "rag_library_versions",
+    "rag_library_jobs",
+    "rag_library_audit",
+    "rag_library_search_leases",
 }
 
 
 @pytest.mark.non_rag_mariadb
-def test_current_native_head_retains_only_the_seven_owned_tables_and_preserves_guards(
+def test_current_native_head_retains_owned_tables_and_preserves_external_fixture_guards(
     migrated_native_schema,
 ) -> None:
     with migrated_native_schema.connect() as connection:
@@ -34,11 +66,21 @@ def test_current_native_head_retains_only_the_seven_owned_tables_and_preserves_g
             "SELECT version_num FROM rag_alembic_version"
         ).scalar_one()
 
-    fixture_owned = tables - {"tabUser", SYNTHETIC_SENTINEL_TABLE, "rag_alembic_version"}
-    assert fixture_owned == RETAINED_TABLES
+    # The minimal guarded schema needs only ``tabUser``.  A larger Frappe
+    # identity fixture may add these tables, but Alembic must leave either
+    # shape alone rather than requiring the larger fixture for every
+    # migration round-trip.
+    present_external_fixture_tables = EXTERNAL_FIXTURE_TABLES & tables
+    migration_owned = tables - {
+        "tabUser", SYNTHETIC_SENTINEL_TABLE, "rag_alembic_version",
+        *present_external_fixture_tables, *(CHECKPOINTER_TABLES & tables),
+    }
+    assert migration_owned == RETAINED_TABLES
+    # No ERP table may have appeared, whichever fixture shape is present.
+    assert not any(name.startswith("tab") and name != "tabUser" for name in migration_owned)
     assert {"chats", "messages"}.isdisjoint(tables)
     # The fixture sentinel and ERP-shaped user table survive; no cutover test
     # is allowed to touch either.
     assert {"tabUser", "rag_nonrag_test_sentinel", "rag_alembic_version"} <= tables
-    assert revision == "20261004_job_correlation"
+    assert revision == "20261014_local_identity_boundary"
     assert "rag_memory_facts_owner_insert" in set(trigger_rows)

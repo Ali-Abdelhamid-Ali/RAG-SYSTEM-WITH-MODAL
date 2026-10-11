@@ -1,0 +1,34 @@
+# Explicit hybrid query policy for API and the native dispatcher.
+#
+# This is intentionally separate from library.policy.activate.compose.yml:
+# that overlay contains a dense cosine calibration, which is invalid for RRF
+# ordering.  The fresh parity receipt is produced by the running query service
+# and is mounted only after its canonical SHA-256 has been recorded in the
+# private query-hybrid runtime file.
+services:
+  raven-isolated-api:
+    environment: &query-hybrid-policy
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
+      RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+      RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+      RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH: /run/query-policy/hybrid-parity.json
+      RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256: ${RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_SHA256:?set only after a fresh measured parity receipt}
+    volumes:
+      - &query-hybrid-parity-receipt-bind
+        type: bind
+        source: ${RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_FILE:?set only after a fresh measured parity receipt}
+        target: /run/query-policy/hybrid-parity.json
+        read_only: true
+        bind:
+          # Refuse an absent relative/host path; never let Compose create a
+          # directory where the immutable receipt file must be mounted.
+          create_host_path: false
+
+  rag-chat-native-dispatcher:
+    environment: *query-hybrid-policy
+    volumes:
+      - *query-hybrid-parity-receipt-bind

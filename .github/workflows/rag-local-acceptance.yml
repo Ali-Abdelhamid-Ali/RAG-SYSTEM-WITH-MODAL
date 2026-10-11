@@ -1,0 +1,116 @@
+name: RAG local acceptance
+
+# Required checks: `acceptance` and `api-image`
+# (docs/process/branch-protection.md).
+#
+# `acceptance` runs the WHOLE suite without MariaDB (the MariaDB-marked tests
+# skip, and the census banner says so) through the reviewed offline runner,
+# tools/run_rag_acceptance.py, whose manifest
+# (docs/implementation/local-rag-acceptance.manifest.json) runs only the
+# `contracts` stage (`python -m pytest -q`). Every GPU, paid, Raven and quality
+# stage is `run: false`, and the runner strips every RAVEN_EVALUATION_* setting
+# from an unpaid stage, so no paid model call is possible here.
+#
+# `api-image` builds the API image without any model service and imports
+# `scr.main` inside it with no network and a read-only root filesystem.
+# Nothing is pushed anywhere; the image is discarded with the runner.
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  acceptance:
+    name: acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PY: python
+      ACCEPTANCE_OUT: .cache/ci-rag-acceptance
+      # Native mode is the only mode (CLAUDE.md §5.7); `false` is refused.
+      RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          # Match the reviewed API image runtime so offline acceptance catches
+          # Python-version-specific import and dependency failures before build.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install --requirement requirements-test.txt
+
+      - name: Validate reviewed acceptance manifest
+        run: make acceptance-validate ACCEPTANCE_OUT=.cache/ci-manifest-check
+
+      - name: Run GPU-free local acceptance (full suite, no MariaDB)
+        run: make acceptance
+
+      - name: Show the end of the suite log on failure
+        if: failure()
+        run: tail -n 200 "$ACCEPTANCE_OUT/contracts.log" || true
+
+      - name: Record source revision
+        if: always()
+        run: |
+          mkdir -p "$ACCEPTANCE_OUT"
+          git rev-parse HEAD > "$ACCEPTANCE_OUT/source-revision.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rag-local-acceptance-${{ github.sha }}
+          path: .cache/ci-rag-acceptance
+          if-no-files-found: error
+          retention-days: 30
+
+  api-image:
+    name: api-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: rag-local-acceptance:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build API image without model services
+        run: make image
+
+      - name: Smoke the built API image offline
+        run: make image-smoke
+
+      - name: Record immutable image identifier
+        run: |
+          mkdir -p .cache/ci-api-image
+          docker image inspect "$IMAGE" --format '{{.Id}}' > .cache/ci-api-image/api-image-id.txt
+          git rev-parse HEAD > .cache/ci-api-image/source-revision.txt
+          sha256sum infrastructure/raven_isolated/api.Dockerfile \
+            infrastructure/raven_isolated/api.Dockerfile.dockerignore \
+            requirements-api.txt requirements-chat.txt \
+            > .cache/ci-api-image/build-input-sha256.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: api-image-${{ github.sha }}
+          path: .cache/ci-api-image
+          if-no-files-found: warn
+          retention-days: 30

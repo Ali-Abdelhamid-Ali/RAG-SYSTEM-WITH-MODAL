@@ -55,6 +55,15 @@ REQUIRED_COVERED_COMPONENTS = (
     CHANNEL_HEADER,
 )
 MAX_SIGNED_BODY_BYTES = 98_304
+# The Gateway accepts exactly one larger signed envelope: an inline, validated
+# image on the native chat-completions route.  The route/path check below keeps
+# every other Gateway operation at the generic cap, including embeddings and
+# reranking.  Keep this in sync with the Gateway's independent transport cap.
+MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 14 * 1024 * 1024
+# Library uploads have their own larger signed envelope. The content ceiling is
+# 50 MiB; the extra 64 KiB permits multipart framing and small resource fields.
+# All remaining purpose/route combinations retain the tighter general envelope.
+MAX_LIBRARY_SIGNED_BODY_BYTES = (50 * 1024 * 1024) + (64 * 1024)
 SIGNED_BODY_READ_TIMEOUT_SECONDS = 5.0
 REPLAY_COMMAND_TIMEOUT_SECONDS = 2.0
 
@@ -88,6 +97,8 @@ class ServicePurpose(StrEnum):
     STREAM_RELAY = "stream-relay"
     GATEWAY = "gateway"
     ADMIN = "admin"
+    LIBRARY = "library"
+    LIBRARY_ADMIN = "library-admin"
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +376,8 @@ async def verify_http_request(
     expected_site: str,
     replay_store: ReplayStore | None,
     require_owner_channel: bool,
+    require_owner: bool = False,
+    allow_owner_without_channel: bool = False,
     now: datetime | None = None,
 ) -> ServicePrincipal:
     """Verify signature, covered claims, body digest, freshness, and nonce atomically."""
@@ -372,7 +385,7 @@ async def verify_http_request(
     if settings.mode != "signed":
         raise ServiceAuthConfigurationError("signed verification requires signed auth mode")
     settings.validate()
-    _validate_request_shape(request, settings)
+    _validate_request_shape(request, settings, purpose=purpose)
     body_digest = content_digest(request.body)
     if not hmac.compare_digest(_header(request.headers, CONTENT_DIGEST_HEADER), body_digest):
         raise ServiceAuthError("content digest mismatch")
@@ -382,7 +395,11 @@ async def verify_http_request(
     channel = _decode_routing_claim(_header(request.headers, CHANNEL_HEADER)) or None
     if require_owner_channel and (owner is None or channel is None):
         raise ServiceAuthError("owner and channel claims are required")
-    if not require_owner_channel and (owner is not None or channel is not None) and (owner is None or channel is None):
+    if require_owner and owner is None:
+        raise ServiceAuthError("owner claim is required")
+    if owner is None and channel is not None:
+        raise ServiceAuthError("channel claim requires an owner claim")
+    if owner is not None and channel is None and not allow_owner_without_channel:
         raise ServiceAuthError("owner and channel claims must be paired")
 
     prepared = RequestsRequest(
@@ -447,6 +464,12 @@ def sign_http_request(
     """
 
     key.validate()
+    if len(request.body) > signed_body_limit(
+        key.purpose,
+        method=request.method,
+        path=request.path,
+    ):
+        raise ServiceAuthConfigurationError("request exceeds signed-envelope bounds")
     current = int((created or datetime.now(UTC)).astimezone(UTC).timestamp())
     if key.status != "active" or (key.not_after is not None and key.not_after <= current):
         raise ServiceAuthConfigurationError("only a current active key may sign a new request")
@@ -490,6 +513,7 @@ def sign_service_request(
     owner_user_id: str | None,
     channel_id: str | None,
     effective_authority: str | None = None,
+    key_id: str | None = None,
 ) -> dict[str, str]:
     """Sign an outbound service request without changing its transport bytes.
 
@@ -515,7 +539,14 @@ def sign_service_request(
         raise ServiceAuthConfigurationError("service transport scheme is invalid")
     if parsed.scheme == "http" and not (settings.environment == "isolated" and settings.allow_insecure_same_host_http):
         raise ServiceAuthConfigurationError("insecure service transport is not allowed")
-    key = settings.signing_key(purpose=purpose, site=site)
+    # A caller may select only a configured, purpose- and site-bound service
+    # principal.  This is intentionally an opaque server configuration value;
+    # request content and headers never participate in key selection.
+    key = (
+        settings.key(key_id, purpose=purpose, site=site)
+        if key_id is not None
+        else settings.signing_key(purpose=purpose, site=site)
+    )
     headers: dict[str, str] = {"content-type": "application/json"}
     if effective_authority is not None:
         headers["host"] = authority
@@ -542,7 +573,31 @@ def content_digest(body: bytes) -> str:
     return str(http_sfv.Dictionary({"sha-256": hashlib.sha256(body).digest()}))
 
 
-def _validate_request_shape(request: ServiceAuthRequest, settings: ServiceAuthSettings) -> None:
+def signed_body_limit(
+    purpose: ServicePurpose,
+    *,
+    method: str | None = None,
+    path: str | None = None,
+) -> int:
+    """Return the raw-envelope cap for one purpose-scoped request.
+
+    Only the signed Gateway chat-completions route can carry its bounded inline
+    image envelope.  The allowance is path- and method-bound in both signing
+    and verification, so a Gateway credential cannot apply it to another
+    endpoint.
+    """
+
+    if purpose in {ServicePurpose.LIBRARY, ServicePurpose.LIBRARY_ADMIN}:
+        return MAX_LIBRARY_SIGNED_BODY_BYTES
+    if purpose is ServicePurpose.GATEWAY and method and path:
+        if method.upper() == "POST" and path == "/v1/chat/completions":
+            return MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES
+    return MAX_SIGNED_BODY_BYTES
+
+
+def _validate_request_shape(
+    request: ServiceAuthRequest, settings: ServiceAuthSettings, *, purpose: ServicePurpose
+) -> None:
     if request.method.upper() not in {"GET", "POST", "PATCH", "PUT", "DELETE"}:
         raise ServiceAuthError("HTTP method is not eligible for service authentication")
     if (
@@ -552,7 +607,11 @@ def _validate_request_shape(request: ServiceAuthRequest, settings: ServiceAuthSe
         or any(char in request.path for char in "\r\n")
     ):
         raise ServiceAuthError("request target is invalid")
-    if len(request.body) > MAX_SIGNED_BODY_BYTES or len(request.query) > 2_048:
+    if len(request.body) > signed_body_limit(
+        purpose,
+        method=request.method,
+        path=request.path,
+    ) or len(request.query) > 2_048:
         raise ServiceAuthError("request exceeds signed-envelope bounds")
     if request.authority.lower() != (settings.authority or "").lower():
         raise ServiceAuthError("request authority is not configured")

@@ -1,5 +1,7 @@
 """Admin-only academic resource schemas."""
 
+from uuid import UUID
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -7,6 +9,7 @@ class PublicationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     published: bool
+    version_id: UUID | None = None
 
 
 class AcademicResourceResponse(BaseModel):

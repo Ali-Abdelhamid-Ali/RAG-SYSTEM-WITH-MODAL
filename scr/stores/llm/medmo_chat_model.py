@@ -31,6 +31,7 @@ class MedMoChatModel(BaseChatModel):
     _user_id: str = PrivateAttr()
     _chat_id: UUID = PrivateAttr()
     _invocation: ModelInvocation = PrivateAttr()
+    _response_format: dict[str, Any] | None = PrivateAttr(default=None)
     _last_answer: ModelAnswer | None = PrivateAttr(default=None)
 
     def __init__(
@@ -40,6 +41,7 @@ class MedMoChatModel(BaseChatModel):
         user_id: str,
         chat_id: UUID,
         invocation: ModelInvocation,
+        response_format: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -47,6 +49,7 @@ class MedMoChatModel(BaseChatModel):
         self._user_id = user_id
         self._chat_id = chat_id
         self._invocation = invocation
+        self._response_format = response_format
 
     @property
     def _llm_type(self) -> str:
@@ -69,9 +72,28 @@ class MedMoChatModel(BaseChatModel):
             role = roles.get(message.type)
             if role is None:
                 raise ValueError(f"unsupported chat message type: {message.type}")
-            if not isinstance(message.content, str) or not message.content:
-                raise ValueError("MedMo chat messages must contain non-empty text")
-            converted.append(ChatMessage(role=role, content=message.content))
+            if isinstance(message.content, str):
+                if not message.content:
+                    raise ValueError("MedMo chat messages must contain non-empty text")
+                converted.append(ChatMessage(role=role, content=message.content))
+                continue
+            if not isinstance(message.content, list):
+                raise ValueError("MedMo chat messages must contain text or typed image parts")
+            text_parts = [
+                part.get("text")
+                for part in message.content
+                if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+            ]
+            image = getattr(message, "additional_kwargs", {}).get("raven_verified_image")
+            if len(text_parts) != 1 or not text_parts[0] or image is None or role != "user":
+                raise ValueError("MedMo image messages require one verified user image and text")
+            # Import here avoids making LangChain adapter construction a native
+            # source dependency.  The object itself was produced by trusted API
+            # code, never parsed from a browser data URL.
+            from scr.integrations.raven_multimodal import VerifiedNativeImageAttachment
+            if not isinstance(image, VerifiedNativeImageAttachment):
+                raise ValueError("MedMo image messages require a verified native image")
+            converted.append(ChatMessage(role=role, content=text_parts[0], image=image))
         return converted
 
     def _generate(
@@ -107,6 +129,7 @@ class MedMoChatModel(BaseChatModel):
                 messages=self._chat_messages(messages),
                 invocation=self._invocation,
                 on_delta=on_delta,
+                **({"response_format": self._response_format} if self._response_format is not None else {}),
             )
         )
         try:

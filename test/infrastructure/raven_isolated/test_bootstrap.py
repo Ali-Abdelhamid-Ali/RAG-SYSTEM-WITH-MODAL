@@ -30,3 +30,179 @@ def test_bridge_source_manifest_refreshes_the_message_edit_hook_without_staged_g
     assert '--exclude="raven_chat_bridge/wsgi_s2s_guard.py"' in BOOTSTRAP
     manifest = BOOTSTRAP.split("bridge_python_files=(", 1)[1].split(")", 1)[0]
     assert "raven_chat_bridge/wsgi_s2s_guard.py" not in manifest
+
+
+def test_signed_bench_includes_the_separate_library_keyring_and_library_bridge_modules() -> None:
+    assert "bridge-library" in BOOTSTRAP
+    assert "raven_service_auth_library_keyring_file" in BOOTSTRAP
+    manifest = BOOTSTRAP.split("bridge_python_files=(", 1)[1].split(")", 1)[0]
+    assert "raven_chat_bridge/library_actions.py" in manifest
+    assert "raven_chat_bridge/library_fixture.py" in manifest
+    assert "raven_chat_bridge/library_selection.py" in manifest
+    assert "raven_chat_bridge/library_selection.py" in manifest
+
+
+def test_the_identity_retirement_audit_path_is_a_separate_deliberate_opt_in() -> None:
+    """A deletion path must not be reachable by configuring signed auth alone.
+
+    Two site_config keys have to be written for the audit path to be live, and
+    this block is the only place that writes either.  The strict-boolean flag
+    is written with ``--parse``, which is what produces a real JSON ``true``;
+    a plain ``set-config`` would store the string ``"True"``, and the bridge
+    compares with ``is True``, so the hook would stay off while looking on.
+    """
+
+    assert 'if [ "${RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT:-0}" = "1" ]; then' in BOOTSTRAP
+    enabled = BOOTSTRAP.split('if [ "${RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT:-0}" = "1" ]; then', 1)[1]
+    opted_in, revoked = enabled.split("\n  else\n", 1)
+    revoked = revoked.split("\n  fi\n", 1)[0]
+
+    # Opted in: the narrow keyring is installed owner-only, its path is
+    # configured, and the strict boolean becomes a real JSON true.
+    assert 'install -m 0600 "/workspace/service-auth/bridge-admin.json"' in opted_in
+    assert "set-config raven_service_auth_admin_keyring_file \"$bridge_auth_dir/bridge-admin.json\"" in opted_in
+    assert "set-config --parse raven_chat_bridge_identity_retirement_enabled True" in opted_in
+    # And it fails closed rather than enabling a hook that cannot sign.
+    assert 'if [ ! -r "/workspace/service-auth/bridge-admin.json" ]; then' in opted_in
+    assert "exit 77" in opted_in
+
+    # Not opted in: both are written explicitly.  site_config.json survives a
+    # restart, so a previous opt-in has to be revoked, not merely not renewed.
+    assert "set-config --parse raven_chat_bridge_identity_retirement_enabled False" in revoked
+    assert 'set-config raven_service_auth_admin_keyring_file ""' in revoked
+    # The empty path is cleared BEFORE the file is removed: the other order
+    # would leave verify_runtime_configuration loading a path that is gone,
+    # which fails bootstrap instead of disabling one optional purpose.
+    assert revoked.index('raven_service_auth_admin_keyring_file ""') < revoked.index(
+        'rm -f "$bridge_auth_dir/bridge-admin.json"'
+    )
+
+    # The ADMIN key is never added to the loop that installs the five required
+    # keyrings, so signed auth alone never puts it on the bench.
+    required = BOOTSTRAP.split("for keyring in ", 1)[1].split("; do", 1)[0]
+    assert "bridge-admin" not in required
+
+
+def test_managed_patch_chain_includes_durable_library_citation_rendering() -> None:
+    apply_script = (ROOT / "infrastructure/raven_frontend/apply_raven_bridge_patch.sh").read_text(encoding="utf-8")
+    assert "0004-raven-bridge-library-citations.patch" in apply_script
+    assert '"$library_citations_patch"' in apply_script
+    assert "0006-raven-bridge-library-relevance.patch" in apply_script
+    assert '"$library_relevance_patch"' in apply_script
+
+
+def test_relevance_patch_keeps_scores_label_only_and_has_safe_vitest_coverage() -> None:
+    patch = (ROOT / "infrastructure/raven_frontend/patches/0006-raven-bridge-library-relevance.patch").read_text(encoding="utf-8")
+    assert "library_relevance_for_reply" in patch
+    assert '"reranker_relevance_transform"' in patch
+    assert "Raw score" in patch and "confidence" in patch
+    assert "safely hides empty, unknown, partial, and inconsistent scores" in patch
+
+
+def test_native_raven_upload_admission_matches_the_50_mib_library_ceiling() -> None:
+    assert '"fieldname":"max_file_size","value":50' in BOOTSTRAP
+
+
+def test_library_selection_patch_mounts_the_bridge_gated_panel_in_direct_messages() -> None:
+    """The first-question picker must reach a parent DM, not only AI threads."""
+    selection_patch = (ROOT / "infrastructure/raven_frontend/patches/0003-raven-bridge-library-selection.patch").read_text(encoding="utf-8")
+    assert "apps/web/src/components/features/dm-channel/DMChannelHeader.tsx" in selection_patch
+    assert 'import { RagChatThreadPanel } from "@components/features/rag-chat/RagChatThreadPanel"' in selection_patch
+    assert '<RagChatThreadPanel key={channelID} channelID={channelID} />' in selection_patch
+
+
+def test_library_selection_patch_exposes_the_same_study_action_in_default_grid_view() -> None:
+    """Students should not need to switch away from Raven's default grid view."""
+    selection_patch = (ROOT / "infrastructure/raven_frontend/patches/0003-raven-bridge-library-selection.patch").read_text(encoding="utf-8")
+    assert "canStageStudySource={assistantManaged && isStudySourceCandidate(file)" in selection_patch
+    assert "const FileGridTile = memo(({ file, member, index, onOpen, onStageStudySource, staging, canStageStudySource }" in selection_patch
+    assert 'aria-label={_("Add {0} to study sources", [file.title])}' in selection_patch
+
+
+def test_gpu_free_bootstrap_preserves_normal_procfile_and_never_resolves_online_packages():
+    assert 'RAVEN_ISOLATED_OFFLINE_ACCEPTANCE' in BOOTSTRAP
+    assert 'export PIP_NO_INDEX=1' in BOOTSTRAP
+    assert 'yarn install --offline --frozen-lockfile' in BOOTSTRAP
+    assert "awk '!/^(schedule|.*worker|raven_stream_relay):/' Procfile" in BOOTSTRAP
+    assert 'exec bench start --procfile "$offline_procfile"' in BOOTSTRAP
+    assert 'refresh_raven_patch_tree.sh' in BOOTSTRAP
+    assert '.isolated-raven-asset-fingerprint' in BOOTSTRAP
+
+
+def test_offline_wheel_guard_rejects_stale_package_before_install(tmp_path):
+    """Execute the actual bootstrap guard against current and stale wheel bytes."""
+    import subprocess
+    import sys
+    import zipfile
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "__init__.py").write_text("VERSION = 1\n")
+    # Local packaging artifacts are not package source and must not be compared.
+    generated = source / "build/lib/raven_service_auth"
+    generated.mkdir(parents=True)
+    (generated / "__init__.py").write_text("old build artifact")
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    wheel = wheels / "raven_service_auth-0.1.0-py3-none-any.whl"
+    guard = BOOTSTRAP.split("<<'PY_WHEEL'\n", 1)[1].split("\nPY_WHEEL", 1)[0]
+    guard = guard.replace('"/workspace/offline-auth-wheels"', repr(str(wheels)))
+    with zipfile.ZipFile(wheel, "w") as package:
+        package.writestr("raven_service_auth/__init__.py", "VERSION = 1\n")
+    result = subprocess.run([sys.executable, "-c", guard, str(source)], capture_output=True, text=True)
+    assert result.returncode == 0 and str(wheel) in result.stdout
+    (source / "__init__.py").write_text("VERSION = 2\n")
+    stale = subprocess.run([sys.executable, "-c", guard, str(source)], capture_output=True, text=True)
+    assert stale.returncode != 0 and "does not match" in stale.stderr
+
+
+def test_service_auth_source_copy_excludes_regenerated_packaging_artifacts(tmp_path):
+    """Execute the bootstrap's own copy pipeline: artifacts must not reach the build dir.
+
+    The offline wheel guard above only compares top-level ``*.py``, so a stale
+    module left inside a regenerated ``build/lib`` is invisible to it. Setuptools
+    reuses that build directory without pruning, so the copy itself must drop it.
+    """
+    import shutil
+    import subprocess
+    copy_pipeline = BOOTSTRAP.split("# Copy package source only.", 1)[1]
+    copy_pipeline = copy_pipeline.split('-xf -', 1)[0] + "-xf -"
+    copy_pipeline = copy_pipeline.split("tar --exclude", 1)[1]
+    copy_pipeline = "tar --exclude" + copy_pipeline
+    assert copy_pipeline.count("tar ") == 2
+
+    source = tmp_path / "source"
+    (source / "build/lib/raven_service_auth").mkdir(parents=True)
+    (source / "raven_service_auth.egg-info").mkdir(parents=True)
+    (source / "__pycache__").mkdir(parents=True)
+    (source / "service_auth.py").write_text("CANONICAL = True\n")
+    (source / "__init__.py").write_text("")
+    (source / "pyproject.toml").write_text("[project]\nname = 'raven-service-auth'\n")
+    (source / "build/lib/raven_service_auth/removed_module.py").write_text("STALE = True\n")
+    (source / "raven_service_auth.egg-info/PKG-INFO").write_text("Name: raven-service-auth\n")
+    (source / "__pycache__/service_auth.cpython-312.pyc").write_bytes(b"\x00")
+    (source / "service_auth.pyc").write_bytes(b"\x00")
+    dest = tmp_path / "dest"
+    dest.mkdir()
+
+    script = copy_pipeline.replace("/workspace/raven-service-auth", str(source))
+    script = script.replace('"$auth_package_dir"', f'"{dest}"')
+    result = subprocess.run(
+        ["bash", "-c", "set -Eeuo pipefail\n" + script],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    arrived = {p.relative_to(dest).as_posix() for p in dest.rglob("*")}
+    assert arrived == {"service_auth.py", "__init__.py", "pyproject.toml"}
+    assert (dest / "service_auth.py").read_text() == "CANONICAL = True\n"
+
+    # The same pipeline must fail the bootstrap when the mounted source is gone,
+    # rather than silently installing an empty package under `pipefail`.
+    shutil.rmtree(source)
+    missing = subprocess.run(
+        ["bash", "-c", "set -Eeuo pipefail\n" + script],
+        capture_output=True,
+        text=True,
+    )
+    assert missing.returncode != 0

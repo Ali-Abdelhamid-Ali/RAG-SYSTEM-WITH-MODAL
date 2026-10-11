@@ -6,26 +6,31 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import CheckConstraint, Index, Integer, String, Text, text
 from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from ..external_user import ERP_USER_NAME, external_user_name
-from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
+from ..external_user import ERP_USER_NAME
+from .base import RetiredBase, UTC_DATETIME, utc_now, utc_timestamp
 
 if TYPE_CHECKING:
     from .messages import Message
 
 
-class Chat(Base):
-    """A RAG chat owned by one already-authenticated ERP user."""
+class Chat(RetiredBase):
+    """A RAG chat owned by one already-authenticated ERP user.
+
+    Retired by ``20261002_retire_legacy_chat_projection``; kept mapped only
+    because ``alembic/env.py`` imports it by name (see ``RetiredBase``).  No
+    application module reads it.  Its table is deliberately outside
+    ``Base.metadata`` so no ``create_all`` can recreate it.
+    """
 
     __tablename__ = "chats"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     user_id: Mapped[str | None] = mapped_column(
         ERP_USER_NAME,
-        ForeignKey(external_user_name, ondelete="CASCADE", onupdate="CASCADE"),
         nullable=True,
     )
     # The database stores a SHA-256 digest of a local development capability,

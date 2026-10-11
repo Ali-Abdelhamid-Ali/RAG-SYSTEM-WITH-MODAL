@@ -23,6 +23,40 @@ LOCAL_SSH_MODE = "local_ssh"
 DIRECT_MODE = "direct"
 _CONNECTION_MODES = {LOCAL_SSH_MODE, DIRECT_MODE}
 
+# The four deployed run modes (``docs/env-contract.md`` §1).  ``gateway`` and
+# ``modal-serving`` never hold a DATABASE_URL and therefore never build a pool.
+API_MODE = "api"
+JOB_DISPATCHER_MODE = "job-dispatcher"
+LIBRARY_WORKER_MODE = "library-worker"
+STREAM_RELAY_MODE = "stream-relay"
+DEFAULT_RUN_MODE = API_MODE
+
+# ``run mode -> (pool_size, max_overflow)``.
+#
+# One flat 5/10 for every process was wrong in both directions.  The API builds
+# one engine per session factory, so the ceiling is multiplied by the number of
+# engines a request path constructs, while the library worker is single-threaded
+# and a five-connection pool is simply five idle MariaDB connections per
+# container.  The stream relay does not require ``DATABASE_URL`` at all; if it
+# is ever given one it must hold the smallest possible pool.  Both numbers stay
+# explicitly overridable through ``DB_POOL_SIZE``/``DB_MAX_OVERFLOW``.
+_RUN_MODE_POOL_DEFAULTS: dict[str, tuple[int, int]] = {
+    # Concurrent HTTP requests, bounded by the server's own worker count.
+    API_MODE: (5, 10),
+    # A claim loop plus ``RAVEN_JOB_DISPATCH_CONCURRENCY`` in-flight jobs.
+    JOB_DISPATCHER_MODE: (2, 2),
+    # Strictly one job at a time; a second connection is never useful.
+    LIBRARY_WORKER_MODE: (1, 0),
+    STREAM_RELAY_MODE: (1, 0),
+}
+_RUN_MODES = frozenset(_RUN_MODE_POOL_DEFAULTS)
+
+
+def run_mode_pool_defaults(run_mode: str | None) -> tuple[int, int]:
+    """Return the ``(pool_size, max_overflow)`` baseline for one run mode."""
+
+    return _RUN_MODE_POOL_DEFAULTS[_normalized_run_mode(run_mode)]
+
 
 @dataclass(frozen=True)
 class DatabaseSettings:
@@ -40,6 +74,7 @@ class DatabaseSettings:
     pool_timeout: int = 30
     pool_recycle: int = 1800
     connection_mode: str | None = None
+    run_mode: str = DEFAULT_RUN_MODE
 
     def __post_init__(self) -> None:
         self.validate()
@@ -56,6 +91,7 @@ class DatabaseSettings:
         if not url.host or not url.database:
             raise DatabaseConfigurationError("DATABASE_URL must include a host and database name")
         _validate_connection_mode(url, self.connection_mode)
+        _normalized_run_mode(self.run_mode)
         _positive_int(self.pool_size, "DB_POOL_SIZE")
         _non_negative_int(self.max_overflow, "DB_MAX_OVERFLOW")
         _positive_int(self.pool_timeout, "DB_POOL_TIMEOUT")
@@ -83,6 +119,8 @@ class DatabaseSettings:
 
         connection_mode = value("DATABASE_CONNECTION_MODE")
         normalized_mode = _normalized_connection_mode(connection_mode)
+        run_mode = _normalized_run_mode(value("RAG_RUN_MODE"))
+        default_pool_size, default_max_overflow = _RUN_MODE_POOL_DEFAULTS[run_mode]
         # A direct production process must receive its URL through its runtime
         # environment. This class does not fall back to a colocated .env file.
         database_url = supplied.get("DATABASE_URL") if normalized_mode == DIRECT_MODE else value("DATABASE_URL")
@@ -92,11 +130,14 @@ class DatabaseSettings:
             raise DatabaseConfigurationError("DATABASE_URL is required")
         return cls(
             database_url=database_url,
-            pool_size=_environment_int(value("DB_POOL_SIZE", "5"), "DB_POOL_SIZE"),
-            max_overflow=_environment_int(value("DB_MAX_OVERFLOW", "10"), "DB_MAX_OVERFLOW"),
+            pool_size=_environment_int(value("DB_POOL_SIZE", str(default_pool_size)), "DB_POOL_SIZE"),
+            max_overflow=_environment_int(
+                value("DB_MAX_OVERFLOW", str(default_max_overflow)), "DB_MAX_OVERFLOW"
+            ),
             pool_timeout=_environment_int(value("DB_POOL_TIMEOUT", "30"), "DB_POOL_TIMEOUT"),
             pool_recycle=_environment_int(value("DB_POOL_RECYCLE", "1800"), "DB_POOL_RECYCLE"),
             connection_mode=normalized_mode,
+            run_mode=run_mode,
         )
 
 
@@ -108,6 +149,7 @@ def _database_values_from_file(env_file: str | Path) -> dict[str, str]:
     names = {
         "DATABASE_CONNECTION_MODE",
         "DATABASE_URL",
+        "RAG_RUN_MODE",
         "DB_POOL_SIZE",
         "DB_MAX_OVERFLOW",
         "DB_POOL_TIMEOUT",
@@ -122,6 +164,21 @@ def _normalized_connection_mode(value: str | None) -> str | None:
     mode = value.strip().lower()
     if mode not in _CONNECTION_MODES:
         raise DatabaseConfigurationError("DATABASE_CONNECTION_MODE must be local_ssh or direct")
+    return mode
+
+
+def _normalized_run_mode(value: str | None) -> str:
+    """Default to ``api``; reject an unknown mode rather than guessing a pool."""
+
+    if value is None:
+        return DEFAULT_RUN_MODE
+    mode = value.strip().lower()
+    if not mode:
+        return DEFAULT_RUN_MODE
+    if mode not in _RUN_MODES:
+        raise DatabaseConfigurationError(
+            "RAG_RUN_MODE must be api, job-dispatcher, library-worker or stream-relay"
+        )
     return mode
 
 

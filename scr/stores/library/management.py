@@ -1,0 +1,525 @@
+"""Short-transaction application operations for the durable RAG library.
+
+HTTP adapters call this service only after constructing a trusted
+:class:`LibraryActor`.  It deliberately has no request, browser, or embedding
+concerns: source staging/indexing belongs to the API adapter and worker.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from uuid import UUID, uuid4
+
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
+
+from scr.DB.models.rag_library import RagLibraryAudit, RagLibraryNode, RagLibraryResource
+from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
+
+from .contracts import (
+    IndexProfile,
+    LibraryAccessDenied,
+    LibraryActor,
+    LibraryConflict,
+    LibraryCorrelation,
+    LibraryNotFound,
+    LibraryVersionPreview,
+    SearchLease,
+)
+from .core import LibraryRepository, SearchCaptureChunkProvenance
+
+
+@dataclass(frozen=True, slots=True)
+class LibrarySearchCandidate:
+    """An access-checked active version with a short deletion-prevention lease."""
+
+    resource_id: UUID
+    version_id: UUID
+    course_ref: str
+    chapter_ref: str | None
+    scope: str
+    lease: SearchLease
+    # The active version, rather than the client, selects the physical index
+    # policy.  Search backends must reject an unknown value instead of mapping
+    # a route parameter to a collection.
+    index_profile: IndexProfile = "dense-v1"
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryReindexAcceptance:
+    """A replacement version and its pending immutable reindex job."""
+
+    version_id: UUID
+    job_id: UUID
+    status: str
+
+
+class LibraryManagementService:
+    """Compose guarded repository operations in short read/write transactions."""
+
+    def __init__(self, session_factory: Callable[[], Session]) -> None:
+        self._session_factory = session_factory
+
+    def list_tree(
+        self, *, actor: LibraryActor, course_ref: str, parent_alias: str | None = None
+    ) -> list[RagLibraryNode]:
+        def read(repository: LibraryRepository, session: Session) -> list[RagLibraryNode]:
+            nodes = repository.list_nodes(actor=actor, course_ref=course_ref, parent_alias=parent_alias)
+            if parent_alias is not None:
+                return nodes
+            # Course-scoped descendants alone omit program/year/semester
+            # ancestors because those catalog nodes intentionally have no
+            # course_ref.  Include the verified course path for a usable tree.
+            by_id = {node.id: node for node in nodes}
+            course_nodes = [node for node in nodes if node.kind == "course"]
+            for course in course_nodes:
+                parent_id = course.parent_id
+                while parent_id is not None and parent_id not in by_id:
+                    parent = session.scalar(select(RagLibraryNode).where(RagLibraryNode.id == parent_id))
+                    if parent is None:
+                        raise LibraryConflict("academic tree parent is unavailable")
+                    by_id[parent.id] = parent
+                    parent_id = parent.parent_id
+            return _parent_first_nodes(by_id.values())
+
+        return self._read(read)
+
+    def list_tree_for_actor(self, *, actor: LibraryActor, max_courses: int = 100) -> list[RagLibraryNode]:
+        """List only the actor's known course trees without guessing opaque refs."""
+
+        refs = tuple(sorted(actor.allowed_course_refs))
+        if len(refs) > max_courses:
+            raise LibraryConflict("library catalog selection is too large")
+        nodes: dict[UUID, RagLibraryNode] = {}
+        for course_ref in refs:
+            for node in self.list_tree(actor=actor, course_ref=course_ref):
+                nodes[node.id] = node
+        return _parent_first_nodes(nodes.values())
+
+    def create_chapter(
+        self, *, actor: LibraryActor, course_ref: str, parent_alias: str, title: str
+    ) -> RagLibraryNode:
+        """Create a local chapter beneath a verified course/catalog parent."""
+
+        def write(repository: LibraryRepository, session: Session) -> RagLibraryNode:
+            self._require_moderator(actor)
+            _text(course_ref, "course reference", 255)
+            _text(parent_alias, "parent alias", 255)
+            _text(title, "chapter title", 512)
+            if not actor.permits_course(course_ref):
+                raise LibraryAccessDenied("course access is not verified")
+            parent = session.scalar(
+                select(RagLibraryNode)
+                .where(RagLibraryNode.local_alias == parent_alias)
+                .with_for_update()
+            )
+            if parent is None or parent.course_ref != course_ref or parent.kind != "course":
+                raise LibraryNotFound("academic chapter parent is unavailable")
+            node = RagLibraryNode(
+                source_system="local",
+                source_id=str(uuid4()),
+                source_context=course_ref,
+                local_alias=f"chapter:{uuid4()}",
+                kind="chapter",
+                title=title.strip(),
+                parent_id=parent.id,
+                course_ref=course_ref,
+                study_level=parent.study_level,
+                semester_ref=parent.semester_ref,
+            )
+            session.add(node)
+            session.flush()
+            _audit(session, actor=actor, node_id=node.id, action="local_chapter_created")
+            return node
+
+        return self._write(write)
+
+    def rename_node_display(
+        self, *, actor: LibraryActor, node_id: UUID, title: str
+    ) -> RagLibraryNode:
+        """Set a local display override without changing imported identity/title."""
+
+        def write(repository: LibraryRepository, session: Session) -> RagLibraryNode:
+            self._require_moderator(actor)
+            _text(title, "display title", 512)
+            node = session.scalar(
+                select(RagLibraryNode).where(RagLibraryNode.id == node_id).with_for_update()
+            )
+            if node is None:
+                raise LibraryNotFound("academic node is unavailable")
+            node.display_title = title.strip()
+            session.flush()
+            _audit(session, actor=actor, node_id=node.id, action="local_display_renamed")
+            return node
+
+        return self._write(write)
+
+    # Compatibility for the initially exposed chapter-management seam.  The
+    # operation now has the safer display-only semantics for every catalog
+    # node, including imported program/course titles.
+    def rename_local_chapter(
+        self, *, actor: LibraryActor, node_id: UUID, title: str
+    ) -> RagLibraryNode:
+        return self.rename_node_display(actor=actor, node_id=node_id, title=title)
+
+    def delete_empty_local_chapter(self, *, actor: LibraryActor, node_id: UUID) -> None:
+        """Delete only an unreferenced local chapter; imported structure is immutable."""
+
+        def write(repository: LibraryRepository, session: Session) -> None:
+            self._require_moderator(actor)
+            node = session.scalar(
+                select(RagLibraryNode).where(RagLibraryNode.id == node_id).with_for_update()
+            )
+            if node is None:
+                raise LibraryNotFound("academic chapter is unavailable")
+            if node.source_system != "local" or node.kind != "chapter":
+                raise LibraryConflict("only an empty local chapter can be deleted")
+            child = session.scalar(
+                select(RagLibraryNode.id).where(RagLibraryNode.parent_id == node.id).limit(1)
+            )
+            resource = session.scalar(
+                select(RagLibraryResource.id)
+                .where(
+                    RagLibraryResource.course_ref == node.course_ref,
+                    RagLibraryResource.chapter_ref == node.local_alias,
+                )
+                .limit(1)
+            )
+            if child is not None or resource is not None:
+                raise LibraryConflict("local chapter is not empty")
+            _audit(session, actor=actor, node_id=node.id, action="local_chapter_deleted")
+            session.delete(node)
+
+        self._write(write)
+
+    def list_resources(
+        self, *, actor: LibraryActor, course_ref: str, scope: str | None = None
+    ) -> list[RagLibraryResource]:
+        return self._read(lambda repository, _session: repository.list_resources(
+            actor=actor, course_ref=course_ref, scope=scope
+        ))
+
+    def list_private_resources_page(self, *, actor: LibraryActor, course_ref: str, cursor, limit: int):
+        """Return the core-owned, owner/course-scoped keyset private-file page."""
+
+        return self._read(lambda repository, _session: repository.list_private_resources_page(
+            actor=actor, course_ref=course_ref, cursor=cursor, limit=limit
+        ))
+
+    def retry_job(self, *, actor: LibraryActor, job_id: UUID, correlation: LibraryCorrelation | None = None):
+        return self._write(lambda repository, _session: repository.retry_job(
+            actor=actor, job_id=job_id, correlation=correlation
+        ))
+
+    def private_download(self, *, actor: LibraryActor, resource_id: UUID):
+        return self._read(lambda repository, _session: repository.get_private_download(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def job_status(self, *, actor: LibraryActor, job_id: UUID):
+        """Read a job only through core actor authorization."""
+
+        return self._read(lambda repository, _session: repository.get_job(
+            actor=actor, job_id=job_id
+        ))
+
+    def version_preview(
+        self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, limit: int = 4_000
+    ) -> LibraryVersionPreview:
+        return self._read(lambda repository, _session: repository.get_version_preview(
+            actor=actor, resource_id=resource_id, version_id=version_id, limit=limit
+        ))
+
+    def get_resource_metadata(self, *, actor: LibraryActor, resource_id: UUID) -> RagLibraryResource:
+        """Read the resource after a version operation without conflating its DTO."""
+
+        return self._read(lambda repository, _session: repository.get_resource_metadata(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def active_version(self, *, actor: LibraryActor, resource_id: UUID):
+        return self._read(lambda repository, _session: repository.get_active_version(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def list_versions(self, *, actor: LibraryActor, resource_id: UUID):
+        return self._read(lambda repository, _session: repository.list_resource_versions(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def approve_public_version(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID):
+        return self._write(lambda repository, _session: repository.activate_version(
+            actor=actor, resource_id=resource_id, version_id=version_id
+        ))
+
+    def unpublish_public_resource(self, *, actor: LibraryActor, resource_id: UUID) -> RagLibraryResource:
+        return self._write(lambda repository, _session: repository.unpublish_resource(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def request_resource_deletion(self, *, actor: LibraryActor, resource_id: UUID):
+        """Withdraw a resource and return only its durable cleanup jobs."""
+
+        return self._write(lambda repository, _session: repository.request_resource_deletion(
+            actor=actor, resource_id=resource_id
+        ))
+
+    def retry_index(
+        self,
+        *,
+        actor: LibraryActor,
+        resource_id: UUID,
+        version_id: UUID,
+        max_attempts: int = 3,
+        correlation: LibraryCorrelation | None = None,
+    ) -> LibraryReindexAcceptance:
+        """Stage a new immutable reindex version; never mutate an active one."""
+
+        def write(repository: LibraryRepository, _session: Session) -> LibraryReindexAcceptance:
+            version = repository.stage_reindex_version(
+                actor=actor,
+                resource_id=resource_id,
+                source_version_id=version_id,
+            )
+            job = repository.accept_index_job(
+                actor=actor,
+                resource_id=resource_id,
+                version_id=version.id,
+                max_attempts=max_attempts,
+                correlation=correlation,
+            )
+            return LibraryReindexAcceptance(version.id, job.id, job.state)
+
+        return self._write(write)
+
+    def validate_native_raven_selection(
+        self,
+        *,
+        actor: LibraryActor,
+        course_ref: str,
+        chapter_refs: tuple[str, ...] | list[str],
+        private_resource_ids: tuple[UUID, ...] | list[UUID],
+        images=(),
+    ) -> NativeLibrarySelection:
+        """Resolve bridge IDs into a durable, actor-authorized source snapshot.
+
+        Empty source lists are deliberate.  They preserve the selected course
+        without broadening retrieval to every course resource.
+        """
+
+        def read(repository: LibraryRepository, session: Session) -> NativeLibrarySelection:
+            if not actor.permits_course(course_ref):
+                raise LibraryAccessDenied("selected library course is unavailable")
+            aliases = tuple(chapter_refs)
+            resource_ids = tuple(private_resource_ids)
+            if aliases:
+                chapters = list(session.scalars(
+                    select(RagLibraryNode).where(
+                        RagLibraryNode.local_alias.in_(aliases),
+                        RagLibraryNode.course_ref == course_ref,
+                        RagLibraryNode.kind == "chapter",
+                    )
+                ))
+                if {chapter.local_alias for chapter in chapters} != set(aliases):
+                    raise LibraryAccessDenied("selected library chapter is unavailable")
+            for resource_id in resource_ids:
+                try:
+                    resource = repository.get_resource_metadata(actor=actor, resource_id=resource_id)
+                    if resource.scope != "private" or resource.course_ref != course_ref:
+                        raise LibraryAccessDenied("selected private resource is unavailable")
+                    repository.get_active_version(actor=actor, resource_id=resource_id)
+                except (LibraryAccessDenied, LibraryNotFound):
+                    raise LibraryAccessDenied("selected private resource is unavailable") from None
+            return NativeLibrarySelection.from_values(
+                course_ref=course_ref,
+                chapter_refs=aliases,
+                private_resource_ids=resource_ids,
+                images=images,
+            )
+
+        return self._read(read)
+
+    def validate_native_raven_multi_selection(
+        self, *, actor: LibraryActor, course_selections: tuple[NativeLibraryCourseSelection, ...], images=(),
+    ) -> NativeLibrarySelection:
+        """Authorize every v2 course entry before one immutable snapshot exists."""
+        validated: list[NativeLibraryCourseSelection] = []
+        for entry in course_selections:
+            # Reuse the single-course authorization path.  It validates the
+            # actor grant, catalog chapters, private ownership, and activity
+            # of each private version independently.
+            single = self.validate_native_raven_selection(
+                actor=actor, course_ref=entry.course_ref, chapter_refs=entry.chapter_refs,
+                private_resource_ids=tuple(UUID(value) for value in entry.private_resource_ids),
+            )
+            validated.append(NativeLibraryCourseSelection(
+                single.course_ref, single.chapter_refs, single.private_resource_ids,
+            ))
+        return NativeLibrarySelection.from_course_selections(course_selections=tuple(validated), images=images)
+
+    def acquire_search_candidates(
+        self,
+        *,
+        actor: LibraryActor,
+        course_ref: str,
+        holder: str,
+        chapter_refs: frozenset[str],
+        private_resource_ids: frozenset[UUID],
+        lease_seconds: int = 180,
+    ) -> list[LibrarySearchCandidate]:
+        """Return only active, actor-readable candidates under short leases.
+
+        The caller may pass these opaque identifiers to the worker-side vector
+        search.  This service never opens Qdrant or embeds in an HTTP request.
+        """
+
+        def write(repository: LibraryRepository, session: Session) -> list[LibrarySearchCandidate]:
+            # A selected opaque alias/UUID must be usable by this actor and
+            # course.  Silently skipping a bad selection would make a search
+            # fall back to unrelated material, while a distinct 404 would
+            # disclose catalog/private-resource existence.
+            if chapter_refs:
+                chapters = list(session.scalars(
+                    select(RagLibraryNode).where(
+                        RagLibraryNode.local_alias.in_(chapter_refs),
+                        RagLibraryNode.course_ref == course_ref,
+                        RagLibraryNode.kind == "chapter",
+                    )
+                ))
+                if {chapter.local_alias for chapter in chapters} != set(chapter_refs):
+                    raise LibraryAccessDenied("selected library chapter is unavailable")
+            for selected_resource_id in private_resource_ids:
+                try:
+                    selected = repository.get_resource_metadata(
+                        actor=actor, resource_id=selected_resource_id
+                    )
+                    if selected.scope != "private" or selected.course_ref != course_ref:
+                        raise LibraryAccessDenied("selected private resource is unavailable")
+                except (LibraryAccessDenied, LibraryNotFound):
+                    raise LibraryAccessDenied("selected private resource is unavailable") from None
+
+            if not chapter_refs and not private_resource_ids:
+                return []
+            public_filter = and_(
+                RagLibraryResource.scope == "public",
+                RagLibraryResource.publication_state == "published",
+                RagLibraryResource.chapter_ref.in_(tuple(chapter_refs)),
+            )
+            private_filter = and_(
+                RagLibraryResource.scope == "private",
+                RagLibraryResource.id.in_(tuple(private_resource_ids)),
+            )
+            selected_filters = [filter_ for filter_, selected in (
+                (public_filter, chapter_refs), (private_filter, private_resource_ids)
+            ) if selected]
+            statement = (
+                select(RagLibraryResource)
+                .where(RagLibraryResource.course_ref == course_ref, or_(*selected_filters))
+                .order_by(RagLibraryResource.created_at.desc(), RagLibraryResource.id.desc())
+                .limit(101)
+            )
+            resources = list(session.scalars(statement))
+            if len(resources) > 100:
+                raise LibraryConflict("library search selection is too large")
+            candidates: list[LibrarySearchCandidate] = []
+            for resource in resources:
+                if resource.active_version_id is None:
+                    # Explicit selection of an inactive private source cannot
+                    # be silently replaced with other material.
+                    if resource.scope == "private":
+                        raise LibraryConflict("selected private resource has no active version")
+                    continue
+                version = repository.get_active_version(actor=actor, resource_id=resource.id)
+                lease = repository.acquire_search_lease(
+                    actor=actor,
+                    resource_id=resource.id,
+                    version_id=version.id,
+                    holder=holder,
+                    seconds=lease_seconds,
+                )
+                candidates.append(
+                    LibrarySearchCandidate(
+                        resource_id=resource.id,
+                        version_id=version.id,
+                        course_ref=resource.course_ref,
+                        chapter_ref=resource.chapter_ref,
+                        scope=resource.scope,
+                        index_profile=version.index_profile,
+                        lease=lease,
+                    )
+                )
+            return candidates
+
+        return self._write(write)
+
+    def release_search_candidate(self, *, lease_id: UUID, holder: str) -> None:
+        self._write(lambda repository, _session: repository.release_search_lease(
+            lease_id=lease_id, holder=holder
+        ))
+
+    def get_search_capture_chunk_provenance(
+        self,
+        *,
+        candidate: LibrarySearchCandidate,
+        holder: str,
+        chunk_indices: tuple[int, ...],
+    ) -> tuple[SearchCaptureChunkProvenance, ...] | None:
+        """Read opaque manifest bindings before the candidate lease is released."""
+        if not isinstance(candidate, LibrarySearchCandidate):
+            raise LibraryConflict("search capture candidate is invalid")
+        return self._write(lambda repository, _session: repository.get_search_capture_chunk_provenance(
+            lease_id=candidate.lease.id,
+            holder=holder,
+            resource_id=candidate.resource_id,
+            version_id=candidate.version_id,
+            chunk_indices=chunk_indices,
+        ))
+
+    def _read(self, operation):
+        with self._session_factory() as session:
+            return operation(LibraryRepository(session), session)
+
+    def _write(self, operation):
+        with self._session_factory() as session:
+            with session.begin():
+                return operation(LibraryRepository(session), session)
+
+    @staticmethod
+    def _require_moderator(actor: LibraryActor) -> None:
+        if not actor.is_moderator():
+            raise LibraryAccessDenied("moderator approval is required")
+
+
+def _text(value: str, name: str, limit: int) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > limit:
+        raise LibraryConflict(f"{name} is invalid")
+
+
+def _audit(session: Session, *, actor: LibraryActor, node_id: UUID, action: str) -> None:
+    session.add(RagLibraryAudit(node_id=node_id, actor_user_id=actor.owner_user_id, action=action))
+
+
+def _parent_first_nodes(nodes) -> list[RagLibraryNode]:
+    """Order a finite parent tree deterministically without recursive ORM loads."""
+
+    indexed = {node.id: node for node in nodes}
+    result: list[RagLibraryNode] = []
+    visiting: set[UUID] = set()
+    emitted: set[UUID] = set()
+
+    def emit(node: RagLibraryNode) -> None:
+        if node.id in emitted:
+            return
+        if node.id in visiting:
+            raise LibraryConflict("academic tree contains a cycle")
+        visiting.add(node.id)
+        if node.parent_id is not None and node.parent_id in indexed:
+            emit(indexed[node.parent_id])
+        visiting.remove(node.id)
+        emitted.add(node.id)
+        result.append(node)
+
+    for node in sorted(indexed.values(), key=lambda value: (value.kind, value.title, str(value.id))):
+        emit(node)
+    return result

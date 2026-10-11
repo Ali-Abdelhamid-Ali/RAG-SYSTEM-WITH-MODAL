@@ -36,9 +36,15 @@ class _BridgeAuthConfiguration:
     replay_redis_url: str = field(repr=False)
     allow_insecure_same_host_http: bool
     outbound_keyring_file: str
+    library_keyring_file: str
     result_keyring_file: str
     read_keyring_file: str
     stream_keyring_file: str
+    # Optional on purpose.  The ADMIN keyring exists only for the identity
+    # retirement confirmation, which is off unless a deployment deliberately
+    # enables it.  Making it required would stop every already-running bench
+    # from passing ``verify_runtime_configuration`` at bootstrap.
+    admin_keyring_file: str | None = None
 
 
 def signed_headers(
@@ -68,8 +74,17 @@ def signed_headers(
         or parsed.netloc != config.api_authority
     ):
         raise BridgeServiceAuthError("configured API authority is invalid")
-    settings = _settings(config.outbound_keyring_file, config.api_authority)
+    library_purposes = {core.ServicePurpose.LIBRARY, core.ServicePurpose.LIBRARY_ADMIN}
+    if purpose is core.ServicePurpose.ADMIN:
+        if config.admin_keyring_file is None:
+            raise BridgeServiceAuthError("Raven admin service authentication is not configured")
+        keyring = config.admin_keyring_file
+    elif purpose in library_purposes:
+        keyring = config.library_keyring_file
+    else:
+        keyring = config.outbound_keyring_file
     try:
+        settings = _settings(keyring, config.api_authority)
         return core.sign_service_request(
             settings=settings,
             purpose=purpose,
@@ -84,8 +99,39 @@ def signed_headers(
         raise BridgeServiceAuthError("Raven service authentication is unavailable") from exc
 
 
-def verify_frappe_request(*, purpose, owner_user_id: str, channel_id: str):
-    """Verify one API-to-bridge callback/read request and bind its claims."""
+def verify_frappe_request(*, purpose, owner_user_id: str, channel_id: str | None = None):
+    """Verify one API-to-bridge callback/read request and bind its claims.
+
+    ``channel_id`` is the channel the request speaks for.  Passing ``None``
+    selects the **owner-only** variant, for the one operation that genuinely
+    has no channel: identity resolution.  Its semantics mirror the API side's
+    ``require_owner=True, allow_owner_without_channel=True`` rather than
+    inventing a second rule.
+
+    Exactly one requirement changes, and it is a *different* requirement, not
+    a skipped comparison:
+
+    * the channel routing claim must be **absent** instead of equal to a given
+      value.  A signature that carries a channel claim is refused here, so a
+      channel-scoped signature cannot be presented at the channel-less method;
+      and the six channel-bound methods still demand an exact channel match,
+      so a channel-less signature cannot be presented at one of them either.
+
+    Everything that makes the variant sufficient is untouched:
+
+    * the owner claim is still compared byte-for-byte with
+      ``hmac.compare_digest``, and ``require_owner=True`` turns an *absent*
+      owner claim into a verification failure rather than an empty-string
+      match against an empty argument;
+    * ``content-digest`` remains a covered component and is still compared
+      against a digest of the exact received body, so the single request
+      parameter cannot be altered after signing;
+    * ``@method``, ``@authority`` and ``@target-uri`` remain covered, so the
+      signature is bound to this method's own path and cannot be replayed at
+      another one, and the ``Host`` check below still pins the authority;
+    * purpose, site, the key's purpose/site binding, the signature freshness
+      window and single-use nonce consumption are all unchanged.
+    """
     core = _core()
     if purpose not in {core.ServicePurpose.RESULT_WRITE, core.ServicePurpose.NATIVE_READ}:
         raise BridgeServiceAuthError("Raven service request purpose is invalid")
@@ -113,14 +159,24 @@ def verify_frappe_request(*, purpose, owner_user_id: str, channel_id: str):
     keyring = config.result_keyring_file if purpose is core.ServicePurpose.RESULT_WRITE else config.read_keyring_file
     settings = _settings(keyring, config.bridge_authority)
     try:
-        principal = asyncio.run(_verify(core, target, settings, purpose, _site()))
+        principal = asyncio.run(
+            _verify(core, target, settings, purpose, _site(), require_channel=channel_id is not None)
+        )
     except getattr(core, "ServiceAuthUnavailable", RuntimeError) as exc:
         raise BridgeServiceAuthUnavailable("Raven service authentication is temporarily unavailable") from exc
     except Exception as exc:
         raise BridgeServiceAuthError("Raven service request is unauthorized") from exc
-    if not hmac.compare_digest((principal.owner_user_id or "").encode("utf-8"), owner_user_id.encode("utf-8")) or not hmac.compare_digest(
-        (principal.channel_id or "").encode("utf-8"), channel_id.encode("utf-8")
-    ):
+    if not isinstance(owner_user_id, str) or not owner_user_id:
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    if not hmac.compare_digest((principal.owner_user_id or "").encode("utf-8"), owner_user_id.encode("utf-8")):
+        raise BridgeServiceAuthError("Raven service request is unauthorized")
+    if channel_id is None:
+        # Absent, not unchecked.  The verifier permits owner+channel under the
+        # owner-only flags, so refusing a channel-bearing signature here is
+        # what stops a channel-scoped signature being reused at this method.
+        if principal.channel_id is not None:
+            raise BridgeServiceAuthError("Raven service request is unauthorized")
+    elif not hmac.compare_digest((principal.channel_id or "").encode("utf-8"), channel_id.encode("utf-8")):
         raise BridgeServiceAuthError("Raven service request is unauthorized")
     return principal
 
@@ -168,15 +224,21 @@ def verify_runtime_configuration() -> None:
     config = _configuration()
     for keyring, authority in (
         (config.outbound_keyring_file, config.api_authority),
+        (config.library_keyring_file, config.api_authority),
         (config.result_keyring_file, config.bridge_authority),
         (config.read_keyring_file, config.bridge_authority),
         (config.stream_keyring_file, config.api_authority),
     ):
         _settings(keyring, authority)
+    # Verified only when a deployment opted into it; an unconfigured ADMIN
+    # keyring means the retirement confirmation is off, not that bootstrap
+    # should fail.
+    if config.admin_keyring_file is not None:
+        _settings(config.admin_keyring_file, config.api_authority)
     asyncio.run(_verify_replay_store(core, config.replay_redis_url))
 
 
-async def _verify(core, request, settings, purpose, site):
+async def _verify(core, request, settings, purpose, site, *, require_channel: bool = True):
     store = core.RedisReplayStore.from_url(settings.replay_redis_url)
     try:
         return await core.verify_http_request(
@@ -185,7 +247,12 @@ async def _verify(core, request, settings, purpose, site):
             purpose=purpose,
             expected_site=site,
             replay_store=store,
-            require_owner_channel=True,
+            require_owner_channel=require_channel,
+            # Owner-only: the owner claim stays mandatory, only its pairing
+            # with a channel is relaxed.  ``require_owner_channel=False`` on
+            # its own would also admit a request with no owner claim at all.
+            require_owner=not require_channel,
+            allow_owner_without_channel=not require_channel,
         )
     finally:
         await store.close()
@@ -221,9 +288,11 @@ def _configuration() -> _BridgeAuthConfiguration:
         replay_redis_url=_text_conf("raven_service_auth_replay_redis_url"),
         allow_insecure_same_host_http=frappe.conf.get("raven_service_auth_allow_insecure_same_host_http") is True,
         outbound_keyring_file=_path_conf("raven_service_auth_outbound_keyring_file"),
+        library_keyring_file=_path_conf("raven_service_auth_library_keyring_file"),
         result_keyring_file=_path_conf("raven_service_auth_result_keyring_file"),
         read_keyring_file=_path_conf("raven_service_auth_read_keyring_file"),
         stream_keyring_file=_path_conf("raven_service_auth_stream_keyring_file"),
+        admin_keyring_file=_optional_path_conf("raven_service_auth_admin_keyring_file"),
     )
 
 
@@ -259,6 +328,19 @@ def _path_conf(name: str) -> str:
     if not value.startswith("/") or len(value) > 512:
         raise BridgeServiceAuthError("Raven service authentication keyring path is invalid")
     return value
+
+
+def _optional_path_conf(name: str) -> str | None:
+    """Return a configured keyring path, or ``None`` when the key is absent.
+
+    An absent key is *not* an invalid one.  A present but malformed key still
+    fails closed through ``_path_conf``, so a typo cannot silently disable the
+    purpose it was meant to enable.
+    """
+    value = frappe.conf.get(name)
+    if value is None or value == "":
+        return None
+    return _path_conf(name)
 
 
 def _headers(values: Mapping | object) -> dict[str, str]:

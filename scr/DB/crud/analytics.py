@@ -1,35 +1,28 @@
-"""Short-transaction, owner-scoped persistence for chat analytics."""
+"""Short-transaction, owner-scoped persistence for chat analytics.
+
+Reports read ``answering``'s ``rag_chat_jobs`` and ``model_runs`` only through
+the read model that slice publishes (``scr/DB/crud/answer_read_model.py``),
+never by naming its tables (the user's decision ق-ل, 2026-10-11).  The
+``model_runs`` writes that used to live here moved to ``crud/model_runs.py``.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Sequence
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, and_, case, cast, false, func, literal, literal_column, or_, select, union_all
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import and_, case, false, func, literal, literal_column, or_, select, union_all
 from sqlalchemy.orm import Session
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.DB.crud.answer_read_model import accepted_answer_questions, native_model_runs
+from scr.stores.access import StudentAccessContext
 
 from ..models.base import utc_now
-from ..models.chat import Chat
 from ..models.chat_event import ChatEvent
-from ..models.message_feedback import MessageFeedback
-from ..models.messages import Message
-from ..models.model_run import ModelRun
-from ..models.rag_chat_job import RagChatJob
-from ..models.retrieval_result import RetrievalResult
 from ..models.training_example import TrainingExample
 from ..schemas.analytics import (
-    ChatEventCreate,
-    MessageFeedbackUpsert,
-    ModelRunFinish,
-    ModelRunStart,
-    RetrievalResultCreate,
-    TrainingExampleDraftCreate,
     TrainingExampleEdit,
     TrainingExampleReview,
 )
@@ -38,19 +31,14 @@ from ..validation import (
     validate_access_user_id,
     validate_analytics_choice,
     validate_analytics_identifier,
-    validate_dev_session_digest,
     validate_uuid,
 )
-from .chat import ChatNotFound
-from .raven_provenance import canonical_raven_provenance_key
-from ..schemas.raven_provenance import RavenMessageRef
-from .dev_session import DevSessionOwner
+from .ownership import DevSessionOwner
 
 
 # A browser may be suspended without sending blur/close for a long time.  A
 # server-received pair beyond this bound is not evidence of active reading.
 _MAX_OBSERVED_FOCUS_SECONDS = 4 * 60 * 60
-
 
 class AnalyticsConflict(ValueError):
     """An idempotency key or immutable analytics binding conflicts."""
@@ -58,16 +46,6 @@ class AnalyticsConflict(ValueError):
 
 class AnalyticsNotFound(PermissionError):
     """An analytics source is absent or inaccessible in the trusted chat."""
-
-
-class AnalyticsRateLimited(ValueError):
-    """The server-side event allowance for one chat bucket is exhausted."""
-
-
-@dataclass(frozen=True)
-class ChatEventRecord:
-    status: str
-    event_id: UUID | None
 
 
 @dataclass(frozen=True)
@@ -138,489 +116,6 @@ class AnalyticsRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def start_model_run(self, *, owner: StudentAccessContext | DevSessionOwner, payload: ModelRunStart) -> ModelRun:
-        """Persist the pre-dispatch run for exactly one legacy or native source."""
-        native = payload.native_ref
-        if native is None:
-            assert payload.chat_id is not None
-            self._owned_chat(owner, payload.chat_id)
-            allowed_roles = ("user", "assistant") if payload.invocation_kind == "summary" else ("user",)
-            self._assert_message(payload.triggering_message_id, payload.chat_id, allowed_roles)
-        else:
-            self._assert_native_owner(owner, native)
-        existing = self._session.get(ModelRun, payload.run_id)
-        if existing is not None:
-            self._assert_same_start(existing, payload)
-            return existing
-        native_key = (
-            canonical_raven_provenance_key(
-                record_type="model_run",
-                values=(
-                    native.owner_user_id, native.site, native.channel_id,
-                    native.message_id, str(payload.native_source_revision), str(payload.run_id),
-                ),
-            )
-            if native is not None else None
-        )
-        run = ModelRun(
-            id=payload.run_id,
-            chat_id=payload.chat_id,
-            raven_owner_user_id=native.owner_user_id if native else None,
-            raven_site=native.site if native else None,
-            raven_channel_id=native.channel_id if native else None,
-            raven_triggering_message_id=native.message_id if native else None,
-            raven_source_revision=payload.native_source_revision if native else None,
-            raven_provenance_key=native_key,
-            triggering_message_id=payload.triggering_message_id,
-            logical_request_id=payload.logical_request_id,
-            invocation_kind=payload.invocation_kind,
-            outcome="started",
-            provider=payload.provider,
-            configured_model=payload.configured_model,
-            prompt_version=payload.prompt_version,
-            prompt_messages=([message.model_dump(mode="json") for message in payload.prompt_messages]
-                             if payload.prompt_messages is not None else None),
-            request_parameters=(payload.request_parameters.model_dump(mode="json")
-                                if payload.request_parameters is not None else None),
-            input_attachment=(payload.input_attachment.model_dump(mode="json")
-                              if payload.input_attachment is not None else None),
-        )
-        self._session.add(run)
-        return run
-
-    def finish_model_run(
-        self,
-        *,
-        owner: StudentAccessContext | DevSessionOwner,
-        run_id: UUID,
-        payload: ModelRunFinish,
-        native_ref: RavenMessageRef | None = None,
-        native_source_revision: int = 0,
-    ) -> ModelRun:
-        validate_uuid(run_id, "run_id")
-        run = self._session.scalar(select(ModelRun).where(ModelRun.id == run_id).with_for_update())
-        if run is None:
-            raise AnalyticsNotFound("model run is not accessible")
-        # Keep ModelRun -> Chat ordering for projection rows. Native rows have
-        # no fabricated Chat and are authorized from their complete provenance.
-        chat = self._owned_chat(owner, run.chat_id, lock=True) if run.chat_id is not None else None
-        if run.chat_id is None:
-            self._assert_native_run_owner(owner, run)
-            if native_ref is None:
-                raise AnalyticsNotFound("verified native source is required to finish this run")
-            if (run.raven_owner_user_id, run.raven_site, run.raven_channel_id, run.raven_triggering_message_id, run.raven_source_revision) != (
-                native_ref.owner_user_id, native_ref.site, native_ref.channel_id, native_ref.message_id, native_source_revision,
-            ):
-                raise AnalyticsNotFound("native source does not match this model run")
-        elif native_ref is not None:
-            raise AnalyticsConflict("legacy model run cannot carry native provenance")
-        if run.outcome != "started":
-            self._assert_same_finish(run, payload)
-            return run
-        run.outcome = payload.outcome
-        run.gateway_request_id = payload.gateway_request_id
-        run.upstream_http_status = payload.upstream_http_status
-        run.failure_kind = payload.failure_kind
-        run.returned_model = payload.returned_model
-        run.completed_at = _database_utc(payload.completed_at or utc_now())
-        run.latency_ms = payload.latency_ms
-        run.input_tokens = payload.input_tokens
-        run.output_tokens = payload.output_tokens
-        run.total_tokens = payload.total_tokens
-        run.cached_tokens = payload.cached_tokens
-        run.usage_source = payload.usage_source
-        run.finish_reason = payload.finish_reason
-        if payload.total_tokens is not None and chat is not None:
-            chat.total_tokens_used += payload.total_tokens
-        return run
-
-    def finalize_model_run_answer(
-        self, *, owner: StudentAccessContext | DevSessionOwner, run_id: UUID, answer_message_id: UUID
-    ) -> ModelRun:
-        """Bind a committed reply after terminal usage was already accounted."""
-
-        validate_uuid(run_id, "run_id")
-        run = self._session.scalar(select(ModelRun).where(ModelRun.id == run_id).with_for_update())
-        if run is None:
-            raise AnalyticsNotFound("model run is not accessible")
-        self._owned_chat(owner, run.chat_id, lock=True)
-        self._message(answer_message_id, run.chat_id, "assistant", lock=True)
-        if run.outcome != "succeeded":
-            raise AnalyticsConflict("only a succeeded run can bind an assistant reply")
-        if run.answer_message_id is not None and run.answer_message_id != answer_message_id:
-            raise AnalyticsConflict("model run is already bound to another assistant reply")
-        if run.answer_message_id == answer_message_id:
-            return run
-        run.answer_message_id = answer_message_id
-        return run
-
-    def bind_model_run_answer(
-        self, *, owner: StudentAccessContext | DevSessionOwner, run_id: UUID, answer_message_id: UUID
-    ) -> ModelRun:
-        """Compatibility name for callers that have not moved to ``finalize``."""
-
-        return self.finalize_model_run_answer(
-            owner=owner, run_id=run_id, answer_message_id=answer_message_id
-        )
-
-    def bind_native_model_run_answer(
-        self,
-        *,
-        owner: StudentAccessContext,
-        run_id: UUID,
-        native_answer: RavenMessageRef,
-    ) -> ModelRun:
-        """Bind only the callback-confirmed Raven answer reference.
-
-        This is idempotent for the same native reply and never invents a
-        projected Message UUID.
-        """
-        validate_uuid(run_id, "run_id")
-        run = self._session.scalar(select(ModelRun).where(ModelRun.id == run_id).with_for_update())
-        if run is None or run.chat_id is not None:
-            raise AnalyticsNotFound("native model run is not accessible")
-        self._assert_native_run_owner(owner, run)
-        if (run.raven_owner_user_id, run.raven_site, run.raven_channel_id) != (
-            native_answer.owner_user_id, native_answer.site, native_answer.channel_id,
-        ):
-            raise AnalyticsNotFound("native answer does not belong to this run")
-        if run.outcome != "succeeded":
-            raise AnalyticsConflict("only a succeeded native run can bind a callback receipt")
-        if run.raven_answer_message_id is not None and run.raven_answer_message_id != native_answer.message_id:
-            raise AnalyticsConflict("native model run is already bound to another answer")
-        run.raven_answer_message_id = native_answer.message_id
-        return run
-
-    def reconcile_native_answer_run(
-        self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
-    ) -> ModelRun | None:
-        """Bind exactly the callback receipt's succeeded answer run, never a guess."""
-        try:
-            job_id = UUID(logical_request_id)
-        except (TypeError, ValueError):
-            raise AnalyticsConflict("native logical request ID must be a job UUID") from None
-        job = self._session.get(RagChatJob, job_id)
-        if (
-            job is None or job.kind != "answer" or job.chat_id is not None
-            or job.owner_user_id != native_answer.owner_user_id or job.site != native_answer.site
-            or job.channel_id != native_answer.channel_id
-            or job.state != "delivered"
-            or job.raven_reply_message_id != native_answer.message_id
-        ):
-            raise AnalyticsNotFound("native delivery receipt does not match a durable answer job")
-        runs = list(self._session.scalars(
-            select(ModelRun).where(
-                ModelRun.chat_id.is_(None),
-                ModelRun.logical_request_id == logical_request_id,
-                ModelRun.invocation_kind == "answer",
-                ModelRun.outcome == "succeeded",
-                ModelRun.raven_owner_user_id == native_answer.owner_user_id,
-                ModelRun.raven_site == native_answer.site,
-                ModelRun.raven_channel_id == native_answer.channel_id,
-                ModelRun.raven_triggering_message_id == job.question_message_id,
-                ModelRun.raven_source_revision == job.source_revision,
-            ).with_for_update()
-        ))
-        if not runs:
-            return None
-        if len(runs) != 1:
-            raise AnalyticsConflict("native logical request ID has ambiguous succeeded runs")
-        return self.bind_native_model_run_answer(owner=owner, run_id=runs[0].id, native_answer=native_answer)
-
-    def reconcile_unbound_raven_answer_runs(
-        self, *, limit: int = 100, native_only: bool | None = None
-    ) -> int:
-        """Repair committed Raven replies without issuing another model request.
-
-        Only jobs whose deterministic persisted answer is already recorded are
-        eligible. Local anonymous runs intentionally do not enter this scan:
-        they have no durable job binding from which an answer can be inferred.
-        """
-
-        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
-            raise ValueError("limit must be between 1 and 100")
-        if native_only is not None and not isinstance(native_only, bool):
-            raise ValueError("native_only must be a boolean or None")
-        legacy_candidate = and_(
-            ModelRun.chat_id.is_not(None),
-            ModelRun.answer_message_id.is_(None),
-            RagChatJob.chat_id.is_not(None),
-            RagChatJob.answer_message_id.is_not(None),
-        )
-        native_candidate = and_(
-            ModelRun.chat_id.is_(None),
-            ModelRun.raven_answer_message_id.is_(None),
-            RagChatJob.chat_id.is_(None),
-            RagChatJob.state == "delivered",
-            RagChatJob.raven_reply_message_id.is_not(None),
-        )
-        candidate_scope = (
-            native_candidate if native_only is True else legacy_candidate if native_only is False
-            else or_(legacy_candidate, native_candidate)
-        )
-        candidates = list(
-            self._session.scalars(
-                select(ModelRun)
-                .join(
-                    RagChatJob,
-                    cast(RagChatJob.id, String(36))
-                    == ModelRun.logical_request_id,
-                )
-                .where(
-                    ModelRun.invocation_kind == "answer",
-                    ModelRun.outcome == "succeeded",
-                    ModelRun.logical_request_id.is_not(None),
-                    candidate_scope,
-                )
-                .order_by(ModelRun.completed_at.asc(), ModelRun.id.asc())
-                .limit(limit)
-                .with_for_update(skip_locked=True)
-            )
-        )
-        repaired = 0
-        for run in candidates:
-            try:
-                job_id = UUID(run.logical_request_id or "")
-            except ValueError:
-                continue
-            try:
-                # One stale/conflicting receipt must not roll back another
-                # valid repair selected by this bounded maintenance pass.
-                with self._session.begin_nested():
-                    job = self._session.get(RagChatJob, job_id)
-                    if job is None or job.kind != "answer":
-                        continue
-                    owner = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
-                    if job.chat_id is None:
-                        if job.state != "delivered" or not all((job.site, job.channel_id, job.raven_reply_message_id)):
-                            continue
-                        native_answer = RavenMessageRef(
-                            owner_user_id=job.owner_user_id,
-                            site=job.site,
-                            channel_id=job.channel_id,
-                            message_id=job.raven_reply_message_id,
-                        )
-                        bound = self.reconcile_native_answer_run(
-                            owner=owner,
-                            logical_request_id=run.logical_request_id or "",
-                            native_answer=native_answer,
-                        )
-                        if bound is None:
-                            continue
-                    else:
-                        if job.chat_id != run.chat_id or job.answer_message_id is None:
-                            continue
-                        self.finalize_model_run_answer(
-                            owner=owner,
-                            run_id=run.id,
-                            answer_message_id=job.answer_message_id,
-                        )
-                    repaired += 1
-            except (AnalyticsConflict, AnalyticsNotFound):
-                continue
-        return repaired
-
-    def unresolved_answer_run(
-        self,
-        *,
-        owner: StudentAccessContext | DevSessionOwner,
-        chat_id: UUID,
-        triggering_message_id: UUID,
-        logical_request_id: str,
-    ) -> str | None:
-        """Return a blocking lifecycle state for the exact source replay key.
-
-        Failed pre-dispatch admissions are deliberately absent from this query,
-        so callers may create a fresh run only for that proven-safe case.
-        Successful runs without a reply stay blocking because an answer may
-        have been committed while the bind transaction was interrupted.
-        """
-
-        self._owned_chat(owner, chat_id)
-        self._assert_message(triggering_message_id, chat_id, ("user",))
-        run = self._session.scalar(
-            select(ModelRun)
-            .where(
-                ModelRun.chat_id == chat_id,
-                ModelRun.triggering_message_id == triggering_message_id,
-                ModelRun.logical_request_id == logical_request_id,
-                ModelRun.invocation_kind == "answer",
-                or_(
-                    ModelRun.outcome.in_(("started", "uncertain")),
-                    and_(ModelRun.outcome == "succeeded", ModelRun.answer_message_id.is_(None)),
-                    and_(
-                        ModelRun.outcome == "failed",
-                        or_(
-                            ModelRun.failure_kind.is_(None),
-                            ModelRun.failure_kind != "gateway_admission_rejected",
-                        ),
-                    ),
-                ),
-            )
-            .order_by(ModelRun.started_at.desc(), ModelRun.id.desc())
-            .limit(1)
-        )
-        return run.outcome if run is not None else None
-
-    def record_chat_event(
-        self, *, owner: StudentAccessContext | DevSessionOwner, payload: ChatEventCreate
-    ) -> ChatEventRecord:
-        self._owned_chat(owner, payload.chat_id, lock=True)
-        existing = self._session.get(ChatEvent, payload.event_id)
-        if existing is not None:
-            if (existing.chat_id, existing.ui_session_id, existing.event_type) != (
-                payload.chat_id, payload.ui_session_id, payload.event_type,
-            ):
-                raise AnalyticsConflict("event ID is already bound to different data")
-            return ChatEventRecord(status="deduplicated", event_id=existing.id)
-        now = utc_now()
-        bucket = _event_bucket(now)
-        duplicate = self._session.scalar(
-            select(ChatEvent).where(
-                ChatEvent.chat_id == payload.chat_id,
-                ChatEvent.ui_session_id == payload.ui_session_id,
-                ChatEvent.event_type == payload.event_type,
-                ChatEvent.bucket_started_at == bucket,
-            )
-        )
-        if duplicate is not None:
-            return ChatEventRecord(status="deduplicated", event_id=duplicate.id)
-        count = self._session.scalar(
-            select(func.count()).select_from(ChatEvent).where(
-                ChatEvent.chat_id == payload.chat_id,
-                ChatEvent.bucket_started_at == bucket,
-            )
-        )
-        if count is not None and count >= 8:
-            raise AnalyticsRateLimited("chat event rate limit exceeded")
-        event = ChatEvent(
-            id=payload.event_id,
-            chat_id=payload.chat_id,
-            ui_session_id=payload.ui_session_id,
-            event_type=payload.event_type,
-            bucket_started_at=bucket,
-            received_at=now,
-        )
-        try:
-            with self._session.begin_nested():
-                self._session.add(event)
-                self._session.flush()
-        except IntegrityError:
-            duplicate = self._session.scalar(
-                select(ChatEvent).where(
-                    ChatEvent.chat_id == payload.chat_id,
-                    ChatEvent.ui_session_id == payload.ui_session_id,
-                    ChatEvent.event_type == payload.event_type,
-                    ChatEvent.bucket_started_at == bucket,
-                ).with_for_update()
-            )
-            if duplicate is None:
-                raise
-            return ChatEventRecord(status="deduplicated", event_id=duplicate.id)
-        return ChatEventRecord(status="recorded", event_id=event.id)
-
-    def record_retrieval_results(
-        self,
-        *,
-        owner: StudentAccessContext | DevSessionOwner,
-        chat_id: UUID,
-        retrieval_request_id: UUID,
-        model_run_id: UUID | None,
-        results: Sequence[RetrievalResultCreate],
-    ) -> tuple[RetrievalResult, ...]:
-        self._owned_chat(owner, chat_id)
-        validate_uuid(retrieval_request_id, "retrieval_request_id")
-        if not results:
-            return ()
-        if model_run_id is not None:
-            validate_uuid(model_run_id, "model_run_id")
-            run = self._session.get(ModelRun, model_run_id)
-            if run is None or run.chat_id != chat_id:
-                raise AnalyticsNotFound("model run is not accessible in this chat")
-        recorded: list[RetrievalResult] = []
-        for result in results:
-            self._assert_message(result.query_message_id, chat_id, "user")
-            existing = self._session.get(RetrievalResult, result.result_id)
-            if existing is not None:
-                self._assert_same_retrieval(existing, chat_id, retrieval_request_id, model_run_id, result)
-                recorded.append(existing)
-                continue
-            row = RetrievalResult(
-                id=result.result_id,
-                chat_id=chat_id,
-                query_message_id=result.query_message_id,
-                retrieval_request_id=retrieval_request_id,
-                model_run_id=model_run_id,
-                provider=result.provider,
-                collection_name=result.collection_name,
-                document_id=result.document_id,
-                chunk_id=result.chunk_id,
-                selected_rank=result.selected_rank,
-                vector_score=result.vector_score,
-                reranker_score=result.reranker_score,
-            )
-            self._session.add(row)
-            recorded.append(row)
-        return tuple(recorded)
-
-    def set_message_feedback(
-        self,
-        *,
-        owner: StudentAccessContext | DevSessionOwner,
-        payload: MessageFeedbackUpsert,
-    ) -> MessageFeedback | None:
-        self._owned_chat(owner, payload.chat_id)
-        message = self._message(payload.message_id, payload.chat_id, "assistant", lock=True)
-        existing = self._session.scalar(
-            select(MessageFeedback).where(MessageFeedback.message_id == payload.message_id).with_for_update()
-        )
-        if _is_empty_feedback(payload):
-            message.feedback = None
-            if existing is not None:
-                self._session.delete(existing)
-            return None
-        if existing is None:
-            existing = MessageFeedback(chat_id=payload.chat_id, message_id=payload.message_id)
-            self._session.add(existing)
-        existing.feedback = payload.feedback
-        existing.reason_code = payload.reason_code
-        existing.detail = payload.detail
-        existing.suggested_answer = payload.suggested_answer
-        message.feedback = payload.feedback
-        return existing
-
-    def create_training_draft(self, *, payload: TrainingExampleDraftCreate) -> TrainingExample:
-        self._chat(payload.chat_id)
-        question = self._message(payload.question_message_id, payload.chat_id, "user")
-        answer = self._message(payload.answer_message_id, payload.chat_id, "assistant", lock=True)
-        self._assert_training_run(
-            payload.model_run_id, payload.chat_id, payload.question_message_id, payload.answer_message_id
-        )
-        feedback = self._assert_training_feedback(payload.source_feedback_id, payload.chat_id, payload.answer_message_id)
-        if payload.use_suggested_answer and (feedback is None or not feedback.suggested_answer):
-            raise AnalyticsConflict("a selected feedback correction is required")
-        existing = self._session.scalar(
-            select(TrainingExample).where(TrainingExample.answer_message_id == payload.answer_message_id).with_for_update()
-        )
-        completion = feedback.suggested_answer if payload.use_suggested_answer else answer.content
-        if existing is not None:
-            self._assert_same_training_draft(existing, payload, question.content, completion)
-            return existing
-        example = TrainingExample(
-            chat_id=payload.chat_id,
-            question_message_id=payload.question_message_id,
-            answer_message_id=payload.answer_message_id,
-            source_feedback_id=payload.source_feedback_id,
-            model_run_id=payload.model_run_id,
-            prompt_snapshot=question.content,
-            completion_snapshot=completion,
-            dataset_version=payload.dataset_version,
-            eligible=False,
-            review_state="pending",
-        )
-        self._session.add(example)
-        return example
-
     def review_training_example(
         self, *, example_id: UUID, reviewer_user_id: str, payload: TrainingExampleReview
     ) -> TrainingExample:
@@ -684,18 +179,17 @@ class AnalyticsRepository:
             ChatEvent.chat_id.is_(None), ChatEvent.raven_owner_user_id == user_id,
             ChatEvent.received_at >= start, ChatEvent.received_at < end,
         )
+        # ``answering``'s published projections, each a fresh alias: a
+        # question is an accepted native answer job, a run a native model run,
+        # both already restricted to the window.
+        job_rows = accepted_answer_questions(start_at=start, end_at=end, name="native_analytics_job_keys")
         job_keys = select(
-            RagChatJob.site.label("site"), RagChatJob.channel_id.label("channel")
-        ).where(
-            RagChatJob.chat_id.is_(None), RagChatJob.owner_user_id == user_id,
-            RagChatJob.kind == "answer", RagChatJob.accepted_at >= start, RagChatJob.accepted_at < end,
-        )
+            job_rows.c.site.label("site"), job_rows.c.channel_id.label("channel")
+        ).where(job_rows.c.owner_user_id == user_id)
+        run_rows = native_model_runs(start_at=start, end_at=end, name="native_analytics_run_keys")
         run_keys = select(
-            ModelRun.raven_site.label("site"), ModelRun.raven_channel_id.label("channel")
-        ).where(
-            ModelRun.chat_id.is_(None), ModelRun.raven_owner_user_id == user_id,
-            ModelRun.started_at >= start, ModelRun.started_at < end,
-        )
+            run_rows.c.site.label("site"), run_rows.c.channel_id.label("channel")
+        ).where(run_rows.c.owner_user_id == user_id)
         keys = union_all(event_keys, job_keys, run_keys).subquery("native_analytics_keys")
         conversations = select(keys.c.site, keys.c.channel).where(
             keys.c.site.is_not(None), keys.c.channel.is_not(None)
@@ -715,31 +209,23 @@ class AnalyticsRepository:
             ChatEvent.raven_site == conversations.c.site, ChatEvent.raven_channel_id == conversations.c.channel,
             ChatEvent.received_at >= start, ChatEvent.received_at < end,
         ).scalar_subquery()
-        questions = select(func.count()).where(
-            RagChatJob.chat_id.is_(None), RagChatJob.owner_user_id == user_id,
-            RagChatJob.site == conversations.c.site, RagChatJob.channel_id == conversations.c.channel,
-            RagChatJob.kind == "answer", RagChatJob.accepted_at >= start, RagChatJob.accepted_at < end,
+        question_rows = accepted_answer_questions(start_at=start, end_at=end, name="native_analytics_questions")
+        questions = select(func.count()).select_from(question_rows).where(
+            question_rows.c.owner_user_id == user_id,
+            question_rows.c.site == conversations.c.site, question_rows.c.channel_id == conversations.c.channel,
         ).scalar_subquery()
-        runs = select(func.count()).where(
-            ModelRun.chat_id.is_(None), ModelRun.raven_owner_user_id == user_id,
-            ModelRun.raven_site == conversations.c.site, ModelRun.raven_channel_id == conversations.c.channel,
-            ModelRun.started_at >= start, ModelRun.started_at < end,
-        ).scalar_subquery()
-        input_tokens = select(func.sum(ModelRun.input_tokens)).where(
-            ModelRun.chat_id.is_(None), ModelRun.raven_owner_user_id == user_id,
-            ModelRun.raven_site == conversations.c.site, ModelRun.raven_channel_id == conversations.c.channel,
-            ModelRun.started_at >= start, ModelRun.started_at < end,
-        ).scalar_subquery()
-        output_tokens = select(func.sum(ModelRun.output_tokens)).where(
-            ModelRun.chat_id.is_(None), ModelRun.raven_owner_user_id == user_id,
-            ModelRun.raven_site == conversations.c.site, ModelRun.raven_channel_id == conversations.c.channel,
-            ModelRun.started_at >= start, ModelRun.started_at < end,
-        ).scalar_subquery()
-        total_tokens = select(func.sum(ModelRun.total_tokens)).where(
-            ModelRun.chat_id.is_(None), ModelRun.raven_owner_user_id == user_id,
-            ModelRun.raven_site == conversations.c.site, ModelRun.raven_channel_id == conversations.c.channel,
-            ModelRun.started_at >= start, ModelRun.started_at < end,
-        ).scalar_subquery()
+
+        def run_aggregate(aggregate, name: str):
+            rows = native_model_runs(start_at=start, end_at=end, name=name)
+            return select(aggregate(rows)).select_from(rows).where(
+                rows.c.owner_user_id == user_id,
+                rows.c.site == conversations.c.site, rows.c.channel_id == conversations.c.channel,
+            ).scalar_subquery()
+
+        runs = run_aggregate(lambda rows: func.count(), "native_analytics_runs")
+        input_tokens = run_aggregate(lambda rows: func.sum(rows.c.input_tokens), "native_analytics_input_tokens")
+        output_tokens = run_aggregate(lambda rows: func.sum(rows.c.output_tokens), "native_analytics_output_tokens")
+        total_tokens = run_aggregate(lambda rows: func.sum(rows.c.total_tokens), "native_analytics_total_tokens")
         rows = self._session.execute(
             select(
                 literal("native"), literal(None), conversations.c.site, conversations.c.channel,
@@ -780,19 +266,15 @@ class AnalyticsRepository:
             ).select_from(event_rows)
         ).one()
         focus_row = self._aggregate_observed_focus(owner=owner, start_at=start, end_at=end)
+        question_rows = accepted_answer_questions(start_at=start, end_at=end, name="analytics_native_questions")
         native_question_row = self._session.execute(
-            select(func.count().label("question_count")).select_from(RagChatJob).where(
-                RagChatJob.kind == "answer", RagChatJob.chat_id.is_(None),
-                RagChatJob.accepted_at >= start, RagChatJob.accepted_at < end,
-                *self._native_job_owner_scope(owner),
+            select(func.count().label("question_count")).select_from(question_rows).where(
+                *self._native_owner_scope(owner, question_rows),
             )
         ).one()
+        run_rows = native_model_runs(start_at=start, end_at=end, name="analytics_native_runs")
         native_run_row = self._session.execute(
-            self._model_run_aggregate_statement(
-                ModelRun.chat_id.is_(None),
-                (ModelRun.started_at >= start, ModelRun.started_at < end, *self._native_run_owner_scope(owner)),
-                join_chat=False,
-            )
+            self._model_run_aggregate_statement(run_rows, self._native_owner_scope(owner, run_rows))
         ).one()
         run_fields = (
             "model_run_count", "succeeded_run_count", "failed_run_count", "uncertain_run_count",
@@ -817,47 +299,39 @@ class AnalyticsRepository:
         )
 
     @staticmethod
-    def _model_run_aggregate_statement(provenance_condition, scope, *, join_chat: bool):
-        known_usage = ModelRun.usage_source.in_(("upstream_reported", "gateway_reported"))
-        unknown_usage = or_(ModelRun.usage_source.is_(None), ModelRun.usage_source == "unavailable")
+    def _model_run_aggregate_statement(runs, scope):
+        """Aggregate ``answering``'s ``native_model_runs`` projection ``runs``."""
+        known_usage = runs.c.usage_source.in_(("upstream_reported", "gateway_reported"))
+        unknown_usage = or_(runs.c.usage_source.is_(None), runs.c.usage_source == "unavailable")
         statement = select(
             func.count().label("model_run_count"),
-            func.sum(case((ModelRun.outcome == "succeeded", 1), else_=0)).label("succeeded_run_count"),
-            func.sum(case((ModelRun.outcome == "failed", 1), else_=0)).label("failed_run_count"),
-            func.sum(case((ModelRun.outcome == "uncertain", 1), else_=0)).label("uncertain_run_count"),
-            func.sum(case((ModelRun.outcome == "started", 1), else_=0)).label("started_run_count"),
-            func.sum(case((ModelRun.outcome == "cancelled", 1), else_=0)).label("cancelled_run_count"),
+            func.sum(case((runs.c.outcome == "succeeded", 1), else_=0)).label("succeeded_run_count"),
+            func.sum(case((runs.c.outcome == "failed", 1), else_=0)).label("failed_run_count"),
+            func.sum(case((runs.c.outcome == "uncertain", 1), else_=0)).label("uncertain_run_count"),
+            func.sum(case((runs.c.outcome == "started", 1), else_=0)).label("started_run_count"),
+            func.sum(case((runs.c.outcome == "cancelled", 1), else_=0)).label("cancelled_run_count"),
             func.sum(case((known_usage, 1), else_=0)).label("known_usage_run_count"),
             func.sum(case((unknown_usage, 1), else_=0)).label("unknown_usage_run_count"),
-            func.sum(ModelRun.input_tokens).label("input_tokens"),
-            func.sum(ModelRun.output_tokens).label("output_tokens"),
-            func.sum(ModelRun.total_tokens).label("total_tokens"),
-            func.sum(case((ModelRun.input_tokens.is_(None), 1), else_=0)).label("input_tokens_unknown_count"),
-            func.sum(case((ModelRun.output_tokens.is_(None), 1), else_=0)).label("output_tokens_unknown_count"),
-            func.sum(case((ModelRun.total_tokens.is_(None), 1), else_=0)).label("total_tokens_unknown_count"),
-            func.count(ModelRun.latency_ms).label("latency_count"),
-            func.avg(ModelRun.latency_ms).label("average_latency_ms"),
-        ).select_from(ModelRun)
-        if join_chat:
-            statement = statement.join(Chat, Chat.id == ModelRun.chat_id)
-        return statement.where(provenance_condition, *scope)
+            func.sum(runs.c.input_tokens).label("input_tokens"),
+            func.sum(runs.c.output_tokens).label("output_tokens"),
+            func.sum(runs.c.total_tokens).label("total_tokens"),
+            func.sum(case((runs.c.input_tokens.is_(None), 1), else_=0)).label("input_tokens_unknown_count"),
+            func.sum(case((runs.c.output_tokens.is_(None), 1), else_=0)).label("output_tokens_unknown_count"),
+            func.sum(case((runs.c.total_tokens.is_(None), 1), else_=0)).label("total_tokens_unknown_count"),
+            func.count(runs.c.latency_ms).label("latency_count"),
+            func.avg(runs.c.latency_ms).label("average_latency_ms"),
+        ).select_from(runs)
+        return statement.where(*scope)
 
     @staticmethod
-    def _native_run_owner_scope(owner: StudentAccessContext | DevSessionOwner | None):
+    def _native_owner_scope(owner: StudentAccessContext | DevSessionOwner | None, rows):
+        """Owner filter over an ``answering`` projection's ``owner_user_id``."""
         if owner is None:
             return ()
         if isinstance(owner, DevSessionOwner):
-            # Native Raven records always have a verified ERP owner.
+            # Native Raven jobs and runs always have a verified ERP owner.
             return (false(),)
-        return (ModelRun.raven_owner_user_id == validate_access_user_id(owner.user_id),)
-
-    @staticmethod
-    def _native_job_owner_scope(owner: StudentAccessContext | DevSessionOwner | None):
-        if owner is None:
-            return ()
-        if isinstance(owner, DevSessionOwner):
-            return (false(),)
-        return (RagChatJob.owner_user_id == validate_access_user_id(owner.user_id),)
+        return (rows.c.owner_user_id == validate_access_user_id(owner.user_id),)
 
     @staticmethod
     def _native_event_owner_scope(owner: StudentAccessContext | DevSessionOwner | None):
@@ -1108,142 +582,6 @@ class AnalyticsRepository:
             review_state="approved", dataset_version=dataset_version, before=before, limit=limit, eligible_only=True
         )
 
-    @staticmethod
-    def _assert_native_owner(owner: StudentAccessContext | DevSessionOwner, native: RavenMessageRef) -> None:
-        if isinstance(owner, DevSessionOwner) or validate_access_user_id(owner.user_id) != native.owner_user_id:
-            raise AnalyticsNotFound("native Raven source is not accessible")
-
-    @staticmethod
-    def _assert_native_run_owner(owner: StudentAccessContext | DevSessionOwner, run: ModelRun) -> None:
-        if isinstance(owner, DevSessionOwner) or run.raven_owner_user_id != validate_access_user_id(owner.user_id):
-            raise AnalyticsNotFound("native model run is not accessible")
-
-    def _owned_chat(
-        self, owner: StudentAccessContext | DevSessionOwner, chat_id: UUID, *, lock: bool = False
-    ) -> Chat:
-        chat = self._chat(chat_id, lock=lock)
-        if isinstance(owner, DevSessionOwner):
-            if chat.dev_session_id != validate_dev_session_digest(owner.digest):
-                raise ChatNotFound("chat is not accessible to this development session")
-        elif chat.user_id != validate_access_user_id(owner.user_id):
-            raise ChatNotFound("chat is not accessible to this user")
-        return chat
-
-    @staticmethod
-    def _owner_filter(owner: StudentAccessContext | DevSessionOwner):
-        if isinstance(owner, DevSessionOwner):
-            return Chat.dev_session_id == validate_dev_session_digest(owner.digest)
-        return Chat.user_id == validate_access_user_id(owner.user_id)
-
-    def _chat(self, chat_id: UUID, *, lock: bool = False) -> Chat:
-        validate_uuid(chat_id, "chat_id")
-        statement = select(Chat).where(Chat.id == chat_id)
-        if lock:
-            statement = statement.with_for_update()
-        chat = self._session.scalar(statement)
-        if chat is None:
-            raise ChatNotFound("chat is not accessible")
-        return chat
-
-    def _assert_message(self, message_id: UUID | None, chat_id: UUID, roles: tuple[str, ...]) -> None:
-        if message_id is not None:
-            validate_uuid(message_id, "message_id")
-            message = self._session.scalar(
-                select(Message).where(
-                    Message.id == message_id,
-                    Message.chat_id == chat_id,
-                    Message.role.in_(roles),
-                )
-            )
-            if message is None:
-                raise AnalyticsNotFound("message is not available in this chat")
-
-    def _message(self, message_id: UUID, chat_id: UUID, role: str, *, lock: bool = False) -> Message:
-        validate_uuid(message_id, "message_id")
-        statement = select(Message).where(Message.id == message_id, Message.chat_id == chat_id, Message.role == role)
-        if lock:
-            statement = statement.with_for_update()
-        message = self._session.scalar(statement)
-        if message is None:
-            raise AnalyticsNotFound("message is not available in this chat")
-        return message
-
-    def _assert_training_run(
-        self, run_id: UUID | None, chat_id: UUID, question_message_id: UUID, answer_message_id: UUID
-    ) -> None:
-        if run_id is None:
-            return
-        run = self._session.get(ModelRun, run_id)
-        if (
-            run is None
-            or run.chat_id != chat_id
-            or run.triggering_message_id != question_message_id
-            or run.answer_message_id != answer_message_id
-        ):
-            raise AnalyticsNotFound("model run does not match the training source")
-
-    def _assert_training_feedback(self, feedback_id: UUID | None, chat_id: UUID, answer_message_id: UUID) -> MessageFeedback | None:
-        if feedback_id is None:
-            return None
-        feedback = self._session.get(MessageFeedback, feedback_id)
-        if feedback is None or feedback.chat_id != chat_id or feedback.message_id != answer_message_id:
-            raise AnalyticsNotFound("feedback does not match the training source")
-        return feedback
-
-    @staticmethod
-    def _assert_same_start(run: ModelRun, payload: ModelRunStart) -> None:
-        prompt_messages = (
-            [message.model_dump(mode="json") for message in payload.prompt_messages]
-            if payload.prompt_messages is not None
-            else None
-        )
-        request_parameters = (
-            payload.request_parameters.model_dump(mode="json") if payload.request_parameters is not None else None
-        )
-        input_attachment = (
-            payload.input_attachment.model_dump(mode="json") if payload.input_attachment is not None else None
-        )
-        native = payload.native_ref
-        if (run.chat_id, run.raven_owner_user_id, run.raven_site, run.raven_channel_id,
-            run.raven_triggering_message_id, run.triggering_message_id, run.invocation_kind, run.provider,
-            run.configured_model, run.logical_request_id, run.prompt_version, run.prompt_messages,
-            run.request_parameters, run.input_attachment) != (
-            payload.chat_id, native.owner_user_id if native else None, native.site if native else None,
-            native.channel_id if native else None, native.message_id if native else None,
-            payload.triggering_message_id, payload.invocation_kind, payload.provider, payload.configured_model,
-            payload.logical_request_id, payload.prompt_version, prompt_messages, request_parameters, input_attachment,
-        ):
-            raise AnalyticsConflict("model run ID is already bound to different data")
-
-    @staticmethod
-    def _assert_same_finish(run: ModelRun, payload: ModelRunFinish) -> None:
-        fields = ("outcome", "gateway_request_id", "upstream_http_status", "failure_kind", "returned_model",
-                  "latency_ms", "input_tokens", "output_tokens", "total_tokens", "cached_tokens",
-                  "usage_source", "finish_reason")
-        if any(getattr(run, field) != getattr(payload, field) for field in fields):
-            raise AnalyticsConflict("model run is already finished with different data")
-
-    @staticmethod
-    def _assert_same_retrieval(
-        row: RetrievalResult, chat_id: UUID, retrieval_request_id: UUID, model_run_id: UUID | None, payload: RetrievalResultCreate
-    ) -> None:
-        if (row.chat_id, row.retrieval_request_id, row.model_run_id, row.query_message_id, row.provider, row.collection_name,
-            row.document_id, row.chunk_id, row.selected_rank, row.vector_score, row.reranker_score) != (
-            chat_id, retrieval_request_id, model_run_id, payload.query_message_id, payload.provider, payload.collection_name,
-            payload.document_id, payload.chunk_id, payload.selected_rank, payload.vector_score, payload.reranker_score,
-        ):
-            raise AnalyticsConflict("retrieval result ID is already bound to different data")
-
-    @staticmethod
-    def _assert_same_training_draft(
-        example: TrainingExample, payload: TrainingExampleDraftCreate, prompt: str, completion: str
-    ) -> None:
-        if (example.chat_id, example.question_message_id, example.model_run_id, example.source_feedback_id,
-            example.dataset_version, example.prompt_snapshot, example.completion_snapshot) != (
-            payload.chat_id, payload.question_message_id, payload.model_run_id, payload.source_feedback_id,
-            payload.dataset_version, prompt, completion,
-        ):
-            raise AnalyticsConflict("training example already has a different immutable source")
 
 
 def _optional_int(value: object | None) -> int | None:
@@ -1265,19 +603,10 @@ def _weighted_average(
     return (((first or 0) * left) + ((second or 0) * right)) / (left + right)
 
 
-def _event_bucket(value: datetime) -> datetime:
-    normalized = _database_utc(value)
-    return normalized.replace(second=normalized.second - normalized.second % 15, microsecond=0)
-
-
 def _database_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
-
-
-def _is_empty_feedback(payload: MessageFeedbackUpsert) -> bool:
-    return not any((payload.feedback, payload.reason_code, payload.detail, payload.suggested_answer))
 
 
 def _analytics_window(start_at: datetime, end_at: datetime, limit: int) -> tuple[datetime, datetime]:

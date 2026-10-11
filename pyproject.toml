@@ -6,7 +6,16 @@ build-backend = "setuptools.build_meta"
 name = "raven-chat-bridge"
 version = "0.1.0"
 description = "Scoped Frappe/Raven bridge for the standalone MedMo chat service"
-requires-python = ">=3.10"
+# Floor only, with no `<3.13` upper bound on purpose. This distribution is
+# pip-installed into the Frappe bench virtualenv by
+# `infrastructure/raven_isolated/bootstrap.sh`, and that env is created by
+# `bench init` from whatever `python3` the digest-pinned `frappe/bench` image
+# puts on PATH (currently 3.14.7 via pyenv) -- an interpreter this repository
+# does not control. A hard upper bound there makes `pip install` fail outright
+# and breaks bootstrap. The 3.12 floor is still enforced for CI and every app
+# image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
+# nothing installs.
+requires-python = ">=3.12"
 dependencies = []
 
 [tool.bench]
@@ -22,3 +31,279 @@ where = ["infrastructure/frappe_raven_chat_bridge"]
 
 [tool.setuptools.package-data]
 raven_chat_bridge = ["modules.txt"]
+
+# ---------------------------------------------------------------------------
+# P1 modular-monolith enforcement. Tool configuration only.
+#
+# Every section below is MEASUREMENT. Nothing here rewrites application code
+# and nothing here is a build gate yet: `ruff` and `lint-imports` are invoked
+# non-gating by `make lint` (see Makefile). The single gate in P1 is the
+# violation ratchet in `test/boundaries/`, which fails only when the recorded
+# violation count INCREASES.
+#
+# Target module map (vertical business slices) lives in
+# `test/inventory/non_rag_inventory.py::MODULE_BY_PREFIX`, keyed by CURRENT
+# repository paths. P5 physically moves the files; when it does, only the keys
+# in that map and the module expressions below change -- never the rules.
+# ---------------------------------------------------------------------------
+
+[tool.ruff]
+# `scr/` is a PEP 420 namespace package mounted on sys.path by
+# `pytest.ini: pythonpath = .`, so the first-party root is the repo root.
+src = ["."]
+target-version = "py312"
+# Deliberately wide: the tree's existing style has 10,825 E501 hits. A narrow
+# limit would bury the boundary findings this phase exists to measure.
+line-length = 200
+extend-exclude = [
+  "scr/shared/build",
+  "scr/shared/raven_service_auth.egg-info",
+  "build",
+  "output",
+  ".cache",
+  "alembic/versions",
+]
+
+[tool.ruff.lint]
+select = [
+  "F",       # pyflakes: real defects (undefined names, unused imports)
+  "E",       # pycodestyle errors
+  "W",       # pycodestyle warnings
+  "I",       # isort: import ordering, a precondition for readable boundaries
+  "B",       # flake8-bugbear
+  "BLE",     # blind except -- required by the later exception-policy phase
+  "TID",     # flake8-tidy-imports -- relative-import and banned-API discipline
+  "PLC0415", # import-outside-top-level: every hand-broken import cycle
+  "ARG",     # unused arguments -- dead seams left by past refactors
+]
+ignore = [
+  # Style-only noise that would drown the boundary signal in this phase.
+  "E501",  # line-too-long (10,825 hits)
+  "E701",  # multiple-statements-on-one-line-colon
+  "E702",  # multiple-statements-on-one-line-semicolon
+  "E741",  # ambiguous-variable-name
+]
+
+[tool.ruff.lint.flake8-tidy-imports]
+# TID252. "parents", not "all", on purpose. A PARENT-relative import
+# (`from ..x import y`) reaches outside its own package and breaks the moment
+# P5 moves the file -- there are 91 of them. A same-package relative import
+# (`from .x import y`) survives the move intact; there are 244, and flagging
+# them would bury the 91 that matter under four times their own number.
+# The AST walker's `deep_relative_import` rule counts exactly the same set,
+# one violation per imported module rather than per imported name.
+ban-relative-imports = "parents"
+
+[tool.ruff.lint.per-file-ignores]
+# Modal deployment stubs and prepare scripts intentionally import inside
+# remote container function bodies; those imports never execute locally.
+"scr/gpu_modal/**/prepare.py" = ["PLC0415"]
+"scr/gpu_modal/**/modal_app.py" = ["PLC0415"]
+# Test support may shadow and re-import freely.
+"test/**" = ["ARG", "PLC0415"]
+
+# ---------------------------------------------------------------------------
+# import-linter (Grimp static graph; it parses, it never imports application
+# code, so no settings are read and no paid provider can be reached).
+#
+# COVERAGE LIMIT, deliberate and measured: `scr`, `scr.stores` and
+# `scr.stores.Orchestration` have no `__init__.py`, so they are PEP 420
+# namespace packages and Grimp refuses them as root packages.
+# Top-level MODULES (`scr/main.py`, `scr/observability.py`,
+# `scr/operational_metrics.py`, `scr/prompt_budget.py`,
+# `scr/model_cost_ledger.py`, `scr/library_errors.py`) cannot be root
+# packages either. The 13 roots below therefore cover 170 of the 180 files
+# under `scr/` (94%, measured 2026-10-06). The missing 10 files (those six
+# modules and the four in `scr/stores/Orchestration/`) ARE covered, with no
+# gap, by the pure-AST walker in
+# `test/inventory/non_rag_inventory.py`, which is the authoritative P1
+# measurement; import-linter is the independent second opinion.
+# ---------------------------------------------------------------------------
+
+[tool.importlinter]
+root_packages = [
+  "scr.DB",
+  "scr.controllers",
+  "scr.gpu_modal",
+  "scr.helper",
+  "scr.integrations",
+  "scr.routes",
+  "scr.shared",
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+include_external_packages = false
+exclude_type_checking_imports = false
+
+[[tool.importlinter.contracts]]
+# The composition root sits above the modules it wires. A `layers` contract
+# also reports every cycle between the named modules, which is how the
+# package-level cycle count is measured.
+name = "C1 layers: HTTP composition above application above persistence"
+type = "layers"
+layers = [
+  "scr.routes",
+  "scr.integrations",
+  "scr.stores.library : scr.stores.llm : scr.stores.documents : scr.stores.embeddings : scr.stores.rerankers : scr.stores.access",
+  "scr.DB",
+]
+exhaustive = false
+
+[[tool.importlinter.contracts]]
+# The worst single violation in the audit:
+# scr/DB/schemas/native_library.py imports from scr.integrations.raven_multimodal.
+name = "C2 forbidden: persistence must not import the application layer"
+type = "forbidden"
+source_modules = ["scr.DB"]
+forbidden_modules = ["scr.integrations"]
+
+[[tool.importlinter.contracts]]
+name = "C3 forbidden: persistence must not import domain stores"
+type = "forbidden"
+source_modules = ["scr.DB"]
+forbidden_modules = [
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+
+[[tool.importlinter.contracts]]
+name = "C4 forbidden: domain stores must not import the application layer"
+type = "forbidden"
+source_modules = [
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+forbidden_modules = ["scr.integrations", "scr.routes", "scr.controllers"]
+
+[[tool.importlinter.contracts]]
+# scr/gpu_modal/** is separately deployed and is NOT part of the monolith.
+# The gateway is the only boundary. `scr.observability` and
+# `scr.model_cost_ledger` are the documented technical-infrastructure
+# exemption; they are top-level modules and so are invisible to Grimp here,
+# which is why they are not listed as allowed.
+name = "C5 forbidden: the separately deployed GPU services must not reach into the monolith"
+type = "forbidden"
+source_modules = ["scr.gpu_modal"]
+forbidden_modules = [
+  "scr.DB",
+  "scr.integrations",
+  "scr.routes",
+  "scr.controllers",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.access",
+  "scr.stores.documents",
+]
+
+[[tool.importlinter.contracts]]
+name = "C6 forbidden: the monolith must not import the separately deployed GPU services"
+type = "forbidden"
+source_modules = [
+  "scr.DB",
+  "scr.integrations",
+  "scr.routes",
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+forbidden_modules = ["scr.gpu_modal"]
+
+[[tool.importlinter.contracts]]
+# Sibling independence, expressed on the only sibling set the current physical
+# layout actually exposes. The full slice-level independence check (library /
+# retrieval / conversation / answering / analytics / raven) cannot be written
+# against these paths because today's slices cut across packages; it is
+# enforced by MODULE_BY_PREFIX + ALLOWED_MODULE_EDGES in the AST walker, and
+# becomes expressible here at P5.
+name = "C7 independence: sibling domain stores"
+type = "independence"
+modules = [
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+
+[[tool.importlinter.contracts]]
+# Legacy, excluded-RAG controllers and their route schemas are quarantined:
+# nothing outside the legacy quarantine may import them.
+name = "C8 forbidden: legacy controllers are a quarantine, not a dependency"
+type = "forbidden"
+source_modules = [
+  "scr.DB",
+  "scr.integrations",
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+forbidden_modules = ["scr.controllers"]
+
+[[tool.importlinter.contracts]]
+# `forbidden` on module-private packages. Wildcards, so the rule is LIVE now
+# and already protects the `_internal` packages P5 will create: a contract
+# whose expressions match nothing is reported KEPT, not skipped. The AST
+# walker enforces the same thing as `private_name_import`.
+name = "C9 forbidden: nothing may import through another module's private internals"
+type = "forbidden"
+source_modules = [
+  "scr.DB",
+  "scr.controllers",
+  "scr.gpu_modal",
+  "scr.integrations",
+  "scr.routes",
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.library",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+forbidden_modules = [
+  "scr.**._internal",
+  "scr.**._internal.**",
+  "scr.**._private",
+  "scr.**._private.**",
+]
+
+[[tool.importlinter.contracts]]
+# `forbidden` on deep imports. `scr/stores/library/__init__.py` is the one
+# package in the tree that already publishes a facade (it re-exports
+# `contracts`, `core` and `storage`), so "reach the library through its
+# facade, not through its files" is measurable today. At P5 every slice gets
+# a facade and this contract is replicated per slice.
+name = "C10 forbidden: deep imports past the library package facade"
+type = "forbidden"
+source_modules = [
+  "scr.DB",
+  "scr.controllers",
+  "scr.gpu_modal",
+  "scr.integrations",
+  "scr.routes",
+  "scr.stores.access",
+  "scr.stores.documents",
+  "scr.stores.embeddings",
+  "scr.stores.llm",
+  "scr.stores.rerankers",
+]
+forbidden_modules = ["scr.stores.library.*"]
+allow_indirect_imports = true

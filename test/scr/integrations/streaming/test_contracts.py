@@ -72,3 +72,58 @@ def test_stream_event_uses_utf8_byte_bound_and_requires_strict_native_revision_t
     for invalid in (True, False, "1"):
         with pytest.raises(ValidationError):
             RavenStreamEvent(**_event_payload(source_revision=invalid))
+
+
+def test_stream_event_allows_only_complete_server_terminal_metadata() -> None:
+    length = RavenStreamEvent(
+        **_event_payload(
+            type="generation_finished",
+            state="answered",
+            answer_outcome="model",
+            finish_reason="length",
+            fallback_status="none",
+        )
+    )
+    assert length.finish_reason == "length"
+
+    no_context = RavenStreamEvent(
+        **_event_payload(
+            type="generation_finished",
+            state="answered",
+            answer_outcome="no_context",
+            finish_reason=None,
+            fallback_status="no_context",
+        )
+    )
+    assert no_context.answer_outcome == "no_context"
+
+    for invalid in (
+        {"type": "delta", "answer_outcome": "model", "finish_reason": "stop", "fallback_status": "none"},
+        {"type": "generation_finished", "answer_outcome": "model", "finish_reason": None, "fallback_status": "none"},
+        {"type": "generation_finished", "answer_outcome": "no_context", "finish_reason": "stop", "fallback_status": "no_context"},
+        {"type": "generation_finished", "answer_outcome": "model", "finish_reason": "provider_debug", "fallback_status": "none"},
+    ):
+        with pytest.raises(ValidationError):
+            RavenStreamEvent(**_event_payload(**invalid))
+
+
+def test_clarification_terminal_is_distinct_and_cannot_claim_model_finish():
+    payload=_event_payload(type='generation_finished',answer_outcome='clarification',finish_reason=None,fallback_status='clarification')
+    assert RavenStreamEvent(**payload).answer_outcome == 'clarification'
+    for update in ({'fallback_status':'no_context'},{'finish_reason':'stop'}):
+        with pytest.raises(ValidationError):RavenStreamEvent(**(payload|update))
+
+
+def test_stream_visual_observation_is_model_terminal_only() -> None:
+    event = RavenStreamEvent(**_event_payload(
+        type="generation_finished", state="answered", answer_outcome="model",
+        finish_reason="stop", fallback_status="none", observation_kind="visual_observation",
+    ))
+    assert event.observation_kind == "visual_observation"
+    for invalid in (
+        {"type": "delta", "observation_kind": "visual_observation"},
+        {"type": "generation_finished", "answer_outcome": "clarification", "finish_reason": None,
+         "fallback_status": "clarification", "observation_kind": "visual_observation"},
+    ):
+        with pytest.raises(ValidationError):
+            RavenStreamEvent(**_event_payload(**invalid))

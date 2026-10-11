@@ -1,7 +1,0 @@
-**
-!requirements-api.txt
-!scr/
-!scr/**
-**/.env*
-**/__pycache__/
-**/.cache/

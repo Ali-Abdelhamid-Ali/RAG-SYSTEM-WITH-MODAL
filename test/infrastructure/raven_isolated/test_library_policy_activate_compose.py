@@ -1,0 +1,74 @@
+"""Contracts for the library query-policy overlays: hybrid by default, dense opt-in."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+POLICY = (ROOT / "infrastructure/raven_isolated/library.policy.activate.compose.yml").read_text(encoding="utf-8")
+
+
+def test_policy_mounts_only_the_two_immutable_inputs_read_only() -> None:
+    assert POLICY.count("/run/raven-library-policy/dense-calibration.json:ro") == 1
+    assert POLICY.count("/run/raven-library-policy/dense-evidence.json:ro") == 1
+    assert "isolated-evaluation-output" not in POLICY
+    assert "RAVEN_ISOLATED_DENSE_CALIBRATION_FILE" in POLICY
+    assert "RAVEN_ISOLATED_DENSE_CALIBRATION_EVIDENCE_FILE" in POLICY
+
+
+def test_policy_forwards_server_owned_calibration_and_reranker_settings_to_both_consumers() -> None:
+    for name in (
+        "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED",
+        "RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256",
+        "RAVEN_LIBRARY_RERANK_ENABLED",
+        "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS",
+    ):
+        assert POLICY.count(f"{name}: ${{") == 1
+    assert "RAVEN_LIBRARY_DENSE_CALIBRATION_PATH: /run/raven-library-policy/dense-calibration.json" in POLICY
+    assert "RAVEN_LIBRARY_DENSE_CALIBRATION_EVIDENCE_PATH: /run/raven-library-policy/dense-evidence.json" in POLICY
+
+
+HYBRID = (ROOT / "infrastructure/raven_isolated/library.hybrid.policy.activate.compose.yml").read_text(encoding="utf-8")
+FIRST_QUESTION_RUN_OVERLAY = {
+    # The run-only overlay of .cache/first-question-20261011/, restated as a
+    # literal so this test does not depend on an untracked scratch file.
+    "RAVEN_LIBRARY_HYBRID_ENABLED": "true",
+    "RAVEN_LIBRARY_RERANK_ENABLED": "true",
+    "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS": "20",
+    "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED": "false",
+    "RAVEN_LIBRARY_NEIGHBORS_ENABLED": "false",
+    "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
+    "RAVEN_LIBRARY_QUERY_REWRITE_ENABLED": "false",
+}
+
+
+def test_the_default_hybrid_policy_is_the_reviewed_one_and_cannot_be_flipped_by_a_runtime_file() -> None:
+    import yaml
+
+    services = yaml.safe_load(HYBRID)["services"]
+    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher"}
+    for name, service in services.items():
+        assert service["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
+        assert "volumes" not in service, name
+    # Literals only: a ${...} default could be flipped by a sourced private file.
+    assert "${" not in HYBRID
+
+
+def test_the_default_hybrid_policy_equals_the_reviewed_query_hybrid_policy_values() -> None:
+    import yaml
+
+    reviewed = yaml.safe_load(
+        (ROOT / "infrastructure/raven_isolated/query.hybrid.policy.activate.compose.yml").read_text(encoding="utf-8")
+    )["services"]["raven-isolated-api"]["environment"]
+    shared = {name: value for name, value in reviewed.items() if "PARITY" not in name}
+    assert shared == FIRST_QUESTION_RUN_OVERLAY
+
+
+def test_the_dense_opt_in_is_a_dense_only_runtime() -> None:
+    import yaml
+
+    services = yaml.safe_load(POLICY)["services"]
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+        assert services[name]["environment"]["RAVEN_LIBRARY_HYBRID_ENABLED"] == "false", name
+    assert services["raven-isolated-api"]["environment"]["RAVEN_LIBRARY_INGEST_INDEX_PROFILE"] == "dense-v1"

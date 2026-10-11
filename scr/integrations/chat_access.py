@@ -1,4 +1,17 @@
-"""Canonical chat ownership resolution for local and trusted Raven callers."""
+"""Canonical chat ownership resolution for the trusted Raven bridge.
+
+The loopback local-anonymous cookie authority that used to be the second
+resolution path was retired with the legacy (non-native) persistence mode: it
+could only read the ``chats``/``messages`` projection, which no longer exists
+at any reachable Alembic revision.
+
+In both composed apps (``scr.main`` and the standalone chat app) a request
+with no bridge credential never reaches this module: ``SignedServiceAuthMiddleware``
+intercepts every ``/v1/chats*`` path and refuses it 401 ``unauthorized``
+before a body byte is read.  The 404 ``not_found`` below is reachable only
+when a chat router is mounted without that middleware (router-level tests);
+it is a fail-closed backstop, not the deployed answer.
+"""
 
 from __future__ import annotations
 
@@ -8,9 +21,8 @@ from uuid import UUID
 
 from fastapi import HTTPException, Request
 
-from scr.DB.crud.dev_session import DevSessionOwner
-from scr.DB.validation import validate_access_user_id, validate_uuid
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.DB.validation import validate_access_user_id, validate_raven_identifier, validate_uuid
+from scr.stores.access import StudentAccessContext
 from scr.integrations.service_auth import require_claims, require_service_request
 from scr.shared.service_auth import ServicePurpose
 
@@ -24,8 +36,8 @@ class ResolvedChatAccess:
     """A route-safe chat principal and the existing short-session factory."""
 
     chat_id: UUID
-    owner: StudentAccessContext | DevSessionOwner
-    owner_kind: Literal["raven", "local"]
+    owner: StudentAccessContext
+    owner_kind: Literal["raven"]
     site: str | None
     channel_id: str | None
     session_factory: Any
@@ -33,11 +45,15 @@ class ResolvedChatAccess:
 
     @property
     def owner_key(self) -> str:
-        return self.owner.user_id if isinstance(self.owner, StudentAccessContext) else self.owner.digest
+        return self.owner.user_id
 
 
 async def resolve_chat_access(request: Request, chat_id: UUID, *, state_changing: bool) -> ResolvedChatAccess:
-    """Resolve exactly one authority path; S2S intent can never fall back to a cookie."""
+    """Resolve the bridge authority; there is no other path to fall back to.
+
+    ``state_changing`` is kept in the signature every route already passes; it
+    governed only the retired local cookie's Origin check.
+    """
 
     validate_uuid(chat_id, "chat_id")
     authorization = request.headers.get("authorization")
@@ -52,7 +68,10 @@ async def resolve_chat_access(request: Request, chat_id: UUID, *, state_changing
     if owner_header is not None or channel_header is not None:
         # Owner/channel assertions belong solely to the authenticated bridge.
         raise HTTPException(status_code=401, detail="unauthorized")
-    return _resolve_local_access(request, chat_id=chat_id, state_changing=state_changing)
+    # No bridge credential and no other authority: the same 404 the retired
+    # local resolver gave whenever the local runtime was not mounted, which
+    # was every signed and every deployed runtime.
+    raise HTTPException(status_code=404, detail="not_found")
 
 
 async def _resolve_raven_access(
@@ -86,8 +105,13 @@ async def _resolve_raven_access(
         )
     except ValueError as exc:
         raise HTTPException(status_code=401, detail="unauthorized") from exc
-    if not channel or len(channel) > 255:
-        raise HTTPException(status_code=401, detail="unauthorized")
+    try:
+        # The rule the native provenance and state rows apply, so a signed
+        # channel claim they would refuse is refused here as a bad claim,
+        # never raised behind the route as a 500.
+        validate_raven_identifier(channel, "channel_id")
+    except ValueError as exc:
+        raise HTTPException(status_code=401, detail="unauthorized") from exc
     try:
         mapped_chat_id = adapter.chat_id_for_channel(channel)
     except Exception as exc:
@@ -102,26 +126,6 @@ async def _resolve_raven_access(
         channel_id=channel,
         session_factory=session_factory,
         cursor_secret=_raven_cursor_secret(request, settings, expected),
-    )
-
-
-def _resolve_local_access(request: Request, *, chat_id: UUID, state_changing: bool) -> ResolvedChatAccess:
-    from scr.integrations.local_dev_chat import COOKIE_NAME, _digest_from_cookie, _loopback_request, _runtime
-
-    settings, _, _, _ = _runtime(request)
-    _loopback_request(request, state_changing=state_changing, trusted_docker_peer=settings.trusted_docker_peer)
-    digest = _digest_from_cookie(request.cookies.get(COOKIE_NAME), settings.cookie_key)
-    session_factory = getattr(request.app.state, "local_dev_analytics_session_factory", None)
-    if not callable(session_factory):
-        raise HTTPException(status_code=404, detail="not_found")
-    return ResolvedChatAccess(
-        chat_id=chat_id,
-        owner=DevSessionOwner(digest),
-        owner_kind="local",
-        site=None,
-        channel_id=None,
-        session_factory=session_factory,
-        cursor_secret=settings.cookie_key.encode("utf-8"),
     )
 
 

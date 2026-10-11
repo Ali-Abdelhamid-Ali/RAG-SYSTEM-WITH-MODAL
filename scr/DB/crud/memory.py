@@ -7,27 +7,25 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import and_, delete, or_, select, true, update
+from sqlalchemy import delete, or_, select, true, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 
 from ..models.base import normalize_utc, utc_now
-from ..models.chat import Chat
-from ..models.messages import Message
 from ..models.user_memory_fact import UserMemoryFact
 from ..validation import (
+    MAX_CHAT_TITLE_LENGTH,
     validate_access_user_id,
     validate_memory_fact_content,
     validate_memory_fact_kind,
     validate_non_negative_int,
     validate_uuid,
 )
-from .chat import ChatNotFound
-from .chat_resources import ChatOwner, chat_owner_condition, validate_chat_owner
-from .dev_session import DevSessionOwner
+from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
+from ..schemas.native_library import NativeLibrarySelection
 from ..schemas.raven_provenance import RavenConversationRef, RavenMessageRef
 
 
@@ -36,13 +34,6 @@ class MemoryFactNotFound(PermissionError):
 
 
 MAX_ACTIVE_MEMORY_FACTS = 24
-
-
-@dataclass(frozen=True)
-class LoadedChatMemory:
-    summary: str | None
-    recent_messages: tuple[Message, ...]
-    facts: tuple[UserMemoryFact, ...]
 
 
 @dataclass(frozen=True)
@@ -55,359 +46,45 @@ class NativeConversationMemory:
     facts: tuple[UserMemoryFact, ...]
 
 
+@dataclass(frozen=True)
+class NativeLibraryCourseBinding:
+    """Conversation-owned course lineage returned after a row-lock decision."""
+
+    course_ref: str | None
+    selection_version: int
+
+
 class ChatMemoryRepository:
     """Transactional persistence for bounded chat summaries and approved facts."""
 
     def __init__(self, session: Session) -> None:
         self._session = session
 
-    def get_context(
-        self,
-        *,
-        access: ChatOwner,
-        chat_id: UUID,
-        recent_limit: int,
-        through_message_id: UUID,
-    ) -> LoadedChatMemory:
-        if not 1 <= recent_limit <= 100:
-            raise ValueError("recent_limit must be between 1 and 100")
-        chat = self._owned_chat(access=access, chat_id=chat_id)
-        target = self._session.get(Message, through_message_id)
-        if target is None or target.chat_id != chat_id:
-            raise ValueError("memory context target does not belong to chat")
-        through_target = or_(
-            Message.timestamp < target.timestamp,
-            and_(Message.timestamp == target.timestamp, Message.id <= target.id),
-        )
-        recent = list(
-            self._session.scalars(
-                select(Message)
-                .where(Message.chat_id == chat_id, through_target)
-                .order_by(Message.timestamp.desc(), Message.id.desc())
-                .limit(recent_limit)
-            )
-        )
-        facts = list(
-            self._session.scalars(
-                select(UserMemoryFact)
-                .where(
-                    self._fact_owner_condition(access),
-                    UserMemoryFact.record_type == "approved_fact",
-                    or_(UserMemoryFact.expires_at.is_(None), UserMemoryFact.expires_at > utc_now()),
-                )
-                .order_by(UserMemoryFact.approved_at.desc(), UserMemoryFact.id.desc())
-                .limit(24)
-            )
-        )
-        summary = None
-        if chat.summary and chat.summary_through_message_id:
-            watermark = self._session.get(Message, chat.summary_through_message_id)
-            if (
-                watermark is not None
-                and watermark.chat_id == chat_id
-                and (watermark.timestamp, watermark.id) <= (target.timestamp, target.id)
-            ):
-                summary = chat.summary
-        return LoadedChatMemory(
-            summary=summary,
-            recent_messages=tuple(reversed(recent)),
-            facts=tuple(facts),
-        )
+    def touch_facts_used_in_prompt(
+        self, *, access: StudentAccessContext, fact_ids: Iterable[UUID]
+    ) -> None:
+        """Touch only fact IDs the caller actually rendered into a prompt.
 
-    def list_active_facts(
-        self, *, access: ChatOwner, limit: int = MAX_ACTIVE_MEMORY_FACTS
-    ) -> tuple[UserMemoryFact, ...]:
-        """List only the caller's currently active approved memory facts."""
-
-        validate_chat_owner(access)
-        if not 1 <= limit <= MAX_ACTIVE_MEMORY_FACTS:
-            raise ValueError(f"limit must be between 1 and {MAX_ACTIVE_MEMORY_FACTS}")
-        return tuple(
-            self._session.scalars(
-                select(UserMemoryFact)
-                .where(
-                    self._fact_owner_condition(access),
-                    UserMemoryFact.record_type == "approved_fact",
-                    or_(UserMemoryFact.expires_at.is_(None), UserMemoryFact.expires_at > utc_now()),
-                )
-                .order_by(UserMemoryFact.approved_at.desc(), UserMemoryFact.id.desc())
-                .limit(limit)
-            )
-        )
-
-    def summary_work(
-        self,
-        *,
-        access: ChatOwner,
-        chat_id: UUID,
-        recent_limit: int,
-        source_limit: int,
-    ) -> tuple[Chat, list[Message], str | None] | None:
-        """Return one bounded, not-yet-covered transcript slice for summarizing."""
-        chat = self._owned_chat(access=access, chat_id=chat_id)
-        newest = list(
-            self._session.scalars(
-                select(Message)
-                .where(Message.chat_id == chat_id)
-                .order_by(Message.timestamp.desc(), Message.id.desc())
-                .limit(recent_limit)
-            )
-        )
-        if not newest:
-            return None
-        cutoff = newest[-1]
-        before_cutoff = or_(
-            Message.timestamp < cutoff.timestamp,
-            and_(Message.timestamp == cutoff.timestamp, Message.id < cutoff.id),
-        )
-        watermark = None
-        if chat.summary and chat.summary_through_message_id:
-            candidate = self._session.get(Message, chat.summary_through_message_id)
-            if candidate is not None and candidate.chat_id == chat_id:
-                watermark = candidate
-        conditions = [Message.chat_id == chat_id, before_cutoff]
-        if watermark is not None:
-            conditions.append(
-                or_(
-                    Message.timestamp > watermark.timestamp,
-                    and_(Message.timestamp == watermark.timestamp, Message.id > watermark.id),
-                )
-            )
-        records = list(
-            self._session.scalars(
-                select(Message)
-                .where(*conditions)
-                .order_by(Message.timestamp.asc(), Message.id.asc())
-                .limit(source_limit)
-            )
-        )
-        return (chat, records, chat.summary if watermark is not None else None) if records else None
-
-    def compare_and_set_summary(
-        self,
-        *,
-        access: ChatOwner,
-        chat_id: UUID,
-        expected_version: int,
-        expected_through_message_id: UUID | None,
-        summary: str,
-        summary_token_count: int | None,
-        through_message_id: UUID,
-    ) -> bool:
-        self._owned_chat(access=access, chat_id=chat_id)
-        validate_non_negative_int(expected_version, "expected_version")
-        validate_uuid(through_message_id, "through_message_id")
-        validate_memory_fact_content(summary, name="summary", maximum_bytes=12_000)
-        validate_non_negative_int(summary_token_count, "summary_token_count", nullable=True)
-        through = self._session.get(Message, through_message_id)
-        if through is None or through.chat_id != chat_id:
-            raise ValueError("summary watermark does not belong to chat")
-        statement = (
-            update(Chat)
-            .where(
-                Chat.id == chat_id,
-                chat_owner_condition(access),
-                Chat.summary_version == expected_version,
-                Chat.summary_through_message_id.is_(expected_through_message_id)
-                if expected_through_message_id is None
-                else Chat.summary_through_message_id == expected_through_message_id,
-            )
-            .values(
-                summary=summary,
-                summary_token_count=summary_token_count,
-                summary_through_message_id=through_message_id,
-                summary_version=Chat.summary_version + 1,
-                summary_updated_at=utc_now(),
-            )
-        )
-        return bool(self._session.execute(statement).rowcount)
-
-    def add_approved_fact(
-        self,
-        *,
-        access: ChatOwner,
-        fact_id: UUID,
-        source_chat_id: UUID,
-        source_message_id: UUID,
-        approved_by_user_id: str | None = None,
-        content: str,
-        kind: str = "preference",
-        expires_at: datetime | None = None,
-    ) -> UserMemoryFact:
-        validate_chat_owner(access)
-        validate_uuid(fact_id, "fact_id")
-        validate_uuid(source_chat_id, "source_chat_id")
-        validate_uuid(source_message_id, "source_message_id")
-        self._validate_approval_owner(access=access, approved_by_user_id=approved_by_user_id)
-        validate_memory_fact_content(content)
-        validate_memory_fact_kind(kind)
-        normalized_expiry = self._normalize_expiry(expires_at)
-        chat = self._owned_chat(access=access, chat_id=source_chat_id)
-        source = self._session.get(Message, source_message_id)
-        if source is None or source.chat_id != chat.id or source.role != "user":
-            raise ValueError("memory fact source must be a user message in the owned chat")
-        existing = self._session.get(UserMemoryFact, fact_id)
-        if existing is not None:
-            if (
-                not self._fact_has_owner(existing, access)
-                or existing.source_chat_id != source_chat_id
-                or existing.source_message_id != source_message_id
-                or existing.content != content
-                or existing.kind != kind
-                or existing.expires_at != normalized_expiry
-            ):
-                raise ValueError("memory fact identifier is already bound to different data")
-            return existing
-        # The per-student cap bounds both prompt size and durable profile
-        # growth. Lock existing rows while counting so normal concurrent
-        # approvals cannot both pass a stale count.
-        active = list(
-            self._session.scalars(
-                select(UserMemoryFact.id)
-                .where(
-                    self._fact_owner_condition(access),
-                    UserMemoryFact.record_type == "approved_fact",
-                    or_(UserMemoryFact.expires_at.is_(None), UserMemoryFact.expires_at > utc_now()),
-                )
-                .with_for_update()
-            )
-        )
-        if len(active) >= MAX_ACTIVE_MEMORY_FACTS:
-            raise ValueError("memory fact limit reached")
-        fact = UserMemoryFact(
-            id=fact_id,
-            **self._fact_owner_values(access),
-            record_type="approved_fact",
-            source_chat_id=source_chat_id,
-            source_message_id=source_message_id,
-            content=content,
-            kind=kind,
-            approved_at=utc_now(),
-            expires_at=normalized_expiry,
-        )
-        try:
-            with self._session.begin_nested():
-                self._session.add(fact)
-                self._session.flush()
-            return fact
-        except IntegrityError:
-            # An identical retry can race after the first existence check.
-            # Recover only its committed winner; other integrity errors remain
-            # visible to the caller.
-            winner = self._session.scalar(
-                select(UserMemoryFact).where(UserMemoryFact.id == fact_id).with_for_update()
-            )
-            if winner is None:
-                raise
-            if (
-                not self._fact_has_owner(winner, access)
-                or winner.source_chat_id != source_chat_id
-                or winner.source_message_id != source_message_id
-                or winner.content != content
-                or winner.kind != kind
-                or winner.expires_at != normalized_expiry
-            ):
-                raise ValueError("memory fact identifier is already bound to different data")
-            return winner
-
-    def source_user_message_content(
-        self, *, access: ChatOwner, source_chat_id: UUID, source_message_id: UUID
-    ) -> str:
-        """Read an approval source only after both owner and role checks."""
-
-        chat = self._owned_chat(access=access, chat_id=source_chat_id)
-        validate_uuid(source_message_id, "source_message_id")
-        source = self._session.scalar(
-            select(Message).where(
-                Message.id == source_message_id,
-                Message.chat_id == chat.id,
-                Message.role == "user",
-            )
-        )
-        if source is None:
-            raise ValueError("memory fact source must be a user message in the owned chat")
-        return source.content
-
-    def add_approved_fact_from_source(
-        self,
-        *,
-        access: ChatOwner,
-        fact_id: UUID,
-        source_chat_id: UUID,
-        source_message_id: UUID,
-        approved_by_user_id: str | None = None,
-        kind: str = "preference",
-        expires_at: datetime | None = None,
-    ) -> UserMemoryFact:
-        """Create an approved fact from server-stored source text only.
-
-        Browser clients never choose the durable fact content; they identify an
-        owned user message and explicitly approve that exact text.
+        Native generation is the one caller: it passes the bridge-verified
+        student and the IDs its prompt assembler rendered.  The statement is
+        the one this method issued before the legacy projection was retired
+        for a student owner -- ``user_id``, ``record_type`` and the ID set,
+        with no site predicate added -- so the touched rows are unchanged.
+        The development-session owner branch went with the local chat.
         """
 
-        content = self.source_user_message_content(
-            access=access,
-            source_chat_id=source_chat_id,
-            source_message_id=source_message_id,
-        )
-        return self.add_approved_fact(
-            access=access,
-            fact_id=fact_id,
-            source_chat_id=source_chat_id,
-            source_message_id=source_message_id,
-            approved_by_user_id=approved_by_user_id,
-            content=content,
-            kind=kind,
-            expires_at=expires_at,
-        )
-
-    def set_fact_expiry(
-        self, *, access: ChatOwner, fact_id: UUID, expires_at: datetime | None
-    ) -> UserMemoryFact:
-        """Set a future UTC expiry, or explicitly clear it with ``None``."""
-
-        validate_chat_owner(access)
-        validate_uuid(fact_id, "fact_id")
-        fact = self._session.scalar(
-            select(UserMemoryFact)
-            .where(UserMemoryFact.id == fact_id, self._fact_owner_condition(access), UserMemoryFact.record_type == "approved_fact")
-            .with_for_update()
-        )
-        if fact is None:
-            raise MemoryFactNotFound("memory fact is not accessible to this owner")
-        fact.expires_at = self._normalize_expiry(expires_at)
-        return fact
-
-    def delete_fact(self, *, access: ChatOwner, fact_id: UUID) -> None:
-        validate_uuid(fact_id, "fact_id")
-        result = self._session.execute(
-            delete(UserMemoryFact).where(
-                UserMemoryFact.id == fact_id, self._fact_owner_condition(access), UserMemoryFact.record_type == "approved_fact"
-            )
-        )
-        if not result.rowcount:
-            raise MemoryFactNotFound("memory fact is not accessible to this user")
-
-    def touch_facts_used_in_prompt(
-        self, *, access: ChatOwner, fact_ids: Iterable[UUID]
-    ) -> None:
-        """Touch only fact IDs the caller actually rendered into a prompt."""
-
-        validate_chat_owner(access)
+        if not isinstance(access, StudentAccessContext):
+            raise ValueError("unsupported chat owner")
+        user_id = validate_access_user_id(access.user_id)
         ids = list(dict.fromkeys(fact_ids))
         for fact_id in ids:
             validate_uuid(fact_id, "fact_id")
         if ids:
             self._session.execute(
                 update(UserMemoryFact)
-                .where(self._fact_owner_condition(access), UserMemoryFact.record_type == "approved_fact", UserMemoryFact.id.in_(ids))
+                .where(UserMemoryFact.user_id == user_id, UserMemoryFact.record_type == "approved_fact", UserMemoryFact.id.in_(ids))
                 .values(last_used_at=utc_now())
             )
-
-    def touch_facts(self, *, access: ChatOwner, fact_ids: Iterable[UUID]) -> None:
-        """Compatibility alias; callers must pass only prompt-rendered facts."""
-
-        self.touch_facts_used_in_prompt(access=access, fact_ids=fact_ids)
 
     def add_native_approved_fact(
         self,
@@ -585,6 +262,69 @@ class ChatMemoryRepository:
             raise ChatNotFound("native conversation state does not exist")
         return state
 
+    def bind_native_library_selection(
+        self,
+        *,
+        access: StudentAccessContext,
+        state_id: UUID,
+        site: str,
+        channel_id: str,
+        selection: NativeLibrarySelection | None,
+    ) -> NativeLibraryCourseBinding | None:
+        """Lock and bind a native conversation to one immutable material scope.
+
+        This deliberately stores only the course binding in conversation
+        state. Chapter and private-resource choices are per-question and are
+        copied as an immutable job snapshot by the acceptance coordinator.
+        A bound conversation cannot submit a null selection later to bypass
+        its library access contract.
+        """
+
+        state = self.ensure_native_conversation_state_locked(
+            access=access,
+            state_id=state_id,
+            site=site,
+            channel_id=channel_id,
+        )
+        course_ref = state.rag_library_course_ref
+        scope_digest = state.rag_library_selection_scope_digest
+        version = state.rag_library_selection_version
+        if selection is None:
+            if course_ref is not None or scope_digest is not None:
+                raise ValueError("native conversation already requires a library selection")
+            return None
+        if course_ref is None and scope_digest is None:
+            state.rag_library_course_ref = selection.course_ref if not selection.course_selections else None
+            state.rag_library_selection_scope_digest = selection.scope_digest
+            state.rag_library_selection_version = 1
+            state.state_updated_at = utc_now()
+            return NativeLibraryCourseBinding(state.rag_library_course_ref, 1)
+        # Legacy rows only name their course.  Preserve their established
+        # lineage for the same single-course selection before recording the
+        # scope digest introduced by v2.
+        if scope_digest is None and course_ref == selection.course_ref and not selection.course_selections:
+            state.rag_library_selection_scope_digest = selection.scope_digest
+            scope_digest = selection.scope_digest
+        if version is None or version < 1:
+            state.rag_library_selection_version = 1
+            state.state_updated_at = utc_now()
+            version = 1
+        if scope_digest == selection.scope_digest:
+            return NativeLibraryCourseBinding(course_ref, version)
+        # A new selection starts a new prompt epoch. Raven remains the owner
+        # of display history, but derived summary context must not cross a
+        # selected-material boundary.
+        next_version = version + 1
+        state.rag_library_course_ref = selection.course_ref if not selection.course_selections else None
+        state.rag_library_selection_scope_digest = selection.scope_digest
+        state.rag_library_selection_version = next_version
+        state.summary = None
+        state.summary_version = 0
+        state.summary_token_count = None
+        state.summary_watermark_message_id = None
+        state.state_updated_at = utc_now()
+        return NativeLibraryCourseBinding(state.rag_library_course_ref, next_version)
+
     def get_native_conversation_state(
         self, *, access: StudentAccessContext, site: str, channel_id: str
     ) -> UserMemoryFact | None:
@@ -735,8 +475,12 @@ class ChatMemoryRepository:
         user_id = validate_access_user_id(access.user_id)
         validate_uuid(state_id, "state_id")
         reference = RavenConversationRef(owner_user_id=user_id, site=site, channel_id=channel_id)
-        if display_title is not None and (not isinstance(display_title, str) or len(display_title) > 255):
-            raise ValueError("display_title must be at most 255 characters or None")
+        if display_title is not None and (
+            not isinstance(display_title, str) or len(display_title) > MAX_CHAT_TITLE_LENGTH
+        ):
+            raise ValueError(
+                f"display_title must be at most {MAX_CHAT_TITLE_LENGTH} characters or None"
+            )
         if title_source not in {None, "default", "generated", "manual"}:
             raise ValueError("title_source is invalid")
         if summary is not None:
@@ -833,8 +577,10 @@ class ChatMemoryRepository:
         """
         if title_source not in {"default", "generated", "manual"}:
             raise ValueError("title_source is invalid")
-        if not isinstance(title, str) or not title or len(title) > 255:
-            raise ValueError("native display title must contain at most 255 characters")
+        if not isinstance(title, str) or not title or len(title) > MAX_CHAT_TITLE_LENGTH:
+            raise ValueError(
+                f"native display title must contain at most {MAX_CHAT_TITLE_LENGTH} characters"
+            )
         user_id = validate_access_user_id(access.user_id)
         reference = RavenConversationRef(owner_user_id=user_id, site=site, channel_id=channel_id)
         key = canonical_raven_provenance_key(
@@ -965,49 +711,6 @@ class ChatMemoryRepository:
         if self.get_native_conversation_state(access=access, site=site, channel_id=channel_id) is None:
             raise ChatNotFound("native conversation state does not exist")
         return False
-
-    def _owned_chat(self, *, access: ChatOwner, chat_id: UUID) -> Chat:
-        validate_chat_owner(access)
-        validate_uuid(chat_id, "chat_id")
-        chat = self._session.scalar(
-            select(Chat).where(Chat.id == chat_id, chat_owner_condition(access))
-        )
-        if chat is None:
-            raise ChatNotFound("chat is not accessible to this user")
-        return chat
-
-    @staticmethod
-    def _fact_owner_condition(access: ChatOwner):
-        validate_chat_owner(access)
-        if isinstance(access, DevSessionOwner):
-            return UserMemoryFact.dev_session_id == access.digest
-        return UserMemoryFact.user_id == validate_access_user_id(access.user_id)
-
-    @staticmethod
-    def _fact_owner_values(access: ChatOwner) -> dict[str, str | None]:
-        validate_chat_owner(access)
-        if isinstance(access, DevSessionOwner):
-            return {"user_id": None, "approved_by_user_id": None, "dev_session_id": access.digest}
-        user_id = validate_access_user_id(access.user_id)
-        return {"user_id": user_id, "approved_by_user_id": user_id, "dev_session_id": None}
-
-    @staticmethod
-    def _fact_has_owner(fact: UserMemoryFact, access: ChatOwner) -> bool:
-        values = ChatMemoryRepository._fact_owner_values(access)
-        return (
-            fact.user_id == values["user_id"]
-            and fact.approved_by_user_id == values["approved_by_user_id"]
-            and fact.dev_session_id == values["dev_session_id"]
-        )
-
-    @staticmethod
-    def _validate_approval_owner(*, access: ChatOwner, approved_by_user_id: str | None) -> None:
-        if isinstance(access, DevSessionOwner):
-            if approved_by_user_id is not None:
-                raise PermissionError("development memory approval has no ERP approver")
-            return
-        if approved_by_user_id != validate_access_user_id(access.user_id):
-            raise PermissionError("only the owning student may approve a memory fact")
 
     @staticmethod
     def _normalize_expiry(expires_at: datetime | None) -> datetime | None:

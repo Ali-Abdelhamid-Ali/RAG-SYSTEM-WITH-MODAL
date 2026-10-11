@@ -1,4 +1,9 @@
-"""Canonical non-RAG chat resources for local and Raven bridge callers."""
+"""Canonical non-RAG chat resources for the Raven bridge.
+
+Each route reads the native Raven conversation through the server-installed
+read facade.  The legacy-projection arm and the loopback local-cookie caller
+were retired with the non-native persistence mode.
+"""
 
 from __future__ import annotations
 
@@ -18,7 +23,6 @@ from scr.integrations.chat_resources import (
     _encode_native_cursor,
     _rfc3339,
     configured_native_read_facade,
-    get_chat_resource_service,
     get_native_chat_resource_service,
 )
 from scr.integrations.raven_native_source import RavenNativeSourceDenied
@@ -27,13 +31,22 @@ from scr.integrations.raven_native_source import RavenNativeSourceDenied
 router = APIRouter()
 
 _COMMON_ERRORS = {
-    401: {"model": ApiErrorResponse, "description": "The local session or Raven bridge credentials are invalid."},
-    403: {"model": ApiErrorResponse, "description": "The local Origin validation failed."},
+    401: {"model": ApiErrorResponse, "description": "The Raven bridge credentials are missing or invalid."},
     404: {"model": ApiErrorResponse, "description": "The requested chat is unavailable to this caller."},
     422: {"model": ApiErrorResponse, "description": "The path, cursor, or request body is invalid."},
     503: {"model": ApiErrorResponse, "description": "The chat service is not configured."},
 }
-_CHAT_SECURITY = {"security": [{"RavenServiceSignature": []}, {"LocalAnonymousCookie": []}]}
+_CHAT_SECURITY = {"security": [{"RavenServiceSignature": []}]}
+
+# The signed-request gate refuses any query string longer than 2048 characters
+# (``scr/shared/service_auth.py`` ``_validate_request_shape``), before this
+# route validates anything.  History cursors are unpadded base64url, which
+# URL-encodes to itself, so the cursor bound leaves room for the rest of the
+# longest query this route accepts, ``before=<cursor>&limit=100``.  A
+# 2048-character bound let the route advertise cursors the gate always
+# answered with 401.  The gate's limit is the authority; do not raise it.
+_SIGNED_QUERY_STRING_LIMIT = 2048
+HISTORY_CURSOR_MAX_LENGTH = _SIGNED_QUERY_STRING_LIMIT - len("before=") - len("&limit=100")
 
 
 def document_chat_access_headers(
@@ -41,18 +54,18 @@ def document_chat_access_headers(
         str | None,
         Header(
             alias="X-Chat-Owner",
-            description="Required only with the signed Raven service envelope. Do not send it for a local cookie session.",
+            description="Required with the signed Raven service envelope; a signed routing claim, never a browser value.",
         ),
     ] = None,
     __: Annotated[
         str | None,
         Header(
             alias="X-Raven-Channel",
-            description="Required only with the signed Raven service envelope. Do not send it for a local cookie session.",
+            description="Required with the signed Raven service envelope; a signed routing claim, never a browser value.",
         ),
     ] = None,
 ) -> None:
-    """Expose conditional S2S headers in OpenAPI; the resolver reads Request."""
+    """Expose the S2S routing headers in OpenAPI; the resolver reads Request."""
 
 
 @router.get(
@@ -69,23 +82,20 @@ async def get_chat_header(chat_id: UUID, request: Request) -> ChatHeaderResponse
     access = await resolve_chat_access(request, chat_id, state_changing=False)
     try:
         native = configured_native_read_facade(request, access=access)
-        if native is not None:
-            header = await get_native_chat_resource_service().get_header(access=access, facade=native)
-            return ChatHeaderResponse(
-                source="native",
-                chat_id=None,
-                native_conversation={
-                    "site": header.site,
-                    "conversation_channel_id": header.conversation_channel_id,
-                },
-                title=header.title,
-                title_source=header.title_source,
-                created_at=_rfc3339(header.created_at),
-                last_activity_at=_rfc3339(header.last_activity_at),
-                last_activity_is_creation_fallback=header.last_activity_is_creation_fallback,
-            )
-        header = await get_chat_resource_service().get_header(access=access)
-        return ChatHeaderResponse(source="legacy", chat_id=header.chat_id, title=header.title, title_source=header.title_source)
+        header = await get_native_chat_resource_service().get_header(access=access, facade=native)
+        return ChatHeaderResponse(
+            source="native",
+            chat_id=None,
+            native_conversation={
+                "site": header.site,
+                "conversation_channel_id": header.conversation_channel_id,
+            },
+            title=header.title,
+            title_source=header.title_source,
+            created_at=_rfc3339(header.created_at),
+            last_activity_at=_rfc3339(header.last_activity_at),
+            last_activity_is_creation_fallback=header.last_activity_is_creation_fallback,
+        )
     except RavenNativeSourceDenied as exc:
         raise HTTPException(status_code=404, detail="not_found") from exc
     except RuntimeError as exc:
@@ -108,25 +118,22 @@ async def rename_chat(chat_id: UUID, payload: ChatTitlePatch, request: Request) 
     access = await resolve_chat_access(request, chat_id, state_changing=True)
     try:
         native = configured_native_read_facade(request, access=access)
-        if native is not None:
-            header = await get_native_chat_resource_service().rename(
-                access=access, facade=native, title=payload.title
-            )
-            return ChatHeaderResponse(
-                source="native",
-                chat_id=None,
-                native_conversation={
-                    "site": header.site,
-                    "conversation_channel_id": header.conversation_channel_id,
-                },
-                title=header.title,
-                title_source=header.title_source,
-                created_at=_rfc3339(header.created_at),
-                last_activity_at=_rfc3339(header.last_activity_at),
-                last_activity_is_creation_fallback=header.last_activity_is_creation_fallback,
-            )
-        header = await get_chat_resource_service().rename(access=access, title=payload.title)
-        return ChatHeaderResponse(source="legacy", chat_id=header.chat_id, title=header.title, title_source=header.title_source)
+        header = await get_native_chat_resource_service().rename(
+            access=access, facade=native, title=payload.title
+        )
+        return ChatHeaderResponse(
+            source="native",
+            chat_id=None,
+            native_conversation={
+                "site": header.site,
+                "conversation_channel_id": header.conversation_channel_id,
+            },
+            title=header.title,
+            title_source=header.title_source,
+            created_at=_rfc3339(header.created_at),
+            last_activity_at=_rfc3339(header.last_activity_at),
+            last_activity_is_creation_fallback=header.last_activity_is_creation_fallback,
+        )
     except RavenNativeSourceDenied as exc:
         raise HTTPException(status_code=404, detail="not_found") from exc
     except RuntimeError as exc:
@@ -150,55 +157,36 @@ async def rename_chat(chat_id: UUID, payload: ChatTitlePatch, request: Request) 
 async def list_chat_messages(
     chat_id: UUID,
     request: Request,
-    before: Annotated[str | None, Query(max_length=2048)] = None,
+    before: Annotated[str | None, Query(max_length=HISTORY_CURSOR_MAX_LENGTH)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ) -> ChatMessagePageResponse:
     access = await resolve_chat_access(request, chat_id, state_changing=False)
     try:
         native = configured_native_read_facade(request, access=access)
-        if native is not None:
-            page = await get_native_chat_resource_service().list_messages(
-                access=access, facade=native, before=before, limit=limit
-            )
-            return ChatMessagePageResponse(
-                messages=[
-                    {
-                        "source": "native",
-                        "message_id": None,
-                        "native_message": {
-                            "site": item.site,
-                            "conversation_channel_id": item.conversation_channel_id,
-                            "message_channel_id": item.message_channel_id,
-                            "message_id": item.message_id,
-                        },
-                        "role": item.role,
-                        "content": item.content,
-                        "timestamp": _rfc3339(item.timestamp),
-                        "model_used": None,
-                        "response_time_ms": None,
-                        "feedback": None,
-                    }
-                    for item in page.messages
-                ],
-                next_cursor=_encode_native_cursor(page.next_cursor, access=access) if page.next_cursor else None,
-                has_more=page.has_more,
-            )
-        page = await get_chat_resource_service().list_messages(access=access, before=before, limit=limit)
+        page = await get_native_chat_resource_service().list_messages(
+            access=access, facade=native, before=before, limit=limit
+        )
         return ChatMessagePageResponse(
             messages=[
                 {
-                    "source": "legacy",
-                    "message_id": item.message_id,
+                    "source": "native",
+                    "message_id": None,
+                    "native_message": {
+                        "site": item.site,
+                        "conversation_channel_id": item.conversation_channel_id,
+                        "message_channel_id": item.message_channel_id,
+                        "message_id": item.message_id,
+                    },
                     "role": item.role,
                     "content": item.content,
-                    "timestamp": item.timestamp,
-                    "model_used": item.model_used,
-                    "response_time_ms": item.response_time_ms,
-                    "feedback": item.feedback,
+                    "timestamp": _rfc3339(item.timestamp),
+                    "model_used": None,
+                    "response_time_ms": None,
+                    "feedback": None,
                 }
                 for item in page.messages
             ],
-            next_cursor=page.next_cursor,
+            next_cursor=_encode_native_cursor(page.next_cursor, access=access) if page.next_cursor else None,
             has_more=page.has_more,
         )
     except RavenNativeSourceDenied as exc:

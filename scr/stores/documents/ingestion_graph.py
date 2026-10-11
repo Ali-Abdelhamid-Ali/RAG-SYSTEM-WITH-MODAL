@@ -1,5 +1,6 @@
 """LangGraph workflow turning arbitrary supported input into text chunks."""
 
+from math import isfinite
 from time import monotonic
 from typing import Any, TypedDict
 
@@ -36,8 +37,11 @@ def _normalize_documents(documents: list[Document], *, source: str, kind: str) -
         text = document.page_content.replace("\x00", "").strip()
         if not text:
             continue
+        # Preserve JSON scalar types from trusted loaders.  In particular,
+        # PyPDFLoader's integer ``page`` field is provenance used by library
+        # chunks; converting it to text discards that boundary downstream.
         metadata = {
-            **{str(key): str(value) for key, value in document.metadata.items()},
+            **{str(key): _normalized_metadata_value(value) for key, value in document.metadata.items()},
             "source": str(document.metadata.get("source", source)),
             "loader": kind,
             "document_index": index,
@@ -50,10 +54,19 @@ def _normalize_documents(documents: list[Document], *, source: str, kind: str) -
     return normalized
 
 
+def _normalized_metadata_value(value: object) -> str | int | float | bool | None:
+    """Keep safe scalar loader metadata typed; stringify unsupported values."""
+
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 def build_document_ingestion_graph(
     *,
     loader_router: DocumentLoaderRouter | None = None,
     chunker: LangChainDocumentChunker | None = None,
+    processing_timeout_seconds: float | None = None,
 ):
     """Build a stateless ingest graph: detect → load → normalize → chunk."""
     router = loader_router or DocumentLoaderRouter()
@@ -61,10 +74,15 @@ def build_document_ingestion_graph(
         chunk_size=RAG_CHUNK_TOKENS,
         chunk_overlap=RAG_CHUNK_OVERLAP_TOKENS,
     )
+    if isinstance(processing_timeout_seconds, bool):
+        raise ValueError("document processing timeout must be positive and at most 1800 seconds")
+    timeout_seconds = float(INGESTION_TIMEOUT_SECONDS if processing_timeout_seconds is None else processing_timeout_seconds)
+    if not isfinite(timeout_seconds) or not 0 < timeout_seconds <= 1_800:
+        raise ValueError("document processing timeout must be positive and at most 1800 seconds")
 
     def enforce_timeout(state: IngestionState) -> None:
         started_at = state.get("started_at", monotonic())
-        if monotonic() - started_at > INGESTION_TIMEOUT_SECONDS:
+        if monotonic() - started_at > timeout_seconds:
             raise ValueError("Document processing exceeded INGESTION_TIMEOUT_SECONDS")
 
     def detect_input(state: IngestionState) -> dict[str, Any]:

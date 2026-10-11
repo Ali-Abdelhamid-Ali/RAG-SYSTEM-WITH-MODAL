@@ -1,0 +1,70 @@
+{
+  "chunk_map_version": "ophthalmology-page-anchor-v1",
+  "chunking_note": "Each chunk is a source-PDF page paired with a visible section anchor. Page text hashes make the page grounding reproducible without duplicating source text.",
+  "chunks": [
+    {
+      "id": "nei_glaucoma_2019:p1_definition_and_cause",
+      "source_id": "nei_glaucoma_2019",
+      "page": 1,
+      "section_anchor": "What is glaucoma? / What causes glaucoma?",
+      "page_text_sha256": "e0ebb518053802212cff53a65b4101744bf65afce6f36f6379639747f696ca21",
+      "page_text_characters": 603
+    },
+    {
+      "id": "nei_glaucoma_2019:p2_symptoms_and_risk",
+      "source_id": "nei_glaucoma_2019",
+      "page": 2,
+      "section_anchor": "What are the symptoms of glaucoma? / Who is at higher risk?",
+      "page_text_sha256": "c10494156dea9ae9ebf41e3bb1cffea7f955b471a36968ef531d65a00d8b7f5e",
+      "page_text_characters": 747
+    },
+    {
+      "id": "nei_glaucoma_2019:p3_detection_and_pressure",
+      "source_id": "nei_glaucoma_2019",
+      "page": 3,
+      "section_anchor": "How is glaucoma detected? / Does increased eye pressure mean that I have glaucoma?",
+      "page_text_sha256": "3510d31ae848dff899cad96c1258cd0b288dfbf2e2627de8cd0bc267f415ab89",
+      "page_text_characters": 1173
+    },
+    {
+      "id": "nei_glaucoma_2019:p4_treatment_and_protection",
+      "source_id": "nei_glaucoma_2019",
+      "page": 4,
+      "section_anchor": "How is glaucoma treated? / How can I protect my vision?",
+      "page_text_sha256": "11ec04a682738b1a0c2bf5b5a1c4fcbe008c3af29da6a2832dbd062d5a98d689",
+      "page_text_characters": 1119
+    },
+    {
+      "id": "nei_myopia_2025:p1_definition_and_development",
+      "source_id": "nei_myopia_2025",
+      "page": 1,
+      "section_anchor": "What is nearsightedness? / What is refraction? / How does nearsightedness develop?",
+      "page_text_sha256": "1ef76d7abeb6ce08e4570b0b7344019a8cd0eefc416f85aac47ad6dbc3635345",
+      "page_text_characters": 1738
+    },
+    {
+      "id": "nei_myopia_2025:p2_symptoms_diagnosis_and_correction",
+      "source_id": "nei_myopia_2025",
+      "page": 2,
+      "section_anchor": "Signs and symptoms / diagnosis / correction",
+      "page_text_sha256": "22f151a5fe4774f006c81e0b3608e14c2c514bb626ab2cd3e5401b6891b2cfc3",
+      "page_text_characters": 2050
+    },
+    {
+      "id": "nei_hyperopia_2025:p1_definition_and_development",
+      "source_id": "nei_hyperopia_2025",
+      "page": 1,
+      "section_anchor": "What is farsightedness? / What is refraction? / How does farsightedness develop?",
+      "page_text_sha256": "a7a3098b406b18be176119d83ced41810cf64856f9a227f028499b8e0d6e3ded",
+      "page_text_characters": 2024
+    },
+    {
+      "id": "nei_hyperopia_2025:p2_symptoms_diagnosis_and_correction",
+      "source_id": "nei_hyperopia_2025",
+      "page": 2,
+      "section_anchor": "Signs and symptoms / diagnosis / correction",
+      "page_text_sha256": "210c9912f9707580cb7aed65448301834617513be2b15e94beabf917c863541d",
+      "page_text_characters": 1908
+    }
+  ]
+}

@@ -44,14 +44,34 @@ def test_validate_external_user_name_reads_schema_metadata_only(monkeypatch: pyt
     assert "SELECT name" not in observed_sql[0]
 
 
-def test_validate_external_user_name_fails_closed_when_erp_table_or_key_is_absent(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        external_user,
-        "inspect",
-        lambda connection: SimpleNamespace(has_table=lambda _name: False),
-    )
-    with pytest.raises(RuntimeError, match="tabUser is required"):
-        external_user.validate_external_user_name(object())
+def test_validate_external_user_name_accepts_a_database_with_no_erp_schema_at_all() -> None:
+    """The reversed deployment condition, at its narrowest point.
+
+    This check used to raise ``tabUser is required``, and
+    ``20260926_chat_history`` calls it before creating the first table -- which
+    is literally what made a standalone database impossible.  Our schema has no
+    foreign key into the ERP any more, so an absent ``tabUser`` is not an error
+    to refuse; it is the normal case.  It must stay a *silent* return rather
+    than a warning, because ``alembic upgrade head`` runs it on every fresh
+    database.
+    """
+
+    import scr.DB.external_user as module
+
+    observed: list[str] = []
+
+    class Connection:
+        def execute(self, statement):  # pragma: no cover - must never be reached
+            observed.append(str(statement))
+            raise AssertionError("no query may run when there is no ERP schema")
+
+    original = module.inspect
+    module.inspect = lambda connection: SimpleNamespace(has_table=lambda _name: False)
+    try:
+        assert module.validate_external_user_name(Connection()) is None
+    finally:
+        module.inspect = original
+    assert observed == []
 
 
 def test_validate_external_user_name_fails_closed_when_name_column_metadata_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,10 +8,12 @@ from uuid import UUID, uuid4
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
+from .base import RetiredBase, UTC_DATETIME, utc_now, utc_timestamp
 
 
-class Message(Base):
+class Message(RetiredBase):
+    """Retired with ``chats``; see ``scr.DB.models.base.RetiredBase``."""
+
     __tablename__ = "messages"
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)

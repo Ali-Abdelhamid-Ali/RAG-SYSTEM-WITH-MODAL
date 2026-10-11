@@ -9,10 +9,10 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME, external_user_name
+from ..external_user import ERP_USER_NAME
 from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER
 
@@ -34,7 +34,6 @@ class RagChatJob(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     owner_user_id: Mapped[str] = mapped_column(
         ERP_USER_NAME,
-        ForeignKey(external_user_name, ondelete="CASCADE", onupdate="CASCADE"),
         nullable=False,
     )
     site: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -56,6 +55,11 @@ class RagChatJob(Base):
     request_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     trace_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     traceparent: Mapped[str | None] = mapped_column(String(55), nullable=True)
+    # A server-authorized library selection is copied immutably at native
+    # answer acceptance.  Null preserves historical no-retrieval jobs.
+    rag_library_selection_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    rag_library_selection_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    rag_library_selection_version: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     # The IDs are deterministic source bindings, so accepting the job does
     # not need to create a chat or answer while the Raven handoff is waiting.
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)
@@ -66,6 +70,13 @@ class RagChatJob(Base):
     # callback retries. The content is written once under the job lease fence.
     answer_content: Mapped[str | None] = mapped_column(Text(), nullable=True)
     answer_content_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ``no_context`` is a durable model-free answer outcome.  Null preserves
+    # historic rows; provider-generated answers record ``model`` on write.
+    answer_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Canonical, server-derived terminal answer quality metadata. It holds no
+    # source text/IDs, prompt, user content, or browser value; detailed source
+    # provenance remains in retrieval_results.
+    answer_decision_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # A summary request is coalesced per chat.  Calls received while its job
     # is pending or running increment this generation so a completion can
     # requeue once for the newer transcript instead of losing that intent.

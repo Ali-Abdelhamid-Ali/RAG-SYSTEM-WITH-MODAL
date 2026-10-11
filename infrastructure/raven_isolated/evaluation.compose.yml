@@ -1,0 +1,77 @@
+# Explicit, disposable runner for the frozen isolated ophthalmology evaluation.
+# It joins only the existing isolated networks and never provisions data or models.
+services:
+  raven-library-evaluation:
+    image: raven-isolated-api:latest
+    profiles: ["evaluation"]
+    env_file:
+      - .api.runtime.env
+    environment:
+      DATABASE_CONNECTION_MODE: direct
+      DATABASE_URL: ${RAVEN_ISOLATED_DATABASE_URL:?set only in the private isolated runtime file}
+      RAG_LIBRARY_ENABLED: "true"
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:?set only in the private isolated runtime file}
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: rag-chat-api:8080
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/api-runtime.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+      RAVEN_EVALUATION_EXECUTE: "${RAVEN_EVALUATION_EXECUTE:-0}"
+      RAVEN_CHAT_SITE: raven.localhost
+      RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_ISOLATED_CHAT_SERVICE_TOKEN:?set only in the private isolated runtime file}
+      RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
+      RAVEN_CHAT_CURSOR_SECRET: ${RAVEN_ISOLATED_CURSOR_SECRET:-}
+      RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "420"
+      RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: "10"
+      RAVEN_CHAT_MAX_INFLIGHT: "2"
+      RAVEN_CHAT_HISTORY_LIMIT: "20"
+      RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
+      RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-512}
+      RAVEN_CHAT_LOCK_LEASE_SECONDS: "460"
+      RAVEN_CHAT_MEMORY_TOKEN_BUDGET: "6000"
+      RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: "12"
+      RAVEN_CHAT_SUMMARY_MAX_TOKENS: "256"
+      RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: "12"
+      RAVEN_CHAT_SUMMARY_TOTAL_TIMEOUT_SECONDS: "150"
+      RAVEN_CHAT_SUMMARY_CHAR_BUDGET: "9000"
+      MODEL_GATEWAY_URL: http://raven-isolated-gateway:8000
+      MODEL_GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set only in the private isolated runtime file}
+      MEDMO_SERVED_MODEL_NAME: ${RAVEN_ISOLATED_MEDMO_MODEL:-medmo-8b-fp8}
+      PYTHONPATH: /workspace
+    working_dir: /workspace
+    command:
+      - python
+      - -m
+      - tools.run_ophthalmology_evaluation
+      - --mapping
+      - /run/evaluation/mapping.json
+      - --artifact
+      - /run/evaluation-output/ophthalmology-evaluation.json
+    volumes:
+      - ${RAVEN_EVALUATION_REPO_ROOT:?set an absolute checked-out repository path}:/workspace:ro
+      - ${RAVEN_EVALUATION_MAPPING_PATH:?set the mode-0600 mapping path}:/run/evaluation/mapping.json:ro
+      - ${RAVEN_EVALUATION_OUTPUT_DIR:?set an existing mode-0700 output directory}:/run/evaluation-output
+      - raven-isolated-api-auth-keys:/run/service-auth:ro
+      - raven-isolated-library-originals:/var/lib/raven-library/originals:ro
+    networks:
+      raven-isolated: {}
+      rag-chat-private: {}
+    restart: "no"
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated
+  rag-chat-private:
+    external: true
+    name: ${RAVEN_ISOLATED_GATEWAY_NETWORK:-gpu_modal_rag-chat-private}
+
+volumes:
+  raven-isolated-api-auth-keys:
+    external: true
+    name: raven-isolated-api_raven-isolated-api-auth-keys
+  raven-isolated-library-originals:
+    external: true
+    name: raven-isolated-library-originals

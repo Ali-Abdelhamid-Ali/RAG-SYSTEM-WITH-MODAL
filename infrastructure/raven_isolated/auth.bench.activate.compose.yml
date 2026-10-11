@@ -2,9 +2,43 @@
 # The source keys were copied into the named bridge-only volume by the
 # one-shot initializer before this overlay is used.
 services:
+  raven-service-auth-bridge-keys-init:
+    image: alpine:3.20
+    profiles: ["auth-init"]
+    user: "0:0"
+    volumes:
+      - raven-isolated-bridge-auth-keys:/keys
+      - ./.service-auth/bridge-outbound.json:/source/bridge-outbound.json:ro
+      - ./.service-auth/bridge-library.json:/source/bridge-library.json:ro
+      - ./.service-auth/bridge-result.json:/source/bridge-result.json:ro
+      - ./.service-auth/bridge-read.json:/source/bridge-read.json:ro
+      - ./.service-auth/bridge-stream.json:/source/bridge-stream.json:ro
+      # The ADMIN key is the narrowest the bridge holds: it signs exactly one
+      # request, the identity-retirement confirmation.  It is handled apart
+      # from the loop above and guarded by a file test, because a deployment
+      # that has not re-run prepare_service_auth_keyrings.py must still be
+      # able to activate signed auth -- Docker turns a missing bind source
+      # into a directory, so the guard is also what keeps that from aborting
+      # the whole initializer.  Copying it here grants nothing on its own:
+      # bootstrap.sh only configures raven_service_auth_admin_keyring_file
+      # under RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT=1, and the bridge
+      # refuses to sign an ADMIN request when that key is unconfigured rather
+      # than falling back to the jobs keyring.
+      - ./.service-auth/bridge-admin.json:/source/bridge-admin.json:ro
+    command: ["/bin/sh", "-ec", "install -d -m 0700 -o 1000 -g 1000 /keys; for name in bridge-outbound bridge-library bridge-result bridge-read bridge-stream; do cp /source/$$name.json /keys/$$name.json; chown 1000:1000 /keys/$$name.json; chmod 0600 /keys/$$name.json; done; if [ -f /source/bridge-admin.json ]; then cp /source/bridge-admin.json /keys/bridge-admin.json; chown 1000:1000 /keys/bridge-admin.json; chmod 0600 /keys/bridge-admin.json; else rm -f /keys/bridge-admin.json; fi"]
+    networks: [raven-isolated]
+
   bench:
     environment:
       RAVEN_ISOLATED_ENABLE_SIGNED_AUTH: "1"
+      # Off by default, and deliberately not "1" here.  Setting it to "1" makes
+      # bootstrap.sh install the ADMIN keyring into the site's private
+      # service-auth directory and write the strict-boolean site_config key
+      # raven_chat_bridge_identity_retirement_enabled, after which every
+      # committed deletion of a Frappe User posts one ADMIN-signed
+      # confirmation and our API purges that identity's rows from our own
+      # database and logs the report.  See docs/env-contract.md section 8.
+      RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT: "0"
     volumes:
       - raven-isolated-bridge-auth-keys:/workspace/service-auth:ro
 

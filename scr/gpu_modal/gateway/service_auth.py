@@ -18,10 +18,11 @@ async def verify_gateway_request(request: Request) -> str:
     settings = request.app.state.service_auth_settings
     if settings is None:
         raise RuntimeError("signed gateway service authentication is unavailable")
-    raw = await _bounded_raw_body(
-        request,
-        min(request.app.state.settings.max_request_bytes, service_auth.MAX_SIGNED_BODY_BYTES),
-    )
+    limit = request.app.state.settings.request_body_limit(method=request.method, path=request.url.path)
+    if request.method != "POST" or request.url.path != "/v1/chat/completions":
+        limit = min(limit, service_auth.MAX_SIGNED_BODY_BYTES)
+    raw = await _bounded_raw_body(request, limit)
+    request.state.gateway_raw_body_bytes = len(raw)
     scope = request.scope
     try:
         raw_path = scope.get("raw_path", b"")

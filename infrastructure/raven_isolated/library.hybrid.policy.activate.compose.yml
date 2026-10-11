@@ -1,0 +1,34 @@
+# Reviewed DEFAULT query policy for the isolated library: hybrid only (the
+# user's decision ق-غ, 2026-10-11).  api-start.sh loads this overlay whenever
+# the library is active, LAST, unless RAVEN_ISOLATED_QUERY_POLICY=dense is set
+# explicitly.  It replaces the run-only overlay of the first-question pass
+# (.cache/first-question-20261011/hybrid-gateway-policy.overlay.yml); the
+# values are the reviewed ones of query.hybrid.policy.activate.compose.yml.
+#
+# Every value is a literal on purpose.  An interpolated default could be flipped
+# back to the dense policy by a private runtime file that api-start.sh sources
+# into the shell, which is exactly the conflict this file removes.
+#
+# Differences from query.hybrid.policy.activate.compose.yml, and why:
+# * no local-query parity receipt: this stack reaches /v1/hybrid/embeddings
+#   through the gateway, not through the local query service, so
+#   compose_native_library_context (scr/integrations/raven_job_service.py)
+#   requires the receipt only when RAVEN_LIBRARY_LOCAL_QUERY_ENABLED is set.
+#   The serving app's own container-start self-check gates the hybrid route.
+# * dense cosine calibration is off: RRF is an ordering signal, and the
+#   runtime refuses dense calibration together with hybrid retrieval.
+#
+# The dense path remains code (removing it is M4.1, after the M6 comparison);
+# it is reachable only through the explicit opt-in described in api-start.sh.
+services:
+  raven-isolated-api:
+    environment: &library-hybrid-policy
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
+      RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+      RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+  rag-chat-native-dispatcher:
+    environment: *library-hybrid-policy

@@ -9,8 +9,28 @@ import pytest
 from sqlalchemy.orm import Session
 
 from scr.DB.crud.jobs import RagChatJobRepository
+from scr.DB.schemas.native_library import NativeAnswerDecision
 from scr.integrations.raven_job_service import _accepted_to_claim_ms
 from scr.stores.access.backend_client import StudentAccessContext
+
+
+def _model_decision() -> NativeAnswerDecision:
+    """Explicit server-derived terminal metadata for direct ledger fixtures."""
+    return NativeAnswerDecision(
+        outcome="model", finish_reason="stop", citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0, threshold_status="not_applicable",
+        post_processing_status="not_applicable", query_status="not_applicable",
+        fallback_status="none", prompt_version="raven-native-answer-v1",
+    )
+
+
+def _no_context_decision() -> NativeAnswerDecision:
+    return NativeAnswerDecision(
+        outcome="no_context", finish_reason=None, citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0, threshold_status="not_applicable",
+        post_processing_status="not_applicable", query_status="not_applicable",
+        fallback_status="no_context", prompt_version="raven-native-library-answer-v1",
+    )
 
 
 @pytest.mark.non_rag_mariadb
@@ -273,9 +293,11 @@ def test_native_generation_and_delivery_fences_preserve_one_durable_answer(migra
         with pytest.raises(JobLeaseLost, match="lease"):
             repository.persist_native_answer_if_fenced(
                 job_id=job_id, lease_fence=claimed.lease_fence + 1, access=access, content=answer,
+                answer_decision=_model_decision(),
             )
         repository.persist_native_answer_if_fenced(
             job_id=job_id, lease_fence=claimed.lease_fence, access=access, content=answer,
+            answer_decision=_model_decision(),
         )
         assert repository.claim_next_generation(lease_seconds=30, native_only=True) is None
         delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
@@ -303,6 +325,26 @@ def test_native_generation_and_delivery_fences_preserve_one_durable_answer(migra
             "delivered", 2, answer, sha256(answer.encode()).hexdigest(),
             f"answer-{job_id.hex}", None, None, None, 0,
         )
+        repository = RagChatJobRepository(session)
+        available = repository.get_owned_native_answer_decision_for_reply(
+            access=access, site=site, channel_id=channel,
+            raven_reply_message_id=f"answer-{job_id.hex}",
+        )
+        assert available.state == "available"
+        assert available.answer_decision == _model_decision()
+        assert repository.get_owned_native_answer_decision_for_reply(
+            access=StudentAccessContext("other.synthetic@example.invalid", "student", ()),
+            site=site, channel_id=channel, raven_reply_message_id=f"answer-{job_id.hex}",
+        ).state == "none"
+        # A receipt-bound reply may still be in the delivery transaction.  It
+        # is the only durable case the bridge may retry, never an arbitrary
+        # latest answer in the channel.
+        stored.state = "delivering"
+        session.flush()
+        assert repository.get_owned_native_answer_decision_for_reply(
+            access=access, site=site, channel_id=channel,
+            raven_reply_message_id=f"answer-{job_id.hex}",
+        ).state == "pending"
 
 
 @pytest.mark.non_rag_mariadb
@@ -340,13 +382,18 @@ def test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_te
         assert first is not None and first.id == first_id
         repository.mark_generation_started(job_id=first_id, lease_fence=first.lease_fence)
         repository.persist_native_answer_if_fenced(
-            job_id=first_id, lease_fence=first.lease_fence, access=access, content="Persisted first answer"
+            job_id=first_id, lease_fence=first.lease_fence, access=access, content="Persisted first answer",
+            answer_decision=_model_decision(),
         )
         # ``answered`` has durable local text but no Raven reply yet.
         assert repository.claim_next_generation(lease_seconds=30, native_only=True) is None
-        # A mixed maintenance claimant must not accidentally bypass the
-        # native-only receipt barrier either.
-        assert repository.claim_next_generation(lease_seconds=30, native_only=None) is None
+        # The mixed maintenance claim (``native_only=None``) was retired with
+        # the projection; it is refused, never silently widened or narrowed.
+        for retired in (None, False):
+            with pytest.raises(ValueError, match="legacy projection claim was retired"):
+                repository.claim_next_generation(lease_seconds=30, native_only=retired)
+            with pytest.raises(ValueError, match="legacy projection claim was retired"):
+                repository.claim_next_delivery(lease_seconds=30, native_only=retired)
         delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
         assert delivery is not None and delivery.id == first_id
         # A callback currently in flight is still absent from trusted history.
@@ -421,7 +468,8 @@ def test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_so
         assert old is not None and old.id == old_id
         repository.mark_generation_started(job_id=old_id, lease_fence=old.lease_fence)
         repository.persist_native_answer_if_fenced(
-            job_id=old_id, lease_fence=old.lease_fence, access=access, content="Old local answer"
+            job_id=old_id, lease_fence=old.lease_fence, access=access, content="Old local answer",
+            answer_decision=_model_decision(),
         )
         delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
         assert delivery is not None and delivery.id == old_id
@@ -469,6 +517,7 @@ def test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matchin
         repository.mark_generation_started(job_id=answer_job_id, lease_fence=generation.lease_fence)
         repository.persist_native_answer_if_fenced(
             job_id=answer_job_id, lease_fence=generation.lease_fence, access=access, content=answer,
+            answer_decision=_model_decision(),
         )
         delivery = repository.claim_next_delivery(lease_seconds=30, native_only=True)
         assert delivery is not None and delivery.id == answer_job_id
@@ -520,9 +569,6 @@ def test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scop
 
     access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
     other = StudentAccessContext("synthetic.reviewer@example.invalid", "student", ())
-    # MariaDB stores UTC DATETIME values without a tzinfo; fixed repository
-    # clocks therefore use that same normalized representation.
-    now = datetime(2026, 10, 1, 12, 0)
 
     def accept(repository, *, job_id, source):
         question = f"Synthetic {source}"
@@ -537,6 +583,10 @@ def test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scop
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
         accept(repository, job_id=uncertain_id, source="uncertain-source")
+        # Acceptance records the real current UTC time.  Anchor this scenario
+        # just after it instead of using a historical fixed clock that makes
+        # a freshly accepted job unavailable to the claim query.
+        now = datetime.now() + timedelta(seconds=1)
         uncertain_claim = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
         assert uncertain_claim is not None and uncertain_claim.id == uncertain_id
         repository.mark_generation_started(job_id=uncertain_id, lease_fence=uncertain_claim.lease_fence, now=now)
@@ -598,7 +648,10 @@ def test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_at
     from scr.DB.models import RagChatJob
 
     access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
-    now = datetime(2026, 10, 3, 12, 0)
+    # Derived from the stored row below, never a literal date: ``available_at``
+    # is set by the server clock, so a pinned past ``now`` makes
+    # ``available_at <= now`` unsatisfiable the day the real clock passes it.
+    now: datetime
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -616,6 +669,10 @@ def test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_at
             global_queue_limit=100,
             owner_queue_limit=100,
         )
+        session.flush()
+        accepted = session.get(RagChatJob, job_id)
+        assert accepted is not None
+        now = accepted.available_at
         # An accepted-but-never-claimed item has no elapsed budget yet.
         claim = repository.claim_next_generation(
             lease_seconds=30, now=now + timedelta(days=3), native_only=True
@@ -739,7 +796,8 @@ def test_pre_dispatch_elapsed_budget_terminalizes_before_any_later_provider_stag
     from scr.DB.models import RagChatJob
 
     access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
-    now = datetime(2026, 10, 4, 12, 0)
+    # See the sibling pre-dispatch test: ``now`` is read from the accepted row.
+    now: datetime
     job_id = uuid4()
     with Session(migrated_native_schema) as session:
         repository = RagChatJobRepository(session)
@@ -757,6 +815,10 @@ def test_pre_dispatch_elapsed_budget_terminalizes_before_any_later_provider_stag
             global_queue_limit=100,
             owner_queue_limit=100,
         )
+        session.flush()
+        accepted = session.get(RagChatJob, job_id)
+        assert accepted is not None
+        now = accepted.available_at
         claim = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
         assert claim is not None
         repository.reschedule_pre_dispatch(
@@ -791,3 +853,495 @@ def test_pre_dispatch_elapsed_budget_terminalizes_before_any_later_provider_stag
             stored.completed_at is not None,
             stored.generation_started_at,
         ) == ("failed", "pre_dispatch_retry_exhausted", 0, True, None)
+
+@pytest.mark.non_rag_mariadb
+def test_native_library_selection_binds_one_course_and_snapshots_each_answer(migrated_native_schema) -> None:
+    """A native channel cannot change or omit its selected course after binding."""
+
+    from scr.DB.models import RagChatJob, UserMemoryFact
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.DB.crud.jobs import JobConflict
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    course = "course/" + "a" * 64
+    other_course = "course/" + "b" * 64
+    chapter = "academic:chapter:one"
+    first_id, second_id = uuid4(), uuid4()
+    first_question, second_question = "library question one", "library question two"
+    common = dict(
+        access=access,
+        site="synthetic-library.test",
+        channel_id=f"thread-{first_id.hex}",
+        source_revision=1,
+        raven_reply_message_id=None,
+        global_queue_limit=100,
+        owner_queue_limit=100,
+    )
+    selection = NativeLibrarySelection.from_values(course_ref=course, chapter_refs=[chapter])
+
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        first = repository.accept_native_answer_in_transaction(
+            **common,
+            job_id=first_id,
+            question_message_id=f"source-{first_id.hex}",
+            question=first_question,
+            question_digest=sha256(first_question.encode()).hexdigest(),
+            library_selection=selection,
+        )
+        assert repository.accept_native_answer_in_transaction(
+            **common,
+            job_id=first_id,
+            question_message_id=f"source-{first_id.hex}",
+            question=first_question,
+            question_digest=sha256(first_question.encode()).hexdigest(),
+            library_selection=selection,
+        ).id == first.id
+        with pytest.raises(JobConflict):
+            repository.accept_native_answer_in_transaction(
+                **common,
+                job_id=first_id,
+                question_message_id=f"source-{first_id.hex}",
+                question=first_question,
+                question_digest=sha256(first_question.encode()).hexdigest(),
+                library_selection=NativeLibrarySelection.from_values(
+                    course_ref=course, chapter_refs=["academic:chapter:two"]
+                ),
+            )
+        second = repository.accept_native_answer_in_transaction(
+            **common,
+            job_id=second_id,
+            question_message_id=f"source-{second_id.hex}",
+            question=second_question,
+            question_digest=sha256(second_question.encode()).hexdigest(),
+            library_selection=selection,
+        )
+        with pytest.raises(ValueError, match="requires a library selection"):
+            repository.accept_native_answer_in_transaction(
+                **common,
+                job_id=uuid4(),
+                question_message_id=f"source-{uuid4().hex}",
+                question="null selection cannot bypass course",
+                question_digest=sha256(b"null selection cannot bypass course").hexdigest(),
+            )
+        changed_scope = repository.accept_native_answer_in_transaction(
+            **common,
+            job_id=uuid4(),
+            question_message_id=f"source-{uuid4().hex}",
+            question="other course starts a new scope",
+            question_digest=sha256(b"other course starts a new scope").hexdigest(),
+            library_selection=NativeLibrarySelection.from_values(course_ref=other_course),
+        )
+        changed_scope_id = changed_scope.id
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, first_id)
+        assert stored is not None
+        assert (
+            stored.rag_library_selection_json,
+            stored.rag_library_selection_digest,
+            stored.rag_library_selection_version,
+        ) == (selection.canonical_json, selection.digest, 1)
+        state = session.scalar(
+            __import__("sqlalchemy").select(UserMemoryFact).where(
+                UserMemoryFact.record_type == "conversation_state",
+                UserMemoryFact.raven_site == common["site"],
+                UserMemoryFact.raven_channel_id == common["channel_id"],
+            )
+        )
+        assert state is not None
+        assert (state.rag_library_course_ref, state.rag_library_selection_version) == (other_course, 2)
+        assert session.get(RagChatJob, second_id).rag_library_selection_digest == selection.digest
+        assert session.get(RagChatJob, changed_scope_id).rag_library_selection_version == 2
+
+
+@pytest.mark.non_rag_mariadb
+@pytest.mark.parametrize("outcome", ["no_context", "clarification"])
+def test_native_no_context_answer_never_marks_provider_generation(migrated_native_schema, outcome) -> None:
+    """No-source selections answer from the processing fence without a model attempt."""
+    from scr.DB.models import RagChatJob
+
+    from dataclasses import replace
+    decision = replace(_no_context_decision(), outcome=outcome, fallback_status=outcome)
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "selected source has no context"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=job_id, site="synthetic-no-context.test",
+            channel_id=f"thread-{job_id.hex}", question_message_id=f"source-{job_id.hex}",
+            source_revision=1, question=question, question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+        )
+        claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claim is not None
+        repository.persist_native_no_context_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access,
+            content="No selected source contains this topic.",
+            answer_decision=decision,
+        )
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, job_id)
+        assert stored is not None
+        status = RagChatJobRepository(session).get_owned_answer_job(
+            access=access,
+            site="synthetic-no-context.test",
+            channel_id=f"thread-{job_id.hex}",
+            question_message_id=f"source-{job_id.hex}",
+            source_revision=1,
+        )
+        assert status is not None
+        assert (
+            stored.state, stored.answer_reason, stored.answer_content,
+            stored.generation_started_at, stored.failure_kind,
+        ) == (
+            "answered", outcome, "No selected source contains this topic.",
+            None, None,
+        )
+        assert status.answer_decision == decision
+
+
+@pytest.mark.non_rag_mariadb
+def test_native_library_deadline_is_accepted_at_bound_across_reclaim_cycles(migrated_native_schema) -> None:
+    """A selected query cannot gain another 600-second window on reclaim."""
+
+    from datetime import timedelta
+
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import normalize_utc
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    course = "course/" + "d" * 64
+    question = "Synthetic fixed local-query deadline"
+    selection = NativeLibrarySelection.from_values(course_ref=course, chapter_refs=["academic:deadline"])
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        accepted = repository.accept_native_answer_in_transaction(
+            access=access,
+            job_id=job_id,
+            site="synthetic-local-deadline.test",
+            channel_id=f"thread-{job_id.hex}",
+            question_message_id=f"source-{job_id.hex}",
+            source_revision=1,
+            question=question,
+            question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None,
+            global_queue_limit=100,
+            owner_queue_limit=100,
+            library_selection=selection,
+        )
+        session.flush()
+        accepted_at = accepted.accepted_at
+        assert accepted_at is not None
+        # A first no-provider retry must not affect the immutable deadline.
+        first = repository.claim_next_generation(
+            lease_seconds=30, now=accepted_at + timedelta(seconds=10), native_only=True
+        )
+        assert first is not None
+        repository.reschedule_pre_dispatch(
+            job_id=job_id,
+            lease_fence=first.lease_fence,
+            delay_seconds=0,
+            failure_kind="library_context_transient",
+            counts_as_provider_rejection=True,
+            max_provider_rejections=3,
+            max_pre_dispatch_elapsed_seconds=900,
+            now=accepted_at + timedelta(seconds=10),
+        )
+        reclaimed = repository.claim_next_generation(
+            lease_seconds=30, now=accepted_at + timedelta(seconds=601), native_only=True
+        )
+        assert reclaimed is not None
+        assert repository.fail_native_library_pre_dispatch_if_deadline_exhausted(
+            job_id=job_id,
+            lease_fence=reclaimed.lease_fence,
+            accepted_deadline=normalize_utc(accepted_at) + timedelta(seconds=600),
+            now=accepted_at + timedelta(seconds=601),
+        ) is True
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, job_id)
+        assert stored is not None
+        assert (
+            stored.state,
+            stored.failure_kind,
+            stored.generation_started_at,
+            stored.completed_at is not None,
+            stored.lease_expires_at,
+        ) == ("failed", "native_library_e2e_deadline_exceeded", None, True, None)
+
+
+@pytest.mark.non_rag_mariadb
+def test_native_clarification_single_job_accepts_routes_and_persists_without_model(migrated_native_schema, monkeypatch):
+    """Real acceptance/epoch/fence/DTO boundary; provider and Raven transport are not live."""
+    import asyncio
+    from types import SimpleNamespace
+    from sqlalchemy import select, func
+    from sqlalchemy.orm import sessionmaker
+    from scr.DB.crud.jobs import RagChatJobNativeStore
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.model_run import ModelRun
+    from scr.DB.schemas.native_library import NativeLibrarySelection, NativeLibraryCourseSelection
+    from scr.integrations import raven_job_service as jobs
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.integrations.raven_metadata_service import _public_terminal_answer_metadata
+    from scr.stores.Orchestration.memory_store import SQLChatMemoryOrchestrator
+    from scr.stores.library.management import LibraryActor
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    channel = f"clarify-{job_id.hex}"
+    message = f"question-{job_id.hex}"
+    question = "What are its steps?"
+    course = "course/" + "a" * 64
+    factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+    store = RagChatJobNativeStore(factory)
+    selection = NativeLibrarySelection.from_course_selections(course_selections=[NativeLibraryCourseSelection.from_values(course_ref=course)])
+    arguments = dict(access=access, job_id=job_id, site="clarification.test", channel_id=channel,
+        question_message_id=message, source_revision=1, question=question,
+        question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+        global_queue_limit=100, owner_queue_limit=100, library_selection=selection)
+    assert store.accept_native_answer(**arguments).id == job_id
+    assert store.accept_native_answer(**arguments).id == job_id  # acceptance replay
+    with factory.begin() as session:
+        claim = RagChatJobRepository(session).claim_next_generation(lease_seconds=60, native_only=True)
+        assert claim is not None and claim.id == job_id
+    now = datetime.now(UTC)
+    source = VerifiedRavenSource(owner_user_id=access.user_id, assigned_bot_id="synthetic-bot",
+        site="clarification.test", conversation_channel_id=channel, message_channel_id=channel,
+        source_title=None, channel_created_at=now, channel_last_activity_at=now,
+        last_activity_is_creation_fallback=False, message_id=message, content=question,
+        message_created_at=now, role="user", source_key="b" * 64, source_revision=1)
+    calls = []
+    def forbidden(*args, **kwargs):
+        calls.append("provider")
+        raise AssertionError("clarification must not embed, rerank or generate")
+    async def forbidden_generation(*args, **kwargs):
+        return forbidden(*args, **kwargs)
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_generation)
+    class Lease:
+        async def assert_held(self): pass
+        async def release(self): pass
+    class Leases:
+        async def acquire(self, **kwargs): return Lease()
+    def actor(**kwargs):
+        calls.append("authorize")
+        assert kwargs["owner_user_id"] == access.user_id and kwargs["course_ref"] == course
+        return LibraryActor(access.user_id, frozenset(), frozenset({course}))
+    handler = jobs.NativeRavenJobGenerationHandler(session_factory=factory,
+        chat_service=SimpleNamespace(_leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6000),
+            _llm=SimpleNamespace(generate=forbidden),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="never-used")),
+        history_provider=SimpleNamespace(history_through_source=lambda **kwargs: (source,)),
+        native_store_factory=lambda: store,
+        library_context_assembler=NativeLibraryContextAssembler(actor_resolver=SimpleNamespace(resolve_native_actor=actor),
+            retrieval=SimpleNamespace(retrieve=forbidden)))
+    from dataclasses import replace
+    from scr.DB.crud.jobs import JobLeaseLost
+    with pytest.raises(JobLeaseLost):
+        store.persist_native_no_context_answer_if_fenced(job_id=job_id,
+            lease_fence=claim.lease_fence + 1, access=access, content="must not persist",
+            answer_decision=replace(_no_context_decision(), outcome="clarification", fallback_status="clarification"))
+    asyncio.run(handler._generate_answer(claim))
+    # Reconciliation of a persisted result must not invoke the provider either.
+    asyncio.run(handler._generate_answer(claim))
+    with factory() as session:
+        row = session.get(RagChatJob, job_id)
+        assert row.state == "answered" and row.answer_reason == "clarification"
+        assert row.generation_started_at is None
+        assert row.answer_content == "Which condition or procedure are you referring to?"
+        status = RagChatJobRepository(session).get_owned_answer_job(access=access, site="clarification.test",
+            channel_id=channel, question_message_id=message, source_revision=1)
+        assert _public_terminal_answer_metadata(status.answer_decision) == {
+            "outcome": "clarification", "finish_reason": None, "fallback_status": "clarification"}
+        assert session.scalar(select(func.count()).select_from(ModelRun).where(ModelRun.raven_channel_id == channel)) == 0
+    assert calls == ["authorize"]
+
+
+@pytest.mark.non_rag_mariadb
+def test_native_visual_observation_decision_survives_durable_reopen(migrated_native_schema) -> None:
+    """A service-owned image observation remains distinguishable after reopen."""
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "What is visible?"
+    decision = NativeAnswerDecision(
+        outcome="model", finish_reason="stop", citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0,
+        threshold_status="not_configured", post_processing_status="vector_baseline",
+        query_status="deterministic_baseline", fallback_status="none",
+        prompt_version="raven-native-image-observation-v1",
+        observation_kind="visual_observation",
+    )
+    site, channel = "synthetic-visual.test", f"thread-{job_id.hex}"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=job_id, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+            question=question, question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+        )
+        claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claim is not None
+        repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence)
+        repository.persist_native_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access,
+            content="A circular bright area is visible.", answer_decision=decision,
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        stored = RagChatJobRepository(session).get_owned_answer_job(
+            access=access, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+        )
+        assert stored is not None
+        assert stored.answer_decision == decision
+        assert stored.answer_decision.observation_kind == "visual_observation"
+
+
+# ---------------------------------------------------------------------------
+# First-question fixes (2026-10-11): failure notices and the summary skip.
+# ---------------------------------------------------------------------------
+
+
+def _accept_and_fail(repository, *, access, job_id, now, failure_kind, site="synthetic-notice.test"):
+    question = f"Synthetic question {job_id.hex}"
+    repository.accept_native_answer_in_transaction(
+        access=access, job_id=job_id, site=site, channel_id="thread-notice",
+        question_message_id=f"source-{job_id.hex}", source_revision=0, question=question,
+        question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+        global_queue_limit=100, owner_queue_limit=100,
+    )
+    claim = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
+    assert claim is not None and claim.id == job_id
+    repository.fail_pre_dispatch(job_id=job_id, lease_fence=claim.lease_fence, failure_kind=failure_kind, now=now)
+    return claim
+
+
+@pytest.mark.non_rag_mariadb
+def test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced(migrated_native_schema) -> None:
+    from scr.DB.crud.jobs import FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS, FAILURE_NOTICE_WINDOW_SECONDS, JobLeaseLost
+    from scr.DB.models import RagChatJob
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    base = datetime.now() + timedelta(seconds=1)
+    old_id, noticed_id = uuid4(), uuid4()
+    excluded_ids = {kind: uuid4() for kind in sorted(FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS)}
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        # Failed long before the window: a new dispatcher must not post into it.
+        _accept_and_fail(repository, access=access, job_id=old_id, now=base, failure_kind="library_context_unavailable")
+        later = base + timedelta(seconds=FAILURE_NOTICE_WINDOW_SECONDS + 60)
+        for offset, (kind, job_id) in enumerate(excluded_ids.items(), start=1):
+            _accept_and_fail(repository, access=access, job_id=job_id, now=later + timedelta(seconds=offset), failure_kind=kind)
+        failed_at = later + timedelta(seconds=10)
+        _accept_and_fail(repository, access=access, job_id=noticed_id, now=failed_at, failure_kind="library_context_unavailable")
+        now = failed_at + timedelta(seconds=1)
+
+        claim = repository.claim_next_failure_notice(lease_seconds=30, now=now)
+        assert claim is not None and claim.id == noticed_id
+        assert (claim.state, claim.failure_kind) == ("failed", "library_context_unavailable")
+        # A live notice lease is exclusive; nothing else is eligible.
+        assert repository.claim_next_failure_notice(lease_seconds=30, now=now) is None
+        repository.reschedule_failure_notice(job_id=noticed_id, lease_fence=claim.lease_fence, delay_seconds=10, now=now)
+        assert repository.claim_next_failure_notice(lease_seconds=30, now=now + timedelta(seconds=5)) is None
+        retry = repository.claim_next_failure_notice(lease_seconds=30, now=now + timedelta(seconds=11))
+        assert retry is not None and retry.id == noticed_id and retry.lease_fence == claim.lease_fence + 1
+        with pytest.raises(JobLeaseLost):
+            repository.record_failure_notice_receipt(
+                job_id=noticed_id, lease_fence=claim.lease_fence, raven_reply_message_id="reply-stale",
+                now=now + timedelta(seconds=12),
+            )
+        repository.record_failure_notice_receipt(
+            job_id=noticed_id, lease_fence=retry.lease_fence, raven_reply_message_id="reply-notice",
+            now=now + timedelta(seconds=12),
+        )
+        assert repository.claim_next_failure_notice(lease_seconds=30, now=now + timedelta(seconds=13)) is None
+        assert repository.failure_notice_reply_message_ids(
+            access=access, site="synthetic-notice.test", channel_id="thread-notice",
+        ) == frozenset({"reply-notice"})
+        # The notice slot is terminal: a UI must not poll it for a decision.
+        decision = repository.get_owned_native_answer_decision_for_reply(
+            access=access, site="synthetic-notice.test", channel_id="thread-notice", raven_reply_message_id="reply-notice",
+        )
+        assert (decision.state, decision.answer_decision) == ("none", None)
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        job = session.get(RagChatJob, noticed_id)
+        assert (job.state, job.failure_kind, job.raven_reply_message_id, job.lease_expires_at) == (
+            "failed", "library_context_unavailable", "reply-notice", None,
+        )
+        for job_id in (old_id, *excluded_ids.values()):
+            assert session.get(RagChatJob, job_id).raven_reply_message_id is None
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_abandoned_failure_notice_is_never_claimed_again(migrated_native_schema) -> None:
+    from scr.DB.crud.jobs import FAILURE_NOTICE_WINDOW_SECONDS
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    now = datetime.now() + timedelta(seconds=1)
+    job_id = uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_and_fail(repository, access=access, job_id=job_id, now=now, failure_kind="pre_dispatch_retry_exhausted")
+        claim = repository.claim_next_failure_notice(lease_seconds=30, now=now + timedelta(seconds=1))
+        assert claim is not None and claim.id == job_id
+        repository.abandon_failure_notice(job_id=job_id, lease_fence=claim.lease_fence, now=now + timedelta(seconds=1))
+        for later in (2, FAILURE_NOTICE_WINDOW_SECONDS - 1, FAILURE_NOTICE_WINDOW_SECONDS + 1, 10 * FAILURE_NOTICE_WINDOW_SECONDS):
+            assert repository.claim_next_failure_notice(lease_seconds=30, now=now + timedelta(seconds=later)) is None
+        session.commit()
+
+
+@pytest.mark.non_rag_mariadb
+def test_a_summary_with_nothing_to_compact_completes_without_writing_state(migrated_native_schema) -> None:
+    from scr.DB.crud.memory import ChatMemoryRepository
+    from scr.DB.models import RagChatJob
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    site, channel = "synthetic-skip.test", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        ChatMemoryRepository(session).ensure_native_conversation_state(
+            access=access, state_id=uuid4(), site=site, channel_id=channel, enable_default_title=True,
+        )
+        first = repository.accept_or_coalesce_native_summary(
+            access=access, job_id=uuid4(), site=site, channel_id=channel,
+            question_message_id="question-1", source_revision=0, question="Synthetic question",
+        )
+        first_id = first.id
+        now = datetime.now() + timedelta(seconds=1)
+        claim = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
+        assert claim is not None and claim.id == first_id
+        # A newer delivered answer coalesces into the running intent: the skip
+        # must hand the newer transcript back instead of resolving it.
+        repository.accept_or_coalesce_native_summary(
+            access=access, job_id=uuid4(), site=site, channel_id=channel,
+            question_message_id="question-2", source_revision=0, question="Synthetic follow-up",
+        )
+        assert repository.skip_native_summary_if_fenced(
+            job_id=first_id, lease_fence=claim.lease_fence, access=access,
+            expected_coalesce_version=claim.summary_coalesce_version, now=now,
+        ) is False
+        again = repository.claim_next_generation(lease_seconds=30, now=now + timedelta(seconds=1), native_only=True)
+        assert again is not None and again.id == first_id
+        assert repository.skip_native_summary_if_fenced(
+            job_id=first_id, lease_fence=again.lease_fence, access=access,
+            expected_coalesce_version=again.summary_coalesce_version, now=now + timedelta(seconds=1),
+        ) is True
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        job = session.get(RagChatJob, first_id)
+        assert (job.state, job.generation_started_at) == ("delivered", None)
+        state = ChatMemoryRepository(session).get_native_conversation_state(access=access, site=site, channel_id=channel)
+        assert state is not None and state.summary is None and state.summary_watermark_message_id is None

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, Protocol
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
 
 from .raven_native_source import RavenNativeSourceDenied, VerifiedRavenSource
 
@@ -127,54 +127,6 @@ class NativeConversationStateReader(Protocol):
     def set_manual_title(
         self, *, access: StudentAccessContext, site: str, channel_id: str, title: str
     ) -> NativeConversationState: ...
-
-
-class SqlAlchemyNativeConversationStateReader:
-    """Thin adapter over A's typed ``conversation_state`` repository record."""
-
-    def __init__(self, session_factory) -> None:
-        self._session_factory = session_factory
-
-    def get_state(
-        self, *, access: StudentAccessContext, site: str, channel_id: str
-    ) -> NativeConversationState | None:
-        # Import here so this port remains importable in bridge-only fixtures.
-        from scr.DB.crud.memory import ChatMemoryRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                state = ChatMemoryRepository(session).get_native_conversation_state(
-                    access=access, site=site, channel_id=channel_id
-                )
-                if state is None:
-                    return None
-                return NativeConversationState(
-                    title=state.display_title,
-                    title_source=state.title_source,
-                )
-
-    def set_manual_title(
-        self, *, access: StudentAccessContext, site: str, channel_id: str, title: str
-    ) -> NativeConversationState:
-        from scr.DB.crud.memory import ChatMemoryRepository
-
-        with self._session_factory() as session:
-            with session.begin():
-                # Manual→manual is allowed.  A's repository rejects only an
-                # automatic writer trying to replace an existing manual title.
-                ChatMemoryRepository(session).set_native_title_if_not_manual(
-                    access=access,
-                    site=site,
-                    channel_id=channel_id,
-                    title=title,
-                    title_source="manual",
-                )
-                state = ChatMemoryRepository(session).get_native_conversation_state(
-                    access=access, site=site, channel_id=channel_id
-                )
-                if state is None:
-                    raise RavenNativeSourceDenied("native conversation state is unavailable")
-                return NativeConversationState(title=state.display_title, title_source=state.title_source)
 
 
 @dataclass(frozen=True)

@@ -306,3 +306,57 @@ async def _expiry_case(redis_url: str) -> None:
             store._sequence_key(job_id), store._stream_key(job_id), store._snapshot_key(job_id), store._epoch_key(job_id)
         )
         await store.close()
+
+
+@pytest.mark.integration
+def test_redis_stream_records_keep_their_own_type_and_fragment_text(redis_url: str) -> None:
+    asyncio.run(_own_type_case(redis_url))
+
+
+async def _own_type_case(redis_url: str) -> None:
+    """Each XADD record is the published event, not the recovery snapshot.
+
+    ``local snapshot = event`` in the Lua script aliased one table, so the
+    snapshot rewrite retyped every record ``snapshot`` and replaced a delta's
+    fragment with the cumulative text.  The relay then never saw
+    ``committed`` and never marked a subscription terminal, and the frontend
+    (which appends a delta) would have doubled the preview.
+    """
+
+    import json
+
+    store = RedisRavenStreamEventStore(_settings(redis_url, stream_maxlen=16))
+    job_id, reply_message_id = uuid4(), uuid4()
+    keys = (store._sequence_key(job_id), store._stream_key(job_id), store._snapshot_key(job_id), store._epoch_key(job_id))
+    try:
+        await store._client.delete(*keys)
+        published = [
+            await store.publish(_event(job_id=job_id, reply_message_id=reply_message_id, event_type=kind, text=text, state=state))
+            for kind, text, state in (
+                ("started", None, "generating"),
+                ("delta", "Oxygen ", "generating"),
+                ("delta", "transport", "generating"),
+                ("generation_finished", "Oxygen transport", "answered"),
+                ("committed", None, "delivered"),
+            )
+        ]
+        assert [event.type for event in published] == ["started", "delta", "delta", "generation_finished", "committed"]
+        rows = await store._client.xrange(store._stream_key(job_id))
+        records = [json.loads(fields["event"]) for _, fields in rows]
+        assert [(record["type"], record.get("text")) for record in records] == [
+            ("started", None),
+            ("delta", "Oxygen "),
+            ("delta", "transport"),
+            ("generation_finished", "Oxygen transport"),
+            ("committed", None),
+        ]
+        gap, events = await store.events_after(job_id=job_id, site="stream.test", after=0, after_epoch=published[0].epoch)
+        assert gap is False and events[-1].type == "committed" and events[-1].state == "delivered"
+        snapshot = await store.snapshot(job_id=job_id, site="stream.test")
+        assert snapshot is not None
+        assert (snapshot.type, snapshot.state, snapshot.text, snapshot.seq) == (
+            "snapshot", "delivered", "Oxygen transport", published[-1].seq
+        )
+    finally:
+        await store._client.delete(*keys)
+        await store.close()

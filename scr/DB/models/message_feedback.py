@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import ForeignKey, Index, String, Text
+from sqlalchemy import Index, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME, external_user_name
+from ..external_user import ERP_USER_NAME
 from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER, RAVEN_PROVENANCE_KEY
 
@@ -23,7 +23,7 @@ class MessageFeedback(Base):
     # authority after legacy projections are retired.
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)
     message_id: Mapped[UUID | None] = mapped_column(nullable=True, unique=True)
-    raven_owner_user_id: Mapped[str | None] = mapped_column(ERP_USER_NAME, ForeignKey(external_user_name, ondelete="CASCADE", onupdate="CASCADE"), nullable=True)
+    raven_owner_user_id: Mapped[str | None] = mapped_column(ERP_USER_NAME, nullable=True)
     raven_site: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
     raven_channel_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
     raven_message_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)

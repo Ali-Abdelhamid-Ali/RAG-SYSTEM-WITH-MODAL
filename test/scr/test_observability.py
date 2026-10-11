@@ -4,10 +4,89 @@ import asyncio
 import io
 import json
 import logging
+from pathlib import Path
 
 import pytest
 
 import scr.observability as observability
+
+
+@pytest.mark.parametrize("stage", ["preparing", "indexing"])
+def test_failure_location_survives_formatter_without_private_traceback_data(monkeypatch: pytest.MonkeyPatch, stage: str) -> None:
+    emitted = _capture_metrics(monkeypatch)
+    secret = "patient-token-DO-NOT-LOG"
+    original = ValueError(secret)
+
+    def broken_uuid():
+        private_local = secret
+        raise original
+
+    timer = observability.SafeStageTimer.begin(stage, trace_id="a" * 32, job_id="job-location")
+    monkeypatch.setattr(observability, "uuid4", broken_uuid)
+    with pytest.raises(ValueError) as caught:
+        with timer:
+            observability._new_trace_id(None)
+    assert caught.value is original
+    payload = emitted[-1]
+    assert payload["error_type"] == "ValueError"
+    assert payload["error_module"] == "scr.observability"
+    assert payload["error_function"] == "_new_trace_id"
+    assert isinstance(payload["error_line"], int) and payload["error_line"] > 0
+    assert payload["job_id"] == "job-location"
+    record = logging.LogRecord("rag.metrics", logging.ERROR, __file__, 1, "rag_metric %s", (json.dumps(payload),), None)
+    rendered = observability._JsonMetricFormatter().format(record)
+    assert json.loads(rendered)["error_line"] == payload["error_line"]
+    assert secret not in rendered
+    assert "private_local" not in rendered
+    assert "raise original" not in rendered
+    assert str(Path(__file__).resolve().parent) not in rendered
+    raw_record = logging.LogRecord("rag.metrics", logging.ERROR, __file__, 1, secret, (), (type(original), original, original.__traceback__))
+    raw_rendered = observability._JsonMetricFormatter().format(raw_record)
+    raw_payload = json.loads(raw_rendered)
+    assert raw_payload["error_class"] == "ValueError"
+    assert raw_payload["error_module"] == "scr.observability"
+    assert raw_payload["error_function"] == "_new_trace_id"
+    assert secret not in raw_rendered and str(observability._APP_CODE_ROOT) not in raw_rendered
+
+
+def test_raw_exception_logging_ignores_external_filename_and_hostile_class_name() -> None:
+    error_type = type("ValueError\nBearer private-token", (ValueError,), {})
+    namespace = {"error": error_type("private-message"), "__name__": "scr.forged"}
+    try:
+        exec(compile("raise error", "/private/patient-secret/scr/forged.py", "exec"), namespace)
+    except ValueError as error:
+        record = logging.LogRecord("rag.metrics", logging.ERROR, __file__, 1, "private-log", (), (type(error), error, error.__traceback__))
+        rendered = observability._JsonMetricFormatter().format(record)
+    payload = json.loads(rendered)
+    assert payload["error_class"] == "[redacted]"
+    assert not observability._ERROR_LOCATION_FIELDS.intersection(payload)
+    assert "private" not in rendered
+    assert "forged" not in rendered
+
+
+def test_location_fields_reject_paths_newlines_and_invalid_lines_in_formatter() -> None:
+    payload = {"event": "stage_failure", "error_module": "/Users/private/scr/worker.py", "error_function": "prepare\nsecret", "error_line": True}
+    record = logging.LogRecord("rag.metrics", logging.ERROR, __file__, 1, "rag_metric %s", (json.dumps(payload),), None)
+    rendered = observability._JsonMetricFormatter().format(record)
+    decoded = json.loads(rendered)
+    assert decoded["error_module"] == decoded["error_function"] == "[redacted]"
+    assert "error_line" not in decoded
+    assert "private" not in rendered and "secret" not in rendered
+
+
+def test_location_scan_is_bounded_and_never_formats_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    class UnrenderableError(Exception):
+        def __str__(self):
+            raise AssertionError("exception must not be rendered")
+
+    namespace = {"error": UnrenderableError()}
+    exec(compile("def recurse(n):\n    if n:\n        recurse(n - 1)\n    else:\n        raise error\n", observability.__file__, "exec"), namespace)
+    monkeypatch.setattr(observability, "_MAX_ERROR_FRAMES", 4)
+    try:
+        namespace["recurse"](100)
+    except UnrenderableError as error:
+        location = observability._safe_exception_location(error)
+    assert location == {"error_module": "scr.observability", "error_function": "recurse", "error_line": 3}
 
 
 def _capture_metrics(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
@@ -38,6 +117,28 @@ def test_log_metric_keeps_only_allowlisted_scalar_metadata(monkeypatch: pytest.M
     )
 
     assert emitted == [{"duration_ms": 42, "event": "medmo_gateway", "model": "medmo-8b", "prompt_tokens": 12}]
+
+
+def test_library_and_bge_metric_values_are_allowlisted_without_document_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    emitted = _capture_metrics(monkeypatch)
+
+    assert observability.log_metric(
+        "ingestion_stage",
+        stage="extraction",
+        model="bge-m3",
+        source_collection="student_materials",
+        source_group="student_materials",
+        document_text="private source",
+        source_url="https://private.invalid/notes",
+    )
+
+    assert emitted == [{
+        "event": "ingestion_stage",
+        "model": "bge-m3",
+        "source_collection": "student_materials",
+        "source_group": "student_materials",
+        "stage": "extraction",
+    }]
 
 
 def test_log_metric_redacts_untrusted_newlines_and_nested_exception(monkeypatch: pytest.MonkeyPatch) -> None:

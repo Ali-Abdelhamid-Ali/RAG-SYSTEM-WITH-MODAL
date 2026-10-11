@@ -1,0 +1,46 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+rule_files: [/etc/prometheus/alerts.yml]
+scrape_configs:
+  - job_name: rag-local
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/rag_metrics_token
+    static_configs:
+      - targets: [raven-isolated-api:9108]
+        labels: {service: api}
+      - targets: [rag-chat-native-dispatcher:9108]
+        labels: {service: dispatcher}
+      - targets: [raven-library-worker:9108]
+        labels: {service: library}
+  # The model gateways.  DNS service discovery, not a static target: the query
+  # gateway runs two replicas behind one compose service name, Docker's DNS
+  # returns one A record per replica, and every replica must be scraped -- its
+  # admission state, queue depth and circuit are per process.  A static
+  # target on the service name would sample one random replica per scrape.
+  # A gateway whose profile is not active resolves to no record and therefore
+  # contributes no target (not a down target).  The gateway's /metrics carries
+  # no secret and no student data (closed label vocabularies; tenant = service
+  # key ID), and it does not check a bearer token, so none is sent.
+  - job_name: model-gateway
+    metrics_path: /metrics
+    dns_sd_configs:
+      - names: [raven-isolated-query-gateway]
+        type: A
+        port: 8000
+        refresh_interval: 30s
+      - names: [raven-isolated-gateway]
+        type: A
+        port: 8000
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [__meta_dns_name]
+        regex: raven-isolated-query-gateway
+        target_label: service
+        replacement: query-gateway
+      - source_labels: [__meta_dns_name]
+        regex: raven-isolated-gateway
+        target_label: service
+        replacement: ingestion-gateway

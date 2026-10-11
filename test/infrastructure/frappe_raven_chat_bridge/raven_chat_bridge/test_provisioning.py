@@ -128,3 +128,35 @@ def test_lifecycle_provisions_the_source_revision_marker_before_message_handoffs
     assert schema_db.indexes == [
         ("Raven Message", [module.HANDOFF_STATE_FIELD, module.HANDOFF_NEXT_ATTEMPT_FIELD, "creation"], module._HANDOFF_INDEX)
     ]
+
+
+def test_selection_state_is_additive_bridge_owned_and_provisioned_only_by_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, _ = _provisioning(monkeypatch, roles=[], configured="Student")
+
+    class _SchemaDB:
+        def get_value(self, *_args, **_kwargs):
+            return None
+
+    inserted: list[dict] = []
+
+    class _CustomField:
+        def __init__(self, values: dict) -> None:
+            self.values = values
+
+        def insert(self, **_kwargs) -> None:
+            inserted.append(self.values)
+
+    module.frappe.db = _SchemaDB()
+    module.frappe.get_doc = lambda values: _CustomField(values)
+    module.frappe.DuplicateEntryError = type("DuplicateEntryError", (Exception,), {})
+    module.ensure_library_selection_custom_fields()
+
+    assert {(field["dt"], field["fieldname"], field["fieldtype"], field["read_only"], field["hidden"], field["no_copy"]) for field in inserted} == {
+        ("Raven Message", module.LIBRARY_SELECTION_MESSAGE_FIELD, "Long Text", 1, 1, 1),
+        ("Raven Message", module.LIBRARY_SELECTION_TOKEN_FIELD, "Data", 1, 1, 1),
+        ("Raven Channel", module.LIBRARY_SELECTION_TOKENS_FIELD, "Long Text", 1, 1, 1),
+        ("Raven Channel", module.LIBRARY_BOUND_COURSE_FIELD, "Data", 1, 1, 1),
+        ("Raven Channel", module.LIBRARY_CHAT_SELECTION_FIELD, "Long Text", 1, 1, 1),
+    }

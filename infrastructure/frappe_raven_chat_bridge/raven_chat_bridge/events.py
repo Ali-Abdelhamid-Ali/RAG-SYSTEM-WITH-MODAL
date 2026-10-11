@@ -9,6 +9,7 @@ from hashlib import sha256
 import hmac
 from ipaddress import ip_address, ip_network
 import json
+from math import exp, isfinite
 from uuid import UUID, uuid5
 from urllib.parse import urlsplit
 
@@ -24,6 +25,7 @@ from .service_auth import (
     signed_headers,
     verify_frappe_request,
 )
+from .library_selection import bind_library_course_after_acceptance, bound_library_course, saved_library_selection, capture_library_selection_for_source, source_library_selection
 from .provisioning import (
     HANDOFF_ATTEMPTS_FIELD,
     HANDOFF_CHANNEL_FIELD,
@@ -45,6 +47,7 @@ from .provisioning import (
 _RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 _MAX_HANDOFF_ATTEMPTS = 5
 _RECONCILE_BATCH_SIZE = 25
+_REPLY_CITATION_RECEIPT_GRACE_SECONDS = 5
 
 
 def enqueue_student_message(doc, method=None) -> None:
@@ -64,6 +67,10 @@ def enqueue_student_message(doc, method=None) -> None:
     question = _text(doc)
     if bot is None or not question:
         return
+    # Consume a batch-bound selection before the handoff marker/job is created.
+    # A second hook caller sees the persisted source snapshot and cannot consume
+    # another tab's token.
+    capture_library_selection_for_source(doc)
     enqueue_verified_handoff(
         channel_id=channel_id, user=user, question_id=doc.name, question=question,
         source=doc, source_revision=1,
@@ -167,6 +174,17 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
             "owner_user_id": user, "channel_id": channel_id, "question_message_id": question_id,
             "source_revision": source_revision, "question": question,
         }
+        source = frappe.get_doc("Raven Message", question_id)
+        selection = source_library_selection(source)
+        if selection is not None:
+            payload["library_selection"] = selection
+        image_attachment_id = _batch_image_attachment_id(source, owner_user_id=user)
+        if image_attachment_id is not None:
+            if selection is None:
+                _set_handoff_state(question_id, "failed", source_revision=source_revision)
+                timing.record(stage="s2s_accept", status="image_without_library_selection")
+                return
+            payload["image_attachment_id"] = image_attachment_id
         body = json_bytes(payload)
         url = f"{_service_url()}/v1/raven/jobs"
         response = requests.post(
@@ -201,6 +219,8 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
         timing.record(stage="s2s_accept", status="invalid_receipt")
         return
     _mark_accepted(question_id, job_id, source_revision=source_revision)
+    if selection is not None:
+        bind_library_course_after_acceptance(channel_id, selection)
     timing.record(stage="s2s_accept", status="accepted")
 
 
@@ -394,7 +414,7 @@ def forget_memory_fact(channel_id: str, fact_id: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def handoff_status(channel_id: str, question_message_id: str) -> dict[str, str | int | None]:
+def handoff_status(channel_id: str, question_message_id: str) -> dict[str, object]:
     """Expose only safe native handoff state to the authenticated thread owner."""
     user = _session_owner_for_thread(channel_id)
     if not isinstance(question_message_id, str) or not question_message_id or len(question_message_id) > 255:
@@ -406,7 +426,7 @@ def handoff_status(channel_id: str, question_message_id: str) -> dict[str, str |
     source_revision = _valid_source_revision(source_revision)
     local_state = getattr(source, HANDOFF_STATE_FIELD, None)
     job_id = getattr(source, HANDOFF_JOB_ID_FIELD, None)
-    if local_state in {"delivered", "failed", "stale_source"} or not isinstance(job_id, str) or not job_id:
+    if local_state in {"failed", "stale_source"} or not isinstance(job_id, str) or not job_id:
         return {"status": local_state or "handoff_pending", "job_id": job_id, "attempts": getattr(source, HANDOFF_ATTEMPTS_FIELD, 0) or 0}
     try:
         status = _service_json(
@@ -426,7 +446,293 @@ def handoff_status(channel_id: str, question_message_id: str) -> dict[str, str |
         return {"status": "unavailable", "job_id": job_id, "attempts": getattr(source, HANDOFF_ATTEMPTS_FIELD, 0) or 0}
     if status.get("job_id") != job_id or not isinstance(status.get("status"), str):
         return {"status": "unavailable", "job_id": job_id, "attempts": getattr(source, HANDOFF_ATTEMPTS_FIELD, 0) or 0}
-    return {"status": status["status"], "job_id": job_id, "updated_at": status.get("updated_at")}
+    result: dict[str, object] = {
+        "status": status["status"],
+        "job_id": job_id,
+        "updated_at": status.get("updated_at"),
+    }
+    terminal = _safe_terminal_answer_metadata(status.get("terminal"))
+    if terminal is not None:
+        result["terminal"] = terminal
+    return result
+
+
+@frappe.whitelist(methods=["POST"])
+def library_citations(channel_id: str, question_message_id: str) -> dict:
+    """Return only display-safe durable citations for one delivered question."""
+    user = _session_owner_for_thread(channel_id)
+    if not isinstance(question_message_id, str) or not question_message_id or len(question_message_id) > 255:
+        raise frappe.ValidationError("handoff source is invalid")
+    source = frappe.get_doc("Raven Message", question_message_id)
+    if not _verify_question(channel_id, user, question_message_id, _text(source)):
+        raise frappe.PermissionError("handoff source is not in this student thread")
+    revision = _valid_source_revision(getattr(source, HANDOFF_SOURCE_REVISION_FIELD, 0))
+    response = _service_json(
+        "post", "/v1/raven/jobs/citations",
+        {"owner_user_id": user, "channel_id": channel_id, "question_message_id": question_message_id, "source_revision": revision},
+        purpose=service_purpose("jobs"), user=user, channel_id=channel_id,
+    )
+    citations = response.get("citations")
+    if (
+        not isinstance(citations, list)
+        or response.get("state", "available") not in {"pending", "available", "none"}
+        or set(response) - {"state", "citations"}
+    ):
+        raise frappe.ValidationError("citation response is invalid")
+    safe: list[dict[str, object]] = []
+    for item in citations:
+        if not isinstance(item, dict) or set(item) not in (
+            {"label", "title", "page_number_zero_based", "rank", "scope"},
+            {"label", "title", "page_number_zero_based", "page_numbers_zero_based", "rank", "scope"},
+            {"label", "title", "page_numbers_zero_based", "rank", "scope"},
+        ):
+            raise frappe.ValidationError("citation response is invalid")
+        label = item["label"]
+        title = item["title"]
+        # The API omits the null scalar for a valid cross-page citation.
+        page = item.get("page_number_zero_based")
+        pages = item.get("page_numbers_zero_based")
+        if "page_number_zero_based" not in item and pages is None:
+            raise frappe.ValidationError("citation response is invalid")
+        rank = item["rank"]
+        scope = item["scope"]
+        if not (isinstance(label, str) and label.startswith("S") and label[1:].isdigit() and isinstance(title, str) and title.strip()
+                and (page is None or (isinstance(page, int) and not isinstance(page, bool) and page >= 0))
+                and _valid_citation_pages(page, pages)
+                and isinstance(rank, int) and not isinstance(rank, bool) and rank >= 1 and scope in {"public", "private"}):
+            raise frappe.ValidationError("citation response is invalid")
+        result = {"label": label, "title": title.strip(), "page_number_zero_based": page, "rank": rank, "scope": scope}
+        if pages is not None:
+            result["page_numbers_zero_based"] = pages
+        safe.append(result)
+    return {"citations": safe}
+
+
+def _valid_citation_pages(page, value) -> bool:
+    """Accept only a strictly increasing cross-page display projection."""
+
+    return (
+        value is None
+        or (
+            page is None
+            and isinstance(value, list)
+            and len(value) > 1
+            and all(isinstance(page, int) and not isinstance(page, bool) and page >= 0 for page in value)
+            and value == sorted(set(value))
+        )
+    )
+
+
+@frappe.whitelist(methods=["POST"])
+def library_citation_capability(channel_id: str) -> dict:
+    """Tell the client whether one channel is this student's assistant thread.
+
+    This is a local Frappe authorization check only; it does not query the API
+    or inspect any reply. It prevents a history window from issuing citation
+    lookups for ordinary bot messages in unrelated channels.
+    """
+
+    try:
+        user = _session_owner_for_thread(channel_id)
+    except frappe.PermissionError:
+        return {"managed": False}
+    return {"managed": _authorized_thread_bot(user, channel_id) is not None}
+
+
+@frappe.whitelist(methods=["POST"])
+def library_citations_for_reply(channel_id: str, reply_message_id: str) -> dict:
+    """Return safe durable citations for one verified assistant reply.
+
+    The reply is checked against the current student thread and assigned bot
+    before the bridge signs its S2S lookup. The API repeats the exact
+    owner/site/channel/reply binding against the delivered durable job.
+    """
+
+    user = _session_owner_for_thread(channel_id)
+    if not isinstance(reply_message_id, str) or not reply_message_id or len(reply_message_id) > 255:
+        raise frappe.ValidationError("assistant reply is invalid")
+    bot = _authorized_thread_bot(user, channel_id)
+    if bot is None:
+        raise frappe.PermissionError("assistant thread is not available")
+    reply = frappe.get_doc("Raven Message", reply_message_id)
+    if (
+        getattr(reply, "channel_id", None) != channel_id
+        or not getattr(reply, "is_bot_message", False)
+        or getattr(reply, "bot", None) != getattr(bot, "raven_user", None)
+    ):
+        raise frappe.PermissionError("assistant reply is not in this student thread")
+    response = _service_json(
+        "post",
+        "/v1/raven/jobs/citations/reply",
+        {"owner_user_id": user, "channel_id": channel_id, "reply_message_id": reply_message_id},
+        purpose=service_purpose("jobs"),
+        user=user,
+        channel_id=channel_id,
+    )
+    citations = response.get("citations")
+    if (
+        not isinstance(citations, list)
+        or response.get("state", "available") not in {"pending", "available", "none"}
+        or set(response) - {"state", "citations"}
+    ):
+        raise frappe.ValidationError("citation response is invalid")
+    safe: list[dict[str, object]] = []
+    for item in citations:
+        if not isinstance(item, dict) or set(item) not in (
+            {"label", "title", "page_number_zero_based", "rank", "scope"},
+            {"label", "title", "page_number_zero_based", "page_numbers_zero_based", "rank", "scope"},
+            {"label", "title", "page_numbers_zero_based", "rank", "scope"},
+        ):
+            raise frappe.ValidationError("citation response is invalid")
+        label = item["label"]
+        title = item["title"]
+        # The API omits the null scalar for a valid cross-page citation.
+        page = item.get("page_number_zero_based")
+        pages = item.get("page_numbers_zero_based")
+        if "page_number_zero_based" not in item and pages is None:
+            raise frappe.ValidationError("citation response is invalid")
+        rank = item["rank"]
+        scope = item["scope"]
+        if not (
+            isinstance(label, str)
+            and label.startswith("S")
+            and label[1:].isdigit()
+            and isinstance(title, str)
+            and title.strip()
+            and (page is None or (isinstance(page, int) and not isinstance(page, bool) and page >= 0))
+            and _valid_citation_pages(page, pages)
+            and isinstance(rank, int)
+            and not isinstance(rank, bool)
+            and rank >= 1
+            and scope in {"public", "private"}
+        ):
+            raise frappe.ValidationError("citation response is invalid")
+        result = {"label": label, "title": title.strip(), "page_number_zero_based": page, "rank": rank, "scope": scope}
+        if pages is not None:
+            result["page_numbers_zero_based"] = pages
+        safe.append(result)
+    state = response.get("state", "available")
+    # Raven writes the deterministic reply before the API commits its delivery
+    # receipt. For this narrowly bounded window, keep a verified reply pending
+    # rather than caching an absence which could become permanently invisible.
+    if state == "none" and _reply_is_within_citation_receipt_grace(reply):
+        state = "pending"
+    return {"state": state, "citations": safe}
+
+
+@frappe.whitelist(methods=["POST"])
+def library_relevance_for_reply(channel_id: str, reply_message_id: str) -> dict:
+    """Return developer diagnostics without widening native thread ownership."""
+
+    session_user = getattr(frappe.session, "user", None)
+    if not isinstance(session_user, str) or not session_user or session_user == "Guest" or (
+        session_user != "Administrator" and "System Manager" not in frappe.get_roles(session_user)
+    ):
+        raise frappe.PermissionError("developer diagnostics require System Manager access")
+    user = _session_owner_for_thread(channel_id)
+    if not isinstance(reply_message_id, str) or not reply_message_id or len(reply_message_id) > 255:
+        raise frappe.ValidationError("assistant reply is invalid")
+    bot = _authorized_thread_bot(user, channel_id)
+    if bot is None:
+        raise frappe.PermissionError("assistant thread is not available")
+    reply = frappe.get_doc("Raven Message", reply_message_id)
+    if (
+        getattr(reply, "channel_id", None) != channel_id
+        or not getattr(reply, "is_bot_message", False)
+        or getattr(reply, "bot", None) != getattr(bot, "raven_user", None)
+    ):
+        raise frappe.PermissionError("assistant reply is not in this student thread")
+    response = _service_json(
+        "post", "/v1/raven/jobs/relevance/reply",
+        {"owner_user_id": user, "channel_id": channel_id, "reply_message_id": reply_message_id},
+        purpose=service_purpose("jobs"), user=user, channel_id=channel_id,
+    )
+    if set(response) - {"state", "sources"} or response.get("state") not in {"pending", "available", "none"}:
+        raise frappe.ValidationError("relevance response is invalid")
+    sources = response.get("sources")
+    if not isinstance(sources, list):
+        raise frappe.ValidationError("relevance response is invalid")
+    safe: list[dict[str, object]] = []
+    for item in sources:
+        if not isinstance(item, dict) or set(item) not in (
+            {"label"}, {"label", "reranker_score", "reranker_relevance", "reranker_relevance_transform"},
+        ):
+            raise frappe.ValidationError("relevance response is invalid")
+        label = item.get("label")
+        if not isinstance(label, str) or not label.startswith("S") or not label[1:].isdigit():
+            raise frappe.ValidationError("relevance response is invalid")
+        result: dict[str, object] = {"label": label}
+        if len(item) > 1:
+            raw, relevance, transform = item.get("reranker_score"), item.get("reranker_relevance"), item.get("reranker_relevance_transform")
+            if (
+                isinstance(raw, bool) or not isinstance(raw, (int, float)) or not isfinite(float(raw))
+                or isinstance(relevance, bool) or not isinstance(relevance, (int, float)) or not 0 <= float(relevance) <= 1
+                or transform != "sigmoid-v1"
+            ):
+                raise frappe.ValidationError("relevance response is invalid")
+            score = float(raw)
+            expected = 1.0 / (1.0 + exp(-score)) if score >= 0 else exp(score) / (1.0 + exp(score))
+            if abs(float(relevance) - expected) > 1e-12:
+                raise frappe.ValidationError("relevance response is invalid")
+            result.update({"reranker_score": score, "reranker_relevance": float(relevance), "reranker_relevance_transform": transform})
+        safe.append(result)
+    return {"state": response["state"], "sources": safe}
+
+
+@frappe.whitelist(methods=["POST"])
+def answer_completion_for_reply(channel_id: str, reply_message_id: str) -> dict:
+    """Return the finite terminal decision for one visible managed reply.
+
+    This uses the same exact owner/channel/bot checks as citation lookup. It
+    never returns answer text, source information, paths, or model metadata.
+    """
+
+    user = _session_owner_for_thread(channel_id)
+    if not isinstance(reply_message_id, str) or not reply_message_id or len(reply_message_id) > 255:
+        raise frappe.ValidationError("assistant reply is invalid")
+    bot = _authorized_thread_bot(user, channel_id)
+    if bot is None:
+        raise frappe.PermissionError("assistant thread is not available")
+    reply = frappe.get_doc("Raven Message", reply_message_id)
+    if (
+        getattr(reply, "channel_id", None) != channel_id
+        or not getattr(reply, "is_bot_message", False)
+        or getattr(reply, "bot", None) != getattr(bot, "raven_user", None)
+    ):
+        raise frappe.PermissionError("assistant reply is not in this student thread")
+    response = _service_json(
+        "post",
+        "/v1/raven/jobs/terminal/reply",
+        {"owner_user_id": user, "channel_id": channel_id, "reply_message_id": reply_message_id},
+        purpose=service_purpose("jobs"),
+        user=user,
+        channel_id=channel_id,
+    )
+    state = response.get("state")
+    terminal = _safe_terminal_answer_metadata(response.get("terminal"))
+    if state not in {"pending", "available", "none"} or set(response) - {"state", "terminal"}:
+        raise frappe.ValidationError("terminal response is invalid")
+    # Delivery inserts a reply just before its receipt binds the durable job.
+    # A verified newly-created reply gets only this bounded display retry state;
+    # it never starts a model continuation or a fresh answer job.
+    if state == "none" and _reply_is_within_citation_receipt_grace(reply):
+        state = "pending"
+    return {"state": state, "terminal": terminal}
+
+
+def _reply_is_within_citation_receipt_grace(reply, *, now: datetime | None = None) -> bool:
+    """Whether a verified Raven reply can still be awaiting its API receipt.
+
+    A missing or malformed creation timestamp never grants the temporary state.
+    The caller already verified the exact student thread and assigned bridge bot.
+    """
+    created_at = getattr(reply, "creation", None)
+    if not isinstance(created_at, datetime):
+        return False
+    created_at = created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None else created_at.astimezone(timezone.utc)
+    current = now or datetime.now(timezone.utc)
+    elapsed = current - created_at
+    return timedelta(0) <= elapsed <= timedelta(seconds=_REPLY_CITATION_RECEIPT_GRACE_SECONDS)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -434,10 +740,18 @@ def get_assistant_panel(channel_id: str) -> dict:
     """Load bounded native assistant metadata once when its thread panel opens."""
     try:
         user = _session_owner_for_thread(channel_id)
+        parent_dm = False
     except frappe.PermissionError:
-        # The Raven shell calls this once per opened thread.  Do not expose a
-        # bridge control in human/unowned threads or leak why they are ineligible.
-        return {"managed": False}
+        # A verified parent DM can prepare a token for its first Text source,
+        # but it has no assistant-thread history or mutable chat controls yet.
+        from .library_selection import library_session_owner
+        try:
+            user = library_session_owner(channel_id)
+        except frappe.PermissionError:
+            return {"managed": False}
+        parent_dm = True
+    if parent_dm:
+        return {"managed": True, "initial_library_chat": True, "chat": {"chat_id": channel_id, "title": "Study assistant", "title_source": "initial"}, "facts": [], "handoffs": [], "library_course_ref": None, "library_selection": saved_library_selection(channel_id)}
     header = _canonical_chat_json("get", user=user, channel_id=channel_id, suffix="")
     facts = _canonical_chat_json("get", user=user, channel_id=channel_id, suffix="/memory/facts")
     require_message_handoff_custom_fields()
@@ -490,7 +804,8 @@ def get_assistant_panel(channel_id: str) -> dict:
                 HANDOFF_ATTEMPTS_FIELD: pending_message.get(HANDOFF_ATTEMPTS_FIELD),
             }
         )
-    return {"managed": True, "chat": header, "facts": facts.get("facts", []), "handoffs": handoffs}
+    return {"managed": True, "chat": header, "facts": facts.get("facts", []), "handoffs": handoffs,
+            "library_course_ref": bound_library_course(channel_id), "library_selection": saved_library_selection(channel_id)}
 
 
 def _rfc3339_utc(value) -> str | None:
@@ -499,6 +814,38 @@ def _rfc3339_utc(value) -> str | None:
         return None
     normalized = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
     return normalized.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _safe_terminal_answer_metadata(value) -> dict[str, str | None] | None:
+    """Accept only the bounded API terminal projection for the Raven UI."""
+
+    if not isinstance(value, dict) or set(value) not in ({"outcome", "finish_reason", "fallback_status"}, {"outcome", "finish_reason", "fallback_status", "observation_kind"}):
+        return None
+    outcome = value.get("outcome")
+    finish_reason = value.get("finish_reason")
+    fallback_status = value.get("fallback_status")
+    if outcome in {"no_context", "clarification"}:
+        if finish_reason is not None or fallback_status != outcome:
+            return None
+    elif outcome == "model":
+        if finish_reason not in {"stop", "length", "content_filter", "unknown"}:
+            return None
+        if fallback_status not in {"none", "reranker_fallback", "rewrite_fallback"}:
+            return None
+    else:
+        return None
+    observation_kind = value.get("observation_kind")
+    if observation_kind is not None and (observation_kind != "visual_observation" or outcome != "model"):
+        return None
+    result = {
+        "outcome": outcome,
+        "finish_reason": finish_reason,
+        "fallback_status": fallback_status,
+    }
+    if observation_kind is not None:
+        result["observation_kind"] = observation_kind
+    return result
+
 
 
 def _is_text_message(value) -> bool:
@@ -728,6 +1075,27 @@ def _verify_question(channel_id: str, user: str, question_id: str, question: str
         (getattr(source, "channel_id", None) == channel_id or source_matches_thread_root)
         and getattr(source, "owner", None) == user and not getattr(source, "is_bot_message", False) and _text(source) == question
     )
+
+
+def _batch_image_attachment_id(source, *, owner_user_id: str) -> str | None:
+    """Return one same-batch student Image ID; browser bytes/URLs never enter jobs."""
+    batch_id = getattr(source, "message_batch_id", None)
+    source_channel = getattr(source, "channel_id", None)
+    source_id = getattr(source, "name", None)
+    if not isinstance(batch_id, str) or not batch_id or not isinstance(source_channel, str) or not isinstance(source_id, str):
+        return None
+    rows = frappe.get_all(
+        "Raven Message",
+        filters={"channel_id": source_channel, "owner": owner_user_id, "message_batch_id": batch_id, "is_bot_message": 0, "message_type": "Image"},
+        fields=["name"],
+        limit_page_length=2,
+    )
+    image_ids = [row.get("name") for row in rows if isinstance(row, dict) and isinstance(row.get("name"), str)]
+    if not image_ids:
+        return None
+    if len(image_ids) != 1:
+        raise frappe.ValidationError("exactly one verified Raven image may accompany a question")
+    return image_ids[0]
 
 
 def _send_once_as_student_bot(*, channel_id: str, bot, reply_id: str, reply: str) -> str:
@@ -1033,7 +1401,21 @@ def _raven_site() -> str:
     return site.strip()
 
 
-def _require_callback_request(*, purpose=None, owner_user_id: str | None = None, channel_id: str | None = None) -> None:
+def _require_callback_request(
+    *,
+    purpose=None,
+    owner_user_id: str | None = None,
+    channel_id: str | None = None,
+    require_channel_claim: bool = True,
+) -> None:
+    """Authenticate one signed API-to-bridge request before any Raven read.
+
+    ``require_channel_claim`` is an explicit opt-out for the one method that
+    has no channel (identity resolution).  It defaults to ``True`` so the six
+    channel-bound reader methods keep demanding a string channel exactly as
+    before: a channel that became ``None`` through a bug in one of them stays
+    an authorization failure rather than quietly taking the owner-only path.
+    """
     request = getattr(frappe, "request", None)
     if request is not None and getattr(request, "method", "POST") != "POST":
         raise frappe.PermissionError("Raven callback requires POST")
@@ -1048,7 +1430,13 @@ def _require_callback_request(*, purpose=None, owner_user_id: str | None = None,
             raise frappe.ValidationError("Raven callback body is invalid")
     mode = frappe.conf.get("raven_service_auth_mode")
     if mode == "signed":
-        if purpose is None or not isinstance(owner_user_id, str) or not isinstance(channel_id, str):
+        if purpose is None or not isinstance(owner_user_id, str):
+            raise frappe.PermissionError("Raven callback is unauthorized")
+        if require_channel_claim:
+            if not isinstance(channel_id, str):
+                raise frappe.PermissionError("Raven callback is unauthorized")
+        elif channel_id is not None or not owner_user_id:
+            # Owner-only is a property of the endpoint, not of the arguments.
             raise frappe.PermissionError("Raven callback is unauthorized")
         try:
             verify_frappe_request(purpose=purpose, owner_user_id=owner_user_id, channel_id=channel_id)

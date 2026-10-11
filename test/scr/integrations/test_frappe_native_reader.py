@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from base64 import b64encode
+from hashlib import sha256
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -10,8 +12,8 @@ from scr.integrations.frappe_native_reader import (
     FrappeNativeRavenClient,
     FrappeNativeRavenHistory,
     FrappeNativeReaderSettings,
+    RavenDeliverySettings,
 )
-from scr.integrations.raven_job_contract import RavenDeliverySettings
 from scr.integrations.raven_native_source import RavenNativeSourceAdapter, RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.stores.access.backend_client import StudentAccessContext
 
@@ -21,7 +23,7 @@ def test_native_reader_signs_exact_utf8_payload_with_effective_host() -> None:
     from datetime import UTC, datetime
 
     from scr.integrations.frappe_native_reader import FrappeNativeReaderSettings, FrappeNativeRavenClient
-    from scr.integrations.raven_job_contract import RavenDeliverySettings
+    from scr.integrations.frappe_native_reader import RavenDeliverySettings
     from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, verify_http_request
 
     class Replay:
@@ -257,3 +259,77 @@ def test_reader_classifies_transport_error_as_unavailable(monkeypatch: pytest.Mo
             reader.resolve(access=_access(), site="raven.localhost", channel_id="thread-a", message_id="source-a")
     finally:
         reader._client.close()
+
+
+def test_reader_resolves_then_rechecks_server_verified_image_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_legacy_reader(monkeypatch)
+    content = b"\x89PNG\r\n\x1a\nverified-image"
+    attachment = {
+        "attachment_id": "image-message", "source_message_id": "source-a", "source_revision": 1,
+        "server_handle": "private-file-a", "media_type": "image/png", "byte_size": len(content),
+        "sha256": sha256(content).hexdigest(),
+    }
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        if request.url.path.endswith("resolve_native_image_reference"):
+            return httpx.Response(200, json={"attachment": attachment})
+        return httpx.Response(200, json={"attachment": attachment, "content_base64": b64encode(content).decode("ascii")})
+
+    reader = _mock_reader(handler)
+    try:
+        reference = reader.resolve_image_reference(
+            access=_access(), channel_id="thread-a", question_message_id="source-a",
+            question_source_revision=1, attachment_id="image-message",
+        )
+        verified = reader.read_verified_image(access=_access(), channel_id="thread-a", reference=reference)
+    finally:
+        reader._client.close()
+
+    assert verified.content == content
+    assert [request.url.path.rsplit(".", 1)[-1] for request in captured] == [
+        "resolve_native_image_reference", "read_native_image",
+    ]
+    assert json.loads(captured[1].content)["sha256"] == attachment["sha256"]
+
+
+def test_reader_rejects_changed_image_metadata_or_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_legacy_reader(monkeypatch)
+    content = b"\x89PNG\r\n\x1a\nverified-image"
+    attachment = {
+        "attachment_id": "image-message", "source_message_id": "source-a", "source_revision": 1,
+        "server_handle": "private-file-a", "media_type": "image/png", "byte_size": len(content),
+        "sha256": sha256(content).hexdigest(),
+    }
+    responses = iter((
+        httpx.Response(200, json={"attachment": attachment}),
+        httpx.Response(200, json={"attachment": {**attachment, "server_handle": "replaced-file"}, "content_base64": b64encode(content).decode("ascii")}),
+    ))
+    reader = _mock_reader(lambda _request: next(responses))
+    try:
+        reference = reader.resolve_image_reference(
+            access=_access(), channel_id="thread-a", question_message_id="source-a",
+            question_source_revision=1, attachment_id="image-message",
+        )
+        with pytest.raises(RavenNativeSourceDenied, match="evidence changed"):
+            reader.read_verified_image(access=_access(), channel_id="thread-a", reference=reference)
+    finally:
+        reader._client.close()
+
+
+def test_the_bridge_callback_settings_have_one_home() -> None:
+    """The callback destination is the Frappe reader's; the job contract reuses it.
+
+    ``RavenDeliverySettings`` and ``CALLBACK_TOKEN_HEADER`` moved here from
+    ``raven_job_contract`` (``answering``) on 2026-10-06 so that the ``raven``
+    slice imports no business slice.  The contract imports both names rather
+    than declaring a copy, so existing importers get the very same objects.
+    """
+
+    import scr.integrations.frappe_native_reader as reader
+    import scr.integrations.raven_job_contract as contract
+
+    assert contract.RavenDeliverySettings is reader.RavenDeliverySettings
+    assert reader.RavenDeliverySettings.__module__ == reader.__name__
+    assert contract.CALLBACK_TOKEN_HEADER == reader.CALLBACK_TOKEN_HEADER == "X-Raven-Callback-Token"

@@ -17,6 +17,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from scr.DB.validation import ModelRunReviewState
 from scr.integrations.service_auth import require_service_request
 from scr.shared.service_auth import ServicePurpose
 
@@ -27,6 +28,9 @@ from scr.integrations.api_contracts import (
     TrainingMutationResponse,
     TrainingReviewPageResponse,
 )
+from scr.integrations.analytics_reporting import AnalyticsReportService
+from scr.DB.crud.analytics import AnalyticsRepository
+from scr.DB.schemas.analytics import TrainingExampleEdit, TrainingExampleReview
 
 
 analytics_router = APIRouter()
@@ -44,18 +48,25 @@ class RavenAnalyticsReportRequest(BaseModel):
 
 
 class RavenTrainingDraftRequest(BaseModel):
-    """One canonical endpoint with an explicit projection or native lineage mode.
+    """One canonical endpoint over a native Raven lineage.
 
     Native source locators are not authority claims: the server-installed
     provider resolves their owner/site/channel/content before persistence.
+
+    The projection (``"legacy"``) lineage was retired on 2026-10-06.  It read
+    the ``chats``/``messages`` tables, which are dropped at the Alembic head,
+    so every such request -- including one that omitted ``source``, which
+    defaulted to it -- answered 500 (``ProgrammingError`` from the analytics
+    repository).  ``source`` is now required and native-only, and the
+    projected ``question_message_id``/``answer_message_id`` fields are gone, so
+    such a request is refused at validation with the canonical 422 before
+    anything is read.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["legacy", "native"] = "legacy"
+    source: Literal["native"]
     chat_id: UUID
-    question_message_id: UUID | None = None
-    answer_message_id: UUID | None = None
     native_question_message_id: str | None = Field(default=None, min_length=1, max_length=255)
     native_answer_message_id: str | None = Field(default=None, min_length=1, max_length=255)
     dataset_version: str = Field(min_length=1, max_length=64)
@@ -65,16 +76,10 @@ class RavenTrainingDraftRequest(BaseModel):
 
     @model_validator(mode="after")
     def _one_lineage(self) -> "RavenTrainingDraftRequest":
-        if self.source == "legacy":
-            if self.question_message_id is None or self.answer_message_id is None:
-                raise ValueError("legacy training requires projected question and answer IDs")
-            if self.native_question_message_id is not None or self.native_answer_message_id is not None:
-                raise ValueError("legacy training cannot include native message IDs")
-        else:
-            if self.native_question_message_id is None or self.native_answer_message_id is None:
-                raise ValueError("native training requires native question and answer IDs")
-            if self.question_message_id is not None or self.answer_message_id is not None or self.model_run_id is None:
-                raise ValueError("native training requires model run provenance without projected message IDs")
+        if self.native_question_message_id is None or self.native_answer_message_id is None:
+            raise ValueError("native training requires native question and answer IDs")
+        if self.model_run_id is None:
+            raise ValueError("native training requires model run provenance")
         return self
 
 
@@ -97,7 +102,7 @@ class RavenTrainingEditRequest(BaseModel):
 class RavenTrainingListRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    review_state: Literal["pending", "approved", "rejected"] | None = None
+    review_state: ModelRunReviewState | None = None
     dataset_version: str | None = Field(default=None, min_length=1, max_length=64)
     cursor: str | None = Field(default=None, max_length=1024)
     limit: int = Field(default=99, ge=1, le=99)
@@ -181,76 +186,45 @@ class RavenAnalyticsService:
         end_at: datetime,
         limit: int,
         owner_user_id: str | None = None,
-        dev_session_digest: str | None = None,
     ) -> dict[str, Any]:
-        from scr.integrations.analytics_reporting import AnalyticsReportService
 
         return await AnalyticsReportService(session_factory=self._session_factory).summary(
             start_at=start_at,
             end_at=end_at,
             limit=limit,
             owner_user_id=owner_user_id,
-            dev_session_digest=dev_session_digest,
         )
 
     async def create_training_draft(
         self, payload: RavenTrainingDraftRequest, *, native_pair_provider: Any | None = None
     ) -> dict[str, Any]:
-        if payload.source == "native":
-            if native_pair_provider is None:
-                raise RuntimeError("native training source is not configured")
+        if native_pair_provider is None:
+            raise RuntimeError("native training source is not configured")
 
-            def resolve_pair() -> tuple[Any, Any]:
-                return native_pair_provider.resolve_training_pair(
-                    chat_locator=payload.chat_id,
-                    question_message_id=payload.native_question_message_id,
-                    answer_message_id=payload.native_answer_message_id,
-                )
+        def resolve_pair() -> tuple[Any, Any]:
+            return native_pair_provider.resolve_training_pair(
+                chat_locator=payload.chat_id,
+                question_message_id=payload.native_question_message_id,
+                answer_message_id=payload.native_answer_message_id,
+            )
 
-            question, answer = await anyio.to_thread.run_sync(resolve_pair)
+        question, answer = await anyio.to_thread.run_sync(resolve_pair)
 
-            def native_write() -> dict[str, Any]:
-                from scr.DB.crud.native_analytics import NativeAnalyticsRepository
-                from scr.DB.schemas.native_analytics import NativeTrainingDraftCreate
-
-                with self._session_factory() as session:
-                    with session.begin():
-                        example = NativeAnalyticsRepository(session).create_training_draft(
-                            question=question,
-                            answer=answer,
-                            payload=NativeTrainingDraftCreate(
-                                dataset_version=payload.dataset_version,
-                                model_run_id=payload.model_run_id,
-                                source_feedback_id=payload.source_feedback_id,
-                                use_suggested_answer=payload.use_suggested_answer,
-                            ),
-                        )
-                        session.flush()
-                        return {
-                            "example_id": str(example.id),
-                            "review_state": example.review_state,
-                            "eligible": example.eligible,
-                            "review_version": example.review_version,
-                        }
-
-            return await anyio.to_thread.run_sync(native_write)
-
-        def legacy_write() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
-            from scr.DB.schemas.analytics import TrainingExampleDraftCreate
+        def native_write() -> dict[str, Any]:
+            from scr.DB.crud.native_analytics import NativeAnalyticsRepository
+            from scr.DB.schemas.native_analytics import NativeTrainingDraftCreate
 
             with self._session_factory() as session:
                 with session.begin():
-                    example = AnalyticsRepository(session).create_training_draft(
-                        payload=TrainingExampleDraftCreate(
-                            chat_id=payload.chat_id,
-                            question_message_id=payload.question_message_id,
-                            answer_message_id=payload.answer_message_id,
+                    example = NativeAnalyticsRepository(session).create_training_draft(
+                        question=question,
+                        answer=answer,
+                        payload=NativeTrainingDraftCreate(
                             dataset_version=payload.dataset_version,
                             model_run_id=payload.model_run_id,
                             source_feedback_id=payload.source_feedback_id,
                             use_suggested_answer=payload.use_suggested_answer,
-                        )
+                        ),
                     )
                     session.flush()
                     return {
@@ -260,14 +234,12 @@ class RavenAnalyticsService:
                         "review_version": example.review_version,
                     }
 
-        return await anyio.to_thread.run_sync(legacy_write)
+        return await anyio.to_thread.run_sync(native_write)
 
     async def edit_training_draft(
         self, *, example_id: UUID, payload: RavenTrainingEditRequest
     ) -> dict[str, Any]:
         def write() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
-            from scr.DB.schemas.analytics import TrainingExampleEdit
 
             with self._session_factory() as session:
                 with session.begin():
@@ -288,8 +260,6 @@ class RavenAnalyticsService:
         self, *, example_id: UUID, reviewer_user_id: str, payload: RavenTrainingReviewRequest
     ) -> dict[str, Any]:
         def write() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
-            from scr.DB.schemas.analytics import TrainingExampleReview
 
             with self._session_factory() as session:
                 with session.begin():
@@ -308,7 +278,6 @@ class RavenAnalyticsService:
         return await anyio.to_thread.run_sync(write)
 
     async def list_training(self, payload: RavenTrainingListRequest, *, cursor_secret: str) -> dict[str, Any]:
-        from scr.integrations.analytics_reporting import AnalyticsReportService
 
         return await AnalyticsReportService(session_factory=self._session_factory).list_training(
             review_state=payload.review_state,
@@ -319,7 +288,6 @@ class RavenAnalyticsService:
         )
 
     async def export_training(self, payload: RavenTrainingExportRequest, *, cursor_secret: str) -> dict[str, Any]:
-        from scr.integrations.analytics_reporting import AnalyticsReportService
 
         return await AnalyticsReportService(session_factory=self._session_factory).export_training(
             dataset_version=payload.dataset_version,
@@ -400,7 +368,7 @@ async def create_training_draft(
         native_pair_provider = getattr(request.app.state, "raven_native_training_pair_provider", None)
         return await _mounted_service(request).create_training_draft(
             payload,
-            native_pair_provider=native_pair_provider if payload.source == "native" else None,
+            native_pair_provider=native_pair_provider,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail="native_training_not_configured") from exc

@@ -1,0 +1,199 @@
+import math
+import re
+
+import pytest
+from langchain_core.documents import Document
+
+import scr.stores.documents.semantic_chunker as module
+from scr.stores.documents.semantic_chunker import SemanticDocumentChunker, SemanticChunkPolicy
+
+
+def test_guarded_semantic_embedding_rechecks_deadline_before_provider_dispatch(monkeypatch):
+    calls = []
+    class Guarded:
+        def __call__(self, texts): return [[1.0] for _ in texts]
+        def embed_with_dispatch_guard(self, texts, *, before_dispatch):
+            before_dispatch(); calls.append(texts); return [[1.0] for _ in texts]
+    ticks = iter((0.0, 1.0))
+    monkeypatch.setattr(module, 'monotonic', lambda: next(ticks))
+    bounded = module._BoundedEmbeddings(Guarded(), lambda _: 1, 8, 8192, deadline=0.5)
+    with pytest.raises(TimeoutError, match='deadline'):
+        bounded.embed_documents(['sentence'])
+    assert calls == []
+
+
+class Native:
+    """Deterministic stand-in used to test our adapter, not LangChain itself."""
+
+    emitted = None
+    embedding_inputs = ()
+
+    def __init__(self, *, embeddings, **kwargs):
+        self.embeddings = embeddings
+        self.kwargs = kwargs
+        type(self).created = self
+
+    def split_text(self, text):
+        values = list(type(self).embedding_inputs)
+        if values:
+            self.embeddings.embed_documents(values)
+        if type(self).emitted is not None:
+            return list(type(self).emitted)
+        return [" ".join(re.split(r"(?<=[.?!])\s+", text))]
+
+
+def make(monkeypatch, **options):
+    monkeypatch.setattr(module, "_native_semantic_chunker_class", lambda: Native)
+    monkeypatch.setattr(module, "package_version", lambda _: "0.4.2")
+    calls = []
+
+    def embed(texts):
+        calls.append(list(texts))
+        return [[1.0, 0.0] for _ in texts]
+
+    chunker = SemanticDocumentChunker(
+        embed=embed,
+        token_count=lambda text: len(text.split()),
+        embedding_revision="test-only",
+        tokenizer_revision="test-only",
+        policy=SemanticChunkPolicy(**options),
+    )
+    return chunker, calls
+
+
+def test_native_output_is_monotonically_aligned_to_raw_cross_page_text(monkeypatch):
+    docs = [
+        Document(page_content="Myopia is often diagnosed in", metadata={"source": "a", "page": 0}),
+        Document(page_content="children between 8 and 12 years. Treatment follows.", metadata={"source": "a", "page": 1}),
+    ]
+    Native.emitted = ["Myopia is often diagnosed in children between 8 and 12 years. Treatment follows."]
+    Native.embedding_inputs = ()
+    chunker, calls = make(monkeypatch, min_tokens=1, max_tokens=50)
+    chunks = chunker.split(docs)
+
+    assert calls == []
+    assert "".join(chunk.page_content for chunk in chunks) == "Myopia is often diagnosed in\n\nchildren between 8 and 12 years. Treatment follows."
+    assert chunks[0].metadata["pages"] == [0, 1]
+    assert chunks[0].metadata["page"] is None
+    assert chunks[0].metadata["chunking"]["algorithm"] == "langchain-experimental-semantic-v1"
+    assert chunks[0].metadata["chunking"]["langchain_experimental_version"] == "0.4.2"
+    assert Native.created.kwargs["breakpoint_threshold_type"] == "percentile"
+    assert Native.created.kwargs["breakpoint_threshold_amount"] == 95.0
+    assert Native.created.kwargs["buffer_size"] == 1
+
+
+def test_native_embedding_requests_are_bounded_to_eight(monkeypatch):
+    Native.emitted = ["One. Two. Three."]
+    Native.embedding_inputs = tuple(f"window {index}" for index in range(17))
+    chunker, calls = make(monkeypatch, min_tokens=1, max_tokens=50, batch_size=8)
+    chunks = chunker.split([Document(page_content="One. Two. Three.")])
+
+    assert len(chunks) == 1
+    assert [len(batch) for batch in calls] == [8, 8, 1]
+    assert all(len(batch) <= 8 for batch in calls)
+
+
+def test_native_window_over_token_budget_fails_before_provider_call(monkeypatch):
+    Native.emitted = ["one two three"]
+    Native.embedding_inputs = ("one two three",)
+    chunker, calls = make(monkeypatch, min_tokens=1, max_tokens=10, embedding_max_tokens=2)
+
+    with pytest.raises(ValueError, match="window exceeds"):
+        chunker.split([Document(page_content="one two three")])
+    assert calls == []
+
+
+def test_one_native_sentence_skips_embeddings_and_exact_cap_preserves_raw_text(monkeypatch):
+    text = ("قصر النظر يحتاج توضيحاً " * 70) + "النهاية"
+    Native.emitted = [text]
+    Native.embedding_inputs = ()
+    chunker, calls = make(monkeypatch, min_tokens=4, max_tokens=10)
+    chunks = chunker.split([Document(page_content=text, metadata={"page": 3})])
+
+    assert calls == []
+    assert "".join(chunk.page_content for chunk in chunks) == text
+    assert all(chunk.metadata["token_count"] <= 10 for chunk in chunks)
+    assert any(chunk.metadata["boundary_reason"] == "token_cap" for chunk in chunks)
+    # min_tokens is advisory after LangChain's semantic grouping; the short
+    # final cap remainder is retained rather than silently merged or dropped.
+    assert chunks[-1].metadata["token_count"] < 4
+
+
+def test_repeated_sentence_alignment_is_sequential_not_substring_search(monkeypatch):
+    text = "Repeat sentence. Repeat sentence. Different sentence."
+    Native.emitted = ["Repeat sentence. Repeat sentence.", "Different sentence."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens=1, max_tokens=50)
+    chunks = chunker.split([Document(page_content=text)])
+
+    assert [chunk.page_content for chunk in chunks] == ["Repeat sentence. Repeat sentence.", " Different sentence."]
+    assert "".join(chunk.page_content for chunk in chunks) == text
+
+
+def test_mismatched_native_normalization_fails_closed(monkeypatch):
+    Native.emitted = ["Altered sentence."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens=1, max_tokens=50)
+
+    with pytest.raises(ValueError, match="cannot preserve"):
+        chunker.split([Document(page_content="Original sentence.")])
+
+
+@pytest.mark.parametrize("key", ["source", "version_id", "resource_id", "owner_user_id", "chapter_ref", "course_ref"])
+def test_no_cross_scope_merge(monkeypatch, key):
+    Native.emitted = ["First. Second."]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch)
+    with pytest.raises(ValueError, match="one source"):
+        chunker.split([Document(page_content="First.", metadata={key: "a"}), Document(page_content="Second.", metadata={key: "b"})])
+
+
+@pytest.mark.parametrize("vectors", [[], [[0, 0]], [[math.nan, 1]], [[1, 0], [1]]])
+def test_invalid_embedding_fails_closed(monkeypatch, vectors):
+    Native.emitted = ["One sentence. Another topic."]
+    Native.embedding_inputs = ("window",)
+    chunker, _ = make(monkeypatch, min_tokens=1, max_tokens=40)
+    chunker.embed = lambda _: vectors
+    with pytest.raises(ValueError, match="embedding"):
+        chunker.split([Document(page_content="One sentence. Another topic.")])
+
+
+def test_resource_limit_before_provider(monkeypatch):
+    Native.emitted = ["One. Two. Three."]
+    Native.embedding_inputs = ("must not run",)
+    chunker, calls = make(monkeypatch, max_units=2)
+    with pytest.raises(ValueError, match="unit budget"):
+        chunker.split([Document(page_content="One. Two. Three.")])
+    assert calls == []
+
+
+def test_wrong_installed_experimental_version_fails_before_native_or_provider(monkeypatch):
+    Native.emitted = ["One."]
+    Native.embedding_inputs = ("unexpected",)
+    chunker, calls = make(monkeypatch, min_tokens=1, max_tokens=10)
+    chunker.langchain_experimental_version = "0.4.1"
+    with pytest.raises(ValueError, match="pinned langchain"):
+        chunker.split([Document(page_content="One.")])
+    assert calls == []
+
+
+def test_exact_cap_prefers_a_complete_sentence_before_word_fallback(monkeypatch):
+    text = "One two. Three four five six."
+    Native.emitted = [text]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens=1, max_tokens=3)
+    chunks = chunker.split([Document(page_content=text)])
+    assert [chunk.page_content for chunk in chunks] == ["One two. ", "Three four five ", "six."]
+    assert [chunk.metadata["forced_sentence_split"] for chunk in chunks] == [False, True, False]
+    assert "".join(chunk.page_content for chunk in chunks) == text
+
+
+def test_exact_cap_does_not_treat_decimal_punctuation_as_a_sentence_boundary(monkeypatch):
+    text = "Value is 3.5 and continues. Next."
+    Native.emitted = [text]
+    Native.embedding_inputs = ()
+    chunker, _ = make(monkeypatch, min_tokens=1, max_tokens=4)
+    chunks = chunker.split([Document(page_content=text)])
+    assert chunks[0].page_content == "Value is 3.5 and "
+    assert chunks[0].metadata["forced_sentence_split"] is True
+    assert "".join(chunk.page_content for chunk in chunks) == text

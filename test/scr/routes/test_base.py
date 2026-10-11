@@ -67,3 +67,19 @@ def test_ready_logs_only_safe_failure_metadata_and_returns_a_safe_production_err
         )
     ]
     assert "secret" not in repr(emitted)
+
+
+def test_ready_never_echoes_a_dependency_error_even_in_development(monkeypatch) -> None:
+    """The retired ``rag_development_mode_enabled`` branch appended the probe's
+    exception text to the 503 detail.  No production writer set the flag, and
+    the text can carry a DSN or a URL on a route that needs no credential, so
+    the detail is constant in every mode."""
+
+    monkeypatch.setattr(base.logger, "warning", lambda *_args: None)
+
+    def fail() -> None:
+        raise RuntimeError("http://qdrant.internal:6333 mysql://student:secret@db.internal/rag")
+
+    with pytest.raises(DependencyUnavailable) as error:
+        asyncio.run(base.ready(_request(probe=fail, development=True)))
+    assert error.value.message == "RAG dependencies are not ready"

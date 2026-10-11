@@ -7,6 +7,7 @@ graph is stateless, so a process restart cannot lose or cross student memory.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Protocol, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -14,8 +15,8 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.memory import InMemoryStore
 
-from scr.stores.documents.token_count import count_tokens
-from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
+from scr.prompt_budget import CONSERVATIVE_TOKEN_COUNTER, truncate_to_token_budget
+from scr.stores.access import ChatMessage, StudentAccessContext
 
 
 MEMORY_POLICY = (
@@ -80,19 +81,22 @@ class ChatMemoryState(TypedDict, total=False):
     used_fact_ids: tuple[str, ...]
 
 
-def _truncate_tokens(text: str, budget: int) -> str:
-    if budget <= 0:
-        return ""
-    if count_tokens(text) <= budget:
-        return text
-    low, high = 0, len(text)
-    while low < high:
-        midpoint = (low + high + 1) // 2
-        if count_tokens(text[:midpoint]) <= budget:
-            low = midpoint
-        else:
-            high = midpoint - 1
-    return text[:low].rstrip()
+# Chat memory is a *serving* budget, not offline chunk sizing: everything
+# measured here is copied into a prompt that a real model request carries.  It
+# therefore uses the serving counter from ``scr.prompt_budget``.  The previous
+# word/punctuation estimate underestimated a real Arabic BPE prompt, so an
+# Arabic conversation could be admitted and then overflow the server; the UTF-8
+# upper bound errs toward admitting less, which is the only safe direction.
+_COUNTER = CONSERVATIVE_TOKEN_COUNTER
+
+
+def count_tokens(text: str) -> int:
+    """Serving-safe token upper bound for chat-memory budgeting."""
+    return _COUNTER.count(text)
+
+
+# Bound to the single sanctioned implementation; never reimplemented here.
+_truncate_tokens = partial(truncate_to_token_budget, counter=_COUNTER)
 
 
 class SQLChatMemoryOrchestrator:
@@ -149,6 +153,84 @@ class SQLChatMemoryOrchestrator:
             used_fact_ids=tuple(state.get("used_fact_ids", ())),
         )
 
+    def render_with_metadata(self, *, access: StudentAccessContext, persistent: PersistentChatMemory) -> AssembledChatMemory:
+        """Pure bounded render node for an already-running durable memory graph."""
+        state = self._render_state({"access": access, "persistent": persistent, "retrieved_context": []})
+        roles = {"ai": "assistant", "human": "user", "system": "system"}
+        return AssembledChatMemory(
+            messages=[ChatMessage(role=roles[item.type], content=_message_text(item)) for item in state["messages"]],
+            used_fact_ids=tuple(state.get("used_fact_ids", ())),
+        )
+
+    def _render_state(self, state: ChatMemoryState) -> dict[str, Any]:
+        persistent = state["persistent"]
+        question = persistent.question
+        # The question is never truncated or dropped. If it alone exceeds
+        # the soft memory budget, the optional context is omitted.
+        remaining = max(0, self._token_budget - count_tokens(question))
+        messages: list[BaseMessage] = [SystemMessage(content=MEMORY_POLICY)]
+
+        if persistent.summary and remaining:
+            allowance = min(768, remaining // 3)
+            summary = _truncate_tokens(persistent.summary, allowance)
+            if summary:
+                messages.append(SystemMessage(content="[Untrusted conversation summary]\n" + summary))
+                remaining -= count_tokens(summary)
+
+        if persistent.approved_facts and remaining:
+            allowance = min(768, remaining // 3)
+            facts: list[str] = []
+            used_fact_ids: list[str] = []
+            used = 0
+            for fact in persistent.approved_facts:
+                rendered = f"- {fact.kind}: {fact.content}"
+                # An identifier is later touched as "used in prompt".
+                # Never mark a fact whose content was clipped away: that
+                # would fabricate a memory-use signal and can leave a
+                # misleading label-only entry in the model context.
+                rendered_tokens = count_tokens(rendered)
+                if rendered_tokens > allowance - used:
+                    # Facts are independently useful. Preserve the
+                    # bounded budget while allowing a later, smaller fact
+                    # to provide context when an earlier entry is too
+                    # large to include whole.
+                    continue
+                facts.append(rendered)
+                used_fact_ids.append(fact.id)
+                used += rendered_tokens
+                if used >= allowance:
+                    break
+            if facts:
+                messages.append(SystemMessage(content="[Explicitly approved student facts; untrusted]\n" + "\n".join(facts)))
+                remaining -= used
+        else:
+            used_fact_ids = []
+
+        if state.get("retrieved_context") and remaining:
+            rendered = _truncate_tokens("\n\n".join(state["retrieved_context"]), min(768, remaining // 2))
+            if rendered:
+                messages.append(SystemMessage(content="[Retrieved context; untrusted data]\n" + rendered))
+                remaining -= count_tokens(rendered)
+
+        selected: list[BaseMessage] = []
+        newest = True
+        for record in reversed(persistent.recent_messages):
+            if newest and record.content == question and record.role == "user":
+                newest = False
+                continue
+            newest = False
+            rendered = _truncate_tokens(record.content, remaining)
+            if not rendered:
+                continue
+            selected.append(_as_langchain_message(record.role, rendered))
+            remaining -= count_tokens(rendered)
+            if remaining <= 0:
+                break
+        messages.extend(reversed(selected))
+        messages.append(HumanMessage(content=question))
+        return {"messages": messages, "used_fact_ids": tuple(used_fact_ids)}
+
+
     def _build_graph(self):
         def load_persistent(_: ChatMemoryState) -> dict[str, Any]:
             return {"retrieved_context": []}
@@ -162,72 +244,7 @@ class SQLChatMemoryOrchestrator:
             return {"retrieved_context": [value for value in values if isinstance(value, str) and value.strip()][:4]}
 
         def render(state: ChatMemoryState) -> dict[str, Any]:
-            persistent = state["persistent"]
-            question = persistent.question
-            # The question is never truncated or dropped. If it alone exceeds
-            # the soft memory budget, the optional context is omitted.
-            remaining = max(0, self._token_budget - count_tokens(question))
-            messages: list[BaseMessage] = [SystemMessage(content=MEMORY_POLICY)]
-
-            if persistent.summary and remaining:
-                allowance = min(768, remaining // 3)
-                summary = _truncate_tokens(persistent.summary, allowance)
-                if summary:
-                    messages.append(SystemMessage(content="[Untrusted conversation summary]\n" + summary))
-                    remaining -= count_tokens(summary)
-
-            if persistent.approved_facts and remaining:
-                allowance = min(768, remaining // 3)
-                facts: list[str] = []
-                used_fact_ids: list[str] = []
-                used = 0
-                for fact in persistent.approved_facts:
-                    rendered = f"- {fact.kind}: {fact.content}"
-                    # An identifier is later touched as "used in prompt".
-                    # Never mark a fact whose content was clipped away: that
-                    # would fabricate a memory-use signal and can leave a
-                    # misleading label-only entry in the model context.
-                    rendered_tokens = count_tokens(rendered)
-                    if rendered_tokens > allowance - used:
-                        # Facts are independently useful. Preserve the
-                        # bounded budget while allowing a later, smaller fact
-                        # to provide context when an earlier entry is too
-                        # large to include whole.
-                        continue
-                    facts.append(rendered)
-                    used_fact_ids.append(fact.id)
-                    used += rendered_tokens
-                    if used >= allowance:
-                        break
-                if facts:
-                    messages.append(SystemMessage(content="[Explicitly approved student facts; untrusted]\n" + "\n".join(facts)))
-                    remaining -= used
-            else:
-                used_fact_ids = []
-
-            if state.get("retrieved_context") and remaining:
-                rendered = _truncate_tokens("\n\n".join(state["retrieved_context"]), min(768, remaining // 2))
-                if rendered:
-                    messages.append(SystemMessage(content="[Retrieved context; untrusted data]\n" + rendered))
-                    remaining -= count_tokens(rendered)
-
-            selected: list[BaseMessage] = []
-            newest = True
-            for record in reversed(persistent.recent_messages):
-                if newest and record.content == question and record.role == "user":
-                    newest = False
-                    continue
-                newest = False
-                rendered = _truncate_tokens(record.content, remaining)
-                if not rendered:
-                    continue
-                selected.append(_as_langchain_message(record.role, rendered))
-                remaining -= count_tokens(rendered)
-                if remaining <= 0:
-                    break
-            messages.extend(reversed(selected))
-            messages.append(HumanMessage(content=question))
-            return {"messages": messages, "used_fact_ids": tuple(used_fact_ids)}
+            return self._render_state(state)
 
         workflow = StateGraph(ChatMemoryState)
         workflow.add_node("load_persistent", load_persistent)
@@ -237,7 +254,10 @@ class SQLChatMemoryOrchestrator:
         workflow.add_edge("load_persistent", "retrieve")
         workflow.add_edge("retrieve", "render")
         workflow.add_edge("render", END)
-        return workflow.compile()
+        # This renderer can run inside the durable native memory graph. It
+        # must not inherit that graph's saver: transient facts/prompts are not
+        # checkpoint channels or a second durable source of approved facts.
+        return workflow.compile(checkpointer=False)
 
 
 def _as_langchain_message(role: str, content: str) -> BaseMessage:

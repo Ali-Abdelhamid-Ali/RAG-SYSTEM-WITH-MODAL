@@ -1,0 +1,7 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md before anything else.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: rag-assistant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant

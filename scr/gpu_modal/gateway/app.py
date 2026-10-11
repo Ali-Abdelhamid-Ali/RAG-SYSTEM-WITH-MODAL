@@ -1,20 +1,35 @@
-"""Hardened OpenAI-compatible gateway for the three independent Modal services."""
+"""Hardened OpenAI-compatible gateway in front of the Modal model services.
+
+Admission is per **upstream pool** (routes sharing one resolved upstream share
+one budget), with ``interactive`` > ``batch`` priority classes, a circuit
+breaker per pool, a fallback-policy seam whose only enabled option is
+``graceful_error``, readiness that verifies the upstream model rather than the
+port, and per-tenant rate limits and token metering.  See ``config.py`` for the
+pool and replica arithmetic and ``admission.py`` for the admission, queueing and
+breaker rules.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import hashlib
+from io import BytesIO
 import json
 import logging
+import os
 import secrets
 import time
 import uuid
+import warnings
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from PIL import Image, UnidentifiedImageError
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.datastructures import Headers, MutableHeaders
 
@@ -23,17 +38,44 @@ from scr.observability import (
     configure_safe_namespace_logging,
     current_correlation_context,
     log_metric,
+    outbound_trace_headers,
     start_observability_span,
     suppress_unsafe_transport_loggers,
     validate_traceparent,
 )
 
-from .config import GatewaySettings
+from . import telemetry
+from .admission import (
+    OPEN,
+    AdmissionRefused,
+    BreakerPermit,
+    CircuitBreaker,
+    FixedWindowRateLimiter,
+    PoolAdmission,
+    PoolSlot,
+    parse_priority,
+)
+from .config import (
+    FALLBACK_GRACEFUL_ERROR,
+    GatewaySettings,
+    MAX_CHAT_IMAGE_ASPECT_RATIO,
+    MAX_CHAT_IMAGE_BYTES,
+    MAX_CHAT_IMAGE_PIXELS,
+    PRIORITY_HEADER,
+    PRIORITY_INTERACTIVE,
+    ROUTE_CHAT,
+    ROUTE_EMBEDDING,
+    ROUTE_HYBRID,
+    ROUTE_RERANK,
+    PoolPlan,
+    plan_admission,
+)
 
 LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
 EMBEDDING_MODEL = "bge-m3"
 RERANKER_MODEL = "bge-reranker-v2-m3"
+HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
 
 REQUESTS = Counter("gateway_requests_total", "Gateway requests", ("route", "status"))
 UPSTREAM_REQUESTS = Counter("gateway_upstream_requests_total", "Modal upstream requests", ("service", "status"))
@@ -41,26 +83,21 @@ COLD_START_RETRIES = Counter("gateway_cold_start_retries_total", "Retries after 
 INFLIGHT = Gauge("gateway_inflight_requests", "Requests currently admitted", ("service",))
 LATENCY = Histogram("gateway_request_duration_seconds", "Gateway request duration", ("route",))
 DISPATCH_STATE_HEADER = "X-RAG-Dispatch-State"
+FALLBACK_HEADER = "X-RAG-Fallback"
 
-
-class FixedWindowRateLimiter:
-    """Small per-pod safety limit; enforce global limits at the edge/load balancer."""
-
-    def __init__(self, limit: int) -> None:
-        self.limit = limit
-        self._buckets: dict[str, tuple[float, int]] = {}
-        self._lock = asyncio.Lock()
-
-    async def check(self, key_id: str) -> int | None:
-        now = time.monotonic()
-        async with self._lock:
-            window_start, count = self._buckets.get(key_id, (now, 0))
-            if now - window_start >= 60:
-                window_start, count = now, 0
-            if count >= self.limit:
-                return max(1, int(60 - (now - window_start)))
-            self._buckets[key_id] = (window_start, count + 1)
-        return None
+#: Model service name -> closed route vocabulary used by pools and metrics.
+SERVICE_ROUTE = {
+    MEDMO_MODEL: ROUTE_CHAT,
+    EMBEDDING_MODEL: ROUTE_EMBEDDING,
+    RERANKER_MODEL: ROUTE_RERANK,
+    HYBRID_EMBEDDING_MODEL: ROUTE_HYBRID,
+}
+PATH_ROUTE = {
+    "/v1/chat/completions": ROUTE_CHAT,
+    "/v1/embeddings": ROUTE_EMBEDDING,
+    "/v1/rerank": ROUTE_RERANK,
+    "/v1/hybrid/embeddings": ROUTE_HYBRID,
+}
 
 
 def _error(code: int, message: str, error_type: str = "api_error", *, headers: dict[str, str] | None = None) -> HTTPException:
@@ -82,8 +119,66 @@ def _admission_error(code: int, message: str, *, retry_after: str) -> HTTPExcept
     )
 
 
+class _AllocationRefused(HTTPException):
+    """The paid-call guard refused.  Not an upstream failure: no breaker event."""
+
+
+def _graceful_error(error: HTTPException) -> HTTPException:
+    """The one implemented fallback: the same explicit, fast, structured error.
+
+    It changes no status code and no body, and keeps every existing header --
+    in particular ``X-RAG-Dispatch-State: not-dispatched`` where the gateway
+    proved it never dispatched -- and adds only ``X-RAG-Fallback`` so a caller
+    and an operator can see which policy produced the response.
+    """
+
+    headers = dict(error.headers or {})
+    headers[FALLBACK_HEADER] = FALLBACK_GRACEFUL_ERROR
+    return HTTPException(status_code=error.status_code, detail=error.detail, headers=headers)
+
+
+#: The fallback seam.  ``smaller_model``, ``external_api`` and
+#: ``cached_answer`` are deliberately absent: there is no second model, no
+#: approved external API and no answer cache, and ``plan_admission`` refuses a
+#: configuration that names them rather than letting it look real.
+FALLBACK_HANDLERS = {FALLBACK_GRACEFUL_ERROR: _graceful_error}
+
+
+def _fallback(request: Request, pool_label: str, reason: str, error: HTTPException) -> HTTPException:
+    policy = request.app.state.settings.fallback_policy
+    telemetry.FALLBACKS.labels(pool_label, policy, reason).inc()
+    return FALLBACK_HANDLERS[policy](error)
+
+
+def _failure_reason(status_code: int) -> str:
+    return {503: "not_ready", 504: "retry_deadline"}.get(status_code, "upstream_unreachable")
+
+
+def _upstream_failure(request: Request, permit: BreakerPermit, pool_label: str, error: HTTPException) -> HTTPException:
+    """Classify a gateway-raised error after admission and return what to raise.
+
+    A paid-call refusal and any 4xx are not upstream failures.  Every other
+    5xx the gateway raises here -- unreachable upstream, retry deadline,
+    generation readiness refused -- is one breaker failure and goes through
+    the fallback policy.
+    """
+
+    if isinstance(error, _AllocationRefused) or error.status_code < 500:
+        return error
+    permit.failure()
+    return _fallback(request, pool_label, _failure_reason(error.status_code), error)
+
+
 def _upstream_headers(settings: GatewaySettings, request_id: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {settings.modal_proxy_token}", "X-Request-ID": request_id}
+    # P11: forward the active W3C ``traceparent`` (the authenticated
+    # ``gateway_request`` span) so the model-service hop nests under one
+    # parent.  ``outbound_trace_headers`` emits only a validated v00 value, or
+    # nothing when no span is active (e.g. an unauthenticated readiness probe).
+    return {
+        "Authorization": f"Bearer {settings.modal_proxy_token}",
+        "X-Request-ID": request_id,
+        **outbound_trace_headers(),
+    }
 
 
 def _model_error(expected: str) -> HTTPException:
@@ -142,7 +237,7 @@ def _authenticated_api_key_id(authorization_values: list[str], keys: tuple[str, 
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
-    limit = request.app.state.settings.max_request_bytes
+    limit = request.app.state.settings.request_body_limit(method=request.method, path=request.url.path)
     size = 0
     chunks: list[bytes] = []
     async for chunk in request.stream():
@@ -151,6 +246,7 @@ async def _json_body(request: Request) -> dict[str, Any]:
             raise _error(413, "Request body is too large", "invalid_request_error")
         chunks.append(chunk)
     body = b"".join(chunks)
+    request.state.gateway_raw_body_bytes = len(body)
     try:
         parsed = json.loads(body)
     except (TypeError, ValueError):
@@ -158,6 +254,92 @@ async def _json_body(request: Request) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise _error(400, "Request body must be an object", "invalid_request_error")
     return parsed
+
+
+def _validate_chat_image_payload(request: Request, body: dict[str, Any]) -> None:
+    """Permit exactly one verified inline image in an otherwise normal chat body.
+
+    The route's larger signed envelope covers base64 image bytes only.  Text,
+    metadata, whitespace, and JSON structure retain the generic request cap,
+    which prevents a tiny valid image from carrying an oversized prompt.
+    """
+
+    image_count = 0
+    encoded_image_bytes = 0
+    messages = body.get("messages")
+    if not isinstance(messages, list) or len(messages) > 64:
+        raise _error(400, "messages must be a bounded array", "invalid_request_error")
+    for message in messages:
+        if not isinstance(message, dict):
+            raise _error(400, "message must be an object", "invalid_request_error")
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") not in {"text", "image_url"}:
+                raise _error(400, "message content type is unsupported", "invalid_request_error")
+            if part["type"] == "text":
+                if not isinstance(part.get("text"), str):
+                    raise _error(400, "message text must be a string", "invalid_request_error")
+                continue
+            image_count += 1
+            image = part.get("image_url")
+            url = image.get("url") if isinstance(image, dict) else None
+            if not isinstance(url, str) or not url.startswith("data:image/"):
+                raise _error(400, "image_url must be a data URI", "invalid_request_error")
+            header, separator, encoded = url.partition(",")
+            declared_format = {
+                "data:image/png;base64": "PNG",
+                "data:image/jpeg;base64": "JPEG",
+                "data:image/webp;base64": "WEBP",
+            }.get(header)
+            if not separator or declared_format is None:
+                raise _error(400, "image_url type is unsupported", "invalid_request_error")
+            if len(encoded) > 4 * ((MAX_CHAT_IMAGE_BYTES + 2) // 3):
+                raise _error(413, "Image payload is too large", "invalid_request_error")
+            try:
+                decoded = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error):
+                raise _error(400, "image_url must contain valid base64", "invalid_request_error") from None
+            if not decoded or len(decoded) > MAX_CHAT_IMAGE_BYTES:
+                raise _error(413, "Image payload is too large", "invalid_request_error")
+            _validate_decoded_chat_image(decoded, declared_format)
+            encoded_image_bytes += len(encoded)
+    if image_count > 1:
+        raise _error(400, "Only one image is supported", "invalid_request_error")
+    raw_bytes = request.state.gateway_raw_body_bytes
+    generic_limit = request.app.state.settings.max_request_bytes
+    if raw_bytes > generic_limit:
+        # Base64 contains ASCII only and is not escaped in JSON, so removing its
+        # exact character count leaves every non-image byte in the raw envelope.
+        non_image_bytes = raw_bytes - encoded_image_bytes
+        if image_count != 1 or non_image_bytes > generic_limit:
+            raise _error(413, "Request body is too large", "invalid_request_error")
+
+
+def _validate_decoded_chat_image(decoded: bytes, declared_format: str) -> None:
+    """Validate the one-image MedMO/Qwen processor contract before proxying."""
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(decoded)) as image:
+                if image.format != declared_format:
+                    raise ValueError("declared image type does not match decoded image")
+                width, height = image.size
+                if width <= 0 or height <= 0 or width * height > MAX_CHAT_IMAGE_PIXELS:
+                    raise ValueError("decoded image dimensions exceed the bounded policy")
+                if max(width, height) / min(width, height) > MAX_CHAT_IMAGE_ASPECT_RATIO:
+                    raise ValueError("decoded image aspect ratio exceeds the processor policy")
+                if bool(getattr(image, "is_animated", False)) or getattr(image, "n_frames", 1) != 1:
+                    raise ValueError("animated image formats are unsupported")
+                image.verify()
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, UnidentifiedImageError, ValueError):
+        raise _error(
+            400,
+            "image_url must contain one valid static image within the 1638400-pixel processor limit",
+            "invalid_request_error",
+        ) from None
 
 
 def _metric_route(scope: dict[str, Any]) -> str:
@@ -203,7 +385,9 @@ class _GatewayRequestContextMiddleware:
         try:
             content_lengths = headers.getlist("content-length")
             if len(content_lengths) == 1 and content_lengths[0].isdigit():
-                configured = scope["app"].state.settings.max_request_bytes
+                configured = scope["app"].state.settings.request_body_limit(
+                    method=str(scope.get("method", "")), path=str(scope.get("path", ""))
+                )
                 if int(content_lengths[0]) > configured:
                     response = Response(
                         status_code=413,
@@ -239,19 +423,157 @@ class _GatewayHttpFailure(RuntimeError):
     """Safe synthetic span status for a handled, non-success HTTP response."""
 
 
-async def _acquire(request: Request, service: str) -> asyncio.Semaphore:
-    semaphore = request.app.state.service_limits[service]
+def _priority(request: Request) -> str:
+    return getattr(request.state, "priority", PRIORITY_INTERACTIVE)
+
+
+def _pool_for(request: Request, service: str) -> PoolAdmission:
+    return request.app.state.route_pools[SERVICE_ROUTE[service]]
+
+
+async def _acquire(request: Request, service: str) -> PoolSlot:
+    """Admit into the route's upstream pool under the request's priority class."""
+
+    pool = _pool_for(request, service)
+    priority = _priority(request)
     try:
-        await asyncio.wait_for(semaphore.acquire(), timeout=0.05)
-    except TimeoutError:
-        raise _admission_error(429, f"{service} is at capacity; retry shortly", retry_after="1") from None
+        slot = await pool.acquire(SERVICE_ROUTE[service], priority)
+    except AdmissionRefused as refused:
+        telemetry.ADMISSION_REFUSALS.labels(pool.label, priority, refused.reason).inc()
+        raise _admission_error(
+            429, f"{service} is at capacity; retry shortly", retry_after=str(refused.retry_after)
+        ) from None
     INFLIGHT.labels(service).inc()
-    return semaphore
+    return slot
 
 
-def _release(semaphore: asyncio.Semaphore, service: str) -> None:
-    semaphore.release()
+def _release(slot: PoolSlot | asyncio.Semaphore, service: str) -> None:
+    slot.release()
     INFLIGHT.labels(service).dec()
+
+
+def _breaker_admit(request: Request, service: str) -> BreakerPermit:
+    """Fast, explicit refusal while the pool's circuit is open -- never a timeout."""
+
+    pool = _pool_for(request, service)
+    breaker: CircuitBreaker = request.app.state.breakers[pool.label]
+    try:
+        return breaker.admit()
+    except AdmissionRefused as refused:
+        telemetry.ADMISSION_REFUSALS.labels(pool.label, _priority(request), refused.reason).inc()
+        raise _fallback(
+            request,
+            pool.label,
+            "circuit_open",
+            _error(
+                503,
+                "Upstream model pool is temporarily unavailable; retry later",
+                "service_unavailable",
+                headers={"Retry-After": str(refused.retry_after), DISPATCH_STATE_HEADER: "not-dispatched"},
+            ),
+        ) from None
+
+
+def _global_capacity_refused(request: Request, service: str) -> None:
+    telemetry.ADMISSION_REFUSALS.labels(_pool_for(request, service).label, _priority(request), "gateway_capacity").inc()
+
+
+# The complete, closed vocabulary of things a paid-call reservation is charged
+# for.  These strings are the suffix of the allocation ledger's ``attempt_id``
+# and the value of the ``charge`` metric label, so both stay bounded and
+# neither can ever carry caller input.
+#
+# Why exactly two
+# ---------------
+# ``cold_start_retry_max_attempts`` lets one *logical* gateway operation make
+# up to ``N`` upstream requests when it lands on a cold Modal container.  The
+# allocation ledger prices **per HTTP call**, so a per-attempt reservation
+# charged that one operation up to ``N`` units -- on a nearly exhausted budget
+# a single student-visible embedding could consume the category cap and then
+# make the guard refuse legitimate dispatch.  Charging once and retrying ``N``
+# times is the opposite error: it prices a real cold start, which is the most
+# expensive event on this stack, at zero.
+#
+# The accounting policy is therefore *two* charges per logical operation, and
+# at most two however many attempts are made:
+#
+# * ``DISPATCH_CHARGE`` -- the operation itself.  Charged once, before the
+#   first upstream request is built.
+# * ``COLD_START_CHARGE`` -- the container boot the first upstream 503 proved
+#   is happening.  Charged once, before the first *retry* is dispatched, and
+#   never again however many further attempts the backoff window allows.
+#
+# This matches what Modal actually bills.  A 503 means the container is
+# starting; the retries that follow all attach to **one** boot, and that boot
+# is the paid event a per-call ledger otherwise cannot see at all.  Attempts
+# three onwards add no new paid event, so they add no unit.
+DISPATCH_CHARGE = "dispatch"
+COLD_START_CHARGE = "cold-start"
+PAID_CHARGES = (DISPATCH_CHARGE, COLD_START_CHARGE)
+
+PAID_RESERVATIONS = Counter(
+    "gateway_paid_reservations_total",
+    "Allocation units committed before a paid Modal dispatch",
+    ("service", "charge"),
+)
+
+
+def _evaluation_allocation(request: Request, service: str, *, charge: str | None = None) -> None:
+    """Server-owned classification and non-refundable reservation before transport.
+
+    ``charge`` selects what is being paid for, drawn from ``PAID_CHARGES``.
+    ``None`` revalidates the approved allocation without reserving anything,
+    which is what a loop pass needs when its unit has already been committed.
+
+    Each charge is committed **at most once per request**, keyed on
+    ``request.state.evaluation_charges``.  That is not a refund and not a
+    discount: it is the statement that a retry of the same logical operation
+    after an upstream 503 is not a new unit of work, because the cold container
+    did not serve the first attempt.  ``reserve_allocation_call`` rejects a
+    duplicate ``attempt_id`` outright, so the set is also what keeps a repeated
+    call from turning into a refusal.
+
+    Enforcement is unchanged and unconditional: every refusal becomes a 503 and
+    no caller may dispatch past it, the commitment precedes the call it pays
+    for, and nothing here ever removes or lowers a committed row.
+    """
+    if not getattr(request.app.state, "evaluation_budget_enabled", False):
+        return
+    from scr.stores.library.evaluation_budget import (
+        BudgetRefused, approved_allocation, require_configured_v2_budget, reserve_allocation_call,
+    )
+    try:
+        path = require_configured_v2_budget()
+        policy = os.environ.get("RAVEN_EVALUATION_POLICY_DIGEST", "")
+        allocation, _ = approved_allocation(path, policy_digest=policy)
+        if charge is None:
+            return
+        if charge not in PAID_CHARGES:
+            raise BudgetRefused("unknown paid charge")
+        if service == MEDMO_MODEL:
+            category = "auxiliary" if request.state.api_key_id in allocation["auxiliary_key_ids"] else "answer"
+        elif service == RERANKER_MODEL:
+            category = "rerank"
+        elif service in {EMBEDDING_MODEL, HYBRID_EMBEDDING_MODEL}:
+            category = "embedding"
+        else:
+            raise BudgetRefused("unknown paid service category")
+        charged = getattr(request.state, "evaluation_charges", None)
+        if charged is None:
+            charged = set()
+            request.state.evaluation_charges = charged
+        if charge in charged:
+            return
+        reserve_allocation_call(
+            path, category=category, attempt_id=f"{request.state.request_id}:{charge}", policy_digest=policy
+        )
+        charged.add(charge)
+    except (BudgetRefused, OSError, ValueError, TypeError, KeyError):
+        raise _AllocationRefused(
+            status_code=503,
+            detail={"error": {"message": "Evaluation allocation does not permit dispatch", "type": "service_unavailable"}},
+        ) from None
+    PAID_RESERVATIONS.labels(service, charge).inc()
 
 
 async def _post_with_cold_start_retry(
@@ -263,7 +585,15 @@ async def _post_with_cold_start_retry(
     stream: bool = False,
     retry_upstream_503: bool = True,
 ) -> httpx.Response:
-    """Retry only idempotent/non-generation upstream work after an explicit 503."""
+    """Retry only idempotent/non-generation upstream work after an explicit 503.
+
+    Cost accounting follows the two-charge policy documented at
+    ``DISPATCH_CHARGE``: this whole call is one logical operation and commits
+    one unit for itself plus, at most, one for the cold start a 503 proved is
+    running.  ``_evaluation_allocation`` is still consulted on *every* pass, so
+    the approved allocation is revalidated before every upstream request even
+    when that pass commits nothing new.
+    """
     settings: GatewaySettings = request.app.state.settings
     deadline = _cold_start_monotonic() + settings.cold_start_retry_budget_seconds
     attempt = 0
@@ -272,6 +602,9 @@ async def _post_with_cold_start_retry(
         if remaining <= 0:
             raise _error(504, "Modal model service did not become ready before the retry deadline", "api_error")
         attempt += 1
+        # Idempotent after the first pass: revalidates the allocation, commits
+        # the operation's single dispatch unit exactly once.
+        _evaluation_allocation(request, service, charge=DISPATCH_CHARGE)
         upstream_started = time.perf_counter()
         try:
             request_timeout = min(settings.request_timeout_seconds, remaining)
@@ -333,6 +666,12 @@ async def _post_with_cold_start_retry(
             UPSTREAM_REQUESTS.labels(service, "503").inc()
             return upstream
         await upstream.aclose()
+        # Committed before the retry it pays for, and only once: this is the
+        # container boot, not a second unit of application work.  A refusal
+        # here raises 503 and the retry is never dispatched -- the guard still
+        # fails closed, and the upstream response is already released above so
+        # the refusal cannot leak a connection.
+        _evaluation_allocation(request, service, charge=COLD_START_CHARGE)
         COLD_START_RETRIES.labels(service).inc()
         await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
 
@@ -362,6 +701,29 @@ class _MedMoReadinessGate:
         return isinstance(error, (httpx.NetworkError, httpx.TimeoutException))
 
     async def ensure_ready(self, request: Request) -> None:
+        """Wait for generation readiness, paying for it on the same two-charge policy.
+
+        This probe is **not** free, and it is not silently free either.  A GET
+        against a scaled-to-zero Modal container wakes it, and the boot is the
+        most expensive event on this stack, so:
+
+        * one ``DISPATCH_CHARGE`` is committed before the first probe can wake
+          anything.  The generation POST that follows shares it rather than
+          committing a second unit, because the probe and the POST are one
+          logical operation from the student's point of view;
+        * one ``COLD_START_CHARGE`` is committed before the first *retry*
+          probe, which is the point at which a 503 or a transport failure has
+          proved a boot is under way.
+
+        Every later pass through the loop revalidates the allocation and
+        commits nothing.  Before this, the loop reserved nothing at all: up to
+        ``cold_start_retry_max_attempts`` upstream GETs could run against a
+        single reserved unit, which is the under-counting this replaces.
+        Failed readiness remains fully charged; there is no refund.
+        """
+        # Reserve before readiness can wake a paid container. Failed readiness
+        # remains consumed; this is deliberately conservative.
+        _evaluation_allocation(request, MEDMO_MODEL, charge=DISPATCH_CHARGE)
         settings: GatewaySettings = request.app.state.settings
         readiness_started = time.perf_counter()
         deadline = _cold_start_monotonic() + settings.cold_start_retry_budget_seconds
@@ -424,6 +786,9 @@ class _MedMoReadinessGate:
                 )
                 return
             while True:
+                # Revalidate the approved allocation before every probe. The
+                # dispatch unit was committed above; this pass adds none.
+                _evaluation_allocation(request, MEDMO_MODEL, charge=None)
                 remaining = deadline - _cold_start_monotonic()
                 if remaining <= 0:
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
@@ -434,7 +799,7 @@ class _MedMoReadinessGate:
                     timeout = min(settings.request_timeout_seconds, remaining)
                     probe = request.app.state.http.build_request(
                         "GET",
-                        settings.medmo_url + "/health",
+                        settings.medmo_url + settings.medmo_readiness_path,
                         headers=_upstream_headers(settings, request.state.request_id),
                         timeout=httpx.Timeout(timeout, connect=min(settings.connect_timeout_seconds, timeout)),
                     )
@@ -457,6 +822,10 @@ class _MedMoReadinessGate:
                         and attempt < settings.cold_start_retry_max_attempts
                         and remaining > 0
                     ):
+                        # Pay for the boot this retry is waiting on, once,
+                        # before the retry is dispatched. A refusal raises 503
+                        # and no further probe is issued.
+                        _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
                         COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                         await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
                         continue
@@ -498,6 +867,9 @@ class _MedMoReadinessGate:
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_" + str(status_code)).inc()
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
                     raise _admission_error(503, "Modal model service is still warming", retry_after="2")
+                # The upstream 503 has proved a container is booting. Pay for
+                # that boot once, before the retry probe, never per probe.
+                _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
                 COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                 await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
         finally:
@@ -507,16 +879,21 @@ class _MedMoReadinessGate:
 async def _timed_upstream_stream(
     *,
     upstream: httpx.Response,
-    semaphore: asyncio.Semaphore,
+    semaphore: PoolSlot | asyncio.Semaphore,
     service: str,
     request_id: str,
     stream_started: float,
+    meter: telemetry.StreamMeter | None = None,
 ) -> AsyncIterator[bytes]:
-    """Relay bytes while recording transport timing without inspecting content.
+    """Relay bytes exactly while recording transport timing.
 
     The first-byte value means the first non-empty raw SSE transport byte. It
-    is not a model-token timestamp.  ``transport_result=closed`` only means
-    the upstream stream closed cleanly; application code owns answer validity.
+    is not a model-token timestamp; ``meter`` (when given) observes TTFT and
+    inter-token gaps from content-bearing SSE events, and the final ``usage``
+    counts, without retaining any text.  Metering can never alter or break the
+    relay: a meter failure disables metering for the stream and nothing else.
+    ``transport_result=closed`` only means the upstream stream closed cleanly;
+    application code owns answer validity.
     """
 
     first_raw_byte_ms: int | None = None
@@ -526,6 +903,11 @@ async def _timed_upstream_stream(
     error_class: str | None = None
     try:
         async for chunk in upstream.aiter_raw():
+            if meter is not None:
+                try:
+                    meter.feed(chunk)
+                except Exception:
+                    meter = None
             if chunk:
                 byte_count += len(chunk)
                 chunk_count += 1
@@ -562,6 +944,11 @@ async def _timed_upstream_stream(
             raise
         finally:
             _release(semaphore, service)
+            if meter is not None:
+                try:
+                    meter.finish(transport_result)
+                except Exception:
+                    pass
             stream_elapsed_ms = int((time.perf_counter() - stream_started) * 1000)
             fields = [
                 "gateway_stream_closed",
@@ -587,6 +974,106 @@ async def _timed_upstream_stream(
             LOGGER.info(" ".join(fields))
 
 
+#: ``GET /readyz?probe=upstream``: the one explicit request that may wake a
+#: scale-to-zero upstream when ``GATEWAY_READYZ_PROBE_UPSTREAMS`` is false.
+READYZ_PROBE_PARAMETER = "probe"
+READYZ_PROBE_UPSTREAM = "upstream"
+
+
+class _UpstreamReadiness:
+    """``/readyz`` verdict per upstream pool: circuit state plus a cached model probe.
+
+    The probe GETs the pool's readiness path -- ``/readyz`` for a pool holding
+    chat (the co-resident service requires SGLang, BGE-M3 and the reranker
+    loaded), ``/health`` for a standalone BGE/reranker service -- at most once
+    per ``readyz_cache_seconds`` per pool (singleflight), with a short timeout.
+    An open circuit is not-ready without probing.
+
+    Cost: a probe that reaches a **scale-to-zero** Modal upstream can wake it,
+    and a frequent poller would then keep it warm.  A plain ``GET /readyz``
+    therefore probes only when ``GATEWAY_READYZ_PROBE_UPSTREAMS=true`` (default
+    false); otherwise it reports ``unverified`` pools from breaker state alone
+    and contacts nothing.  Waking is a separate, explicit request,
+    ``GET /readyz?probe=upstream`` (wake-on-open and the dispatcher's cold-start
+    wait, ``scr/integrations/model_gateway_readiness.py``).  Either way the
+    upstream is contacted at most once per ``readyz_cache_seconds`` per pool
+    (singleflight), however often the route is called -- that cache is the
+    rate limit -- and never while the evaluation allocation guard is enabled
+    (a probe is not a ledgered dispatch).  Container healthchecks use
+    ``/healthz``, which contacts nothing.
+    """
+
+    def __init__(
+        self, pools: tuple[PoolPlan, ...], *, probe_by_default: bool, probe_permitted: bool, cache_seconds: float,
+    ) -> None:
+        self.pools = pools
+        self.probe_by_default = probe_by_default
+        self.probe_permitted = probe_permitted
+        self.cache_seconds = cache_seconds
+        self._cache: dict[str, tuple[bool, float]] = {}
+        self._locks = {pool.label: asyncio.Lock() for pool in pools}
+
+    def probes(self, *, requested: bool) -> bool:
+        """Whether this ``/readyz`` call may contact the upstream pools."""
+
+        return self.probe_permitted and (requested or self.probe_by_default)
+
+    async def report(self, app: FastAPI, request_id: str, *, probe: bool) -> dict[str, str]:
+        states = await asyncio.gather(*(self._state(app, pool, request_id, probe=probe) for pool in self.pools))
+        return {pool.label: state for pool, state in zip(self.pools, states)}
+
+    async def _state(self, app: FastAPI, pool: PoolPlan, request_id: str, *, probe: bool) -> str:
+        if app.state.breakers[pool.label].state == OPEN:
+            telemetry.UPSTREAM_READY.labels(pool.label).set(0)
+            return "circuit_open"
+        if not probe:
+            return "unverified"
+        cached = self._cache.get(pool.label)
+        if cached is None or time.monotonic() >= cached[1]:
+            async with self._locks[pool.label]:
+                cached = self._cache.get(pool.label)
+                if cached is None or time.monotonic() >= cached[1]:
+                    ready = await self._probe(app, pool, request_id)
+                    cached = (ready, time.monotonic() + self.cache_seconds)
+                    self._cache[pool.label] = cached
+                    telemetry.UPSTREAM_READY.labels(pool.label).set(1 if ready else 0)
+        return "ready" if cached[0] else "not_ready"
+
+    @staticmethod
+    async def _probe(app: FastAPI, pool: PoolPlan, request_id: str) -> bool:
+        settings: GatewaySettings = app.state.settings
+        timeout = settings.readyz_probe_timeout_seconds
+        started = time.perf_counter()
+        try:
+            probe = app.state.http.build_request(
+                "GET",
+                pool.upstream + pool.readiness_path,
+                headers=_upstream_headers(settings, request_id),
+                timeout=httpx.Timeout(timeout, connect=min(settings.connect_timeout_seconds, timeout)),
+            )
+            response = await app.state.http.send(probe)
+        except httpx.HTTPError as error:
+            # Never log the exception text: httpx can include the upstream URL.
+            LOGGER.warning(
+                "gateway_readyz_probe pool=%s outcome=error error_class=%s duration_ms=%s",
+                pool.label, type(error).__name__, int((time.perf_counter() - started) * 1000),
+            )
+            return False
+        status = response.status_code
+        await response.aclose()
+        LOGGER.info(
+            "gateway_readyz_probe pool=%s status=%s duration_ms=%s",
+            pool.label, status, int((time.perf_counter() - started) * 1000),
+        )
+        return 200 <= status < 300
+
+
+def _service_map(settings: GatewaySettings) -> dict[str, str]:
+    services = {MEDMO_MODEL: "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}
+    services[HYBRID_EMBEDDING_MODEL] = "configured" if settings.hybrid_embedding_url else "disabled"
+    return services
+
+
 def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     configured = settings
 
@@ -600,10 +1087,58 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             environment=active_settings.environment,
         )
         app.state.settings = active_settings
+        budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
+        if budget_flag not in {"true", "false"}:
+            raise RuntimeError("invalid evaluation budget enable flag")
+        app.state.evaluation_budget_enabled = budget_flag == "true"
+        if app.state.evaluation_budget_enabled:
+            from scr.stores.library.evaluation_budget import require_configured_v2_budget
+            require_configured_v2_budget()
         app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
-        app.state.rate_limiter = FixedWindowRateLimiter(active_settings.rate_limit_requests_per_minute)
+        # Raises ValueError for any budget the replicas could jointly exceed.
+        plan = plan_admission(active_settings)
+        app.state.admission_plan = plan
+        app.state.rate_limiter = FixedWindowRateLimiter(
+            plan.rate_limit_per_minute, plan.rate_limit_interactive_reserve
+        )
         app.state.global_limit = asyncio.Semaphore(active_settings.max_inflight_requests)
-        app.state.service_limits = {MEDMO_MODEL: asyncio.Semaphore(active_settings.max_inflight_chat), EMBEDDING_MODEL: asyncio.Semaphore(active_settings.max_inflight_embedding), RERANKER_MODEL: asyncio.Semaphore(active_settings.max_inflight_rerank)}
+        app.state.pools = {
+            pool.label: PoolAdmission(
+                pool,
+                max_waiters=active_settings.pool_queue_max_waiters,
+                wait_seconds=active_settings.pool_queue_wait_seconds,
+                batch_retry_after=active_settings.batch_retry_after_seconds,
+            )
+            for pool in plan.pools
+        }
+        app.state.route_pools = {route: app.state.pools[label] for route, label in plan.route_pool}
+        app.state.breakers = {
+            label: CircuitBreaker(
+                label,
+                failure_threshold=active_settings.breaker_failure_threshold,
+                open_seconds=active_settings.breaker_open_seconds,
+                half_open_max_probes=active_settings.breaker_half_open_max_probes,
+                close_successes=active_settings.breaker_close_successes,
+            )
+            for label in app.state.pools
+        }
+        app.state.tenant_labels = telemetry.TenantLabels()
+        app.state.upstream_health = _UpstreamReadiness(
+            plan.pools,
+            probe_by_default=active_settings.readyz_probe_upstreams,
+            probe_permitted=not app.state.evaluation_budget_enabled,
+            cache_seconds=active_settings.readyz_cache_seconds,
+        )
+        LOGGER.info(
+            "gateway_admission_plan replicas=%s pools=%s rate_per_minute=%s rate_interactive_reserve=%s",
+            plan.replicas,
+            ";".join(
+                f"{pool.label}:capacity={pool.capacity},reserve={pool.interactive_reserve},batch={pool.batch_ceiling}"
+                for pool in plan.pools
+            ),
+            plan.rate_limit_per_minute,
+            plan.rate_limit_interactive_reserve,
+        )
         app.state.medmo_readiness = _MedMoReadinessGate()
         try:
             if active_settings.service_auth_mode == "signed":
@@ -659,8 +1194,22 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         request.state.gateway_observability_span = span
 
     async def throttle(request: Request, _: None = Depends(require_api_key)) -> None:
-        retry_after = await request.app.state.rate_limiter.check(request.state.api_key_id)
+        # Parsed only after authentication: an unauthenticated caller learns
+        # nothing about the priority contract.
+        try:
+            priority = parse_priority(request.headers.getlist(PRIORITY_HEADER))
+        except ValueError:
+            raise _error(
+                400, "X-RAG-Priority must be exactly 'interactive' or 'batch'", "invalid_request_error"
+            ) from None
+        request.state.priority = priority
+        request.state.tenant_label = request.app.state.tenant_labels.label(request.state.api_key_id)
+        retry_after = await request.app.state.rate_limiter.check(request.state.api_key_id, priority)
         if retry_after is not None:
+            pool = request.app.state.route_pools.get(PATH_ROUTE.get(request.url.path, ""))
+            telemetry.ADMISSION_REFUSALS.labels(
+                pool.label if pool is not None else telemetry.NO_POOL, priority, "rate_limit"
+            ).inc()
             raise _admission_error(429, "Rate limit exceeded", retry_after=str(retry_after))
 
     @app.get("/healthz", include_in_schema=False)
@@ -668,8 +1217,34 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         return {"status": "ok"}
 
     @app.get("/readyz", include_in_schema=False)
-    async def readiness() -> dict[str, object]:
-        return {"status": "ready", "services": {MEDMO_MODEL: "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}}
+    async def readiness(request: Request) -> JSONResponse:
+        """Ready only when every pool's upstream model is verified (or unverifiable) and its circuit is not open.
+
+        Shallow by default: no upstream is contacted unless
+        ``GATEWAY_READYZ_PROBE_UPSTREAMS=true`` or the caller asks explicitly
+        with ``?probe=upstream`` (the wake-on-open path).  Any other ``probe``
+        value is refused, so a typo can neither wake Modal nor pass silently.
+        """
+
+        requested = request.query_params.getlist(READYZ_PROBE_PARAMETER)
+        if requested not in ([], [READYZ_PROBE_UPSTREAM]):
+            raise _error(400, "probe must be exactly 'upstream'", "invalid_request_error")
+        health: _UpstreamReadiness = app.state.upstream_health
+        probe = health.probes(requested=bool(requested))
+        states = await health.report(app, request.state.request_id, probe=probe)
+        ready = all(state in {"ready", "unverified"} for state in states.values())
+        return JSONResponse(
+            {
+                "status": "ready" if ready else "not_ready",
+                "verified": probe,
+                "pools": {
+                    label: {"upstream": state, "circuit": app.state.breakers[label].state}
+                    for label, state in states.items()
+                },
+                "services": _service_map(app.state.settings),
+            },
+            status_code=200 if ready else 503,
+        )
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:
@@ -677,11 +1252,25 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
 
     @app.get("/health")
     async def health(_: None = Depends(throttle)) -> dict[str, object]:
-        return {"status": "ok", "services": {MEDMO_MODEL: "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}}
+        """Authenticated liveness plus passive circuit state; it never contacts an upstream."""
+
+        circuits = {label: breaker.state for label, breaker in app.state.breakers.items()}
+        return {
+            "status": "ok" if all(state != OPEN for state in circuits.values()) else "degraded",
+            "services": _service_map(app.state.settings),
+            "pools": {label: {"circuit": state} for label, state in circuits.items()},
+        }
 
     @app.get("/v1/models")
     async def models(_: None = Depends(throttle)) -> dict[str, object]:
-        return {"object": "list", "data": [{"id": MEDMO_MODEL, "object": "model", "owned_by": "modal"}, {"id": EMBEDDING_MODEL, "object": "model", "owned_by": "modal"}, {"id": RERANKER_MODEL, "object": "model", "owned_by": "modal"}]}
+        models = [
+            {"id": MEDMO_MODEL, "object": "model", "owned_by": "modal"},
+            {"id": EMBEDDING_MODEL, "object": "model", "owned_by": "modal"},
+            {"id": RERANKER_MODEL, "object": "model", "owned_by": "modal"},
+        ]
+        if app.state.settings.hybrid_embedding_url:
+            models.append({"id": HYBRID_EMBEDDING_MODEL, "object": "model", "owned_by": "modal"})
+        return {"object": "list", "data": models}
 
     async def relay_json(
         request: Request,
@@ -692,17 +1281,21 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         retry_upstream_503: bool = True,
         require_medmo_readiness: bool = False,
     ) -> Response:
+        pool_label = _pool_for(request, service).label
+        permit = _breaker_admit(request, service)
         global_wait_started = time.perf_counter()
         try:
             await asyncio.wait_for(request.app.state.global_limit.acquire(), timeout=0.05)
         except TimeoutError:
+            permit.cancel()
             _gateway_stage(
                 "stage_failure", stage="admission", request_id=request.state.request_id,
                 outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
                 error_class="TimeoutError",
             )
+            _global_capacity_refused(request, service)
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
-        semaphore: asyncio.Semaphore | None = None
+        semaphore: PoolSlot | None = None
         try:
             global_wait_ms = int((time.perf_counter() - global_wait_started) * 1000)
             service_wait_started = time.perf_counter()
@@ -719,13 +1312,29 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 "stage_end", stage="admission", request_id=request.state.request_id,
                 outcome="success", duration_ms=global_wait_ms + int((time.perf_counter() - service_wait_started) * 1000),
             )
-            if require_medmo_readiness:
-                await request.app.state.medmo_readiness.ensure_ready(request)
-            upstream = await _post_with_cold_start_retry(
-                request, service, upstream_url, body, retry_upstream_503=retry_upstream_503
-            )
+            try:
+                if require_medmo_readiness:
+                    await request.app.state.medmo_readiness.ensure_ready(request)
+                upstream = await _post_with_cold_start_retry(
+                    request, service, upstream_url, body, retry_upstream_503=retry_upstream_503
+                )
+            except HTTPException as error:
+                raise _upstream_failure(request, permit, pool_label, error) from None
+            if upstream.status_code >= 500:
+                permit.failure()
+            else:
+                permit.success()
+            if 200 <= upstream.status_code < 300:
+                telemetry.record_usage(
+                    tenant=request.state.tenant_label,
+                    route=SERVICE_ROUTE[service],
+                    usage=telemetry.usage_from_json_body(upstream.content, upstream.headers.get("content-type")),
+                )
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
+            # No-op when already settled; otherwise this request produced no
+            # upstream outcome (refused, cancelled or allocation-refused).
+            permit.cancel()
             if semaphore:
                 _release(semaphore, service)
             request.app.state.global_limit.release()
@@ -733,6 +1342,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, _: None = Depends(throttle)) -> Response:
         body = await _json_body(request)
+        _validate_chat_image_payload(request, body)
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)
         url = request.app.state.settings.medmo_url + "/v1/chat/completions"
@@ -748,11 +1358,17 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 retry_upstream_503=False,
                 require_medmo_readiness=True,
             )
+        received = time.monotonic()
+        pool_label = _pool_for(request, MEDMO_MODEL).label
+        breaker: CircuitBreaker = request.app.state.breakers[pool_label]
+        permit = _breaker_admit(request, MEDMO_MODEL)
         global_wait_started = time.perf_counter()
         try:
             await asyncio.wait_for(request.app.state.global_limit.acquire(), timeout=0.05)
             global_wait_ms = int((time.perf_counter() - global_wait_started) * 1000)
         except TimeoutError:
+            permit.cancel()
+            _global_capacity_refused(request, MEDMO_MODEL)
             _gateway_stage(
                 "stage_failure", stage="admission", request_id=request.state.request_id,
                 outcome="failure", duration_ms=int((time.perf_counter() - global_wait_started) * 1000),
@@ -764,7 +1380,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 int((time.perf_counter() - global_wait_started) * 1000),
             )
             raise _admission_error(429, "Gateway is at capacity; retry shortly", retry_after="1") from None
-        semaphore: asyncio.Semaphore | None = None
+        semaphore: PoolSlot | None = None
         try:
             service_wait_started = time.perf_counter()
             try:
@@ -796,28 +1412,51 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             readiness_started = time.perf_counter()
             try:
                 await request.app.state.medmo_readiness.ensure_ready(request)
-            except HTTPException:
+            except HTTPException as error:
                 LOGGER.info(
                     "gateway_medmo_readiness request_id=%s outcome=not_dispatched readiness_total_ms=%s",
                     request.state.request_id,
                     int((time.perf_counter() - readiness_started) * 1000),
                 )
-                raise
+                raise _upstream_failure(request, permit, pool_label, error) from None
             stream_started = time.perf_counter()
-            upstream = await _post_with_cold_start_retry(
-                request, MEDMO_MODEL, url, body, stream=True, retry_upstream_503=False
-            )
+            try:
+                upstream = await _post_with_cold_start_retry(
+                    request, MEDMO_MODEL, url, body, stream=True, retry_upstream_503=False
+                )
+            except HTTPException as error:
+                raise _upstream_failure(request, permit, pool_label, error) from None
             if upstream.status_code >= 400:
+                if upstream.status_code >= 500:
+                    permit.failure()
+                else:
+                    permit.success()
                 content = await upstream.aread()
                 await upstream.aclose()
                 _release(semaphore, MEDMO_MODEL)
                 request.app.state.global_limit.release()
                 return Response(content=content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
-        except Exception:
+            # Response headers arrived with 2xx: the upstream is serving.  A
+            # later transport error is reported to the breaker by the meter.
+            permit.success()
+        except BaseException:
+            # BaseException, not Exception: a client cancelled while queued
+            # for a pool slot or awaiting readiness must still give back the
+            # global slot, the pool slot and any half-open trial permit.
+            permit.cancel()
             if semaphore:
                 _release(semaphore, MEDMO_MODEL)
             request.app.state.global_limit.release()
             raise
+
+        meter = telemetry.StreamMeter(
+            origin=received,
+            pool=pool_label,
+            priority=_priority(request),
+            tenant=request.state.tenant_label,
+            route=ROUTE_CHAT,
+            on_transport_failure=breaker.record_failure,
+        )
 
         async def stream() -> AsyncIterator[bytes]:
             try:
@@ -827,6 +1466,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     service=MEDMO_MODEL,
                     request_id=request.state.request_id,
                     stream_started=stream_started,
+                    meter=meter,
                 ):
                     yield chunk
             finally:
@@ -846,6 +1486,21 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         if body.setdefault("model", RERANKER_MODEL) != RERANKER_MODEL:
             raise _model_error(RERANKER_MODEL)
         return await relay_json(request, RERANKER_MODEL, request.app.state.settings.reranker_url + "/v1/rerank", body)
+
+    @app.post("/v1/hybrid/embeddings")
+    async def hybrid_embeddings(request: Request, _: None = Depends(throttle)) -> Response:
+        settings = request.app.state.settings
+        if not settings.hybrid_embedding_url:
+            raise _error(503, "Hybrid embeddings are not configured", "service_unavailable")
+        body = await _json_body(request)
+        if body.setdefault("model", HYBRID_EMBEDDING_MODEL) != HYBRID_EMBEDDING_MODEL:
+            raise _model_error(HYBRID_EMBEDDING_MODEL)
+        return await relay_json(
+            request,
+            HYBRID_EMBEDDING_MODEL,
+            settings.hybrid_embedding_url + "/v1/hybrid/embeddings",
+            body,
+        )
 
     return app
 

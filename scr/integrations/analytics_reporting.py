@@ -13,7 +13,8 @@ from zoneinfo import ZoneInfo
 
 import anyio
 
-from scr.stores.access.backend_client import StudentAccessContext
+from scr.stores.access import StudentAccessContext
+from scr.DB.crud.analytics import AnalyticsRepository, TrainingExampleCursor
 
 
 KHARTOUM = ZoneInfo("Africa/Khartoum")
@@ -33,23 +34,20 @@ class AnalyticsReportService:
         end_at: datetime,
         limit: int,
         owner_user_id: str | None = None,
-        dev_session_digest: str | None = None,
     ) -> dict[str, Any]:
+        # The development-session owner scope (``dev_session_digest``) was
+        # removed on 2026-10-06: it named the retired local-anonymous chat,
+        # whose records carry no native Raven provenance, and no route ever
+        # passed it.  A report is either all owners or one verified ERP user.
         start_at, end_at = _utc_instant(start_at), _utc_instant(end_at)
         if end_at <= start_at or end_at - start_at > _MAX_WINDOW:
             raise ValueError("report window must be positive and at most 31 days")
-        if owner_user_id is not None and dev_session_digest is not None:
-            raise ValueError("only one owner scope is allowed")
 
         def read() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
-            from scr.DB.crud.dev_session import DevSessionOwner
 
-            owner: StudentAccessContext | DevSessionOwner | None
+            owner: StudentAccessContext | None
             if owner_user_id is not None:
                 owner = StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=())
-            elif dev_session_digest is not None:
-                owner = DevSessionOwner(digest=dev_session_digest)
             else:
                 owner = None
             with self._session_factory() as session:
@@ -160,7 +158,6 @@ class AnalyticsReportService:
         before = _decode_cursor(cursor, dataset_version=dataset_version, secret=cursor_secret) if cursor else None
 
         def read() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
 
             with self._session_factory() as session:
                 rows = AnalyticsRepository(session).export_approved_training_examples(
@@ -207,7 +204,6 @@ class AnalyticsReportService:
         before = _decode_cursor(cursor, dataset_version=cursor_dataset, secret=cursor_secret) if cursor else None
 
         def read() -> dict[str, Any]:
-            from scr.DB.crud.analytics import AnalyticsRepository
 
             with self._session_factory() as session:
                 rows = AnalyticsRepository(session).list_training_examples(
@@ -251,20 +247,26 @@ def _training_lineage(row: Any) -> dict[str, object]:
     Native rows cannot be represented as a missing legacy UUID; their exact
     Raven references are returned explicitly.  The transcript snapshots remain
     restricted to the existing trusted training routes.
+
+    A projection-lineage row (``chat_id`` set) cannot exist at the Alembic
+    head -- ``20261002`` refused to retire the projection while any
+    ``training_examples.chat_id`` was set, and the only writer of such rows was
+    retired -- so one is refused like any other incomplete lineage rather than
+    reported under the retired ``"legacy"`` source.
     """
-    if row.chat_id is None:
-        if not all((row.raven_site, row.raven_channel_id, row.raven_question_message_id, row.raven_answer_message_id)):
-            raise ValueError("native training row has incomplete stored lineage")
-        return {
-            "source": "native",
-            "native_lineage": {
-                "site": row.raven_site,
-                "conversation_channel_id": row.raven_channel_id,
-                "question_message_id": row.raven_question_message_id,
-                "answer_message_id": row.raven_answer_message_id,
-            },
-        }
-    return {"source": "legacy", "native_lineage": None}
+    if row.chat_id is not None:
+        raise ValueError("training row carries a retired projection lineage")
+    if not all((row.raven_site, row.raven_channel_id, row.raven_question_message_id, row.raven_answer_message_id)):
+        raise ValueError("native training row has incomplete stored lineage")
+    return {
+        "source": "native",
+        "native_lineage": {
+            "site": row.raven_site,
+            "conversation_channel_id": row.raven_channel_id,
+            "question_message_id": row.raven_question_message_id,
+            "answer_message_id": row.raven_answer_message_id,
+        },
+    }
 
 
 def _rfc3339(value: datetime) -> str:
@@ -305,7 +307,6 @@ def _encode_cursor(row: Any, *, dataset_version: str, secret: str) -> str:
 
 
 def _decode_cursor(value: str, *, dataset_version: str, secret: str) -> Any:
-    from scr.DB.crud.analytics import TrainingExampleCursor
 
     if (
         not isinstance(value, str)

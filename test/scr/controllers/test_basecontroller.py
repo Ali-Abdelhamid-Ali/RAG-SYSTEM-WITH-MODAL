@@ -4,7 +4,6 @@ import pytest
 
 from scr.controllers.basecontroller import (
     BadRequest,
-    BaseController,
     Conflict,
     DependencyUnavailable,
     DomainError,
@@ -30,13 +29,3 @@ def test_domain_errors_expose_only_safe_status_and_default_code(error_type, stat
     assert error.error_code == code
     assert error.message == code
     assert str(error) == code
-
-
-def test_controller_guards_reject_non_admin_and_blank_values_without_http_parsing() -> None:
-    BaseController.require_admin(True)
-    with pytest.raises(Forbidden, match="administrator role"):
-        BaseController.require_admin(False)
-
-    assert BaseController.require_nonempty("  renal physiology  ", "question") == "renal physiology"
-    with pytest.raises(BadRequest, match="question is required"):
-        BaseController.require_nonempty(" \t\n ", "question")

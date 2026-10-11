@@ -9,6 +9,12 @@ raven_ref=fac2b927982cd2fb84c032715ebd6e4aafc9ea3f
 bench_root=/home/frappe/frappe-bench
 source_root=/workspace/raven-source
 min_kib=$((3 * 1024 * 1024))
+offline_acceptance=${RAVEN_ISOLATED_OFFLINE_ACCEPTANCE:-0}
+if [ "$offline_acceptance" = "1" ]; then
+  # Never bootstrap a new site or resolve network dependencies in this mode.
+  [ -f "$bench_root/.isolated-frappe-ready" ] && [ -f "$bench_root/.isolated-raven-ready" ] || exit 78
+  export PIP_NO_INDEX=1
+fi
 
 disk_gate() {
   local free_kib
@@ -49,8 +55,36 @@ cd "$bench_root"
 # writable copy for its egg-info metadata and must never write into the source.
 auth_package_dir=$(mktemp -d /tmp/raven-service-auth.XXXXXX)
 trap 'rm -rf "$auth_package_dir"' EXIT
-cp -a /workspace/raven-service-auth/. "$auth_package_dir/"
-"$bench_root/env/bin/pip" install "$auth_package_dir" >/dev/null
+# Copy package source only. A host-side `pip install ./scr/shared` leaves a
+# `build/lib` tree and egg-info in the mount; setuptools reuses that build
+# directory without pruning it, so a module deleted from source would survive
+# there and be republished into the bench wheel. `pipefail` fails bootstrap if
+# either half of this pipe fails.
+tar --exclude="build" --exclude="*.egg-info" \
+  --exclude="__pycache__" --exclude="*.pyc" \
+  -C /workspace/raven-service-auth -cf - . | tar -C "$auth_package_dir" -xf -
+if [ "$offline_acceptance" = "1" ]; then
+  auth_wheel=$("$bench_root/env/bin/python" - "$auth_package_dir" <<'PY_WHEEL'
+from pathlib import Path
+import sys, zipfile
+source = Path(sys.argv[1])
+wheels = list(Path("/workspace/offline-auth-wheels").glob("raven_service_auth-*-py3-none-any.whl"))
+if len(wheels) != 1:
+    raise SystemExit("offline service-auth wheel is missing or ambiguous")
+with zipfile.ZipFile(wheels[0]) as wheel:
+    expected = {"raven_service_auth/" + path.relative_to(source).as_posix(): path.read_bytes()
+                for path in source.glob("*.py")}
+    actual = {name: wheel.read(name) for name in wheel.namelist()
+              if name.startswith("raven_service_auth/") and name.endswith(".py")}
+    if actual != expected:
+        raise SystemExit("offline service-auth wheel does not match mounted source")
+print(wheels[0])
+PY_WHEEL
+)
+  "$bench_root/env/bin/pip" install --no-index --no-deps --force-reinstall "$auth_wheel" >/dev/null
+else
+  "$bench_root/env/bin/pip" install "$auth_package_dir" >/dev/null
+fi
 rm -rf "$auth_package_dir"
 trap - EXIT
 bench set-mariadb-host mariadb
@@ -70,6 +104,19 @@ fi
 if ! grep -qxF raven sites/apps.txt; then
   printf '\n' >> sites/apps.txt
   printf 'raven\n' >> sites/apps.txt
+fi
+
+# `.cache/raven-source` on the host is a gitignored cache, so a clean clone
+# has nothing there and Docker materialises the absent bind-mount source as an
+# empty directory.  Say so once, explicitly, before either the initial copy or
+# the per-start patch refresh fails inside git.  This bootstrap deliberately
+# performs NO Raven fetch of its own: an operator who believes they are
+# running an offline start must never silently trigger one.
+if [ ! -d "$source_root/.git" ]; then
+  echo "raven-isolated: $source_root is not a Raven checkout" >&2
+  echo "raven-isolated: run the explicit host network step first, then restart:" >&2
+  echo "raven-isolated:   tools/dev/fetch_raven_source.sh" >&2
+  exit 79
 fi
 
 if [ ! -f .isolated-raven-source-copied ]; then
@@ -98,11 +145,12 @@ if [ ! -f .isolated-raven-source-copied ]; then
   touch .isolated-raven-source-copied
 fi
 
-if [ ! -f .isolated-raven-patched ]; then
-  RAVEN_PATCH_REFERENCE_SOURCE="$source_root" \
-    /workspace/apply_raven_bridge_patch.sh apps/raven
-  touch .isolated-raven-patched
-fi
+# Markers from older releases do not prove which patches/assets are installed.
+# The helper stages the complete chain and retains the previous app tree.
+patch_fingerprint=$(bash /workspace/refresh_raven_patch_tree.sh "$source_root" apps/raven \
+  /workspace/apply_raven_bridge_patch.sh "$raven_ref" .isolated-raven-patch-fingerprint)
+touch .isolated-raven-patched
+asset_fingerprint=$(printf '%s\n19000\n' "$patch_fingerprint" | shasum -a 256 | awk '{print $1}')
 
 if [ ! -f .isolated-raven-ready ]; then
   # A copied local app is not registered by bench automatically.  Register it
@@ -127,6 +175,9 @@ if ! bench --site "$site" list-apps | awk '{print $1}' | grep -qxF raven; then
 fi
 # Keep Frappe-native timestamps and bridge parsing on the same synthetic-site zone.
 bench --site "$site" execute frappe.db.set_single_value --kwargs '{"doctype":"System Settings","fieldname":"time_zone","value":"Africa/Khartoum"}' >/dev/null
+# Keep Raven's native multipart admission aligned with the isolated library
+# source ceiling. Image handling remains independently constrained downstream.
+bench --site "$site" execute frappe.db.set_single_value --kwargs '{"doctype":"System Settings","fieldname":"max_file_size","value":50}' >/dev/null
 bench use "$site"
 
 # Signed S2S auth is an explicit activation overlay.  Its bridge key files are
@@ -136,7 +187,7 @@ if [ "${RAVEN_ISOLATED_ENABLE_SIGNED_AUTH:-0}" = "1" ]; then
   raven_stream_auth_ttl_seconds=60
   bridge_auth_dir="$bench_root/sites/$site/private/service-auth"
   install -d -m 0700 "$bridge_auth_dir"
-  for keyring in bridge-outbound bridge-result bridge-read bridge-stream; do
+  for keyring in bridge-outbound bridge-library bridge-result bridge-read bridge-stream; do
     if [ ! -r "/workspace/service-auth/$keyring.json" ]; then
       echo "raven-isolated: signed bridge keyring is unavailable" >&2
       exit 76
@@ -150,9 +201,50 @@ if [ "${RAVEN_ISOLATED_ENABLE_SIGNED_AUTH:-0}" = "1" ]; then
   bench --site "$site" set-config raven_service_auth_replay_redis_url redis://raven-service-auth-replay:6379/0
   bench --site "$site" set-config --parse raven_service_auth_allow_insecure_same_host_http True
   bench --site "$site" set-config raven_service_auth_outbound_keyring_file "$bridge_auth_dir/bridge-outbound.json"
+  bench --site "$site" set-config raven_service_auth_library_keyring_file "$bridge_auth_dir/bridge-library.json"
   bench --site "$site" set-config raven_service_auth_result_keyring_file "$bridge_auth_dir/bridge-result.json"
   bench --site "$site" set-config raven_service_auth_read_keyring_file "$bridge_auth_dir/bridge-read.json"
   bench --site "$site" set-config raven_service_auth_stream_keyring_file "$bridge_auth_dir/bridge-stream.json"
+
+  # The identity-retirement audit path is a SECOND, separate opt-in on top of
+  # signed auth, because the endpoint it posts to deletes rows.  Two things
+  # have to be true for it to be live, and this block is the only place that
+  # makes either true:
+  #
+  #   * raven_service_auth_admin_keyring_file -- the one key the bridge may use
+  #     to sign ``POST /v1/admin/identity-retirements``.  Its site_config key
+  #     is OPTIONAL in the bridge adapter, so a bench that never had it keeps
+  #     passing verify_runtime_configuration; an absent key means the bridge
+  #     refuses to sign rather than reaching for the jobs keyring.
+  #   * raven_chat_bridge_identity_retirement_enabled -- a STRICT boolean the
+  #     adapter compares with ``is True``, so "yes", "1" and "true" do not
+  #     enable it.  ``set-config --parse`` is what writes a real JSON boolean.
+  #
+  # Turning it on means: every committed deletion of a Frappe ``User`` makes
+  # the bridge post one ADMIN-signed confirmation, and our API then applies
+  # this project's retention rules to the 13 tables in our own database and
+  # logs the report.  That report is the audit record the removed ON DELETE
+  # CASCADE foreign keys never produced.
+  if [ "${RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT:-0}" = "1" ]; then
+    if [ ! -r "/workspace/service-auth/bridge-admin.json" ]; then
+      # Fail closed and loudly.  Proceeding would leave the hook enabled with
+      # no key, which posts nothing and only writes "unsigned" to a log.
+      echo "raven-isolated: signed bridge admin keyring is unavailable" >&2
+      exit 77
+    fi
+    install -m 0600 "/workspace/service-auth/bridge-admin.json" "$bridge_auth_dir/bridge-admin.json"
+    bench --site "$site" set-config raven_service_auth_admin_keyring_file "$bridge_auth_dir/bridge-admin.json"
+    bench --site "$site" set-config --parse raven_chat_bridge_identity_retirement_enabled True
+  else
+    # Written explicitly, not left absent: site_config.json survives restarts,
+    # so a previous opt-in has to be revoked rather than merely not renewed.
+    # The empty path is what the adapter's _optional_path_conf reads as absent,
+    # and clearing it BEFORE removing the file is what stops
+    # verify_runtime_configuration failing bootstrap on a path that is gone.
+    bench --site "$site" set-config --parse raven_chat_bridge_identity_retirement_enabled False
+    bench --site "$site" set-config raven_service_auth_admin_keyring_file ""
+    rm -f "$bridge_auth_dir/bridge-admin.json"
+  fi
 fi
 
 # The legacy isolated bridge uses a longer development lease only when signed
@@ -160,18 +252,23 @@ fi
 # be overwritten later by the installer defaults.
 : "${raven_stream_auth_ttl_seconds:=120}"
 
-if [ ! -f .isolated-raven-assets-built ] || [ "$(cat .isolated-raven-assets-socket-port 2>/dev/null || true)" != "19000" ]; then
+if [ ! -f .isolated-raven-assets-built ] || [ "$(cat .isolated-raven-asset-fingerprint 2>/dev/null || true)" != "$asset_fingerprint" ]; then
   disk_gate "Raven asset build"
   # Raven owns a Vite monorepo frontend. `bench build --app raven` instead
   # tries to bundle retired public React assets through Frappe's esbuild.
   # Build the pinned Raven frontend with its own locked workspace scripts.
   (
     cd apps/raven
-    yarn install --frozen-lockfile
+    if [ "$offline_acceptance" = "1" ]; then
+      yarn check --integrity || { yarn install --offline --frozen-lockfile && yarn check --integrity; }
+    else
+      yarn install --frozen-lockfile
+    fi
     VITE_SOCKET_PORT=19000 yarn build
   )
   touch .isolated-raven-assets-built
   printf '19000\n' > .isolated-raven-assets-socket-port
+  printf '%s\n' "$asset_fingerprint" > .isolated-raven-asset-fingerprint
 fi
 
 # Synthetic-only legacy bridge stage. Its installer creates Raven Custom Fields;
@@ -244,6 +341,9 @@ bridge_python_files=(
   raven_chat_bridge/events.py
   raven_chat_bridge/hooks.py
   raven_chat_bridge/lms_entry.py
+  raven_chat_bridge/library_actions.py
+  raven_chat_bridge/library_fixture.py
+  raven_chat_bridge/library_selection.py
   raven_chat_bridge/native_reader.py
   raven_chat_bridge/overrides.py
   raven_chat_bridge/provisioning.py
@@ -315,4 +415,10 @@ fi
 # All ports are loopback-only. This runs the native Raven UI; bridge/API and
 # streaming installation are separate explicit stages once their isolated
 # service composition is ready.
+if [ "$offline_acceptance" = "1" ]; then
+  # Use a temporary process manifest; preserve normal startup for paid acceptance.
+  offline_procfile=$(mktemp "$bench_root/.Procfile.offline.XXXXXX")
+  awk '!/^(schedule|.*worker|raven_stream_relay):/' Procfile > "$offline_procfile"
+  exec bench start --procfile "$offline_procfile"
+fi
 exec bench start

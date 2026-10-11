@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy.orm import Session
 
 from scr.DB.crud.memory import ChatMemoryRepository, MAX_ACTIVE_MEMORY_FACTS
-from scr.DB.crud.chat import ChatNotFound
+from scr.DB.crud.ownership import ChatNotFound
 from scr.DB.models import UserMemoryFact
 from scr.DB.crud.memory import MemoryFactNotFound
 from scr.DB.schemas.raven_provenance import RavenMessageRef
@@ -388,3 +388,56 @@ def test_two_mariadb_sessions_can_advance_one_native_summary_version_only_once(m
     assert (state.summary, state.summary_watermark_message_id) in {
         ("first", "reply-1"), ("second", "reply-2"),
     }
+
+
+@pytest.mark.non_rag_mariadb
+def test_prompt_fact_touch_marks_only_the_students_own_rendered_facts(migrated_native_schema) -> None:
+    """``touch_facts_used_in_prompt`` is what native generation calls after a prompt.
+
+    It survived the legacy projection's retirement narrowed to the student
+    owner it is actually called with.  It must touch exactly the rendered IDs
+    the caller owns -- never a candidate it was not given and never another
+    student's fact passed in the same list -- and it must still refuse an
+    owner type it no longer supports rather than guessing a predicate.
+    """
+    from scr.DB.crud.ownership import DevSessionOwner
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    other = StudentAccessContext("synthetic.reviewer@example.invalid", "student", ())
+    site = "synthetic.test"
+
+    def approve(owner: StudentAccessContext) -> object:
+        fact_id = uuid4()
+        source = RavenMessageRef(
+            owner_user_id=owner.user_id,
+            site=site,
+            channel_id=f"thread-{fact_id.hex}",
+            message_id=f"source-{fact_id.hex}",
+        )
+        with Session(migrated_native_schema) as session:
+            ChatMemoryRepository(session).add_native_approved_fact(
+                access=owner, fact_id=fact_id, source=source, content=f"Synthetic preference {fact_id.hex[:8]}."
+            )
+            session.commit()
+        return fact_id
+
+    rendered, not_rendered, foreign = approve(access), approve(access), approve(other)
+    with Session(migrated_native_schema) as session:
+        ChatMemoryRepository(session).touch_facts_used_in_prompt(
+            access=access, fact_ids=[rendered, rendered, foreign]
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        touched = {
+            fact_id: session.get(UserMemoryFact, fact_id).last_used_at
+            for fact_id in (rendered, not_rendered, foreign)
+        }
+    assert touched[rendered] is not None
+    assert touched[not_rendered] is None
+    assert touched[foreign] is None
+
+    with Session(migrated_native_schema) as session:
+        with pytest.raises(ValueError, match="unsupported chat owner"):
+            ChatMemoryRepository(session).touch_facts_used_in_prompt(
+                access=DevSessionOwner("a" * 64), fact_ids=[rendered]
+            )

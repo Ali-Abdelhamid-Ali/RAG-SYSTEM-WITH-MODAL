@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, ForeignKey, Index, Integer, String
+from sqlalchemy import JSON, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME, external_user_name
+from ..external_user import ERP_USER_NAME
 from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER, RAVEN_PROVENANCE_KEY
 
@@ -22,7 +22,7 @@ class ModelRun(Base):
     # Legacy projection fields stay nullable for native-only Raven rows.
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)
     raven_owner_user_id: Mapped[str | None] = mapped_column(
-        ERP_USER_NAME, ForeignKey(external_user_name, ondelete="CASCADE", onupdate="CASCADE"), nullable=True
+        ERP_USER_NAME, nullable=True
     )
     raven_site: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
     raven_channel_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)

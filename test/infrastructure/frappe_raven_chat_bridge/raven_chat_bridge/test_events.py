@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import importlib
 import inspect
 import sys
@@ -298,6 +299,9 @@ def _handoff_runtime(monkeypatch: pytest.MonkeyPatch, events):
     monkeypatch.setattr(events, "_authorized_request", lambda *_args: object())
     monkeypatch.setattr(events, "_increment_handoff_attempts", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(events, "_service_url", lambda: "https://rag-chat.example.invalid")
+    monkeypatch.setattr(events, "source_library_selection", lambda _source: None)
+    monkeypatch.setattr(events, "_batch_image_attachment_id", lambda *_args, **_kwargs: None)
+    events.frappe.get_doc = lambda *_args, **_kwargs: types.SimpleNamespace()
     timings: list[dict[str, object]] = []
 
     class _Timing:
@@ -502,6 +506,143 @@ def test_foreign_thread_metadata_actions_never_call_the_canonical_api(
             events.handoff_status("foreign-thread", "student-message")
 
 
+def test_handoff_status_projects_only_safe_terminal_metadata_after_delivery(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    source = types.SimpleNamespace(
+        rag_chat_handoff_state="delivered",
+        rag_chat_job_id="job-a",
+        rag_chat_handoff_attempts=1,
+        rag_chat_source_revision=1,
+        text="student question",
+    )
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: source, raising=False)
+    monkeypatch.setattr(events, "_verify_question", lambda *_args: True)
+    monkeypatch.setattr(events, "_text", lambda _source: "student question")
+    monkeypatch.setattr(events, "_valid_source_revision", lambda value: value)
+    monkeypatch.setattr(
+        events,
+        "_service_json",
+        lambda *_args, **_kwargs: {
+            "job_id": "job-a",
+            "status": "delivered",
+            "updated_at": "2026-10-01T12:00:00Z",
+            "terminal": {"outcome": "model", "finish_reason": "length", "fallback_status": "none"},
+        },
+    )
+
+    result = events.handoff_status("thread-a", "question-a")
+
+    assert result["status"] == "delivered"
+    assert result["terminal"] == {"outcome": "model", "finish_reason": "length", "fallback_status": "none"}
+
+
+def test_handoff_status_drops_malformed_terminal_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    source = types.SimpleNamespace(
+        rag_chat_handoff_state="accepted",
+        rag_chat_job_id="job-a",
+        rag_chat_handoff_attempts=1,
+        rag_chat_source_revision=1,
+        text="student question",
+    )
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: source, raising=False)
+    monkeypatch.setattr(events, "_verify_question", lambda *_args: True)
+    monkeypatch.setattr(events, "_text", lambda _source: "student question")
+    monkeypatch.setattr(events, "_valid_source_revision", lambda value: value)
+    monkeypatch.setattr(
+        events,
+        "_service_json",
+        lambda *_args, **_kwargs: {
+            "job_id": "job-a",
+            "status": "delivered",
+            "terminal": {"outcome": "model", "finish_reason": "provider-debug", "fallback_status": "none"},
+        },
+    )
+
+    assert "terminal" not in events.handoff_status("thread-a", "question-a")
+
+
+@pytest.mark.parametrize("terminal", [
+    {"outcome": "model", "finish_reason": "length", "fallback_status": "none"},
+    {"outcome": "no_context", "finish_reason": None, "fallback_status": "no_context"},
+    {"outcome": "clarification", "finish_reason": None, "fallback_status": "clarification"},
+])
+def test_reply_terminal_is_scoped_to_the_verified_bot_and_never_leaks_extra_fields(monkeypatch: pytest.MonkeyPatch, terminal) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    bot = types.SimpleNamespace(raven_user="bot-a")
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="bot-a", creation=None)
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events, "_authorized_thread_bot", lambda *_args: bot)
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: reply, raising=False)
+    monkeypatch.setattr(
+        events,
+        "_service_json",
+        lambda *_args, **_kwargs: {
+            "state": "available",
+            "terminal": terminal,
+        },
+    )
+    assert events.answer_completion_for_reply("thread-a", "reply-a") == {
+        "state": "available",
+        "terminal": terminal,
+    }
+
+    monkeypatch.setattr(events, "_authorized_thread_bot", lambda *_args: None)
+    monkeypatch.setattr(events, "_service_json", lambda *_args, **_kwargs: pytest.fail("foreign reply must not call API"))
+    with pytest.raises(PermissionError):
+        events.answer_completion_for_reply("thread-a", "reply-a")
+
+
+def test_reply_terminal_receipt_grace_never_caches_none_and_later_exposes_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bridge-created reply may precede its durable receipt by a few seconds."""
+
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    bot = types.SimpleNamespace(raven_user="bot-a")
+    reply = types.SimpleNamespace(
+        channel_id="thread-a",
+        is_bot_message=True,
+        bot="bot-a",
+        creation=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events, "_authorized_thread_bot", lambda *_args: bot)
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: reply, raising=False)
+    responses = iter(
+        (
+            {"state": "none", "terminal": None},
+            {"state": "available", "terminal": {"outcome": "model", "finish_reason": "length", "fallback_status": "none"}},
+        )
+    )
+    monkeypatch.setattr(events, "_service_json", lambda *_args, **_kwargs: next(responses))
+    monkeypatch.setattr(events, "_reply_is_within_citation_receipt_grace", lambda _reply: True)
+
+    assert events.answer_completion_for_reply("thread-a", "reply-a") == {"state": "pending", "terminal": None}
+    assert events.answer_completion_for_reply("thread-a", "reply-a") == {
+        "state": "available",
+        "terminal": {"outcome": "model", "finish_reason": "length", "fallback_status": "none"},
+    }
+
+
+def test_reply_terminal_keeps_none_after_receipt_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    bot = types.SimpleNamespace(raven_user="bot-a")
+    reply = types.SimpleNamespace(
+        channel_id="thread-a",
+        is_bot_message=True,
+        bot="bot-a",
+        creation=datetime.now(timezone.utc) - timedelta(seconds=6),
+    )
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events, "_authorized_thread_bot", lambda *_args: bot)
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: reply, raising=False)
+    monkeypatch.setattr(events, "_service_json", lambda *_args, **_kwargs: {"state": "none", "terminal": None})
+    monkeypatch.setattr(events, "_reply_is_within_citation_receipt_grace", lambda _reply: False)
+
+    assert events.answer_completion_for_reply("thread-a", "reply-a") == {"state": "none", "terminal": None}
+
+
 def test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     """The bridge derives identity server-side and sends only bounded native feedback fields."""
 
@@ -605,3 +746,308 @@ def test_enqueue_handoff_defers_the_current_revision_until_after_the_raven_trans
         },
     )]
     assert timings[-1] == {"record": {"stage": "source_handoff", "status": "queued"}}
+
+
+def test_handoff_reads_only_the_source_persisted_library_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+
+    events = _events(monkeypatch, user="student@example.invalid")
+    _handoff_runtime(monkeypatch, events)
+    selected = {
+        "course_ref": "course/" + "a" * 64,
+        "chapter_refs": ["chapter:one"],
+        "private_resource_ids": ["00000000-0000-4000-8000-000000000001"],
+    }
+    source = types.SimpleNamespace(name="question-1", rag_library_selection_json=json.dumps(selected))
+    events.frappe.get_doc = lambda *_args, **_kwargs: source
+    monkeypatch.setattr(events, "source_library_selection", lambda actual: selected if actual is source else pytest.fail("must use source row"))
+    monkeypatch.setattr(events, "_batch_image_attachment_id", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(events, "_outbound_headers", lambda **_kwargs: {"X-Signed": "test"})
+    monkeypatch.setattr(events, "_mark_accepted", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(events, "bind_library_course_after_acceptance", lambda *_args, **_kwargs: None)
+
+    revision = 1
+    class _Response:
+        status_code = 202
+        @staticmethod
+        def json():
+            return {
+                "job_id": events._job_identifier("thread-1", "question-1", revision),
+                "reply_message_id": events._reply_identifier("thread-1", "question-1", revision),
+                "source_revision": revision,
+                "status": "pending",
+            }
+
+    captured: dict[str, bytes] = {}
+    monkeypatch.setattr(events.requests, "post", lambda _url, **kwargs: (captured.update(data=kwargs["data"]) or _Response()))
+    events.call_chat_service(channel_id="thread-1", user="student@example.invalid", question_id="question-1", question="Question", source_revision=revision)
+
+    assert json.loads(captured["data"])["library_selection"] == selected
+
+
+def test_batch_image_reference_requires_exactly_one_owned_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    events = _events(monkeypatch, user="student@example.invalid")
+    source = types.SimpleNamespace(name="question-1", channel_id="parent-dm", message_batch_id="batch-1")
+    seen: list[dict[str, object]] = []
+    events.frappe.get_all = lambda *_args, **kwargs: (seen.append(kwargs) or [{"name": "image-1"}])
+
+    assert events._batch_image_attachment_id(source, owner_user_id="student@example.invalid") == "image-1"
+    assert seen[0]["filters"] == {
+        "channel_id": "parent-dm", "owner": "student@example.invalid", "message_batch_id": "batch-1",
+        "is_bot_message": 0, "message_type": "Image",
+    }
+
+    events.frappe.get_all = lambda *_args, **_kwargs: [{"name": "image-1"}, {"name": "image-2"}]
+    with pytest.raises(ValueError, match="exactly one"):
+        events._batch_image_attachment_id(source, owner_user_id="student@example.invalid")
+
+
+def test_library_citations_forward_only_exact_owner_revision_and_safe_display_fields(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    source = types.SimpleNamespace(name="source-1", owner="student-a", text="Question", rag_chat_source_revision=2)
+    module.frappe.get_doc = lambda *_args: source
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_verify_question", lambda *_args: True)
+    monkeypatch.setattr(module, "_text", lambda _source: "Question")
+    seen = {}
+    def service(method, path, payload, **kwargs):
+        seen.update(method=method, path=path, payload=payload, kwargs=kwargs)
+        return {"citations": [{"label": "S1", "title": "Eye anatomy", "page_number_zero_based": 2, "rank": 1, "scope": "public"}]}
+    monkeypatch.setattr(module, "_service_json", service)
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+
+    assert module.library_citations("thread-a", "source-1") == {"citations": [{"label": "S1", "title": "Eye anatomy", "page_number_zero_based": 2, "rank": 1, "scope": "public"}]}
+    assert seen["path"] == "/v1/raven/jobs/citations"
+    assert seen["payload"] == {"owner_user_id": "student-a", "channel_id": "thread-a", "question_message_id": "source-1", "source_revision": 2}
+
+
+def test_library_citations_for_reply_verifies_the_assigned_bot_before_s2s(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="raven-bot-a")
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    seen = {}
+    def service(method, path, payload, **kwargs):
+        seen.update(method=method, path=path, payload=payload, kwargs=kwargs)
+        return {"state": "available", "citations": [{"label": "S1", "title": "Eye anatomy", "page_number_zero_based": 0, "rank": 1, "scope": "private"}]}
+    monkeypatch.setattr(module, "_service_json", service)
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+
+    result = module.library_citations_for_reply("thread-a", "reply-a")
+
+    assert result == {"state": "available", "citations": [{"label": "S1", "title": "Eye anatomy", "page_number_zero_based": 0, "rank": 1, "scope": "private"}]}
+    assert seen["path"] == "/v1/raven/jobs/citations/reply"
+    assert seen["payload"] == {"owner_user_id": "student-a", "channel_id": "thread-a", "reply_message_id": "reply-a"}
+
+
+@pytest.mark.parametrize("roles", [[], ["Student"], ["Student", "Website Manager"]])
+def test_library_relevance_denies_students_before_lookup_or_service(monkeypatch, roles):
+    module = _events(monkeypatch, user="student-a")
+    module.frappe.get_roles = lambda user: roles
+    module.frappe.conf["developer_mode"] = 1
+    def forbidden(*args, **kwargs):
+        raise AssertionError("student must be rejected before thread or service access")
+    monkeypatch.setattr(module, "_session_owner_for_thread", forbidden)
+    monkeypatch.setattr(module, "_service_json", forbidden)
+    with pytest.raises(PermissionError, match="developer diagnostics"):
+        module.library_relevance_for_reply("thread-a", "reply-a")
+
+
+def test_library_relevance_administrator_still_has_no_cross_student_owner_bypass(monkeypatch):
+    module = _events(monkeypatch, user="Administrator")
+    with pytest.raises(PermissionError, match="authenticated student session"):
+        module.library_relevance_for_reply("thread-a", "reply-a")
+
+
+def test_library_relevance_for_reply_forwards_only_label_and_paired_scores(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    module.frappe.get_roles = lambda user: ["System Manager"]
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="raven-bot-a")
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+    seen = {}
+    def service(_method, path, payload, **_kwargs):
+        seen.update(path=path, payload=payload)
+        return {"state": "available", "sources": [{
+            "label": "S1", "reranker_score": -2.0,
+            "reranker_relevance": 0.11920292202211755, "reranker_relevance_transform": "sigmoid-v1",
+        }]}
+    monkeypatch.setattr(module, "_service_json", service)
+
+    result = module.library_relevance_for_reply("thread-a", "reply-a")
+
+    assert result == {"state": "available", "sources": [{
+        "label": "S1", "reranker_score": -2.0,
+        "reranker_relevance": 0.11920292202211755, "reranker_relevance_transform": "sigmoid-v1",
+    }]}
+    assert seen["path"] == "/v1/raven/jobs/relevance/reply"
+
+
+def test_library_citations_for_reply_forwards_only_sorted_multi_page_metadata(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="raven-bot-a")
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+    monkeypatch.setattr(
+        module,
+        "_service_json",
+        lambda *_args, **_kwargs: {"state": "available", "citations": [{
+            "label": "S1", "title": "Eye anatomy", "page_number_zero_based": None,
+            "page_numbers_zero_based": [0, 1], "rank": 1, "scope": "private",
+        }]},
+    )
+
+    assert module.library_citations_for_reply("thread-a", "reply-a") == {"state": "available", "citations": [{
+        "label": "S1", "title": "Eye anatomy", "page_number_zero_based": None,
+        "page_numbers_zero_based": [0, 1], "rank": 1, "scope": "private",
+    }]}
+
+
+@pytest.mark.parametrize("endpoint", ["library_citations", "library_citations_for_reply"])
+@pytest.mark.parametrize("page_fields, valid", [
+    ({"page_numbers_zero_based": [48, 49]}, True),
+    ({}, False),
+    ({"page_numbers_zero_based": None}, False),
+    ({"page_numbers_zero_based": []}, False),
+    ({"page_numbers_zero_based": [48]}, False),
+    ({"page_numbers_zero_based": [49, 48]}, False),
+    ({"page_numbers_zero_based": [48, 48]}, False),
+    ({"page_numbers_zero_based": [False, 49]}, False),
+    ({"page_numbers_zero_based": [48, 49], "unexpected": True}, False),
+])
+def test_citations_normalize_only_valid_omitted_null_scalar(monkeypatch, endpoint, page_fields, valid):
+    module = _events(monkeypatch, user="student-a")
+    source = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="raven-bot-a")
+    module.frappe.get_doc = lambda *_args: source
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "_verify_question", lambda *_args: True)
+    monkeypatch.setattr(module, "_text", lambda _source: "Question")
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+    item = {"label": "S1", "title": "World report on vision", "rank": 1, "scope": "private", **page_fields}
+    monkeypatch.setattr(module, "_service_json", lambda *_args, **_kwargs: {"state": "available", "citations": [item]})
+    operation = getattr(module, endpoint)
+    if not valid:
+        with pytest.raises(module.frappe.ValidationError, match="citation response"):
+            operation("thread-a", "source-a")
+    else:
+        result = operation("thread-a", "source-a")
+        assert result["citations"] == [{**item, "page_number_zero_based": None}]
+
+
+def test_library_citations_for_reply_rejects_a_single_page_that_contradicts_page_range(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="raven-bot-a")
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "service_purpose", lambda _name: "jobs")
+    monkeypatch.setattr(
+        module,
+        "_service_json",
+        lambda *_args, **_kwargs: {"state": "available", "citations": [{
+            "label": "S1", "title": "Eye anatomy", "page_number_zero_based": 0,
+            "page_numbers_zero_based": [0, 1], "rank": 1, "scope": "private",
+        }]},
+    )
+
+    with pytest.raises(module.frappe.ValidationError, match="citation response"):
+        module.library_citations_for_reply("thread-a", "reply-a")
+
+
+def test_library_citations_for_fresh_verified_reply_stays_pending_until_delivery_receipt(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    now = module.datetime(2026, 10, 1, 17, 0, tzinfo=module.timezone.utc)
+    reply = types.SimpleNamespace(
+        channel_id="thread-a",
+        is_bot_message=True,
+        bot="raven-bot-a",
+        creation=now - module.timedelta(seconds=1),
+    )
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "_service_json", lambda *_args, **_kwargs: {"state": "none", "citations": []})
+    monkeypatch.setattr(module, "_reply_is_within_citation_receipt_grace", lambda _reply: True)
+
+    assert module.library_citations_for_reply("thread-a", "reply-a") == {"state": "pending", "citations": []}
+
+
+def test_library_citations_for_reply_keeps_terminal_none_after_receipt_grace(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    reply = types.SimpleNamespace(
+        channel_id="thread-a",
+        is_bot_message=True,
+        bot="raven-bot-a",
+        creation=module.datetime(2026, 10, 1, 16, 0, tzinfo=module.timezone.utc),
+    )
+    module.frappe.get_doc = lambda *_args: reply
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "_service_json", lambda *_args, **_kwargs: {"state": "none", "citations": []})
+    monkeypatch.setattr(module, "_reply_is_within_citation_receipt_grace", lambda _reply: False)
+
+    assert module.library_citations_for_reply("thread-a", "reply-a") == {"state": "none", "citations": []}
+
+
+def test_reply_citation_receipt_grace_is_bounded_and_requires_a_real_timestamp(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    now = module.datetime(2026, 10, 1, 17, 0, tzinfo=module.timezone.utc)
+
+    assert module._reply_is_within_citation_receipt_grace(
+        types.SimpleNamespace(creation=now - module.timedelta(seconds=5)), now=now
+    ) is True
+    assert module._reply_is_within_citation_receipt_grace(
+        types.SimpleNamespace(creation=now - module.timedelta(seconds=6)), now=now
+    ) is False
+    assert module._reply_is_within_citation_receipt_grace(types.SimpleNamespace(creation="not-a-date"), now=now) is False
+
+
+def test_library_citations_for_reply_denies_foreign_or_nonbot_before_s2s(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    module.frappe.get_doc = lambda *_args: types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="foreign-bot")
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="raven-bot-a"))
+    monkeypatch.setattr(module, "_service_json", lambda *_args, **_kwargs: pytest.fail("foreign reply must not reach S2S"))
+
+    with pytest.raises(PermissionError, match="assistant reply"):
+        module.library_citations_for_reply("thread-a", "reply-foreign")
+
+
+def test_library_citation_capability_is_local_and_never_queries_the_api(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: "student-a")
+    monkeypatch.setattr(module, "_authorized_thread_bot", lambda *_args: object())
+    monkeypatch.setattr(module, "_service_json", lambda *_args, **_kwargs: pytest.fail("capability must remain local"))
+
+    assert module.library_citation_capability("thread-a") == {"managed": True}
+
+
+def test_library_citation_capability_hides_unmanaged_channels(monkeypatch):
+    module = _events(monkeypatch, user="student-a")
+    monkeypatch.setattr(module, "_session_owner_for_thread", lambda _channel: (_ for _ in ()).throw(PermissionError("denied")))
+
+    assert module.library_citation_capability("ordinary-channel") == {"managed": False}
+
+
+def test_clarification_reply_metadata_is_distinct(monkeypatch):
+    module=_events(monkeypatch,user='student')
+    metadata={'outcome':'clarification','finish_reason':None,'fallback_status':'clarification'}
+    assert module._safe_terminal_answer_metadata(metadata) == metadata
+    assert module._safe_terminal_answer_metadata(metadata|{'fallback_status':'no_context'}) is None
+
+
+def test_visual_metadata_is_service_model_only_and_legacy_unchanged(monkeypatch):
+    module = _events(monkeypatch, user='student')
+    legacy = {'outcome': 'model', 'finish_reason': 'stop', 'fallback_status': 'none'}
+    assert module._safe_terminal_answer_metadata(legacy) == legacy
+    visual = legacy | {'observation_kind': 'visual_observation'}
+    assert module._safe_terminal_answer_metadata(visual) == visual
+    assert module._safe_terminal_answer_metadata(legacy | {'observation_kind': 'diagnosis'}) is None
+    for kind in ('clarification', 'no_context'):
+        assert module._safe_terminal_answer_metadata({'outcome': kind, 'finish_reason': None, 'fallback_status': kind, 'observation_kind': 'visual_observation'}) is None

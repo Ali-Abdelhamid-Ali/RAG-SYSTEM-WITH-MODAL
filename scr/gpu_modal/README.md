@@ -1,14 +1,20 @@
 # Modal model services and local API gateway
 
-This directory contains three independent NVIDIA GPU services deployed to Modal
-and one CPU-only FastAPI gateway run through Docker Desktop on a Mac.
+This directory contains the NVIDIA GPU services deployed to Modal and one
+CPU-only FastAPI gateway run through Docker Desktop on a Mac.
 
 | Directory | Model | Deployment |
 | --- | --- | --- |
-| `medmo_8b_fp8_inference` | MedMO FP8 via SGLang | L40S by default |
+| `query_path_inference` | **live**: MedMO + BGE-M3 + BGE-reranker co-resident in one replica (`rag-query-path-inference`) | see its own `README.md` |
+| `medmo_8b_fp8_inference` | `prepare` only: fills the `medmo-model` Volume the live app mounts | no serving app |
 | `bge_m3_embedding_inference` | `BAAI/bge-m3` via SGLang | L4 by default |
 | `bge_reranker_v2_m3_inference` | `BAAI/bge-reranker-v2-m3` via SGLang | L4 by default |
 | `gateway` | OpenAI-compatible proxy | Docker on the Mac; no GPU |
+
+The standalone `medmo-8b-fp8-inference` app and the legacy `gpu_function`
+presets were removed on 2026-10-06; `docs/modal-retired-gpu-profiles.md`
+records their profiles. The separate BGE apps are needed only for deployments
+that do not use `rag-query-path-inference`.
 
 Modal supplies the NVIDIA driver and GPU. Do not install CUDA or NVIDIA drivers
 on the Mac. The Docker Compose file launches only the gateway and does not
@@ -24,19 +30,20 @@ modal run -m scr.gpu_modal.bge_m3_embedding_inference.prepare
 modal run -m scr.gpu_modal.bge_reranker_v2_m3_inference.prepare
 ```
 
-Deploy one service or all three. Each command produces a separate HTTPS URL in
-Modal and each service independently scales to zero when idle.
+Deploying contacts Modal and can incur cost; check `CLAUDE.md` §2 and run
+`tools/check_modal_runtime_cost.py` first. Each command produces a separate
+HTTPS URL in Modal. The live generation app is the first one:
 
 ```bash
-modal deploy -m scr.gpu_modal.medmo_8b_fp8_inference.modal_app
+modal deploy -m scr.gpu_modal.query_path_inference.deployment
 modal deploy -m scr.gpu_modal.bge_m3_embedding_inference.modal_app
 modal deploy -m scr.gpu_modal.bge_reranker_v2_m3_inference.modal_app
 ```
 
-Copy the three Modal URLs and secrets into the repository `.env`:
+Copy the Modal URLs and secrets into the repository `.env`:
 
 ```dotenv
-MEDMO_SERVER_URL=https://<medmo-modal-url>
+MEDMO_SERVER_URL=https://<rag-query-path-inference-url>
 BGE_SERVER_URL=https://<embedding-modal-url>
 RERANKER_SERVER_URL=https://<reranker-modal-url>
 MODAL_PROXY_TOKEN=<modal-proxy-token>

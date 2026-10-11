@@ -7,42 +7,119 @@ can be mistaken for durable work after an API restart.
 
 from __future__ import annotations
 
+from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
+
 import asyncio
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
 import logging
 import math
 import os
+from pathlib import Path
+import random
+import re
 import time
 from functools import partial
-from typing import Any, Awaitable, Callable, Iterator
+from typing import Any, Awaitable, Callable, Iterator, Sequence
 from uuid import UUID, uuid4
 
 import anyio
+import httpx
+from sqlalchemy import select
 
 from scr.integrations.raven_job_contract import (
     RavenBridgeDeliveryClient,
     RavenDeliveryCallback,
     RavenDeliveryError,
+    RavenDeliverySettings,
     RavenDeliveryStaleSource,
     RavenDeliveryTerminal,
     RavenJobAccepted,
-    RavenJobRequest,
     GatewayAdmissionRejected,
     canonical_question_digest,
     deterministic_generation_job_id,
     deterministic_job_id,
     deterministic_reply_id,
+    failure_notice_text,
 )
-from scr.integrations.model_telemetry import ModelInvocation
-from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
+from scr.integrations.model_gateway_readiness import (
+    COLD_START_POLL_SECONDS,
+    DEFAULT_COLD_START_BUDGET_SECONDS,
+    MAX_COLD_START_BUDGET_SECONDS,
+    ModelGatewayReadiness,
+    cold_start_budget_seconds_from_environment,
+    cold_start_poll_seconds_from_environment,
+)
+from scr.shared.env_flags import (
+    library_hybrid_enabled_from_environment,
+    library_runtime_enabled_from_environment,
+)
+from scr.integrations.model_telemetry import (
+    InputAttachmentSnapshot,
+    ModelInvocation,
+    ModelInvocationFinish,
+    ProviderUsage,
+    SQLAlchemyModelRunRecorder,
+)
+from scr.integrations.raven_native_source import (
+    RavenNativeSourceDenied,
+    RavenNativeSourceUnavailable,
+    VerifiedRavenSource,
+    deterministic_native_conversation_state_id,
+)
+from scr.DB.models.rag_chat_job import RagChatJob
+# Same slice (``answering``): durable retrieval provenance of an answer run.
+import scr.DB.crud.native_answer_evidence as native_answer_evidence
 from scr.DB.schemas.raven_provenance import RavenMessageRef
-from scr.stores.access.backend_client import StudentAccessContext
-from scr.stores.access.backend_client import ChatMessage
-from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, PersistentChatMemory
-from scr.integrations.streaming import RavenStreamEvent, RavenStreamPublisher
+from scr.stores.access import ChatMessage, StudentAccessContext
+from scr.integrations.streaming import (
+    RavenStreamEvent,
+    RavenStreamPublisher,
+    RavenStreamSettings,
+    RedisRavenStreamEventStore,
+)
+from scr.model_cost_ledger import PaidCallRefused
 from scr.observability import current_correlation_context, log_metric, start_observability_span
+from scr.prompt_budget import (
+    CONSERVATIVE_TOKEN_COUNTER,
+    MAX_ANSWER_TOKENS,
+    SERVING_CONTEXT_TOKENS,
+    TEMPLATE_OVERHEAD_TOKENS,
+    prompt_envelope_tokens,
+)
+from scr.trace_export import (
+    NULL_JOB_TRACE_SINK,
+    JobTraceSink,
+    job_trace_sink_from_environment,
+    running_job_trace_sink,
+)
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
+from scr.stores.library.retrieval_context import (
+    AuthorizedLibraryRetrievalService,
+    BoundedRetrievalPostProcessor,
+    LibraryRetrievalUnavailable,
+    NativeLibraryContextAssembler,
+    QueryRewritePolicy,
+    RetrievalPolicy,
+    SOURCE_GROUNDED_PROMPT_VERSION,
+    source_grounded_prompt_contract_evidence,
+    strip_unknown_citations,
+    validate_answer_citations,
+)
+from scr.stores.library.answer_contract import (
+    AnswerContractError,
+    StructuredAnswerTextStreamDecoder,
+    parse_structured_answer,
+    structured_answer_json_schema,
+)
+from scr.DB.crud.jobs import (
+    PreDispatchRescheduleResult,
+    RagChatJobNativeStore,
+    RagChatJobRepository,
+)
 
 
 LOGGER = logging.getLogger("raven.job_service")
@@ -54,6 +131,133 @@ NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES = 4
 # bounded repair is receipt-only and never calls the provider or callback.
 NATIVE_RECEIPT_RECONCILE_SECONDS = 30.0
 NATIVE_RECEIPT_RECONCILE_LIMIT = 16
+# A selected-library attempt has not reached MedMo when a query-embedding or
+# Qdrant transport fails.  Reuse the durable pre-dispatch budget, but leave a
+# short gap for a cold isolated dependency to become reachable.
+NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS = 2.0
+# This is deliberately a fixed profile contract.  The deadline is derived
+# from the durable acceptance timestamp, never from a worker claim or retry.
+NATIVE_LIBRARY_END_TO_END_SECONDS = 600.0
+
+
+def _structured_answer_profile_enabled() -> bool:
+    """Read the inert structured-output profile without treating it as proof.
+
+    The second switch is a deployment acknowledgement only.  It cannot prove
+    that the installed SGLang build constrains output; that requires the
+    separately budgeted live compatibility test described in the plan.
+    """
+
+    enabled = _environment_bool("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", False)
+    verified_transport = _environment_bool("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", False)
+    if enabled and not verified_transport:
+        raise NativeRavenGenerationError(
+            "structured answer output requires an explicit transport capability gate"
+        )
+    return enabled
+
+
+def _structured_answer_response_format(*, allow_visual_observation: bool = False) -> dict[str, object]:
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "raven_library_answer_v2" if allow_visual_observation else "raven_library_answer_v1",
+            "strict": True,
+            "schema": structured_answer_json_schema(allow_visual_observation=allow_visual_observation),
+        },
+    }
+
+
+def _structured_answer_instruction(*, allow_visual_observation: bool = False) -> str:
+    kinds = "answer, clarification, or insufficient_sources"
+    citation_rule = "answer requires one or more and the other kinds require []"
+    if allow_visual_observation:
+        kinds += ", or visual_observation"
+        citation_rule = (
+            "answer requires one or more; clarification, insufficient_sources, and visual_observation require []. "
+            "Use visual_observation only for limited visible observations of the verified image, never medical "
+            "interpretation or diagnosis"
+        )
+    return (
+        "Return exactly one JSON object and no surrounding prose. It must have only kind, text, and citations. "
+        f"kind is {kinds}. text is the user-visible response. "
+        f"citations is a unique array of provided source labels; {citation_rule}. "
+        "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
+    )
+
+
+_NATIVE_IMAGE_INSTRUCTION = (
+    "A verified image may be attached. Keep visible observations separate from source-backed medical claims; "
+    "do not cite the image as a textual source."
+)
+_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION = (
+    "Describe only visible image observations. Do not provide medical interpretation, diagnosis, or citations because "
+    "selected textual sources are insufficient."
+)
+
+
+def native_image_prompt_contract_evidence() -> dict[str, str]:
+    """Return a text-free identity for the verified-image prompt contract."""
+    from scr.integrations.vision_context_policy import (
+        MEDMO_QWEN_MAX_PIXELS,
+        MEDMO_QWEN_PATCH_SIZE,
+        MEDMO_QWEN_MERGE_SIZE,
+        MEDMO_QWEN_VISUAL_FRAMING_TOKENS,
+        MEDMO_QWEN_VISUAL_CONTEXT_RESERVE,
+        MedMoVisionContextPolicy,
+    )
+
+    canonical = json.dumps(
+        {
+            "source_prompt_instruction": _NATIVE_IMAGE_INSTRUCTION,
+            "visual_only_instruction": _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION,
+            "media_types": ["image/jpeg", "image/png", "image/webp"],
+            "max_image_bytes": MedMoVisionContextPolicy().max_image_bytes,
+            "max_pixels": MEDMO_QWEN_MAX_PIXELS,
+            "patch_size": MEDMO_QWEN_PATCH_SIZE,
+            "merge_size": MEDMO_QWEN_MERGE_SIZE,
+            "framing_tokens": MEDMO_QWEN_VISUAL_FRAMING_TOKENS,
+            "visual_context_reserve": MEDMO_QWEN_VISUAL_CONTEXT_RESERVE,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return {"contract_sha256": sha256(canonical.encode("utf-8")).hexdigest()}
+
+
+def _native_library_additional_instruction(*, structured: bool, has_image: bool) -> str | None:
+    instructions = []
+    if structured:
+        instructions.append(_structured_answer_instruction())
+    if has_image:
+        instructions.append(_NATIVE_IMAGE_INSTRUCTION)
+    return "\n\n".join(instructions) or None
+
+
+def _validate_native_image_prompt_budget(
+    messages, *, serving_context_tokens: int, answer_tokens: int, token_counter=None,
+) -> None:
+    """Guard final text plus a separately conservative verified-image reserve."""
+    from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
+
+    images = [message.image for message in messages if message.image is not None]
+    if len(images) != 1:
+        raise LibraryRetrievalUnavailable("native image context budget is unavailable")
+    reserve = isolated_medmo_vision_context_policy().reserve_visual_context(images[0].reference)
+    counter = token_counter or CONSERVATIVE_TOKEN_COUNTER
+    text_tokens = prompt_envelope_tokens(
+        tuple((message.role, message.content) for message in messages),
+        counter,
+        TEMPLATE_OVERHEAD_TOKENS,
+    )
+    if text_tokens + reserve + answer_tokens > serving_context_tokens:
+        raise LibraryRetrievalUnavailable("native image prompt exceeds the context budget")
+
+
+# Bounded backoff (about 0.8 s in total, jittered) while a native acceptance
+# finds the zero-wait advisory quota lock held by a concurrent acceptance.
+_NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS = (0.02, 0.05, 0.1, 0.2, 0.4)
 
 
 class RavenJobServiceError(RuntimeError):
@@ -76,8 +280,45 @@ class NativeRavenHistoryUnavailable(NativeRavenGenerationError):
     """A transient trusted-history port outage before any provider dispatch."""
 
 
+class NativeLibraryDeadlineExceeded(NativeRavenGenerationError):
+    """The immutable selected-library end-to-end window elapsed."""
+
+
 class NativeRavenSummaryCoverageDeferred(NativeRavenGenerationError):
     """A bounded history page cannot honestly advance a summary watermark."""
+
+
+def _native_library_accepted_deadline(job: Any) -> datetime | None:
+    """Return the fixed local-query deadline from immutable acceptance.
+
+    A selected-library snapshot always uses the local query path.  The explicit
+    local-query runtime profile applies the same window to native image-only
+    and no-selection questions.  Legacy Raven work retains its established
+    lifecycle when that profile is disabled.
+    """
+
+    local_profile = _environment_bool("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", False)
+    if getattr(job, "rag_library_selection_json", None) is None and not local_profile:
+        return None
+    accepted_at = getattr(job, "accepted_at", None)
+    # ClaimedRagChatJob always has a non-null UTC acceptance timestamp.  A few
+    # narrow unit fakes predate that field; they model neither durable timing
+    # nor a production dispatch and retain their legacy behavior.
+    if accepted_at is None:
+        return None
+    if not isinstance(accepted_at, datetime) or accepted_at.tzinfo is None:
+        raise NativeRavenGenerationError("native library acceptance timestamp is invalid")
+    return accepted_at.astimezone(timezone.utc) + timedelta(seconds=NATIVE_LIBRARY_END_TO_END_SECONDS)
+
+
+def _native_library_remaining_seconds(job: Any, *, now: datetime | None = None) -> float | None:
+    deadline = _native_library_accepted_deadline(job)
+    if deadline is None:
+        return None
+    current = datetime.now(timezone.utc) if now is None else now
+    if not isinstance(current, datetime) or current.tzinfo is None:
+        raise NativeRavenGenerationError("native library deadline clock is invalid")
+    return (deadline - current.astimezone(timezone.utc)).total_seconds()
 
 
 class _PreviewDeltaBuffer:
@@ -162,6 +403,13 @@ class RavenJobRuntimeSettings:
     delivery_retry_delay_seconds: float = 2.0
     global_queue_limit: int = 120
     owner_queue_limit: int = 8
+    #: Bounded wait for a cold model before an answer starts (first-question
+    #: fixes, 2026-10-11).  Applies only when the dispatcher is given a
+    #: readiness probe; 0 disables it.
+    model_cold_start_budget_seconds: float = DEFAULT_COLD_START_BUDGET_SECONDS
+    model_cold_start_poll_seconds: float = COLD_START_POLL_SECONDS
+    #: Delay between two failure-notice callback attempts.
+    failure_notice_retry_delay_seconds: float = 10.0
 
     @classmethod
     def from_environment(cls) -> "RavenJobRuntimeSettings":
@@ -178,6 +426,8 @@ class RavenJobRuntimeSettings:
             delivery_retry_delay_seconds=_positive_float("RAVEN_JOB_DELIVERY_RETRY_DELAY_SECONDS", "2"),
             global_queue_limit=_positive_int("RAVEN_JOB_GLOBAL_QUEUE_LIMIT", "120"),
             owner_queue_limit=_positive_int("RAVEN_JOB_OWNER_QUEUE_LIMIT", "8"),
+            model_cold_start_budget_seconds=cold_start_budget_seconds_from_environment(),
+            model_cold_start_poll_seconds=cold_start_poll_seconds_from_environment(),
         )
         if active.concurrency > 2:
             raise ValueError("RAVEN_JOB_DISPATCH_CONCURRENCY must not exceed 2")
@@ -187,6 +437,13 @@ class RavenJobRuntimeSettings:
             raise ValueError("RAVEN_JOB_MAX_PROVIDER_REJECTIONS must not exceed 10")
         if not 30 <= active.max_pre_dispatch_elapsed_seconds <= 3_600:
             raise ValueError("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS must be between 30 and 3600")
+        # A cold wait is pre-dispatch time.  It must end with enough of the
+        # pre-dispatch budget left for the answer to start at all.
+        if active.model_cold_start_budget_seconds > max(0.0, active.max_pre_dispatch_elapsed_seconds - 60):
+            raise ValueError(
+                "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS must leave at least 60 seconds of "
+                "RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS"
+            )
         return active
 
 
@@ -200,7 +457,6 @@ class RavenJobService:
         adapter: Any,
         global_queue_limit: int,
         owner_queue_limit: int,
-        acceptor_factory: Callable[[], Any] | None = None,
         native_acceptor_factory: Callable[[], Any] | None = None,
         native_state_store_factory: Callable[[], Any] | None = None,
         stream_publisher: RavenStreamPublisher | None = None,
@@ -211,24 +467,30 @@ class RavenJobService:
         self._adapter = adapter
         self._global_queue_limit = global_queue_limit
         self._owner_queue_limit = owner_queue_limit
-        self._acceptor_factory = acceptor_factory
         self._native_acceptor_factory = native_acceptor_factory
         self._native_state_store_factory = native_state_store_factory
         self._stream_publisher = stream_publisher
 
-    async def accept_verified_raven_source(self, source: Any) -> RavenJobAccepted:
+    async def accept_verified_raven_source(
+        self,
+        source: Any,
+        *,
+        library_selection: "NativeLibrarySelection | None" = None,
+    ) -> RavenJobAccepted:
         """Accept only a source already proven by the native Raven adapter.
 
         This is intentionally unavailable until an explicitly injected native
         ledger store is present. It must never silently recreate the legacy
         Chat/Message projection from a native source.
         """
-        from scr.integrations.raven_native_source import VerifiedRavenSource
 
         if not isinstance(source, VerifiedRavenSource):
             raise RavenJobServiceError("invalid_native_source")
         if source.site != self._adapter.site or source.role != "user":
             raise RavenJobServiceError("native_source_denied")
+        from scr.DB.schemas.native_library import NativeLibrarySelection
+        if library_selection is not None and not isinstance(library_selection, NativeLibrarySelection):
+            raise RavenJobServiceError("native_library_selection_invalid")
         if self._native_acceptor_factory is None:
             raise RavenJobServiceError("native_source_not_enabled")
         job_id = deterministic_job_id(
@@ -242,6 +504,17 @@ class RavenJobService:
         request_id = _server_request_id(ambient.get("request_id"))
 
         def accept_native() -> Any:
+            try:
+                return accept_native_once()
+            except Exception as error:
+                # The opaque queue-full mapping the route depends on.  Matching the persistence error by name keeps the DB layer out
+                # of this module's import graph; the route turns this into the
+                # documented 503 ``job_queue_full`` with ``Retry-After``.
+                if type(error).__name__ == "JobQueueFull":
+                    raise RavenJobQueueFull("job_queue_full") from error
+                raise
+
+        def accept_native_once() -> Any:
             self._native_state_store().ensure_state(source=source)
             return self._native_acceptor_factory().accept_native_answer(
                 access=access,
@@ -260,6 +533,7 @@ class RavenJobService:
                 request_id=request_id,
                 trace_id=acceptance_span.trace_id,
                 traceparent=acceptance_span.traceparent,
+                library_selection=library_selection,
             )
 
         # The accepted child span, rather than a caller-provided header, is
@@ -270,7 +544,7 @@ class RavenJobService:
             request_id=request_id,
             job_id=str(job_id),
         ) as acceptance_span:
-            accepted = await anyio.to_thread.run_sync(accept_native)
+            accepted = await self._accept_through_contention(accept_native)
         if getattr(accepted, "id", None) != job_id or not isinstance(getattr(accepted, "state", None), str):
             raise RavenJobServiceError("native_acceptance_invalid")
         await self._publish_preview(
@@ -295,71 +569,32 @@ class RavenJobService:
             source_revision=source.source_revision,
         )
 
+    async def _accept_through_contention(self, accept: Callable[[], Any]) -> Any:
+        """Run one native acceptance, retrying briefly while its quota lock is busy.
+
+        Acceptance takes the global and per-owner advisory locks with a zero
+        wait, so a simultaneous submission -- most often the *same* question
+        delivered twice by the bridge -- finds them held for the few
+        milliseconds the winner needs to commit.  Retrying after a short
+        backoff lets an identical racer reach the idempotent replay path and
+        receive the winner's job; a queue that is genuinely full stays full
+        and still ends as ``RavenJobQueueFull`` (503 with ``Retry-After``).
+        Every retry repeats an idempotent, deterministic-ID acceptance.
+        """
+
+        for delay in (*_NATIVE_ACCEPT_CONTENTION_BACKOFF_SECONDS, None):
+            try:
+                return await anyio.to_thread.run_sync(accept)
+            except RavenJobQueueFull:
+                if delay is None:
+                    raise
+            await anyio.sleep(delay * (0.5 + random.random()))
+        raise AssertionError("unreachable")  # pragma: no cover
+
     def _native_state_store(self) -> Any:
         if self._native_state_store_factory is not None:
             return self._native_state_store_factory()
         return NativeRavenConversationStateStore(self._session_factory)
-
-    async def accept_answer(self, payload: RavenJobRequest) -> RavenJobAccepted:
-        """Persist before returning 202; repeat source events preserve one identity."""
-
-        accepted_started = time.monotonic()
-        channel_id = payload.channel_id.strip()
-        question_message_id = payload.question_message_id.strip()
-        site = self._adapter.site
-        job_id = deterministic_job_id(site, channel_id, question_message_id)
-        reply_message_id = deterministic_reply_id(site, channel_id, question_message_id)
-        access = StudentAccessContext(user_id=payload.owner_user_id.strip(), role="student", course_offering_ids=())
-        chat_id = self._adapter.chat_id_for_channel(channel_id)
-
-        def accept() -> tuple[UUID, str]:
-            try:
-                # The coordinator owns one MariaDB connection, its advisory
-                # locks, and the commit boundary. Do not wrap it in another
-                # session: releasing a lock before this commit would defeat
-                # the strict queue bound.
-                job = self._acceptor().accept_answer(
-                    access=access,
-                    job_id=job_id,
-                    site=site,
-                    channel_id=channel_id,
-                    question_message_id=question_message_id,
-                    question=payload.question,
-                    chat_id=chat_id,
-                    reply_message_id=reply_message_id,
-                    global_queue_limit=self._global_queue_limit,
-                    owner_queue_limit=self._owner_queue_limit,
-                )
-                return job.id, job.state
-            except Exception as error:
-                # Keep route details opaque without leaking database text.
-                if type(error).__name__ == "JobConflict":
-                    raise RavenJobServiceError("job_conflict") from error
-                if type(error).__name__ == "JobQueueFull":
-                    raise RavenJobQueueFull("job_queue_full") from error
-                raise
-
-        job_id_result, state = await anyio.to_thread.run_sync(accept)
-        _stage_timing(job_id_result, "accept", accepted_started)
-        # Registration makes the accepted job discoverable to the trusted
-        # site relay. Redis is preview-only: a transient failure never turns a
-        # committed 202 into an error or causes a second acceptance attempt.
-        await self._publish_preview(
-            RavenStreamEvent(
-                type="snapshot",
-                seq=0,
-                job_id=job_id_result,
-                site=site,
-                owner_user_id=access.user_id,
-                channel_id=channel_id,
-                question_message_id=question_message_id,
-                source_revision=0,
-                question_digest=canonical_question_digest(payload.question),
-                reply_message_id=reply_message_id,
-                state=state,
-            )
-        )
-        return RavenJobAccepted(job_id=job_id_result, reply_message_id=reply_message_id, status=state)
 
     async def _publish_preview(self, event: RavenStreamEvent) -> None:
         if self._stream_publisher is None:
@@ -369,12 +604,64 @@ class RavenJobService:
         except Exception as error:
             LOGGER.warning("raven_stream_preview_unavailable stage=accept error_type=%s", type(error).__name__)
 
-    def _acceptor(self) -> Any:
-        if self._acceptor_factory is not None:
-            return self._acceptor_factory()
-        from scr.DB.crud.jobs import RagChatJobAcceptanceCoordinator
 
-        return RagChatJobAcceptanceCoordinator(self._session_factory)
+class NativeRavenTrainingPairResolver:
+    """Server-side ``NativeRavenTrainingPairProvider`` for admin training drafts.
+
+    The admin request carries only locators.  Before any source is returned
+    this resolver proves, from the durable job ledger this slice owns, that
+    the assistant reply is the delivered answer of exactly one native job on
+    this site, that the job binds the named question, and that the channel
+    maps to ``chat_locator``.  It then re-reads both messages from Raven
+    through the verified native history reader as the job's owner, so owner,
+    channel, role and content come from Raven, never from the request.
+
+    Every refusal is the same ``PermissionError`` (404 at the route): an
+    absent job, a foreign locator and a Raven denial are indistinguishable.
+    A Raven outage stays ``RavenNativeSourceUnavailable`` (retryable 503).
+    """
+
+    def __init__(self, *, session_factory: Any, adapter: Any, history_provider: Any) -> None:
+        if session_factory is None or adapter is None or history_provider is None:
+            raise ValueError("native training resolution requires a session factory, adapter and history reader")
+        self._session_factory = session_factory
+        self._adapter = adapter
+        self._history_provider = history_provider
+
+    def resolve_training_pair(
+        self, *, chat_locator: object, question_message_id: str, answer_message_id: str
+    ) -> tuple[Any, Any]:
+        if not isinstance(chat_locator, UUID):
+            raise PermissionError("native training pair is not available")
+        site = self._adapter.site
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(RagChatJob.owner_user_id, RagChatJob.channel_id, RagChatJob.question_message_id)
+                .where(
+                    RagChatJob.kind == "answer",
+                    RagChatJob.chat_id.is_(None),
+                    RagChatJob.site == site,
+                    RagChatJob.raven_reply_message_id == answer_message_id,
+                    RagChatJob.state == "delivered",
+                )
+                .limit(2)
+            ).all()
+        if len(rows) != 1:
+            raise PermissionError("native training pair is not available")
+        owner_user_id, channel_id, bound_question_id = rows[0]
+        if bound_question_id != question_message_id or self._adapter.chat_id_for_channel(channel_id) != chat_locator:
+            raise PermissionError("native training pair is not available")
+        access = StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=())
+        try:
+            question = self._history_provider.resolve_verified_message(
+                access=access, channel_id=channel_id, message_id=question_message_id, expected_role="user",
+            )
+            answer = self._history_provider.resolve_verified_message(
+                access=access, channel_id=channel_id, message_id=answer_message_id, expected_role="assistant",
+            )
+        except RavenNativeSourceDenied as error:
+            raise PermissionError("native training pair is not available") from error
+        return question, answer
 
 
 class NativeRavenConversationStateStore:
@@ -385,7 +672,6 @@ class NativeRavenConversationStateStore:
 
     def ensure_state(self, *, source: Any) -> None:
         from scr.DB.crud.memory import ChatMemoryRepository
-        from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
 
         access = StudentAccessContext(user_id=source.owner_user_id, role="student", course_offering_ids=())
         with self._session_factory() as session:
@@ -399,6 +685,52 @@ class NativeRavenConversationStateStore:
                     # title stays authoritative outside this state record.
                     enable_default_title=source.source_title is None,
                 )
+
+
+def _native_history_for_selection_epoch(
+    sources: tuple[Any, ...], *, current_source: Any, epoch_message_ids: frozenset[str],
+) -> tuple[Any, ...]:
+    """Keep only display rows durably bound to the current material epoch."""
+    if not isinstance(epoch_message_ids, frozenset) or not all(isinstance(value, str) for value in epoch_message_ids):
+        raise ValueError("native library epoch message identifiers are invalid")
+    return tuple(
+        item for item in sources
+        if item is current_source or getattr(item, "message_id", None) in epoch_message_ids
+    )
+
+
+def native_summary_compaction_needed(
+    records: Sequence[Any], *, memory_token_budget: int, history_limit: int,
+) -> bool:
+    """Whether the unsummarized history needs a (paid) summary now.
+
+    Before 2026-10-11 every delivered answer enqueued a summary call, so each
+    question cost a second full-price model call.  A summary is only useful
+    once the verbatim history stops fitting, so it now runs when either bound
+    of the existing prompt budget is reached:
+
+    * **tokens** -- the unsummarized messages, counted with the same
+      conservative UTF-8 counter the memory renderer budgets with
+      (``scr/stores/Orchestration/memory_store.py``), exceed half of
+      ``RAVEN_CHAT_MEMORY_TOKEN_BUDGET``.  Past that point the renderer, which
+      also has to fit the question, summary and facts, starts truncating the
+      oldest turns; or
+    * **messages** -- they fill the bounded history page
+      (``RAVEN_CHAT_HISTORY_LIMIT``) up to the verbatim window the prompt keeps
+      after a watermark (``NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES``).  A summary
+      must run before the page overflows: once the conversation prefix falls
+      off the page, coverage can no longer be proven and the summary is
+      deferred for good.
+    """
+
+    if type(memory_token_budget) is not int or memory_token_budget < 1:
+        raise ValueError("memory token budget is invalid")
+    if type(history_limit) is not int or history_limit < 1:
+        raise ValueError("history limit is invalid")
+    if len(records) >= max(2, history_limit - NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES):
+        return True
+    tokens = sum(CONSERVATIVE_TOKEN_COUNTER.count(str(getattr(item, "content", "") or "")) for item in records)
+    return tokens > memory_token_budget // 2
 
 
 def _native_recent_history_after_summary_watermark(
@@ -416,6 +748,61 @@ def _native_recent_history_after_summary_watermark(
     if not 0 <= watermark_index < len(history):
         raise ValueError("native summary watermark is outside history")
     return history[max(0, watermark_index + 1 - recent_limit) :]
+
+
+class _NativeModelRunQueryRewriter:
+    """Persist one auxiliary rewrite without ever treating it as an answer."""
+
+    def __init__(self, *, delegate: Any, recorder: Any, invocation: ModelInvocation) -> None:
+        self._delegate = delegate
+        self._recorder = recorder
+        self._invocation = invocation
+
+    def rewrite(self, *, question: str, prior_messages: Sequence[tuple[str, str]]) -> str:
+        started = time.monotonic()
+        if not anyio.from_thread.run(self._recorder.start, self._invocation):
+            raise RuntimeError("query rewrite telemetry is unavailable")
+        try:
+            result = self._delegate.rewrite_with_result(question=question, prior_messages=prior_messages)
+        except Exception:
+            with suppress(Exception):
+                anyio.from_thread.run(
+                    self._recorder.finish,
+                    self._invocation,
+                    ModelInvocationFinish(
+                        outcome="failed",
+                        latency_ms=max(0, int((time.monotonic() - started) * 1000)),
+                        failure_kind="query_rewrite_failed",
+                        usage=ProviderUsage(usage_source="unavailable"),
+                    ),
+                )
+            raise
+        finished = anyio.from_thread.run(
+            self._recorder.finish,
+            self._invocation,
+            ModelInvocationFinish(
+                outcome="succeeded",
+                latency_ms=result.latency_ms,
+                upstream_http_status=result.upstream_http_status,
+                returned_model=result.returned_model,
+                finish_reason=result.finish_reason,
+                usage=ProviderUsage(
+                    input_tokens=result.usage.input_tokens,
+                    output_tokens=result.usage.output_tokens,
+                    total_tokens=result.usage.total_tokens,
+                    usage_source="provider" if any(
+                        value is not None
+                        for value in (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens)
+                    ) else "unavailable",
+                ),
+            ),
+        )
+        if not finished:
+            # The query was already dispatched exactly once. Fall back to the
+            # deterministic search wording instead of permitting an
+            # unaccounted auxiliary optimization or repeating it.
+            raise RuntimeError("query rewrite telemetry is unavailable")
+        return result.text
 
 
 class NativeRavenJobGenerationHandler:
@@ -436,6 +823,10 @@ class NativeRavenJobGenerationHandler:
         native_store_factory: Callable[[], Any],
         repository_factory: Callable[[Any], Any] | None = None,
         on_delta: Callable[[Any, str], Awaitable[None]] | None = None,
+        library_context_assembler: Any | None = None,
+        image_resolver: Any | None = None,
+        native_answer_evidence_factory: Callable[[Any], Any] | None = None,
+        native_memory: Any | None = None,
         max_provider_rejections: int = 3,
         max_pre_dispatch_elapsed_seconds: float = 900.0,
     ) -> None:
@@ -445,6 +836,12 @@ class NativeRavenJobGenerationHandler:
         self._native_store_factory = native_store_factory
         self._repository_factory = repository_factory
         self._on_delta = on_delta
+        # A selected job without this explicitly composed port fails closed
+        # before provider work rather than falling back to an ungrounded answer.
+        self._library_context_assembler = library_context_assembler
+        self._image_resolver = image_resolver
+        self._native_answer_evidence_factory = native_answer_evidence_factory
+        self._native_memory = native_memory
         if type(max_provider_rejections) is not int or not 1 <= max_provider_rejections <= 10:
             raise ValueError("max_provider_rejections must be an integer from 1 through 10")
         if not isinstance(max_pre_dispatch_elapsed_seconds, (int, float)) or not 30 <= max_pre_dispatch_elapsed_seconds <= 3_600:
@@ -465,9 +862,29 @@ class NativeRavenJobGenerationHandler:
             raise ValueError("native preview handler is already attached")
         self._preview_dispatcher = dispatcher
 
-    def _preview(self, job: Any, event_type: str, *, text: str | None = None, state: str | None = None) -> None:
+    def _preview(
+        self,
+        job: Any,
+        event_type: str,
+        *,
+        text: str | None = None,
+        state: str | None = None,
+        answer_outcome: str | None = None,
+        finish_reason: str | None = None,
+        fallback_status: str | None = None,
+        observation_kind: str | None = None,
+    ) -> None:
         if self._preview_dispatcher is not None:
-            self._preview_dispatcher._schedule_job_preview(job, event_type, text=text, state=state)
+            self._preview_dispatcher._schedule_job_preview(
+                job,
+                event_type,
+                text=text,
+                state=state,
+                answer_outcome=answer_outcome,
+                finish_reason=finish_reason,
+                fallback_status=fallback_status,
+                observation_kind=observation_kind,
+            )
 
     async def __call__(self, job: Any) -> None:
         if job.chat_id is not None:
@@ -485,9 +902,9 @@ class NativeRavenJobGenerationHandler:
             raise NativeRavenGenerationError("invalid native answer job")
         from scr.integrations.raven_chat_service import (
             AnalyticsCaptureUnavailable,
+            GatewaySigningUnavailable,
             ModelOutputIncompleteError,
         )
-        from scr.integrations.raven_native_source import VerifiedRavenSource
         from scr.stores.Orchestration.memory_store import ApprovedMemoryFact, PersistentChatMemory
 
         access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
@@ -497,6 +914,10 @@ class NativeRavenJobGenerationHandler:
         if await self._native_call("reconcile_native_persisted_answer", job_id=job.id, lease_fence=job.lease_fence):
             _stage_timing(job.id, stage, stage_started, outcome="reconciled")
             return
+        # Establish the durable local-query wall before history or image work.
+        # Later checkpoints fence any long local operation before it can reach
+        # the model boundary.
+        await self._native_library_remaining_or_fail(job)
         lease = await self._chat._leases.acquire(
             key=f"raven-chat:{job.site}:{job.channel_id}",
             lease_seconds=self._chat._settings.request_timeout_seconds + 10,
@@ -536,7 +957,7 @@ class NativeRavenJobGenerationHandler:
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
                 job=job,
-            )
+            ) | await self._failure_notice_reply_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # Keep the current source intact and preserve old Raven rows
                 # for history/reload.  Only exclude replies known to belong to
@@ -547,6 +968,24 @@ class NativeRavenJobGenerationHandler:
                     for item in sources
                     if item is source or item.message_id not in superseded_reply_ids
                 )
+            selection_json_for_history = getattr(job, "rag_library_selection_json", None)
+            if selection_json_for_history is not None:
+                epoch_ids = await self._native_selection_epoch_message_ids(access=access, job=job)
+                if epoch_ids is not None:
+                    # The current source is accepted in this same durable job;
+                    # retain it even if a compatibility store has not exposed
+                    # the just-inserted row to this read path yet.
+                    sources = _native_history_for_selection_epoch(
+                        sources, current_source=source, epoch_message_ids=epoch_ids,
+                    )
+                else:
+                    # v2 must never inherit Raven display history when the
+                    # durable association query is unavailable. Older v1 test
+                    # adapters retain their established compatibility path.
+                    from scr.DB.schemas.native_library import NativeLibrarySelection
+                    snapshot = NativeLibrarySelection.from_canonical_json(selection_json_for_history)
+                    if snapshot.course_selections:
+                        sources = (source,)
             _stage_timing(job.id, stage, stage_started)
             stage = "native_memory_load"
             stage_started = time.monotonic()
@@ -595,8 +1034,222 @@ class NativeRavenJobGenerationHandler:
                 approved_facts=tuple(ApprovedMemoryFact(id=str(item.id), kind=item.kind, content=item.content) for item in memory.facts),
                 question=source.content,
             )
-            assembled = self._chat._memory.assemble_with_metadata(access=access, persistent=persistent)
+            native_memory_result = None
+            if self._native_memory is not None:
+                await lease.assert_held()
+                native_memory_result = await anyio.to_thread.run_sync(partial(
+                    self._native_memory.assemble, access=access, site=job.site, channel_id=job.channel_id,
+                    selection_epoch=getattr(job, "rag_library_selection_version", None) or 0,
+                    sources=(*history, source), summary=summary,
+                    summary_version=getattr(memory, "summary_version", 0) or 0,
+                    summary_watermark=memory.summary_watermark_message_id,
+                    # Reserve the largest reviewed text/image schema header
+                    # before the existing 4000-byte library instruction cap.
+                    system_byte_budget=4000 - 2 - max(len((_native_library_additional_instruction(
+                        structured=structured, has_image=image) or "").encode("utf-8"))
+                        for structured in (False, True) for image in (False, True)),
+                ))
+                assembled = native_memory_result.assembled
+            else:
+                assembled = self._chat._memory.assemble_with_metadata(access=access, persistent=persistent)
             _stage_timing(job.id, stage, stage_started)
+            library_context = None
+            model_messages = assembled.messages
+            prompt_version = "raven-native-answer-v1"
+            structured_answer_enabled = False
+            structured_response_format: dict[str, object] | None = None
+            selection_json = getattr(job, "rag_library_selection_json", None)
+            selected_image = None
+            if selection_json is not None:
+                from scr.DB.schemas.native_library import NativeLibrarySelection
+                try:
+                    selection = NativeLibrarySelection.from_canonical_json(selection_json)
+                except ValueError as error:
+                    # This is a persisted, supposedly canonical snapshot.  A
+                    # malformed value is an invariant failure, never a reason
+                    # to keep requeueing the same immutable selection.
+                    raise LibraryRetrievalUnavailable("native library selection is invalid") from error
+                structured_answer_enabled = _structured_answer_profile_enabled()
+                image_reference = selection.images[0] if selection.images else None
+                if (
+                    image_reference is not None
+                    and (
+                        image_reference.source_message_id != source.message_id
+                        or image_reference.source_revision != source.source_revision
+                        or self._image_resolver is None
+                    )
+                ):
+                    raise LibraryRetrievalUnavailable("native image binding is unavailable")
+                if self._library_context_assembler is None:
+                    raise LibraryRetrievalUnavailable("library retrieval is not composed")
+                prior_messages = (native_memory_result.prior_messages if native_memory_result is not None
+                    else tuple((item.role, item.content) for item in history))
+                query_rewriter = None
+                if getattr(self._library_context_assembler, "query_rewrite_enabled", False):
+                    recorder = getattr(self._chat._llm, "_model_run_recorder", None)
+                    if recorder is None:
+                        raise LibraryRetrievalUnavailable("query rewrite telemetry is unavailable")
+                    query_rewriter = _NativeModelRunQueryRewriter(
+                        delegate=self._library_context_assembler.query_rewriter,
+                        recorder=recorder,
+                        invocation=ModelInvocation(
+                            run_id=uuid4(),
+                            chat_id=None,
+                            native_ref=RavenMessageRef(
+                                owner_user_id=source.owner_user_id,
+                                site=source.site,
+                                channel_id=source.conversation_channel_id,
+                                message_id=source.message_id,
+                            ),
+                            native_source_revision=source.source_revision,
+                            kind="query_rewrite",
+                            configured_model=self._chat._settings.medmo_model,
+                            owner=access,
+                            provider="gateway",
+                            logical_request_id=str(job.id),
+                            prompt_version="raven-library-query-rewrite-v1",
+                        ),
+                    )
+                additional_instruction = _native_library_additional_instruction(
+                    structured=structured_answer_enabled, has_image=image_reference is not None
+                )
+                if native_memory_result is not None:
+                    additional_instruction = (additional_instruction or "") + "\n\n" + native_memory_result.additional_system_instruction
+                try:
+                    remaining = await self._native_library_remaining_or_fail(job)
+                    library_context = await self._run_before_native_library_dispatch(
+                        job,
+                        anyio.to_thread.run_sync(
+                            partial(
+                                self._library_context_assembler.prepare,
+                                owner_user_id=job.owner_user_id,
+                                site=job.site,
+                                channel_id=job.channel_id,
+                                selection_json=selection_json,
+                                selection_digest=getattr(job, "rag_library_selection_digest", None),
+                                selection_version=getattr(job, "rag_library_selection_version", None),
+                                question=source.content,
+                                prior_messages=prior_messages,
+                                additional_system_instruction=additional_instruction,
+                                query_rewriter=query_rewriter,
+                                search_deadline_seconds=(
+                                    min(remaining, self._library_context_assembler.search_deadline_seconds)
+                                    if remaining is not None else None
+                                ),
+                            )
+                        ),
+                    )
+                except ValueError as error:
+                    # Context contracts (canonical selection, policy, and
+                    # provenance) are deterministic.  Preserve their
+                    # fail-closed behavior instead of treating them as a
+                    # temporary provider outage.
+                    raise LibraryRetrievalUnavailable("native library context is invalid") from error
+                if image_reference is not None:
+                    # Resolve library authority first, then re-read the image
+                    # immediately before the model boundary.  The bridge
+                    # re-proves same owner/thread/batch and byte digest.
+                    selected_image = await anyio.to_thread.run_sync(
+                        partial(
+                            self._image_resolver.read_verified_image,
+                            access=access, channel_id=job.channel_id, reference=image_reference,
+                        )
+                    )
+                if library_context.no_context_answer is not None and selected_image is None:
+                    await self._native_library_remaining_or_fail(job)
+                    await lease.assert_held()
+                    stage = "native_persist"
+                    stage_started = time.monotonic()
+                    answer_decision = _native_answer_decision(
+                        outcome=getattr(library_context, "terminal_outcome", "no_context"), prompt_version=SOURCE_GROUNDED_PROMPT_VERSION,
+                        library_context=library_context, citation_valid_count=0, citation_unknown_count=0,
+                        finish_reason=None,
+                    )
+                    await self._native_call(
+                        "persist_native_no_context_answer_if_fenced",
+                        job_id=job.id,
+                        lease_fence=job.lease_fence,
+                        access=access,
+                        content=library_context.no_context_answer,
+                        answer_decision=answer_decision,
+                    )
+                    _stage_timing(job.id, stage, stage_started, outcome=answer_decision.outcome)
+                    self._preview(
+                        job,
+                        "generation_finished",
+                        text=library_context.no_context_answer,
+                        state="answered",
+                        answer_outcome=answer_decision.outcome,
+                        finish_reason=answer_decision.finish_reason,
+                        fallback_status=answer_decision.fallback_status,
+                    )
+                    return
+                if library_context.no_context_answer is not None:
+                    # A verified image without textual sources may yield visual
+                    # observations only; it must not pose as source-backed
+                    # medical interpretation or carry citations.
+                    visual_only_instruction = _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION
+                    if structured_answer_enabled:
+                        # ``prepare`` has no prompt in this branch, so its
+                        # budgeted additional instruction cannot reach the
+                        # model. Install the same reviewed contract here
+                        # before the final image-aware budget check.
+                        visual_only_instruction += "\n\n" + _structured_answer_instruction(allow_visual_observation=True)
+                        structured_response_format = _structured_answer_response_format(allow_visual_observation=True)
+                    model_messages = [
+                        ChatMessage(role="system", content=visual_only_instruction),
+                    ]
+                    if native_memory_result is not None:
+                        model_messages.append(ChatMessage(role="system", content=native_memory_result.additional_system_instruction))
+                        model_messages.extend(ChatMessage(role=role, content=content)
+                            for role, content in native_memory_result.prior_messages)
+                    prompt_version = "raven-native-image-observation-v1"
+                elif library_context.prompt is not None:
+                    model_messages = [ChatMessage(role=role, content=content) for role, content in library_context.prompt.messages]
+                    prompt_version = SOURCE_GROUNDED_PROMPT_VERSION
+                    if structured_answer_enabled:
+                        if not model_messages or model_messages[0].role != "system":
+                            raise LibraryRetrievalUnavailable("library prompt structured-output boundary is invalid")
+                        structured_response_format = _structured_answer_response_format()
+                else:
+                    raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
+                if selected_image is not None:
+                    if library_context.prompt is None:
+                        # The visual-only branch has no selected text source.
+                        model_messages.append(ChatMessage(role="user", content=source.content, image=selected_image))
+                    else:
+                        # Preserve the already-budgeted, source-grounded user
+                        # message and attach the verified image to it.  A
+                        # second user turn would duplicate the question and
+                        # bypass the prompt budget computed by the assembler.
+                        if not model_messages or model_messages[-1].role != "user":
+                            raise LibraryRetrievalUnavailable("library prompt image boundary is invalid")
+                        first = model_messages[0]
+                        if first.role != "system":
+                            raise LibraryRetrievalUnavailable("library prompt policy boundary is invalid")
+                        final_user = model_messages[-1]
+                        model_messages[-1] = ChatMessage(
+                            role="user", content=final_user.content, image=selected_image
+                        )
+                    _validate_native_image_prompt_budget(
+                        model_messages,
+                        serving_context_tokens=getattr(
+                            self._library_context_assembler,
+                            "_serving_context_tokens",
+                            SERVING_CONTEXT_TOKENS,
+                        ),
+                        answer_tokens=max(
+                            getattr(
+                                self._library_context_assembler,
+                                "_max_answer_tokens",
+                                MAX_ANSWER_TOKENS,
+                            ),
+                            getattr(self._chat._settings, "max_new_tokens", MAX_ANSWER_TOKENS),
+                        ),
+                        token_counter=getattr(
+                            self._library_context_assembler, "prompt_token_counter", None
+                        ),
+                    )
             invocation = ModelInvocation(
                 run_id=uuid4(),
                 chat_id=None,
@@ -611,9 +1264,23 @@ class NativeRavenJobGenerationHandler:
                 configured_model=self._chat._settings.medmo_model,
                 owner=access,
                 logical_request_id=str(job.id),
-                prompt_version="raven-native-answer-v1",
+                prompt_version=prompt_version,
+                # The telemetry snapshot never records the image bytes, data
+                # URI, Frappe handle, or attachment ID.  It retains only the
+                # fixed safe metadata needed to prove a verified image crossed
+                # the model boundary.
+                input_attachment=(
+                    InputAttachmentSnapshot(
+                        content_type=selected_image.reference.media_type,
+                        name="verified-native-image",
+                        byte_count=selected_image.reference.byte_size,
+                    )
+                    if selected_image is not None
+                    else None
+                ),
             )
             run_id = invocation.run_id
+            await self._native_library_remaining_or_fail(job)
             await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
             generation_started = True
             if self._preview_dispatcher is not None and self._preview_dispatcher._stream_publisher is not None:
@@ -632,25 +1299,67 @@ class NativeRavenJobGenerationHandler:
                 else None
             )
             first_delta_observed = False
+            structured_stream_decoder = StructuredAnswerTextStreamDecoder() if structured_answer_enabled else None
 
             async def timed_delta(text: str) -> None:
                 nonlocal first_delta_observed
                 if not first_delta_observed:
                     first_delta_observed = True
                     _stage_timing(job.id, "native_first_delta", stage_started, run_id=run_id, outcome="observed")
+                visible = (
+                    structured_stream_decoder.feed(text)
+                    if structured_stream_decoder is not None
+                    else (text,)
+                )
                 if callback is not None:
-                    await callback(text)
+                    for fragment in visible:
+                        if fragment:
+                            await callback(fragment)
 
-            outcome = await _generate_with_telemetry(
-                self._chat._llm,
-                user_id=access.user_id,
-                chat_id=None,
-                messages=assembled.messages,
-                invocation=invocation,
-                on_delta=timed_delta if callback is not None else None,
+            generation_arguments: dict[str, Any] = {
+                "user_id": access.user_id,
+                "chat_id": None,
+                "messages": model_messages,
+                "invocation": invocation,
+                "on_delta": timed_delta if callback is not None else None,
+            }
+            if structured_response_format is not None:
+                generation_arguments["response_format"] = structured_response_format
+            outcome = await self._run_native_library_generation(
+                job,
+                _generate_with_telemetry(self._chat._llm, **generation_arguments),
             )
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
+            observation_kind: str | None = None
+            if structured_answer_enabled:
+                try:
+                    if structured_stream_decoder is not None and callback is not None:
+                        structured_stream_decoder.finish()
+                    structured = parse_structured_answer(
+                        answer,
+                        sent_source_labels=(
+                            tuple(item.label for item in library_context.prompt.sources)
+                            if library_context.prompt is not None else ()
+                        ),
+                        allow_visual_observation=(library_context.prompt is None and selected_image is not None),
+                    )
+                except AnswerContractError:
+                    if delta_buffer is not None:
+                        await delta_buffer.close()
+                    await self._repo_call(
+                        "fail_generation_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                        failure_kind="invalid_structured_answer_output",
+                    )
+                    self._preview(job, "failed", state="failed")
+                    return
+                answer = structured.text
+                # The parser permits this kind only when this exact worker
+                # branch supplied one verified image and no textual prompt.
+                # Persist a service-owned projection; never trust a raw model
+                # field outside that proven context.
+                if structured.kind == "visual_observation":
+                    observation_kind = structured.kind
             if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
                 if delta_buffer is not None:
                     await delta_buffer.close()
@@ -659,24 +1368,99 @@ class NativeRavenJobGenerationHandler:
                 )
                 self._preview(job, "uncertain", state="uncertain")
                 return
+            citation_valid_count = 0
+            citation_valid_labels: tuple[str, ...] = ()
+            citation_unknown_count = 0
+            citation_unknown_overflow = False
+            if library_context is not None and library_context.prompt is not None:
+                if structured_answer_enabled:
+                    # Parser validation already rejects unprompted labels and
+                    # never mutates model output.  The service derives only
+                    # bounded diagnostics from that accepted contract.
+                    citation_valid_count = len(structured.citation_labels)
+                    citation_valid_labels = structured.citation_labels
+                else:
+                    # Legacy free-text behavior remains untouched while the
+                    # structured profile is disabled.
+                    citation_validation = validate_answer_citations(answer, library_context.prompt.sources)
+                    citation_valid_count = len(citation_validation.cited_labels)
+                    citation_valid_labels = tuple(citation_validation.cited_labels)
+                    raw_unknown_count = len(citation_validation.unknown_labels)
+                    citation_unknown_overflow = raw_unknown_count > 20
+                    citation_unknown_count = min(raw_unknown_count, 20)
+                    answer = strip_unknown_citations(
+                        answer,
+                        citation_validation,
+                    )
+                    if not answer.strip():
+                        if delta_buffer is not None:
+                            await delta_buffer.close()
+                        await self._repo_call(
+                            "fail_generation_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                            failure_kind="invalid_library_citation_output",
+                        )
+                        self._preview(job, "failed", state="failed")
+                        return
+                await self._record_native_library_retrieval(
+                    job=job, source=source, run_id=run_id, sources=library_context.prompt.sources
+                )
+            if delta_buffer is not None:
+                # No late unvalidated delta may arrive after the corrected
+                # terminal answer snapshot below.
+                await delta_buffer.close()
             await lease.assert_held()
             stage = "native_persist"
             stage_started = time.monotonic()
+            answer_decision = _native_answer_decision(
+                outcome="model", prompt_version=prompt_version, library_context=library_context,
+                citation_valid_count=citation_valid_count,
+                citation_unknown_count=citation_unknown_count,
+                citation_unknown_overflow=citation_unknown_overflow,
+                citation_valid_labels=citation_valid_labels,
+                answer_text=answer,
+                finish_reason=_native_finish_reason(getattr(outcome, "finish_reason", None)),
+                observation_kind=observation_kind,
+            )
             await self._native_call(
                 "persist_native_answer_if_fenced",
                 job_id=job.id,
                 lease_fence=job.lease_fence,
                 access=access,
                 content=answer,
+                answer_reason="model",
+                answer_decision=answer_decision,
             )
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             if delta_buffer is not None:
                 await delta_buffer.close()
-            self._preview(job, "generation_finished", text=answer, state="answered")
-            if assembled.used_fact_ids:
+            self._preview(
+                job,
+                "generation_finished",
+                text=answer,
+                state="answered",
+                answer_outcome=answer_decision.outcome,
+                finish_reason=answer_decision.finish_reason,
+                fallback_status=answer_decision.fallback_status,
+                observation_kind=answer_decision.observation_kind,
+            )
+            if assembled.used_fact_ids and library_context is None:
                 await anyio.to_thread.run_sync(
                     partial(self._touch_native_facts, access=access, fact_ids=assembled.used_fact_ids)
                 )
+        except NativeLibraryDeadlineExceeded:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="deadline_exhausted")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            if generation_started:
+                # The single provider request may have started; its terminal
+                # state is intentionally uncertain and never auto-retried.
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="native_library_e2e_deadline_after_dispatch",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            else:
+                self._preview(job, "failed", state="failed")
         except GatewayAdmissionRejected:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -689,18 +1473,83 @@ class NativeRavenJobGenerationHandler:
             )
             if not exhausted:
                 self._preview(job, "snapshot", state="pending")
-        except AnalyticsCaptureUnavailable:
+        except GatewaySigningUnavailable:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
                 await delta_buffer.close()
+            # The client records this class only before it enters the HTTP
+            # stream.  Reuse the fenced, bounded pre-dispatch budget; generic
+            # analytics failures remain quarantined below.
             exhausted = await self._reschedule_known_rejection(
                 job,
                 delay_seconds=1,
-                failure_kind="analytics_unavailable",
+                failure_kind="gateway_signing_unavailable",
                 counts_as_provider_rejection=False,
             )
             if not exhausted:
                 self._preview(job, "snapshot", state="pending")
+        except PaidCallRefused:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            # The concrete ledger class proves this refusal is *strictly
+            # pre-dispatch*: ``paid_call_guard`` can only let it escape from
+            # ``reserve_paid_call``, which runs before a request is built or
+            # sent, and its settlement path returns False instead of raising.
+            # So the provider cannot have partially run — which is exactly
+            # what the ambiguous branches below must assume and therefore
+            # quarantine.  An unconfigured, exhausted or expired spend
+            # envelope is a transient operational condition, not a defect in
+            # this student's question, so reuse the fenced, bounded
+            # pre-dispatch budget exactly as ``gateway_signing_unavailable``
+            # above does for the same no-dispatch reason.  Nothing is spent
+            # either way; only the classification changes.  Never grant this
+            # retry privilege to a same-named error from a custom client.
+            exhausted = await self._reschedule_known_rejection(
+                job,
+                delay_seconds=1,
+                failure_kind="paid_budget_unavailable",
+                counts_as_provider_rejection=False,
+            )
+            if not exhausted:
+                self._preview(job, "snapshot", state="pending")
+        except AnalyticsCaptureUnavailable:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            if generation_started:
+                # Analytics can also fail while recording selected provenance
+                # after a real provider return.  That outcome is post-dispatch
+                # and must never requeue a second paid generation.
+                with suppress(Exception):
+                    if await self._native_call("reconcile_native_persisted_answer", job_id=job.id, lease_fence=job.lease_fence):
+                        return
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="analytics_unavailable",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            else:
+                exhausted = await self._reschedule_known_rejection(
+                    job,
+                    delay_seconds=1,
+                    failure_kind="analytics_unavailable",
+                    counts_as_provider_rejection=False,
+                )
+                if not exhausted:
+                    self._preview(job, "snapshot", state="pending")
+        except AnswerContractError:
+            # A decoder may reject provisional JSON during streaming, before
+            # the terminal parser. This known contract failure is not an
+            # uncertain transport outcome and must never trigger repair.
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            await self._repo_call(
+                "fail_generation_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                failure_kind="invalid_structured_answer_output",
+            )
+            self._preview(job, "failed", state="failed")
         except ModelOutputIncompleteError:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -735,6 +1584,7 @@ class NativeRavenJobGenerationHandler:
                     self._preview(job, "snapshot", state="pending")
         except (NativeRavenSourceStale, RavenNativeSourceDenied):
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            await self._purge_native_checkpoint(job=job, access=access, lease=lease)
             if delta_buffer is not None:
                 await delta_buffer.close()
             if generation_started:
@@ -751,6 +1601,71 @@ class NativeRavenJobGenerationHandler:
                     "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence, failure_kind="native_source_stale"
                 )
                 self._preview(job, "failed", state="stale")
+        except LibraryAccessDenied:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            await self._purge_native_checkpoint(job=job, access=access, lease=lease)
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            # Access validation precedes provider work. Retrying would silently
+            # revisit a student-selected scope after a revocation.
+            if generation_started:
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_failure",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            else:
+                await self._repo_call(
+                    "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_unavailable",
+                )
+                self._preview(job, "failed", state="failed")
+        except LibraryConflict:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            # Fenced SQL, selection, policy, or provenance invariants are
+            # deterministic for this accepted revision.  Do not retry them.
+            if generation_started:
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_invalid",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            else:
+                await self._repo_call(
+                    "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_invalid",
+                )
+                self._preview(job, "failed", state="failed")
+        except LibraryRetrievalUnavailable as error:
+            _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
+            if delta_buffer is not None:
+                await delta_buffer.close()
+            if generation_started:
+                await self._repo_call(
+                    "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_failure",
+                )
+                self._preview(job, "uncertain", state="uncertain")
+            elif _is_transient_library_transport_failure(error):
+                exhausted = await self._reschedule_pre_dispatch(
+                    job,
+                    delay_seconds=NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS,
+                    failure_kind="library_context_transient",
+                    counts_as_provider_rejection=True,
+                )
+                if not exhausted:
+                    self._preview(job, "snapshot", state="pending")
+            else:
+                # Selection digest, policy, configuration, and returned
+                # provenance failures are terminal.  Only a proven transport
+                # cause may use the no-MedMo retry budget above.
+                await self._repo_call(
+                    "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="library_context_unavailable",
+                )
+                self._preview(job, "failed", state="failed")
         except NativeRavenHistoryUnavailable:
             _stage_timing(job.id, stage, stage_started, run_id=run_id, outcome="failed")
             if delta_buffer is not None:
@@ -818,6 +1733,87 @@ class NativeRavenJobGenerationHandler:
                     await delta_buffer.close()
             await lease.release()
 
+    async def _native_library_remaining_or_fail(self, job: Any) -> float | None:
+        """Return this attempt's remaining durable window or fence it terminal.
+
+        Claimed rows always carry ``accepted_at`` in production.  The ``None``
+        compatibility branch only supports small legacy/unit fakes that do not
+        model a selected-library acceptance timestamp.
+        """
+
+        remaining = _native_library_remaining_seconds(job)
+        if remaining is None:
+            return None
+        if remaining > 0:
+            return remaining
+        deadline = _native_library_accepted_deadline(job)
+        assert deadline is not None
+        expired = await self._native_call(
+            "fail_native_library_pre_dispatch_if_deadline_exhausted",
+            job_id=job.id, lease_fence=job.lease_fence, accepted_deadline=deadline,
+        )
+        if expired:
+            raise NativeLibraryDeadlineExceeded("native library end-to-end deadline elapsed")
+        # A fence winner changed this row after the local wall-clock check.
+        # Never continue toward a provider boundary on that ambiguity.
+        raise NativeLibraryDeadlineExceeded("native library deadline state changed")
+
+    async def _run_before_native_library_dispatch(
+        self, job: Any, operation: Awaitable[Any]
+    ) -> Any:
+        """Bound pre-dispatch work by the immutable selected-library window."""
+
+        remaining = await self._native_library_remaining_or_fail(job)
+        if remaining is None:
+            return await operation
+        try:
+            with anyio.fail_after(remaining):
+                return await operation
+        except TimeoutError as error:
+            # Context/rewrite/image reads happen before MedMo.  Fence the job
+            # terminal rather than giving a retry/restart another 600 seconds.
+            await self._native_library_remaining_or_fail(job)
+            raise NativeLibraryDeadlineExceeded("native library pre-dispatch deadline elapsed") from error
+
+    async def _run_native_library_generation(
+        self, job: Any, operation: Awaitable[Any]
+    ) -> Any:
+        """Bound the one paid dispatch without ever scheduling a replacement."""
+
+        remaining = await self._native_library_remaining_or_fail(job)
+        if remaining is None:
+            return await operation
+        with anyio.fail_after(remaining):
+            return await operation
+
+    async def _record_native_library_retrieval(
+        self, *, job: Any, source: Any, run_id: UUID, sources: tuple[Any, ...]
+    ) -> None:
+        """Store source/version/page provenance after an actual model run.
+
+        This is intentionally after telemetry creates the ModelRun and before
+        the Raven answer fence.  If audit persistence fails, the existing
+        post-dispatch ambiguity policy applies; the worker never regenerates.
+        """
+        if not sources:
+            return
+        def record() -> None:
+            with self._session_factory() as session:
+                with session.begin():
+                    repository = (
+                        self._native_answer_evidence_factory(session)
+                        if self._native_answer_evidence_factory is not None
+                        else native_answer_evidence.NativeAnswerEvidenceRepository(session)
+                    )
+                    repository.record_native_library_retrieval_results(
+                        job_id=job.id,
+                        lease_fence=job.lease_fence,
+                        question=source,
+                        model_run_id=run_id,
+                        sources=sources,
+                    )
+        await anyio.to_thread.run_sync(record)
+
     async def _native_call(self, method: str, **kwargs: Any) -> Any:
         operation = getattr(self._native_store_factory(), method, None)
         if not callable(operation):
@@ -844,6 +1840,41 @@ class NativeRavenJobGenerationHandler:
         )
         if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
             raise NativeRavenGenerationError("native revised-source binding is invalid")
+        return result
+
+    async def _failure_notice_reply_message_ids(
+        self, *, access: StudentAccessContext, job: Any
+    ) -> frozenset[str]:
+        """Raven replies that are failure notices; never prompt or summary input.
+
+        A failed answer's notice is a bot message in the thread (first-question
+        fixes, 2026-10-11).  It is not an answer, so it is excluded exactly
+        like a superseded reply.  Compatibility fakes without the query omit it.
+        """
+
+        operation = getattr(self._native_store_factory(), "failure_notice_reply_message_ids", None)
+        if not callable(operation):
+            return frozenset()
+        result = await anyio.to_thread.run_sync(
+            partial(operation, access=access, site=job.site, channel_id=job.channel_id)
+        )
+        if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
+            raise NativeRavenGenerationError("native failure-notice binding is invalid")
+        return result
+
+    async def _native_selection_epoch_message_ids(
+        self, *, access: StudentAccessContext, job: Any,
+    ) -> frozenset[str] | None:
+        """Read scope-associated Raven message IDs, or signal old-store absence."""
+        operation = getattr(self._native_store_factory(), "native_selection_epoch_message_ids", None)
+        if not callable(operation):
+            return None
+        result = await anyio.to_thread.run_sync(partial(
+            operation, access=access, site=job.site, channel_id=job.channel_id,
+            selection_version=getattr(job, "rag_library_selection_version", None),
+        ))
+        if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
+            raise NativeRavenGenerationError("native library epoch binding is invalid")
         return result
 
     async def _invalidate_derived_summary_for_revised_source(
@@ -903,7 +1934,6 @@ class NativeRavenJobGenerationHandler:
     ) -> bool:
         """Return whether a bounded pre-dispatch retry became terminal."""
 
-        from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
         result = await self._repo_call(
             "reschedule_pre_dispatch",
@@ -930,7 +1960,6 @@ class NativeRavenJobGenerationHandler:
     ) -> bool:
         """Record a definite no-dispatch outcome without retrying past policy."""
 
-        from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
         result = await self._repo_call(
             "reschedule_known_rejection",
@@ -959,7 +1988,6 @@ class NativeRavenJobGenerationHandler:
             select_summary_records,
             summarize_records_with_telemetry,
         )
-        from scr.integrations.raven_native_source import VerifiedRavenSource
 
         access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
         lease = await self._chat._leases.acquire(
@@ -1070,7 +2098,7 @@ class NativeRavenJobGenerationHandler:
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
                 job=job,
-            )
+            ) | await self._failure_notice_reply_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # The old reply remains durable Raven history, but is not
                 # evidence for a summary of this edited source revision.
@@ -1118,6 +2146,20 @@ class NativeRavenJobGenerationHandler:
                 # the conversation prefix.  Summary capture is deliberately
                 # deferred rather than claiming complete coverage.
                 raise NativeRavenSummaryCoverageDeferred("native summary range may omit the conversation prefix")
+            if not native_summary_compaction_needed(
+                records,
+                memory_token_budget=self._chat._settings.memory_token_budget,
+                history_limit=self._chat._settings.history_limit,
+            ):
+                # Nothing to compact yet: the next prompt still carries every
+                # unsummarized message verbatim.  Resolve the intent with no
+                # model call and no reservation (first-question fixes).
+                await lease.assert_held()
+                await self._native_call(
+                    "skip_native_summary_if_fenced", job_id=job.id, lease_fence=job.lease_fence,
+                    access=access, expected_coalesce_version=job.summary_coalesce_version,
+                )
+                return
             try:
                 selected = _native_summary_prefix(
                     records,
@@ -1192,6 +2234,30 @@ class NativeRavenJobGenerationHandler:
                 failure_kind="native_summary_coverage_deferred",
             )
         except Exception as error:
+            # The concrete ledger class proves a budget refusal is strictly
+            # pre-dispatch: ``paid_call_guard`` can only raise it from
+            # ``reserve_paid_call``, before a request is built or sent, and its
+            # settlement path returns False instead of raising.  A *title* is
+            # exactly one paid call with no paid work after it returns, so
+            # nothing was spent and the derived intent stays retryable rather
+            # than being quarantined for a transient budget condition — the
+            # same reasoning as the answer path and the signing class above.
+            #
+            # A *summary* deliberately does not get this privilege.
+            # ``summarize_records_with_telemetry`` issues one paid call per
+            # transcript chunk, so a refusal on a later chunk arrives *after*
+            # earlier chunks already committed budget; rescheduling it could
+            # re-run work already paid for.  It keeps the policy below.
+            # Never grant the privilege to a same-named error supplied by a
+            # custom model client either.
+            if isinstance(error, PaidCallRefused) and job.kind == "title":
+                await self._reschedule_known_rejection(
+                    job,
+                    delay_seconds=1,
+                    failure_kind="paid_budget_unavailable",
+                    counts_as_provider_rejection=False,
+                )
+                return
             if started:
                 await self._repo_call("mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence, failure_kind=_safe_failure_kind(error))
             else:
@@ -1201,6 +2267,16 @@ class NativeRavenJobGenerationHandler:
         finally:
             await lease.release()
 
+    async def _purge_native_checkpoint(self, *, job: Any, access: StudentAccessContext, lease: Any) -> None:
+        if self._native_memory is None:
+            return
+        # Scope comes only from this accepted native ledger row and the held
+        # owner/channel lease. Never erase Raven history or approved facts.
+        await lease.assert_held()
+        await anyio.to_thread.run_sync(partial(self._native_memory.purge, access=access,
+            site=job.site, channel_id=job.channel_id,
+            selection_epoch=getattr(job, "rag_library_selection_version", None) or 0))
+
     async def _history_source(self, *, access: StudentAccessContext, job: Any, message_id: str, expected_role: str) -> Any:
         resolve = getattr(self._history, "resolve_verified_message", None)
         if not callable(resolve):
@@ -1208,7 +2284,6 @@ class NativeRavenJobGenerationHandler:
         source = await anyio.to_thread.run_sync(
             partial(resolve, access=access, channel_id=job.channel_id, message_id=message_id, expected_role=expected_role)
         )
-        from scr.integrations.raven_native_source import VerifiedRavenSource
 
         if (
             not isinstance(source, VerifiedRavenSource) or source.owner_user_id != access.user_id
@@ -1263,7 +2338,6 @@ class NativeRavenJobGenerationHandler:
     ) -> Any:
         """Accept only one contiguous, resolver-proven channel transcript."""
 
-        from scr.integrations.raven_native_source import VerifiedRavenSource
 
         if not isinstance(sources, tuple) or not sources:
             raise NativeRavenHistoryUnavailable("native history is unavailable")
@@ -1303,7 +2377,6 @@ class NativeRavenJobGenerationHandler:
     async def _resolve_native_watermark(
         self, *, access: StudentAccessContext, channel_id: str, message_id: str, source: Any
     ) -> Any:
-        from scr.integrations.raven_native_source import VerifiedRavenSource
 
         resolve = getattr(self._history, "resolve_verified_message", None)
         if not callable(resolve):
@@ -1337,7 +2410,6 @@ class NativeRavenJobGenerationHandler:
                     if self._repository_factory is not None:
                         repository = self._repository_factory(session)
                     else:
-                        from scr.DB.crud.jobs import RagChatJobRepository
 
                         repository = RagChatJobRepository(session)
                     return getattr(repository, method)(**kwargs)
@@ -1377,26 +2449,42 @@ class RavenJobDispatcher:
         delivery_client: RavenBridgeDeliveryClient,
         settings: RavenJobRuntimeSettings,
         repository_factory: Callable[[Any], Any] | None = None,
-        worker_store_factory: Callable[[], Any] | None = None,
         native_worker_store_factory: Callable[[], Any] | None = None,
         native_generation_handler: Callable[[Any], Awaitable[None]] | None = None,
-        native_only: bool = False,
+        native_only: bool = True,
         stream_publisher: RavenStreamPublisher | None = None,
+        trace_sink: JobTraceSink | None = None,
+        model_readiness: ModelGatewayReadiness | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._chat = chat_service
+        # Ledger-free ``/readyz`` probe for the cold-start wait.  ``None``
+        # (every test double and any composition without a gateway URL)
+        # keeps the previous behaviour exactly.
+        self._model_readiness = model_readiness
+        if not 0 <= settings.model_cold_start_budget_seconds <= MAX_COLD_START_BUDGET_SECONDS:
+            raise ValueError("model cold-start budget is out of range")
+        self._cold_start_announced: set[UUID] = set()
+        # P11: the job-completion hand-off to the trace exporter seam.  The
+        # default is the null sink, which queues and constructs nothing.
+        self._trace_sink: JobTraceSink = trace_sink if trace_sink is not None else NULL_JOB_TRACE_SINK
         self._delivery = delivery_client
         self._settings = settings
         self._repository_factory = repository_factory
-        self._worker_store_factory = worker_store_factory
-        # Native-only jobs intentionally never touch the legacy Chat/Message
-        # projection.  The store is injected only by the explicit native
-        # worker composition; absence leaves that path fail-closed.
+        # The legacy projection dispatcher (``native_only=False``: claim
+        # ``chat_id IS NOT NULL`` work and generate into ``chats``/``messages``)
+        # was retired with the non-native persistence mode.  The keyword stays
+        # so an old composition is refused by name rather than silently
+        # promoted to a native worker it never configured.
+        if native_only is not True:
+            raise ValueError("the legacy projection dispatcher was retired; only native_only=True is supported")
+        # The store is injected only by the explicit native worker
+        # composition; its absence is a construction error, never a fallback.
         self._native_worker_store_factory = native_worker_store_factory
-        if native_only and (native_worker_store_factory is None or native_generation_handler is None):
+        if native_worker_store_factory is None or native_generation_handler is None:
             raise ValueError("native dispatcher requires explicit native worker stores and generation handler")
         self._native_generation_handler = native_generation_handler
-        self._native_only = native_only
+        self._native_only = True
         self._stream_publisher = stream_publisher
         self._stop = asyncio.Event()
         self._active_owners: set[str] = set()
@@ -1410,14 +2498,12 @@ class RavenJobDispatcher:
         # starve already-persisted replies.  Only generation workers consume
         # the configured Gateway-bound concurrency.
         try:
-            if self._native_only:
-                await self._reconcile_native_receipt_binds_once()
+            await self._reconcile_native_receipt_binds_once()
             async with asyncio.TaskGroup() as group:
                 for _ in range(self._settings.concurrency):
                     group.create_task(self._generation_loop())
                 group.create_task(self._delivery_loop())
-                if self._native_only:
-                    group.create_task(self._native_receipt_reconcile_loop())
+                group.create_task(self._native_receipt_reconcile_loop())
         finally:
             await self._drain_preview_tasks()
 
@@ -1441,6 +2527,10 @@ class RavenJobDispatcher:
         )
         if delivery is not None:
             await self._run_claimed_delivery(delivery)
+            return True
+        notice = await self._claim_failure_notice()
+        if notice is not None:
+            await self._run_claimed_failure_notice(notice)
             return True
         return False
 
@@ -1497,10 +2587,89 @@ class RavenJobDispatcher:
             job = await self._repo_call(
                 "claim_next_delivery", lease_seconds=self._settings.delivery_lease_seconds, native_only=self._native_only
             )
-            if job is None:
+            if job is not None:
+                await self._run_claimed_delivery(job)
+                continue
+            # Answers first; a failure notice is claimed only when no
+            # persisted answer is waiting, so notices never delay a reply.
+            notice = await self._claim_failure_notice()
+            if notice is None:
                 await asyncio.sleep(self._settings.polling_seconds)
                 continue
-            await self._run_claimed_delivery(job)
+            await self._run_claimed_failure_notice(notice)
+
+    async def _claim_failure_notice(self) -> Any:
+        """Claim one undelivered failure notice; repositories without it opt out."""
+
+        def invoke() -> Any:
+            with self._session_factory() as session:
+                with session.begin():
+                    claim = getattr(self._repository(session), "claim_next_failure_notice", None)
+                    if not callable(claim):
+                        return None
+                    return claim(lease_seconds=self._settings.delivery_lease_seconds)
+
+        return await anyio.to_thread.run_sync(invoke)
+
+    async def _run_claimed_failure_notice(self, job: Any) -> None:
+        """Deliver the closed failure notice for one terminally failed answer.
+
+        Same signed callback, same deterministic reply name and the same wire
+        shape as a delivered answer, so the bridge needs no change: it checks
+        the source digest, inserts the bot message once and marks the handoff
+        settled.  The text comes from ``failure_notice_text`` and carries no
+        internal detail and no student text.  The job stays ``failed``.
+        """
+
+        with self._job_execution_span(job, "job_delivery"):
+            started = time.monotonic()
+            try:
+                if job.kind != "answer" or job.chat_id is not None or not job.question_digest:
+                    await self._repo_call("abandon_failure_notice", job_id=job.id, lease_fence=job.lease_fence)
+                    return
+                requested_reply_id = deterministic_reply_id(
+                    job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
+                )
+                payload = RavenDeliveryCallback(
+                    job_id=job.id,
+                    owner_user_id=job.owner_user_id,
+                    channel_id=job.channel_id,
+                    question_message_id=job.question_message_id,
+                    source_revision=getattr(job, "source_revision", 0),
+                    reply_message_id=requested_reply_id,
+                    question_digest=job.question_digest,
+                    reply=failure_notice_text(getattr(job, "failure_kind", None)),
+                )
+                try:
+                    receipt = await self._delivery.deliver(payload)
+                except RavenDeliveryTerminal:
+                    _stage_timing(job.id, "delivery_callback", started, outcome="failed")
+                    await self._repo_call("abandon_failure_notice", job_id=job.id, lease_fence=job.lease_fence)
+                    return
+                except RavenDeliveryError:
+                    _stage_timing(job.id, "delivery_callback", started, outcome="failed")
+                    await self._repo_call(
+                        "reschedule_failure_notice", job_id=job.id, lease_fence=job.lease_fence,
+                        delay_seconds=self._settings.failure_notice_retry_delay_seconds,
+                    )
+                    return
+                actual_name = getattr(receipt, "raven_reply_message_id", None)
+                if not isinstance(actual_name, str) or actual_name != str(requested_reply_id):
+                    await self._repo_call(
+                        "reschedule_failure_notice", job_id=job.id, lease_fence=job.lease_fence,
+                        delay_seconds=self._settings.failure_notice_retry_delay_seconds,
+                    )
+                    return
+                await self._repo_call(
+                    "record_failure_notice_receipt", job_id=job.id, lease_fence=job.lease_fence,
+                    raven_reply_message_id=actual_name,
+                )
+                _stage_timing(job.id, "delivery_callback", started)
+            except Exception as error:
+                if type(error).__name__ == "JobLeaseLost":
+                    LOGGER.warning("raven_failure_notice_lease_lost job_id=%s", job.id)
+                    return
+                LOGGER.warning("raven_failure_notice_failed job_id=%s error_type=%s", job.id, type(error).__name__)
 
     async def _run_claimed_generation(self, job: Any) -> None:
         """Restore the accepted native trace before one worker attempt."""
@@ -1510,6 +2679,18 @@ class RavenJobDispatcher:
 
     async def _run_claimed_generation_in_span(self, job: Any) -> None:
         claim_started = time.monotonic()
+        accepted_deadline = _native_library_accepted_deadline(job)
+        if accepted_deadline is not None:
+            expired = await self._repo_call(
+                "fail_native_library_pre_dispatch_if_deadline_exhausted",
+                job_id=job.id,
+                lease_fence=job.lease_fence,
+                accepted_deadline=accepted_deadline,
+            )
+            if expired:
+                _stage_timing(job.id, "claim", claim_started, outcome="native_library_e2e_deadline_exceeded")
+                self._schedule_job_preview(job, "failed", state="failed")
+                return
         exhausted = await self._repo_call(
             "fail_pre_dispatch_if_budget_exhausted",
             job_id=job.id,
@@ -1519,6 +2700,9 @@ class RavenJobDispatcher:
         if exhausted:
             _stage_timing(job.id, "claim", claim_started, outcome="pre_dispatch_retry_exhausted")
             self._schedule_job_preview(job, "failed", state="failed")
+            return
+        if await self._defer_for_cold_model(job):
+            _stage_timing(job.id, "claim", claim_started, outcome="deferred")
             return
         if not await self._enter_owner(job.owner_user_id):
             _stage_timing(job.id, "claim", claim_started, outcome="deferred", accepted_to_claim_ms=_accepted_to_claim_ms(job))
@@ -1530,24 +2714,61 @@ class RavenJobDispatcher:
             return
         _stage_timing(job.id, "claim", claim_started, outcome="claimed", accepted_to_claim_ms=_accepted_to_claim_ms(job))
         try:
-            if job.chat_id is None:
-                if self._native_generation_handler is None:
-                    # This branch is unreachable for the legacy worker,
-                    # because claims are filtered.  Keep the guard so a
-                    # hand-constructed test/administrative job cannot touch
-                    # projection persistence accidentally.
-                    raise RavenJobServiceError("native_generation_not_enabled")
-                await self._native_generation_handler(job)
-                return
-            if job.kind in {"title", "summary"}:
-                await self._generate_auxiliary(job)
-                return
-            if job.kind != "answer":
-                await self._repo_call("fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence, failure_kind="invalid_job")
-                return
-            await self._generate_answer(job)
+            if job.chat_id is not None:
+                # Claims are filtered to ``chat_id IS NULL``, so this is
+                # unreachable from the polling loops.  Keep the guard so a
+                # hand-constructed or administrative legacy-projection job is
+                # refused rather than handed to the native handler.
+                raise RavenJobServiceError("legacy_projection_job_retired")
+            await self._native_generation_handler(job)
         finally:
             await self._leave_owner(job.owner_user_id)
+
+    async def _defer_for_cold_model(self, job: Any) -> bool:
+        """Wait out a cold model start instead of failing the first question.
+
+        Asked once per claim, before any history, retrieval or model work:
+        when the gateway reports its model upstream *starting*, the answer job
+        is rescheduled (no worker, owner slot or channel lease is held while
+        it waits) and the student's stream gets one ``starting`` snapshot.
+        Bounds: the wait is measured from the job's first claim and stops at
+        ``model_cold_start_budget_seconds`` (default 360 s, hard ceiling
+        480 s), after which the job proceeds and the normal failure paths
+        apply; the durable pre-dispatch budget and the native library
+        deadline still fence it independently.  A deferral never counts as a
+        provider rejection.  Any other readiness answer -- ready, unknown,
+        unreachable, circuit open -- proceeds immediately, exactly as before.
+        """
+
+        budget = self._settings.model_cold_start_budget_seconds
+        if self._model_readiness is None or budget <= 0 or getattr(job, "kind", None) != "answer":
+            return False
+        if await self._model_readiness.state() != "starting":
+            return False
+        first_claim = getattr(job, "first_pre_dispatch_at", None)
+        now = datetime.now(timezone.utc)
+        if isinstance(first_claim, datetime):
+            if first_claim.tzinfo is None:
+                # MariaDB DATETIME carries no zone; its contract is UTC.
+                first_claim = first_claim.replace(tzinfo=timezone.utc)
+            waited = (now - first_claim).total_seconds()
+        else:
+            waited = 0.0
+        if waited >= budget:
+            LOGGER.warning("raven_model_cold_start_budget_exhausted job_id=%s", job.id)
+            return False
+        exhausted = await self._reschedule_pre_dispatch(
+            job,
+            delay_seconds=min(self._settings.model_cold_start_poll_seconds, max(0.5, budget - waited)),
+            failure_kind="model_cold_start",
+            counts_as_provider_rejection=False,
+        )
+        if not exhausted and job.id not in self._cold_start_announced:
+            if len(self._cold_start_announced) >= 1_024:
+                self._cold_start_announced.clear()
+            self._cold_start_announced.add(job.id)
+            self._schedule_job_preview(job, "snapshot", state="starting")
+        return True
 
     async def _reschedule_pre_dispatch(
         self,
@@ -1559,7 +2780,6 @@ class RavenJobDispatcher:
     ) -> bool:
         """Requeue a definite no-dispatch failure within the durable budget."""
 
-        from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
         result = await self._repo_call(
             "reschedule_pre_dispatch",
@@ -1586,7 +2806,6 @@ class RavenJobDispatcher:
     ) -> bool:
         """Requeue a known pre-provider rejection without exceeding policy."""
 
-        from scr.DB.crud.jobs import PreDispatchRescheduleResult
 
         result = await self._repo_call(
             "reschedule_known_rejection",
@@ -1603,416 +2822,6 @@ class RavenJobDispatcher:
             return True
         return False
 
-    async def _generate_answer(self, job: Any) -> None:
-        from scr.integrations.raven_chat_service import ModelOutputIncompleteError
-
-        generation_started = False
-        delta_buffer: _PreviewDeltaBuffer | None = None
-        try:
-            if await self._worker_call("reconcile_persisted_answer", job_id=job.id, lease_fence=job.lease_fence):
-                return
-            if not job.question or job.chat_id is None or job.reply_message_id is None:
-                await self._repo_call(
-                    "fail_pre_dispatch", job_id=job.id, lease_fence=job.lease_fence, failure_kind="invalid_job"
-                )
-                return
-            access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
-            source_persistence_id = self._chat._adapter.message_id_for_source(
-                job.channel_id, job.question_message_id
-            )
-            lease = await self._chat._leases.acquire(
-                key=f"raven-chat:{self._chat._adapter.site}:{job.channel_id}",
-                lease_seconds=self._settings.generation_lease_seconds,
-            )
-            if lease is None:
-                await self._reschedule_pre_dispatch(
-                    job,
-                    delay_seconds=self._settings.polling_seconds,
-                    failure_kind="channel_busy",
-                )
-                return
-            try:
-                stage_started = time.monotonic()
-                prepared = await self._worker_call(
-                    "prepare_source_if_fenced",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    access=access,
-                    chat_id=job.chat_id,
-                    source_persistence_id=source_persistence_id,
-                    recent_limit=self._chat._settings.history_limit,
-                )
-                _stage_timing(job.id, "prepare", stage_started)
-                if prepared.existing_reply is not None:
-                    await self._worker_call("reconcile_persisted_answer", job_id=job.id, lease_fence=job.lease_fence)
-                    return
-                loaded = prepared.memory
-                if loaded is None:
-                    raise RuntimeError("prepared answer source has no memory")
-                persistent = PersistentChatMemory(
-                    summary=loaded.summary,
-                    recent_messages=tuple(
-                        ChatMessage(role=record.role, content=record.content) for record in loaded.recent_messages
-                    ),
-                    approved_facts=tuple(
-                        ApprovedMemoryFact(id=str(fact.id), kind=fact.kind, content=fact.content) for fact in loaded.facts
-                    ),
-                    question=job.question,
-                )
-                try:
-                    stage_started = time.monotonic()
-                    assembled = self._chat._memory.assemble_with_metadata(access=access, persistent=persistent)
-                    _stage_timing(job.id, "memory", stage_started)
-                except Exception as error:
-                    await self._reschedule_pre_dispatch(
-                        job,
-                        delay_seconds=self._settings.polling_seconds,
-                        failure_kind=_safe_failure_kind(error),
-                    )
-                    return
-                await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                generation_started = True
-                if self._stream_publisher is not None:
-                    self._schedule_job_preview(job, "started", state="generating")
-                    delta_buffer = _PreviewDeltaBuffer(self, job)
-                    delta_buffer.start()
-                started = time.monotonic()
-                invocation = ModelInvocation(
-                    run_id=uuid4(),
-                    chat_id=job.chat_id,
-                    kind="answer",
-                    configured_model=self._chat._settings.medmo_model,
-                    owner=access,
-                    logical_request_id=str(job.id),
-                    triggering_message_id=source_persistence_id,
-                    answer_message_id=job.reply_message_id,
-                    prompt_version="raven-job-answer-v1",
-                )
-                try:
-                    outcome = await _generate_with_telemetry(
-                        self._chat._llm,
-                        user_id=access.user_id,
-                        chat_id=job.chat_id,
-                        messages=assembled.messages,
-                        invocation=invocation,
-                        on_delta=delta_buffer.push if delta_buffer is not None else None,
-                    )
-                    _stage_timing(job.id, "gateway", started)
-                except GatewayAdmissionRejected:
-                    if delta_buffer is not None:
-                        await delta_buffer.close()
-                    await self._mark_source_error(
-                        job=job, access=access, source_message_id=source_persistence_id
-                    )
-                    await self._reschedule_known_rejection(
-                        job,
-                        delay_seconds=self._settings.known_rejection_delay_seconds,
-                        failure_kind="gateway_admission_rejected",
-                        counts_as_provider_rejection=True,
-                    )
-                    return
-                except ModelOutputIncompleteError:
-                    if delta_buffer is not None:
-                        await delta_buffer.close()
-                    await self._mark_source_error(
-                        job=job, access=access, source_message_id=source_persistence_id
-                    )
-                    await self._repo_call(
-                        "fail_generation_terminal",
-                        job_id=job.id,
-                        lease_fence=job.lease_fence,
-                        failure_kind="incomplete_provider_output",
-                    )
-                    self._schedule_job_preview(job, "failed", state="failed")
-                    return
-                except Exception as error:
-                    if type(error).__name__ == "AnalyticsCaptureUnavailable":
-                        await self._reschedule_known_rejection(
-                            job,
-                            delay_seconds=self._settings.known_rejection_delay_seconds,
-                            failure_kind="analytics_unavailable",
-                            counts_as_provider_rejection=False,
-                        )
-                        return
-                    # Network failure after the fenced pre-dispatch boundary is
-                    # ambiguous. Reconcile in case persistence occurred, then
-                    # quarantine rather than generating a second answer.
-                    with suppress(Exception):
-                        if await self._worker_call("reconcile_persisted_answer", job_id=job.id, lease_fence=job.lease_fence):
-                            return
-                    await self._repo_call(
-                        "mark_ambiguous_failure",
-                        job_id=job.id,
-                        lease_fence=job.lease_fence,
-                        failure_kind=_safe_failure_kind(error),
-                    )
-                    if delta_buffer is not None:
-                        await delta_buffer.close()
-                    self._schedule_job_preview(job, "uncertain", state="uncertain")
-                    return
-                answer, completion_tokens = _answer_fields(outcome)
-                if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
-                    if delta_buffer is not None:
-                        await delta_buffer.close()
-                    await self._mark_source_error(
-                        job=job, access=access, source_message_id=source_persistence_id
-                    )
-                    await self._repo_call(
-                        "mark_ambiguous_failure",
-                        job_id=job.id,
-                        lease_fence=job.lease_fence,
-                        failure_kind="invalid_model_answer",
-                    )
-                    return
-                # Stop the bounded coalescer before the terminal preview so a
-                # late delta can never overwrite its cumulative snapshot.
-                if delta_buffer is not None:
-                    await delta_buffer.close()
-                    self._schedule_job_preview(job, "generation_finished", text=answer, state="generated")
-                if assembled.used_fact_ids:
-                    await anyio.to_thread.run_sync(
-                        partial(
-                            self._chat._store.touch_used_memory_facts,
-                            access=access,
-                            fact_ids=[UUID(fact_id) for fact_id in assembled.used_fact_ids],
-                        )
-                    )
-                await lease.assert_held()
-                title_question = job.question if _is_meaningful_question(job.question) else None
-                title_source_id = f"title:{job.chat_id}"
-                stage_started = time.monotonic()
-                await self._worker_call(
-                    "persist_answer_and_enqueue_followups_if_fenced",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    access=access,
-                    chat_id=job.chat_id,
-                    reply_message_id=job.reply_message_id,
-                    source_message_id=source_persistence_id,
-                    content=answer,
-                    response_time_ms=int((time.monotonic() - started) * 1000),
-                    token_count=completion_tokens,
-                    model_used=self._chat._settings.medmo_model,
-                    summary_job_id=deterministic_generation_job_id(
-                        "summary", job.site, job.channel_id, job.question_message_id
-                    ),
-                    title_job_id=(
-                        deterministic_generation_job_id("title", job.site, job.channel_id, title_source_id)
-                        if title_question
-                        else None
-                    ),
-                    title_question=title_question,
-                )
-                bound = await _bind_model_answer(self._chat._llm, invocation)
-                if not bound:
-                    await _reconcile_raven_answer_bind(self._chat._llm)
-                _stage_timing(job.id, "persist", stage_started)
-                await lease.assert_held()
-            finally:
-                await lease.release()
-        except Exception as error:
-            if type(error).__name__ == "JobLeaseLost":
-                LOGGER.warning("raven_job_generation_lease_lost job_id=%s", job.id)
-                return
-            LOGGER.warning("raven_job_generation_failed job_id=%s error_type=%s", job.id, type(error).__name__)
-            try:
-                if generation_started:
-                    if await self._worker_call(
-                        "reconcile_persisted_answer", job_id=job.id, lease_fence=job.lease_fence
-                    ):
-                        return
-                    await self._repo_call(
-                        "mark_ambiguous_failure",
-                        job_id=job.id,
-                        lease_fence=job.lease_fence,
-                        failure_kind=_safe_failure_kind(error),
-                    )
-                    self._schedule_job_preview(job, "uncertain", state="uncertain")
-                else:
-                    await self._reschedule_pre_dispatch(
-                        job,
-                        delay_seconds=self._settings.polling_seconds,
-                        failure_kind=_safe_failure_kind(error),
-                    )
-            except Exception as recovery_error:
-                LOGGER.warning(
-                    "raven_job_generation_recovery_failed job_id=%s error_type=%s",
-                    job.id,
-                    type(recovery_error).__name__,
-                )
-        finally:
-            if delta_buffer is not None:
-                await delta_buffer.close()
-
-    async def _mark_source_error(
-        self, *, job: Any, access: StudentAccessContext, source_message_id: UUID
-    ) -> None:
-        """Record a confirmed missing-answer state without changing job recovery.
-
-        The durable state transition remains authoritative.  If ancillary UI
-        bookkeeping is briefly unavailable, a known admission rejection must
-        still be safely requeued rather than misclassified as ambiguous.
-        """
-
-        try:
-            await self._worker_call(
-                "mark_source_error_if_fenced",
-                job_id=job.id,
-                lease_fence=job.lease_fence,
-                access=access,
-                chat_id=job.chat_id,
-                source_message_id=source_message_id,
-            )
-        except Exception as error:
-            LOGGER.warning(
-                "raven_job_source_error_flag_unavailable job_id=%s error_type=%s",
-                job.id,
-                type(error).__name__,
-            )
-
-    async def _generate_auxiliary(self, job: Any) -> None:
-        """Run bounded title/summary work after an answer without any callback."""
-        # Delayed import avoids the service/job module initialization cycle.
-        from scr.integrations.raven_chat_service import (
-            is_usable_summary,
-            select_summary_records,
-            summarize_records_with_telemetry,
-        )
-
-        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
-        try:
-            if job.kind == "title" and not await self._worker_call(
-                "has_default_title", access=access, chat_id=job.chat_id
-            ):
-                await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                await self._worker_call(
-                    "complete_title_if_fenced",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    access=access,
-                    title=None,
-                )
-                return
-            if job.kind == "summary":
-                work = await self._worker_call(
-                    "load_summary_work",
-                    access=access,
-                    chat_id=job.chat_id,
-                    recent_limit=self._chat._settings.history_limit,
-                    source_limit=self._chat._settings.summary_source_limit,
-                )
-                if work is None:
-                    await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                    await self._repo_call("complete_generation_job", job_id=job.id, lease_fence=job.lease_fence)
-                    return
-                chat, records, prior_summary = work
-                records = select_summary_records(records, source_byte_budget=self._chat._settings.summary_char_budget)
-                if not records:
-                    await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                    await self._repo_call("complete_generation_job", job_id=job.id, lease_fence=job.lease_fence)
-                    return
-                transcript = [ChatMessage(role=record.role, content=record.content) for record in records]
-                await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                chunked = await summarize_records_with_telemetry(
-                    self._chat._llm,
-                    transcript=transcript,
-                    prior_summary=prior_summary,
-                    max_tokens=self._chat._settings.summary_max_tokens,
-                    source_byte_budget=self._chat._settings.summary_char_budget,
-                    invocation_for_chunk=lambda index: ModelInvocation(
-                        run_id=uuid4(),
-                        chat_id=job.chat_id,
-                        kind="summary",
-                        configured_model=self._chat._settings.medmo_model,
-                        owner=access,
-                        logical_request_id=f"{job.id}:chunk:{index}",
-                        triggering_message_id=records[-1].id,
-                        prompt_version="raven-job-summary-v2",
-                    ),
-                )
-                if chunked is None:
-                    await self._repo_call("complete_generation_job", job_id=job.id, lease_fence=job.lease_fence)
-                    return
-                summary, summary_output_tokens = chunked
-                await self._worker_call(
-                    "complete_summary_if_fenced",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    access=access,
-                    expected_coalesce_version=job.summary_coalesce_version,
-                    expected_version=chat.summary_version,
-                    expected_through_message_id=chat.summary_through_message_id,
-                    summary=summary,
-                    summary_token_count=summary_output_tokens,
-                    through_message_id=records[-1].id,
-                )
-            else:
-                await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
-                title = await _complete_metadata_with_telemetry(
-                    self._chat._llm,
-                    messages=[
-                        ChatMessage(
-                            role="system",
-                            content=(
-                                "Return only one concise topical chat title, 1 to 10 words, about the question. "
-                                "Do not answer the question or write a sentence. Do not include quotation marks, "
-                                "punctuation, instructions, or personal data."
-                            ),
-                        ),
-                        ChatMessage(role="user", content=job.question or ""),
-                    ],
-                    max_tokens=32,
-                    invocation=ModelInvocation(
-                        run_id=uuid4(),
-                        chat_id=job.chat_id,
-                        kind="title",
-                        configured_model=self._chat._settings.medmo_model,
-                        owner=access,
-                        logical_request_id=str(job.id),
-                        triggering_message_id=(
-                            self._chat._adapter.message_id_for_source(job.channel_id, job.question_message_id)
-                            if job.question_message_id
-                            else None
-                        ),
-                        prompt_version="raven-job-title-v2",
-                    ),
-                )
-                title = _normalize_title(title)
-                if title is None:
-                    raise ValueError("invalid_generated_title")
-                await self._worker_call(
-                    "complete_title_if_fenced",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    access=access,
-                    title=title,
-                )
-            if job.kind != "summary" and job.kind != "title":
-                await self._repo_call("complete_generation_job", job_id=job.id, lease_fence=job.lease_fence)
-        except Exception as error:
-            try:
-                if type(error).__name__ == "AnalyticsCaptureUnavailable":
-                    await self._reschedule_known_rejection(
-                        job,
-                        delay_seconds=self._settings.known_rejection_delay_seconds,
-                        failure_kind="analytics_unavailable",
-                        counts_as_provider_rejection=False,
-                    )
-                    return
-                await self._repo_call(
-                    "mark_ambiguous_failure",
-                    job_id=job.id,
-                    lease_fence=job.lease_fence,
-                    failure_kind=_safe_failure_kind(error),
-                )
-            except Exception as recovery_error:
-                LOGGER.warning(
-                    "raven_auxiliary_job_failed job_id=%s error_type=%s recovery_type=%s",
-                    job.id,
-                    type(error).__name__,
-                    type(recovery_error).__name__,
-                )
-
     async def _run_claimed_delivery(self, job: Any) -> None:
         """Restore the accepted native trace before one delivery attempt."""
 
@@ -2023,19 +2832,22 @@ class RavenJobDispatcher:
         claim_started = time.monotonic()
         _stage_timing(job.id, "delivery_claim", claim_started, outcome="claimed")
         try:
+            # Claims are filtered to native (``chat_id IS NULL``) jobs.  A
+            # legacy-projection row can never be delivered: it would need the
+            # retired ``messages`` table to read its stored reply.
             native_job = job.chat_id is None
             if (
                 job.kind != "answer"
                 or not job.question
                 or not job.question_digest
-                or (not native_job and job.reply_message_id is None)
+                or not native_job
             ):
                 await self._repo_call(
                     "fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence, failure_kind="invalid_delivery"
                 )
                 self._schedule_job_preview(job, "failed", state="failed")
                 return
-            answer = await self._load_answer_for_delivery(job, native_job=native_job)
+            answer = await self._load_answer_for_delivery(job)
             if answer is None:
                 await self._repo_call(
                     "fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence, failure_kind="missing_persisted_answer"
@@ -2045,12 +2857,8 @@ class RavenJobDispatcher:
             # Native jobs do not retain a projection reply UUID.  This value
             # is only a deterministic request name for Raven's existing
             # idempotent Message insert; it is never persisted as evidence.
-            requested_reply_id = (
-                deterministic_reply_id(
-                    job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
-                )
-                if native_job
-                else job.reply_message_id
+            requested_reply_id = deterministic_reply_id(
+                job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
             )
             payload = RavenDeliveryCallback(
                 job_id=job.id,
@@ -2092,54 +2900,52 @@ class RavenJobDispatcher:
             else:
                 receipt_started = time.monotonic()
                 _stage_timing(job.id, "delivery_receipt", receipt_started, outcome="started")
-                if native_job:
-                    actual_name = getattr(receipt, "raven_reply_message_id", None)
-                    if not isinstance(actual_name, str) or actual_name != str(requested_reply_id):
-                        # A 2xx callback without the committed native
-                        # Message.name cannot safely establish delivery.
-                        await self._repo_call(
-                            "reschedule_delivery",
-                            job_id=job.id,
-                            lease_fence=job.lease_fence,
-                            delay_seconds=self._settings.delivery_retry_delay_seconds,
-                            failure_kind="invalid_delivery_receipt",
-                        )
-                        return
-                    await self._native_worker_call(
-                        "record_native_delivery_receipt_and_enqueue_followups",
+                actual_name = getattr(receipt, "raven_reply_message_id", None)
+                if not isinstance(actual_name, str) or actual_name != str(requested_reply_id):
+                    # A 2xx callback without the committed native
+                    # Message.name cannot safely establish delivery.
+                    await self._repo_call(
+                        "reschedule_delivery",
                         job_id=job.id,
                         lease_fence=job.lease_fence,
-                        access=StudentAccessContext(
-                            user_id=job.owner_user_id, role="student", course_offering_ids=()
-                        ),
-                        actual_raven_reply_message_id=actual_name,
-                        summary_job_id=deterministic_generation_job_id(
-                            "summary", job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
-                        ),
-                        title_job_id=(
-                            deterministic_generation_job_id(
-                                "title", job.site, job.channel_id, f"title:{job.channel_id}"
-                            )
-                            if _is_meaningful_question(job.question)
-                            else None
-                        ),
+                        delay_seconds=self._settings.delivery_retry_delay_seconds,
+                        failure_kind="invalid_delivery_receipt",
                     )
-                    # The receipt transaction is authoritative proof that the
-                    # Raven assistant Message exists. Bind telemetry only
-                    # after it commits; a binding failure cannot retry the
-                    # already-delivered answer or trigger another model call.
-                    await _reconcile_native_raven_answer_bind(
-                        self._chat._llm,
-                        owner_user_id=job.owner_user_id,
-                        logical_request_id=str(job.id),
-                        site=job.site,
-                        channel_id=job.channel_id,
-                        raven_reply_message_id=actual_name,
-                    )
-                else:
-                    await self._repo_call("mark_delivered", job_id=job.id, lease_fence=job.lease_fence)
+                    return
+                await self._native_worker_call(
+                    "record_native_delivery_receipt_and_enqueue_followups",
+                    job_id=job.id,
+                    lease_fence=job.lease_fence,
+                    access=StudentAccessContext(
+                        user_id=job.owner_user_id, role="student", course_offering_ids=()
+                    ),
+                    actual_raven_reply_message_id=actual_name,
+                    summary_job_id=deterministic_generation_job_id(
+                        "summary", job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
+                    ),
+                    title_job_id=(
+                        deterministic_generation_job_id(
+                            "title", job.site, job.channel_id, f"title:{job.channel_id}"
+                        )
+                        if _is_meaningful_question(job.question)
+                        else None
+                    ),
+                )
+                # The receipt transaction is authoritative proof that the
+                # Raven assistant Message exists. Bind telemetry only
+                # after it commits; a binding failure cannot retry the
+                # already-delivered answer or trigger another model call.
+                await _reconcile_native_raven_answer_bind(
+                    self._chat._llm,
+                    owner_user_id=job.owner_user_id,
+                    logical_request_id=str(job.id),
+                    site=job.site,
+                    channel_id=job.channel_id,
+                    raven_reply_message_id=actual_name,
+                )
                 _stage_timing(job.id, "delivery_receipt", receipt_started)
                 self._schedule_job_preview(job, "committed", state="delivered")
+                self._submit_job_trace(job)
         except Exception as error:
             _stage_timing(job.id, "delivery", claim_started, outcome="failed")
             if type(error).__name__ == "JobLeaseLost":
@@ -2147,28 +2953,26 @@ class RavenJobDispatcher:
                 return
             LOGGER.warning("raven_job_delivery_failed job_id=%s error_type=%s", job.id, type(error).__name__)
 
-    async def _load_answer_for_delivery(self, job: Any, *, native_job: bool) -> str | None:
-        """Read only the deterministic stored answer after ownership reconciliation."""
+    def _submit_job_trace(self, job: Any) -> None:
+        """Hand one delivered job to the trace sink (P11).
 
-        if native_job:
-            return await self._native_worker_call(
-                "load_native_answer_for_delivery", job_id=job.id, lease_fence=job.lease_fence
-            )
-        if job.chat_id is None or job.reply_message_id is None:
-            return None
-        access = StudentAccessContext(user_id=job.owner_user_id, role="student", course_offering_ids=())
-        message = await anyio.to_thread.run_sync(
-            partial(
-                self._chat._store._crud.existing_message,
-                access=access,
-                chat_id=job.chat_id,
-                message_id=job.reply_message_id,
-            )
+        One synchronous ``put_nowait``: it cannot block delivery, and a sink
+        failure is swallowed because a lost trace is acceptable and a failed
+        delivery bookkeeping step is not.  The delivered receipt is the
+        job-completion point, so one question yields one trace rooted at it.
+        """
+
+        try:
+            self._trace_sink.submit_job_completed(job.id)
+        except Exception:
+            pass
+
+    async def _load_answer_for_delivery(self, job: Any) -> str | None:
+        """Read only the deterministic stored native answer under the delivery fence."""
+
+        return await self._native_worker_call(
+            "load_native_answer_for_delivery", job_id=job.id, lease_fence=job.lease_fence
         )
-        if message is None or getattr(message, "role", None) != "assistant":
-            return None
-        content = getattr(message, "content", None)
-        return content if isinstance(content, str) else None
 
     async def _native_worker_call(self, method: str, **kwargs: Any) -> Any:
         if self._native_worker_store_factory is None:
@@ -2225,31 +3029,40 @@ class RavenJobDispatcher:
                 except Exception:
                     pass
 
-    async def _worker_call(self, method: str, **kwargs: Any) -> Any:
-        return await anyio.to_thread.run_sync(lambda: getattr(self._worker_store(), method)(**kwargs))
-
     def _repository(self, session: Any) -> Any:
         if self._repository_factory is not None:
             return self._repository_factory(session)
-        from scr.DB.crud.jobs import RagChatJobRepository
 
         return RagChatJobRepository(session)
-
-    def _worker_store(self) -> Any:
-        if self._worker_store_factory is not None:
-            return self._worker_store_factory()
-        from scr.DB.crud.jobs import RagChatJobWorkerStore
-
-        return RagChatJobWorkerStore(self._session_factory)
 
     async def _quarantine_expired_generations(self) -> None:
         await self._repo_call("quarantine_expired_generations")
 
     def _schedule_job_preview(
-        self, job: Any, event_type: str, *, text: str | None = None, state: str | None = None
+        self,
+        job: Any,
+        event_type: str,
+        *,
+        text: str | None = None,
+        state: str | None = None,
+        answer_outcome: str | None = None,
+        finish_reason: str | None = None,
+        fallback_status: str | None = None,
+        observation_kind: str | None = None,
     ) -> None:
         """Preview is never on the model/callback critical path."""
-        task = asyncio.create_task(self._publish_job_preview(job, event_type, text=text, state=state))
+        task = asyncio.create_task(
+            self._publish_job_preview(
+                job,
+                event_type,
+                text=text,
+                state=state,
+                answer_outcome=answer_outcome,
+                finish_reason=finish_reason,
+                fallback_status=fallback_status,
+                observation_kind=observation_kind,
+            )
+        )
         self._preview_tasks.add(task)
         task.add_done_callback(self._preview_tasks.discard)
 
@@ -2266,7 +3079,16 @@ class RavenJobDispatcher:
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def _publish_job_preview(
-        self, job: Any, event_type: str, *, text: str | None = None, state: str | None = None
+        self,
+        job: Any,
+        event_type: str,
+        *,
+        text: str | None = None,
+        state: str | None = None,
+        answer_outcome: str | None = None,
+        finish_reason: str | None = None,
+        fallback_status: str | None = None,
+        observation_kind: str | None = None,
     ) -> bool:
         """Best-effort fan-out after a durable transition; never changes recovery."""
         if self._stream_publisher is None or getattr(job, "kind", "answer") != "answer":
@@ -2300,6 +3122,10 @@ class RavenJobDispatcher:
                     ),
                     state=state,
                     text=text,
+                    answer_outcome=answer_outcome,
+                    finish_reason=finish_reason,
+                    fallback_status=fallback_status,
+                    observation_kind=observation_kind,
                 )
             )
             if event_type != "delta":
@@ -2333,6 +3159,12 @@ def create_native_raven_dispatcher(
     stream_publisher: RavenStreamPublisher | None = None,
     repository_factory: Callable[[Any], Any] | None = None,
     native_store_factory: Callable[[], Any] | None = None,
+    library_context_assembler: Any | None = None,
+    image_resolver: Any | None = None,
+    native_answer_evidence_factory: Callable[[Any], Any] | None = None,
+    native_memory: Any | None = None,
+    trace_sink: JobTraceSink | None = None,
+    model_readiness: ModelGatewayReadiness | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -2344,7 +3176,6 @@ def create_native_raven_dispatcher(
     if history_provider is None:
         raise ValueError("native dispatcher requires a verified Raven history provider")
     if native_store_factory is None:
-        from scr.DB.crud.jobs import RagChatJobNativeStore
 
         native_store_factory = lambda: RagChatJobNativeStore(session_factory)
     handler = NativeRavenJobGenerationHandler(
@@ -2353,6 +3184,10 @@ def create_native_raven_dispatcher(
         history_provider=history_provider,
         native_store_factory=native_store_factory,
         repository_factory=repository_factory,
+        library_context_assembler=library_context_assembler,
+        image_resolver=image_resolver,
+        native_answer_evidence_factory=native_answer_evidence_factory,
+        native_memory=native_memory,
         max_provider_rejections=settings.max_provider_rejections,
         max_pre_dispatch_elapsed_seconds=settings.max_pre_dispatch_elapsed_seconds,
     )
@@ -2366,6 +3201,8 @@ def create_native_raven_dispatcher(
         native_generation_handler=handler,
         native_only=True,
         stream_publisher=stream_publisher,
+        trace_sink=trace_sink,
+        model_readiness=model_readiness,
     )
     handler.attach_preview_dispatcher(dispatcher)
     return dispatcher
@@ -2379,6 +3216,133 @@ def _answer_fields(value: Any) -> tuple[str, int | None]:
     if not isinstance(text, str):
         raise ValueError("invalid_model_answer")
     return text, output_tokens if type(output_tokens) is int and output_tokens >= 0 else None
+
+
+def _native_finish_reason(value: object) -> str | None:
+    """Collapse provider output to the durable, UI-safe finite vocabulary."""
+    if value is None:
+        return "unknown"
+    if not isinstance(value, str):
+        return "unknown"
+    normalized = value.strip().lower()
+    if normalized in {"stop", "length", "content_filter"}:
+        return normalized
+    return "unknown"
+
+
+def _native_answer_decision(
+    *,
+    outcome: str,
+    prompt_version: str,
+    library_context: Any | None,
+    citation_valid_count: int,
+    citation_unknown_count: int,
+    finish_reason: str | None,
+    citation_unknown_overflow: bool = False,
+    citation_valid_labels: tuple[str, ...] = (),
+    answer_text: str | None = None,
+    observation_kind: str | None = None,
+):
+    """Build a bounded terminal snapshot from server-derived worker state."""
+    from scr.DB.schemas.native_library import NativeAnswerDecision
+
+    if outcome in {"no_context", "clarification"}:
+        decision = getattr(library_context, "decision", None)
+        return NativeAnswerDecision(
+            outcome=outcome, finish_reason=None, citation_status="not_applicable",
+            valid_citation_count=0, unknown_citation_count=0, source_count=0,
+            threshold_status=_decision_threshold_status(getattr(decision, "threshold_status", None)),
+            post_processing_status=_decision_post_processing_status(getattr(decision, "post_processing_status", None)),
+            query_status=_decision_query_status(getattr(library_context, "query_rewrite_status", None)),
+            fallback_status=outcome, prompt_version=prompt_version,
+            cited_sentence_count=0, answer_sentence_count=0, sentence_count_overflow=False,
+        )
+    decision = getattr(library_context, "decision", None)
+    # The prompt may have trimmed retrieved context to fit the real serving
+    # budget.  Terminal counts and citation validation must describe only the
+    # sources actually sent to the model, never the wider retrieval result.
+    prompt = getattr(library_context, "prompt", None)
+    sources = tuple(getattr(prompt, "sources", ()) or ())
+    threshold = _decision_threshold_status(getattr(decision, "threshold_status", None))
+    post = _decision_post_processing_status(getattr(decision, "post_processing_status", None))
+    query = _decision_query_status(getattr(library_context, "query_rewrite_status", None))
+    fallback = (
+        "reranker_fallback" if post in {"reranker_fallback", "reranker_fallback_neighbors", "reranker_fallback_neighbor_fallback"}
+        else "rewrite_fallback" if query in {"rewrite_unavailable_fallback", "rewrite_fallback"}
+        else "none"
+    )
+    cited_sentence_count, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(
+        answer_text, citation_valid_labels,
+    )
+    return NativeAnswerDecision(
+        outcome="model", finish_reason=finish_reason or "unknown",
+        citation_status=(
+            "unknown_stripped_overflow" if citation_unknown_overflow
+            else "unknown_stripped" if citation_unknown_count
+            else "valid" if citation_valid_count
+            else "missing" if sources
+            else "not_applicable"
+        ),
+        valid_citation_count=citation_valid_count,
+        unknown_citation_count=citation_unknown_count, source_count=len(sources),
+        threshold_status=threshold, post_processing_status=post, query_status=query,
+        fallback_status=fallback, prompt_version=prompt_version,
+        cited_sentence_count=cited_sentence_count,
+        answer_sentence_count=answer_sentence_count,
+        sentence_count_overflow=sentence_count_overflow,
+        observation_kind=observation_kind,
+    )
+
+
+_ANSWER_SENTENCE_BOUNDARY = re.compile(r"(?<=[.!?؟])(?:\s+|$)|\n+")
+_TRAILING_CITATION = re.compile(r"([.!?؟])\s*(\[S[1-9][0-9]*\])")
+
+
+def _citation_sentence_coverage(answer: str | None, valid_labels: tuple[str, ...]) -> tuple[int, int, bool]:
+    """Count sentence-level valid-citation coverage without grading claims.
+
+    The result is a bounded mechanical indicator only.  It does not establish
+    whether a cited sentence is medically accurate or supported by its source.
+    """
+
+    if not isinstance(answer, str) or not answer.strip():
+        return 0, 0, False
+    labels = {item for item in valid_labels if isinstance(item, str) and re.fullmatch(r"S[1-9][0-9]*", item)}
+    # Providers conventionally append [S1] after a sentence terminator. Move
+    # that marker immediately before the terminator for segmentation only, so
+    # it still belongs to the factual sentence rather than the next one.
+    segmented = _TRAILING_CITATION.sub(r"\2\1", answer)
+    sentences = [item.strip() for item in _ANSWER_SENTENCE_BOUNDARY.split(segmented) if item.strip()]
+    raw_total = len(sentences)
+    raw_cited = sum(
+        1 for sentence in sentences
+        if any(f"[{label}]" in sentence for label in labels)
+    )
+    overflow = raw_total > 255 or raw_cited > 255
+    return min(raw_cited, 255), min(raw_total, 255), overflow
+
+
+def _decision_threshold_status(value: object) -> str:
+    if value == "not_configured":
+        return "not_configured"
+    if value == "configured":
+        return "configured"
+    if isinstance(value, str) and value.startswith("evaluated:"):
+        return "evaluated"
+    return "not_applicable"
+
+
+def _decision_post_processing_status(value: object) -> str:
+    valid = {
+        "vector_baseline", "reranked", "reranker_fallback", "vector_neighbors", "reranker_fallback_neighbors",
+        "neighbor_fallback", "reranked_neighbor_fallback", "reranker_fallback_neighbor_fallback",
+    }
+    return value if value in valid else "not_applicable"
+
+
+def _decision_query_status(value: object) -> str:
+    valid = {"deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback"}
+    return value if value in valid else "not_applicable"
 
 
 def _native_summary_prefix(
@@ -2405,7 +3369,13 @@ async def _generate_with_telemetry(
     messages: list[ChatMessage],
     invocation: ModelInvocation,
     on_delta: Callable[[str], Any] | None = None,
+    response_format: dict[str, Any] | None = None,
 ) -> Any:
+    arguments: dict[str, Any] = {
+        "user_id": user_id, "chat_id": chat_id, "messages": messages, "invocation": invocation,
+    }
+    if response_format is not None:
+        arguments["response_format"] = response_format
     if on_delta is not None:
         # The chat-only LangGraph adapter owns the streaming transport shape;
         # the durable worker remains responsible only for fences and storage.
@@ -2413,23 +3383,11 @@ async def _generate_with_telemetry(
 
         return await stream_chat_answer(
             llm,
-            user_id=user_id,
-            chat_id=chat_id,
-            messages=messages,
-            invocation=invocation,
+            **arguments,
             on_delta=on_delta,
         )
-    method = getattr(llm, "generate_with_telemetry", None)
-    if callable(method):
-        return await method(user_id=user_id, chat_id=chat_id, messages=messages, invocation=invocation)
-    return await llm.generate(user_id=user_id, chat_id=chat_id, messages=messages)
-
-
-async def _bind_model_answer(llm: Any, invocation: ModelInvocation) -> None:
-    recorder = getattr(llm, "_model_run_recorder", None)
-    bind = getattr(recorder, "bind_answer", None)
-    if callable(bind):
-        await bind(invocation)
+    from scr.integrations.raven_chat_service import _generate_with_telemetry as generate_answer
+    return await generate_answer(llm, **arguments)
 
 
 def _safe_failure_kind(error: BaseException) -> str:
@@ -2437,6 +3395,30 @@ def _safe_failure_kind(error: BaseException) -> str:
     # can contain student content or an upstream address.
     name = type(error).__name__.lower()
     return (name[:60] or "runtime_failure")
+
+
+def _is_transient_library_transport_failure(error: LibraryRetrievalUnavailable) -> bool:
+    """Return true only for a causal HTTP transport failure.
+
+    ``LibraryRetrievalUnavailable`` deliberately hides source/configuration and
+    provenance details from callers.  Its explicit cause still preserves the
+    local provider/Qdrant transport error.  Retrying every unavailable error
+    would repeat malformed snapshots, revoked grants, bad gateway
+    configuration, or invalid vector provenance.  In particular,
+    ``UnsupportedProtocol`` and ``LocalProtocolError`` also inherit
+    ``httpx.TransportError`` but are deterministic local configuration errors.
+    Only network, remote-protocol, and timeout causes are retryable.
+    """
+
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+            return True
+        cause = current.__cause__
+        current = cause if isinstance(cause, BaseException) else None
+    return False
 
 
 def _stage_timing(
@@ -2591,15 +3573,6 @@ def _summary_text_and_output_tokens(result: Any) -> tuple[str, int | None]:
     return str(text), output_tokens if type(output_tokens) is int and output_tokens >= 0 else None
 
 
-async def _reconcile_raven_answer_bind(llm: Any) -> None:
-    """Retry durable Raven answer attribution without a second model call."""
-
-    recorder = getattr(llm, "_model_run_recorder", None)
-    reconcile = getattr(recorder, "reconcile_raven_answer_binds", None)
-    if callable(reconcile):
-        await reconcile(limit=1)
-
-
 async def _reconcile_native_raven_answer_bind(
     llm: Any,
     *,
@@ -2652,6 +3625,9 @@ def _positive_int(name: str, default: str) -> int:
     return value
 
 
+# Retained for the stage toggles below, which are ordinary on/off feature
+# flags.  Index-profile and library-mount gates deliberately do NOT use it:
+# they go through the strict ``scr.shared.env_flags`` seam instead.
 def _environment_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -2664,10 +3640,61 @@ def _environment_bool(name: str, default: bool) -> bool:
     raise ValueError(f"{name} must be a boolean")
 
 
+def _local_query_model_settings() -> tuple[Any, str] | None:
+    """Return the explicit local query profile without affecting indexing.
+
+    The local query service is an authenticated model boundary only.  It never
+    receives an actor, lease, Qdrant filter, or persistence handle; those stay
+    in this process.  Keep the legacy Gateway path untouched unless the
+    explicit feature gate is enabled.
+    """
+
+    if not _environment_bool("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", False):
+        return None
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+
+    gateway_url = os.getenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "").strip().rstrip("/")
+    if not gateway_url:
+        raise ValueError("RAVEN_LIBRARY_QUERY_MODEL_URL is required when local query serving is enabled")
+    return QueryPathSettings.from_env(), gateway_url
+
+
+def _require_local_query_hybrid_parity_receipt() -> None:
+    """Validate the deployment-produced hybrid parity proof without probing.
+
+    The query service and backend use the same pure receipt validator.  This
+    avoids accepting a merely finite score in one process while the serving
+    boundary correctly refuses a non-identical dense/sparse result.
+    """
+
+    path_value = os.getenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH", "").strip()
+    expected_digest = os.getenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "").strip().lower()
+    if not path_value or len(expected_digest) != 64 or any(char not in "0123456789abcdef" for char in expected_digest):
+        raise ValueError("local hybrid query serving requires a verified parity receipt")
+    path = Path(path_value)
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise ValueError("local hybrid parity receipt is unavailable") from error
+    if not 2 <= len(raw) <= 16_384:
+        raise ValueError("local hybrid parity receipt is invalid")
+    try:
+        payload = json.loads(raw)
+        canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError) as error:
+        raise ValueError("local hybrid parity receipt is invalid") from error
+    if sha256(canonical).hexdigest() != expected_digest or not isinstance(payload, dict):
+        raise ValueError("local hybrid parity receipt digest is invalid")
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+    from scr.gpu_modal.query_path_inference.runtime import validate_hybrid_parity_receipt
+
+    if not validate_hybrid_parity_receipt(QueryPathSettings.from_env(), payload):
+        raise ValueError("local hybrid parity receipt is invalid")
+
+
 def _worker_model_client(chat_settings: Any, session_factory: Any, service_auth_settings: Any):
     """Build the worker client with the same signed Gateway policy as the API."""
 
-    from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
     from scr.integrations.raven_chat_service import MedMoHttpChatClient
 
     return MedMoHttpChatClient(
@@ -2683,6 +3710,12 @@ async def run_dispatcher_from_environment() -> None:
     Compose or the service supervisor runs this module separately from the API.
     Both processes share only MariaDB/Redis/Gateway configuration, not an
     in-memory queue or request task.
+
+    Native persistence is the only mode, so this is the native dispatcher.
+    The legacy projection dispatcher that used to run here when
+    ``RAVEN_NATIVE_PERSISTENCE_ENABLED`` was false could not serve any Alembic
+    revision and was retired; a ``false`` value is now refused at startup by
+    ``require_native_persistence_mode`` instead of selecting it.
     """
 
     from scr.observability import configure_observability_identity, configure_safe_namespace_logging
@@ -2693,77 +3726,10 @@ async def run_dispatcher_from_environment() -> None:
     )
     configure_safe_namespace_logging("raven.job_service")
 
-    from scr.DB.config import DatabaseSettings
-    from scr.DB.database import create_session_factory
-    from scr.integrations.raven_chat_service import (
-        MedMoHttpChatClient,
-        RavenChatService,
-        RavenChatServiceSettings,
-        RavenChatStore,
-        RedisLeaseManager,
-    )
-    from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
-    from scr.integrations.raven_persistence import RavenPersistenceAdapter, RavenPersistenceSettings, SQLAlchemyRavenChatCrud
-    from scr.integrations.raven_job_contract import RavenDeliverySettings
-    from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
-    from scr.shared.service_auth import ServiceAuthSettings
+    from scr.integrations.raven_persistence import require_native_persistence_mode
 
-    if _environment_bool("RAVEN_NATIVE_PERSISTENCE_ENABLED", False):
-        # Native composition has its own bridge-evidence port and claims only
-        # native jobs.  It never falls through to this legacy dispatcher.
-        await run_native_dispatcher_from_environment()
-        return
-
-    chat_settings = RavenChatServiceSettings.from_environment()
-    service_auth_settings = ServiceAuthSettings.from_environment()
-    session_factory = create_session_factory(DatabaseSettings.from_environment())
-    leases = RedisLeaseManager(chat_settings.redis_url)
-    llm = _worker_model_client(chat_settings, session_factory, service_auth_settings)
-    crud = SQLAlchemyRavenChatCrud(session_factory)
-    adapter = RavenPersistenceAdapter(
-        settings=RavenPersistenceSettings(site=chat_settings.site),
-        crud=crud,
-        ownership_verifier=lambda **_: True,
-    )
-    chat = RavenChatService(
-        adapter=adapter,
-        store=RavenChatStore(crud, model_used=chat_settings.medmo_model),
-        llm=llm,
-        leases=leases,
-        settings=chat_settings,
-    )
-    runtime_settings = RavenJobRuntimeSettings.from_environment()
-    if runtime_settings.generation_lease_seconds <= chat_settings.request_timeout_seconds + 5:
-        raise ValueError("RAVEN_JOB_GENERATION_LEASE_SECONDS must exceed Raven chat request timeout by at least 5 seconds")
-    # Refuse an old schema before polling: no model call may begin without the
-    # durable job fence and callback receipt columns.
-    await anyio.to_thread.run_sync(crud.verify_schema)
-    delivery = RavenBridgeDeliveryClient(
-        RavenDeliverySettings.from_environment(),
-        service_auth_settings=service_auth_settings,
-        site=chat_settings.site,
-    )
-    stream_settings = RavenStreamSettings.from_environment()
-    stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None
-    if stream_store is not None:
-        # Enabled streaming is intentionally fail-closed at process startup;
-        # once the worker is running, preview publishing remains nonfatal.
-        await stream_store.ping()
-    dispatcher = RavenJobDispatcher(
-        session_factory=session_factory,
-        chat_service=chat,
-        delivery_client=delivery,
-        settings=runtime_settings,
-        stream_publisher=RavenStreamPublisher(stream_store) if stream_store is not None else None,
-    )
-    try:
-        await dispatcher.run_forever()
-    finally:
-        await delivery.close()
-        if stream_store is not None:
-            await stream_store.close()
-        await llm.close()
-        await leases.close()
+    require_native_persistence_mode()
+    await run_native_dispatcher_from_environment()
 
 
 async def run_native_dispatcher_from_environment() -> None:
@@ -2783,13 +3749,18 @@ async def run_native_dispatcher_from_environment() -> None:
     )
     configure_safe_namespace_logging("raven.job_service")
 
-    if not _environment_bool("RAVEN_NATIVE_PERSISTENCE_ENABLED", False):
-        raise RuntimeError("native dispatcher is disabled")
+    from scr.integrations.raven_persistence import require_native_persistence_mode
+
+    require_native_persistence_mode()
+    # P11: refuse startup on a forbidden tracing configuration before any
+    # resource is opened.  Disabled (the default) returns the null sink and
+    # constructs no exporter; enabled refuses until an exporter backend and a
+    # job-trace loader are approved and composed here.
+    trace_sink = job_trace_sink_from_environment(loader_factory=None, exporter_factory=None)
 
     from scr.DB.config import DatabaseSettings
     from scr.DB.database import create_session_factory
     from scr.integrations.frappe_native_reader import build_native_raven_runtime_ports
-    from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
     from scr.integrations.raven_chat_service import (
         MedMoHttpChatClient,
         RavenChatService,
@@ -2802,8 +3773,6 @@ async def run_native_dispatcher_from_environment() -> None:
         RavenPersistenceSettings,
         SQLAlchemyRavenChatCrud,
     )
-    from scr.integrations.raven_job_contract import RavenDeliverySettings
-    from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
     from scr.shared.service_auth import ServiceAuthSettings
 
     chat_settings = RavenChatServiceSettings.from_environment()
@@ -2814,18 +3783,19 @@ async def run_native_dispatcher_from_environment() -> None:
     delivery: RavenBridgeDeliveryClient | None = None
     stream_store = None
     ports = None
+    library_search_pipeline = None
+    library_reranker = None
+    library_context_assembler = None
+    model_readiness: ModelGatewayReadiness | None = None
     try:
         crud = SQLAlchemyRavenChatCrud(session_factory)
-        adapter = RavenPersistenceAdapter(
-            settings=RavenPersistenceSettings(site=chat_settings.site),
-            crud=crud,
-            # Native jobs are independently authorized by the bridge reader;
-            # this adapter is retained only for shared chat-model plumbing.
-            ownership_verifier=lambda **_: True,
-        )
+        # Native jobs are independently authorized by the bridge reader; the
+        # adapter is retained only for shared chat-model plumbing (site and
+        # deterministic identifiers).
+        adapter = RavenPersistenceAdapter(settings=RavenPersistenceSettings(site=chat_settings.site))
         chat = RavenChatService(
             adapter=adapter,
-            store=RavenChatStore(crud, model_used=chat_settings.medmo_model),
+            store=RavenChatStore(crud),
             llm=llm,
             leases=leases,
             settings=chat_settings,
@@ -2849,6 +3819,20 @@ async def run_native_dispatcher_from_environment() -> None:
         stream_store = RedisRavenStreamEventStore(stream_settings) if stream_settings.enabled else None
         if stream_store is not None:
             await stream_store.ping()
+        library_context_assembler, library_search_pipeline, library_reranker = compose_native_library_context(
+            session_factory=session_factory,
+            service_auth_settings=service_auth_settings,
+            expected_site=chat_settings.site,
+        )
+        native_memory = None
+        if _environment_bool("RAVEN_LANGGRAPH_MEMORY_ENABLED", False):
+            from scr.stores.Orchestration.native_checkpoint import NativeMySQLCheckpoints
+            from scr.stores.Orchestration.native_langgraph_memory import NativeLangGraphMemory
+            checkpoints = NativeMySQLCheckpoints(session_factory)
+            await anyio.to_thread.run_sync(checkpoints.check_ready)
+            native_memory = NativeLangGraphMemory(session_factory=session_factory, checkpoints=checkpoints, renderer=chat._memory)
+        if runtime_settings.model_cold_start_budget_seconds > 0:
+            model_readiness = ModelGatewayReadiness(gateway_url=chat_settings.model_gateway_url)
         dispatcher = create_native_raven_dispatcher(
             session_factory=session_factory,
             chat_service=chat,
@@ -2856,19 +3840,525 @@ async def run_native_dispatcher_from_environment() -> None:
             settings=runtime_settings,
             history_provider=ports.history_provider,
             stream_publisher=RavenStreamPublisher(stream_store) if stream_store is not None else None,
+            library_context_assembler=library_context_assembler,
+            image_resolver=ports.client,
+            native_answer_evidence_factory=_native_answer_evidence_repository,
+            native_memory=native_memory,
+            trace_sink=trace_sink,
+            model_readiness=model_readiness,
         )
-        await dispatcher.run_forever()
+        async with running_job_trace_sink(trace_sink):
+            await dispatcher.run_forever()
     finally:
+        if model_readiness is not None:
+            with suppress(Exception):
+                await model_readiness.close()
         await _close_native_runner_resources(
             delivery=delivery,
             stream_store=stream_store,
             ports=ports,
+            library_context_assembler=library_context_assembler,
+            library_search_pipeline=library_search_pipeline,
+            library_reranker=library_reranker,
             llm=llm,
             leases=leases,
         )
 
 
-async def _close_native_runner_resources(*, delivery: Any, stream_store: Any, ports: Any, llm: Any, leases: Any) -> None:
+class _NativeLibraryActorResolver:
+    """Bridge fresh Frappe evidence to the worker's narrow retrieval actor port."""
+
+    def __init__(self, *, identity_resolver: Any, expected_site: str) -> None:
+        self._identity_resolver = identity_resolver
+        self._expected_site = expected_site
+
+    def resolve_native_actor(
+        self, *, owner_user_id: str, site: str, channel_id: str, course_ref: str
+    ) -> Any:
+        if site != self._expected_site or not isinstance(channel_id, str) or not channel_id:
+            raise LibraryAccessDenied("native library source is not bound to this site")
+        from scr.integrations.library_access import LibraryIdentityDenied, LibraryIdentityUnavailable
+
+        try:
+            actor = self._identity_resolver.resolve(owner_user_id=owner_user_id)
+        except LibraryIdentityDenied as error:
+            raise LibraryAccessDenied("native library access is no longer permitted") from error
+        except LibraryIdentityUnavailable as error:
+            raise LibraryRetrievalUnavailable("native library identity is unavailable") from error
+        except Exception as error:
+            raise LibraryRetrievalUnavailable("native library identity is unavailable") from error
+        if (
+            getattr(actor, "owner_user_id", None) != owner_user_id
+            or not callable(getattr(actor, "permits_course", None))
+            or not actor.permits_course(course_ref)
+        ):
+            raise LibraryAccessDenied("native library course access is no longer permitted")
+        return actor
+
+
+def _library_rerank_timeout_seconds() -> float:
+    """Reserve a bounded post-search window only when reranking is enabled."""
+
+    timeout = _positive_float("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    if timeout > 60:
+        raise ValueError("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS must not exceed 60")
+    return timeout
+
+
+def _library_neighbor_timeout_seconds() -> float:
+    """Bound manifest-adjacent scoring inside the selected-source envelope."""
+
+    timeout = _positive_float("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
+    if timeout > 60:
+        raise ValueError("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS must not exceed 60")
+    return timeout
+
+
+def _library_neighbors_evaluation_hash() -> str | None:
+    """Require a frozen retrieval-only development artifact before enabling neighbors."""
+
+    if not _environment_bool("RAVEN_LIBRARY_NEIGHBORS_ENABLED", False):
+        return None
+    value = os.getenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "").strip().lower()
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise ValueError("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 must be a frozen SHA-256 artifact hash")
+    return value
+
+
+def _library_diversity_evaluation_hash() -> str | None:
+    """Keep page diversity disabled until a frozen development comparison exists."""
+
+    if not _environment_bool("RAVEN_LIBRARY_DIVERSITY_ENABLED", False):
+        return None
+    value = os.getenv("RAVEN_LIBRARY_DIVERSITY_EVALUATION_SHA256", "").strip().lower()
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise ValueError("RAVEN_LIBRARY_DIVERSITY_EVALUATION_SHA256 must be a frozen SHA-256 artifact hash")
+    return value
+
+
+def _library_query_rewrite_timeout_seconds() -> float:
+    """Bound the optional auxiliary rewrite before any selected-source search."""
+
+    timeout = _positive_float("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS", "12")
+    if timeout > 30:
+        raise ValueError("RAVEN_LIBRARY_QUERY_REWRITE_TIMEOUT_SECONDS must not exceed 30")
+    return timeout
+
+
+def _library_query_rewrite_evaluation_hash() -> str | None:
+    """Require frozen development evidence before spending an auxiliary call."""
+
+    if not _environment_bool("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", False):
+        return None
+    value = os.getenv("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256", "").strip().lower()
+    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+        raise ValueError("RAVEN_LIBRARY_QUERY_REWRITE_EVALUATION_SHA256 must be a frozen SHA-256 artifact hash")
+    return value
+
+
+def native_library_runtime_policy_evidence() -> dict[str, Any]:
+    """Return the resolved, non-secret selected-library policy.
+
+    This is deliberately built from the same validated environment helpers
+    used by the native dispatcher composition.  Evaluation records it before
+    a paid call so a mounted policy file cannot silently describe a different
+    threshold, ranker, or retrieval mode.  It contains no paths, URLs, or
+    credentials.
+    """
+
+    from scr.stores.library.evaluation_calibration import load_enabled_dense_calibration_from_environment
+    from scr.stores.library.medmo_prompt_tokenizer import load_enabled_medmo_prompt_token_counter
+
+    from scr.stores.library.reranker_calibration import load_reranker_calibration
+
+    reranker_calibration = load_reranker_calibration()
+    local_query = _local_query_model_settings()
+    dense_calibration = load_enabled_dense_calibration_from_environment()
+    # Strict, shared parse: the API process and the ingestion worker refuse
+    # to start on an unrecognised value, so this query path must refuse the
+    # same input rather than tolerantly reading it as on or off.
+    hybrid_enabled = library_hybrid_enabled_from_environment()
+    if local_query is not None and hybrid_enabled:
+        _require_local_query_hybrid_parity_receipt()
+    rerank_enabled = _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False)
+    if reranker_calibration is not None and not rerank_enabled:
+        raise ValueError("reranker calibration requires the reranker")
+    neighbors_hash = _library_neighbors_evaluation_hash()
+    diversity_hash = _library_diversity_evaluation_hash()
+    rewrite_hash = _library_query_rewrite_evaluation_hash()
+    dense_sha256 = (
+        os.getenv("RAVEN_LIBRARY_DENSE_CALIBRATION_SHA256", "").strip().lower()
+        if dense_calibration is not None
+        else None
+    )
+    structured_enabled = _structured_answer_profile_enabled()
+    prompt_token_counter = load_enabled_medmo_prompt_token_counter()
+    local_query_evidence: dict[str, Any] | None = None
+    if local_query is not None:
+        settings, _url = local_query
+        canonical_settings = json.dumps(
+            settings.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        local_query_evidence = {
+            "enabled": True,
+            "settings_sha256": sha256(canonical_settings).hexdigest(),
+            "embedding_contract": {
+                "repository": settings.index_embedding_repository,
+                "revision": settings.index_embedding_revision,
+                "dimensions": settings.index_embedding_dimensions,
+                "max_length": settings.index_embedding_max_length,
+                "l2_normalized": settings.index_embeddings_l2_normalized,
+            },
+            "retrieval_timeout_seconds": settings.retrieval_timeout_seconds,
+            "lease_seconds": settings.lease_seconds,
+            "end_to_end_timeout_seconds": settings.end_to_end_timeout_seconds,
+            "llm_timeout_seconds": settings.llm_timeout_seconds,
+            "max_new_tokens": settings.max_new_tokens,
+            "rerank_candidates": 50,
+            "rerank_keep": 5,
+            "hybrid_parity_receipt_sha256": (
+                os.getenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "").strip().lower()
+                if hybrid_enabled
+                else None
+            ),
+        }
+    evidence = {
+        "collection_policy_version": "hybrid-v1" if hybrid_enabled else "qdrant-v1",
+        # Bind the complete bilingual answer instruction contract, rather than
+        # treating a model-version change as equivalent prompt evidence.
+        "prompt_contract": dict(source_grounded_prompt_contract_evidence()),
+        "extraction_quality_policy": pdf_extraction_quality_policy_evidence(),
+        "structured_answer": (
+            {"enabled": True, "contract_sha256": sha256(json.dumps(
+                {"source_grounded_response_format": _structured_answer_response_format(),
+                 "source_grounded_instruction": _structured_answer_instruction(),
+                 "visual_only_response_format": _structured_answer_response_format(allow_visual_observation=True),
+                 "visual_only_instruction": _structured_answer_instruction(allow_visual_observation=True)},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            ).encode("utf-8")).hexdigest()}
+            if structured_enabled else {"enabled": False}
+        ),
+        "image_prompt": {"enabled": True, **native_image_prompt_contract_evidence()},
+        "prompt_tokenizer": (
+            {
+                "enabled": True,
+                "revision": prompt_token_counter.revision,
+                "tokenizer_sha256": prompt_token_counter.tokenizer_sha256,
+                "tokenizer_config_sha256": prompt_token_counter.tokenizer_config_sha256,
+                "chat_template_sha256": prompt_token_counter.chat_template_sha256,
+            }
+            if prompt_token_counter is not None else {"enabled": False}
+        ),
+        "dense_calibration": (
+            {
+                "enabled": True,
+                "sha256": dense_sha256,
+                "calibration_version": dense_calibration.calibration_version,
+                "min_score": dense_calibration.min_score,
+            }
+            if dense_calibration is not None
+            else {"enabled": False}
+        ),
+        "reranker_calibration": (
+            {"enabled": True,
+             "sha256": os.environ["RAVEN_LIBRARY_RERANK_CALIBRATION_SHA256"],
+             "calibration_version": reranker_calibration.version,
+             "min_relevance": reranker_calibration.min_relevance,
+             "format": "reranker-calibration-v2",
+             "evidence_sha256": reranker_calibration.evidence_sha256,
+             "development_dataset_sha256": reranker_calibration.development_dataset_sha256,
+             "transform": "sigmoid-v1"}
+            if reranker_calibration is not None else {"enabled": False}
+        ),
+        "rerank": (
+            {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds()}
+            if rerank_enabled
+            else {"enabled": False}
+        ),
+        "hybrid": {"enabled": hybrid_enabled},
+        "neighbors": (
+            {
+                "enabled": True,
+                "timeout_seconds": _library_neighbor_timeout_seconds(),
+                "evaluation_sha256": neighbors_hash,
+            }
+            if neighbors_hash is not None
+            else {"enabled": False}
+        ),
+        "diversity": (
+            {"enabled": True, "evaluation_sha256": diversity_hash}
+            if diversity_hash is not None
+            else {"enabled": False}
+        ),
+        "query_rewrite": (
+            {
+                "enabled": True,
+                "timeout_seconds": _library_query_rewrite_timeout_seconds(),
+                "evaluation_sha256": rewrite_hash,
+            }
+            if rewrite_hash is not None
+            else {"enabled": False}
+        ),
+    }
+    if local_query_evidence is not None:
+        evidence["local_query"] = local_query_evidence
+    return evidence
+
+
+class _NativeLibrarySearchResources:
+    """Close dense and optional hybrid search transports as one owner.
+
+    The retrieval service selects only a homogeneous, server-derived profile
+    per job.  This object exists solely because the dispatcher lifecycle owns
+    both transports when hybrid is explicitly enabled.
+    """
+
+    def __init__(self, *, dense: Any, hybrid: Any | None = None) -> None:
+        self._dense = dense
+        self._hybrid = hybrid
+
+    def close(self) -> None:
+        try:
+            self._dense.close()
+        finally:
+            if self._hybrid is not None:
+                self._hybrid.close()
+
+
+def compose_native_library_context(
+    *, session_factory: Any, service_auth_settings: Any, expected_site: str
+) -> tuple[Any | None, Any | None, Any | None]:
+    """Compose selected-source retrieval only in the explicit isolated runtime.
+
+    Historical jobs with no library selection still use normal Raven chat.  A
+    selected job fails closed if this concrete runtime was not configured.
+    """
+
+    if not library_runtime_enabled_from_environment():
+        return None, None, None
+    if os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower() != "isolated":
+        raise RuntimeError("native library retrieval requires explicit isolated configuration")
+    from scr.integrations.library_access import RavenLibraryIdentityResolver
+    from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
+    from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
+    from scr.stores.library.management import LibraryManagementService
+    from scr.stores.library.medmo_prompt_tokenizer import resolve_prompt_token_counter
+    from scr.stores.library.evaluation_calibration import load_enabled_dense_calibration_from_environment
+    from scr.stores.library.neighbors import LibraryManifestNeighbors
+    from scr.stores.library.search_pipeline import LibrarySearchPipeline, build_library_search_embedding_http_client
+    from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
+    from scr.stores.library.qdrant import LibraryQdrantStore
+    from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
+
+    local_query = _local_query_model_settings()
+    # Exact serving tokenizer by default; conservative UTF-8 upper bound when
+    # its hash-pinned artifacts are unavailable.  Never a word-count estimate.
+    prompt_token_counter = resolve_prompt_token_counter()
+    # Strict, shared parse: the API process and the ingestion worker refuse
+    # to start on an unrecognised value, so this query path must refuse the
+    # same input rather than tolerantly reading it as on or off.
+    hybrid_enabled = library_hybrid_enabled_from_environment()
+    # Hybrid routing requires a deployment-produced, read-only same-model
+    # parity proof.  Until it exists, fail before any Qdrant or provider I/O;
+    # do not silently substitute dense retrieval for an explicit hybrid node.
+    if local_query is not None and hybrid_enabled:
+        _require_local_query_hybrid_parity_receipt()
+
+    dense_calibration = load_enabled_dense_calibration_from_environment()
+    # RRF is an ordering signal, never a dense similarity.  Refuse an
+    from scr.stores.library.reranker_calibration import load_reranker_calibration
+    reranker_calibration = load_reranker_calibration()
+    if reranker_calibration is not None and not _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False):
+        raise ValueError("reranker calibration requires the reranker")
+    # accidental cosine cutoff rather than silently filtering hybrid results.
+    if hybrid_enabled and dense_calibration is not None:
+        raise ValueError("dense library calibration cannot be used with hybrid retrieval")
+
+    local_settings = local_query[0] if local_query is not None else None
+    local_query_url = local_query[1] if local_query is not None else None
+    retrieval_envelope_seconds = (
+        float(local_settings.retrieval_timeout_seconds) if local_settings is not None else 120.0
+    )
+    lease_seconds = int(local_settings.lease_seconds) if local_settings is not None else 180
+    rerank_timeout = (
+        _library_rerank_timeout_seconds()
+        if _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False)
+        else 0.0
+    )
+    neighbor_timeout = (
+        _library_neighbor_timeout_seconds()
+        if _library_neighbors_evaluation_hash() is not None
+        else 0.0
+    )
+    post_processing_reserve = rerank_timeout + neighbor_timeout
+    if post_processing_reserve >= retrieval_envelope_seconds:
+        raise ValueError("library post-processing reserve must leave vector retrieval time")
+    vector_deadline_seconds = retrieval_envelope_seconds - post_processing_reserve
+
+    qdrant = LibraryQdrantStore()
+    search = LibrarySearchPipeline(
+        qdrant=qdrant,
+        embedder=ModalBGEEmbeddingProvider(
+            service_auth_settings=service_auth_settings,
+            http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
+            **({"gateway_url": local_query_url} if local_query_url is not None else {}),
+        ),
+        **(
+            {
+                "qdrant_timeout_seconds": local_settings.qdrant_timeout_seconds,
+                "safe_retry_count": local_settings.safe_retry_count,
+                "safe_retry_backoff_seconds": local_settings.safe_retry_backoff_seconds,
+            }
+            if local_settings is not None
+            else {}
+        ),
+    )
+    hybrid_search = None
+    if hybrid_enabled:
+        from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+        from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
+        from scr.stores.library.search_pipeline import HybridLibraryPipelineReadiness, HybridLibrarySearchPipeline
+
+        hybrid_readiness = None
+        try:
+            hybrid_readiness = HybridLibraryPipelineReadiness(
+                qdrant=LibraryHybridQdrantStore(),
+                embedder=ModalBGEHybridEmbeddingProvider(
+                    service_auth_settings=service_auth_settings,
+                    http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
+                    **({"gateway_url": local_query_url} if local_query_url is not None else {}),
+                ),
+            )
+            # This only checks pre-provisioned named collections and local
+            # signed-client configuration.  It never creates a collection or
+            # invokes an embedding model during dispatcher startup.
+            hybrid_readiness.check_ready()
+            hybrid_search = HybridLibrarySearchPipeline(
+                qdrant=LibraryHybridQdrantStore(),
+                embedder=ModalBGEHybridEmbeddingProvider(
+                    service_auth_settings=service_auth_settings,
+                    http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
+                    **({"gateway_url": local_query_url} if local_query_url is not None else {}),
+                ),
+                **(
+                    {
+                        "qdrant_timeout_seconds": local_settings.qdrant_timeout_seconds,
+                        "safe_retry_count": local_settings.safe_retry_count,
+                        "safe_retry_backoff_seconds": local_settings.safe_retry_backoff_seconds,
+                    }
+                    if local_settings is not None
+                    else {}
+                ),
+            )
+        except BaseException:
+            if hybrid_search is not None:
+                hybrid_search.close()
+            search.close()
+            raise
+        finally:
+            if hybrid_readiness is not None:
+                hybrid_readiness.close()
+    # The current neighbor port queries only dense collections with a dense
+    # vector.  Do not silently ignore an administrator's explicit hybrid
+    # neighbor flag or pass a hybrid result through a dense collection.
+    if hybrid_enabled and _library_neighbors_evaluation_hash() is not None:
+        if hybrid_search is not None:
+            hybrid_search.close()
+        search.close()
+        raise ValueError("hybrid library neighbors are not implemented")
+    reranker = None
+    neighbors = None
+    query_rewriter = None
+    query_rewrite_policy = QueryRewritePolicy()
+    diversity_enabled = _library_diversity_evaluation_hash() is not None
+    retrieval_policy = RetrievalPolicy(
+        diversity_enabled=diversity_enabled,
+        search_deadline_seconds=vector_deadline_seconds,
+        lease_seconds=lease_seconds,
+        min_reranker_relevance=reranker_calibration.min_relevance if reranker_calibration else None,
+        reranker_calibration_version=reranker_calibration.version if reranker_calibration else None,
+        **(
+            {"min_score": dense_calibration.min_score, "calibration_version": dense_calibration.calibration_version}
+            if dense_calibration is not None
+            else {}
+        )
+    )
+    if rerank_timeout:
+        # Reserve the reranker window from the same retrieval
+        # envelope. A failed reranker terminates retrieval; it does not
+        # silently substitute uncalibrated dense or fused ordering.
+        reranker = ModalBGEReranker(
+            service_auth_settings=service_auth_settings,
+            request_timeout_seconds=rerank_timeout,
+            **({"gateway_url": local_query_url} if local_query_url is not None else {}),
+        )
+        try:
+            reranker.validate_configuration()
+        except Exception:
+            reranker.close()
+            raise
+    if neighbor_timeout:
+        neighbors = LibraryManifestNeighbors(qdrant=qdrant, deadline_seconds=neighbor_timeout)
+    if _library_query_rewrite_evaluation_hash() is not None:
+        query_rewriter = ModalMedMoQueryRewriter(
+            service_auth_settings=service_auth_settings,
+            request_timeout_seconds=_library_query_rewrite_timeout_seconds(),
+        )
+        try:
+            query_rewriter.validate_configuration()
+        except Exception:
+            query_rewriter.close()
+            raise
+        query_rewrite_policy = QueryRewritePolicy(enabled=True)
+    retrieval = AuthorizedLibraryRetrievalService(
+        management=LibraryManagementService(session_factory),
+        search=search,
+        hybrid_search=hybrid_search,
+        post_processor=(
+            BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors)
+            if reranker is not None or neighbors is not None
+            else None
+        ),
+    )
+    return (
+        NativeLibraryContextAssembler(
+            actor_resolver=_NativeLibraryActorResolver(
+                identity_resolver=RavenLibraryIdentityResolver(session_factory), expected_site=expected_site
+            ),
+            retrieval=retrieval,
+            policy=retrieval_policy,
+            image_context_policy=isolated_medmo_vision_context_policy(),
+            **({"token_counter": prompt_token_counter} if prompt_token_counter is not None else {}),
+            **(
+                {
+                    "serving_context_tokens": local_settings.sglang_context_length,
+                    "max_answer_tokens": local_settings.max_new_tokens,
+                }
+                if local_settings is not None
+                else {}
+            ),
+            query_rewriter=query_rewriter,
+            query_rewrite_policy=query_rewrite_policy,
+        ),
+        (
+            _NativeLibrarySearchResources(dense=search, hybrid=hybrid_search)
+            if hybrid_search is not None
+            else search
+        ),
+        reranker,
+    )
+
+
+def _native_answer_evidence_repository(session: Any) -> Any:
+    """Build the retrieval-provenance writer for one dispatcher transaction."""
+
+    return native_answer_evidence.NativeAnswerEvidenceRepository(session)
+
+
+async def _close_native_runner_resources(
+    *, delivery: Any, stream_store: Any, ports: Any, library_context_assembler: Any,
+    library_search_pipeline: Any, library_reranker: Any, llm: Any, leases: Any
+) -> None:
     """Close every native-runner resource even when an earlier close fails."""
 
     try:
@@ -2880,10 +4370,22 @@ async def _close_native_runner_resources(*, delivery: Any, stream_store: Any, po
                 await stream_store.close()
         finally:
             try:
-                if ports is not None:
-                    ports.close()
+                if library_context_assembler is not None:
+                    library_context_assembler.close()
             finally:
                 try:
-                    await llm.close()
+                    if library_search_pipeline is not None:
+                        library_search_pipeline.close()
                 finally:
-                    await leases.close()
+                    try:
+                        if library_reranker is not None:
+                            library_reranker.close()
+                    finally:
+                        try:
+                            if ports is not None:
+                                ports.close()
+                        finally:
+                            try:
+                                await llm.close()
+                            finally:
+                                await leases.close()

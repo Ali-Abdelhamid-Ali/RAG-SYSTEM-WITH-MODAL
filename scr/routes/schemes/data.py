@@ -1,15 +1,19 @@
 """Schemas for a student's private file catalog and ingestion commands."""
 
-from typing import Any
-
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field
 
 
 class WebIngestRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    chat_id: str = Field(min_length=1, max_length=128)
+    # The isolated library binds course/idempotency metadata under its service
+    # signature.  The legacy ``chat_id`` field was removed on 2026-10-06 with
+    # the parent-catalog branch that read it; the bridge never sent it.
     url: AnyHttpUrl
+    course_ref: str | None = Field(default=None, min_length=1, max_length=255)
+    chapter_ref: str | None = Field(default=None, min_length=1, max_length=255)
+    title: str | None = Field(default=None, min_length=1, max_length=512)
+    idempotency_key: str | None = Field(default=None, min_length=16, max_length=128)
 
 
 class PrivateFileResponse(BaseModel):
@@ -17,7 +21,7 @@ class PrivateFileResponse(BaseModel):
 
     file_id: str
     filename: str
-    token_count: int = 0
+    token_count: int | None = None
     storage_mode: str
     created_at: str
     status: str
@@ -30,11 +34,3 @@ class PrivateFileListResponse(BaseModel):
     items: list[PrivateFileResponse] = Field(default_factory=list)
     next_cursor: str | None = None
     total: int | None = None
-
-    @classmethod
-    def from_catalog(cls, value: dict[str, Any]) -> "PrivateFileListResponse":
-        return cls(
-            items=value.get("items", value.get("files", [])),
-            next_cursor=value.get("next_cursor"),
-            total=value.get("total"),
-        )

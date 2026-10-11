@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from math import exp, isfinite
 from typing import Any
 
 import anyio
 
-from scr.stores.access.backend_client import StudentAccessContext
+# Same slice (``answering``): the durable citation read side.  A module
+# import, so a test can replace ``NativeAnswerEvidenceRepository`` on it.
+import scr.DB.crud.native_answer_evidence as native_answer_evidence
+from scr.stores.access import StudentAccessContext
+from scr.DB.schemas.raven_provenance import RavenMessageRef
 
 
 class RavenMetadataService:
@@ -17,12 +22,12 @@ class RavenMetadataService:
 
     async def job_status(
         self, *, owner_user_id: str, channel_id: str, question_message_id: str, source_revision: int = 0
-    ) -> dict[str, str]:
+    ) -> dict[str, object]:
         """Return safe state only for the bridge-verified source event."""
 
         access = _access(owner_user_id)
 
-        def read() -> dict[str, str]:
+        def read() -> dict[str, object]:
             from scr.DB.crud.jobs import RagChatJobWorkerStore
 
             status = RagChatJobWorkerStore(self._session_factory).get_owned_answer_job(
@@ -35,7 +40,12 @@ class RavenMetadataService:
             if status is None:
                 raise PermissionError("job is not accessible")
             state = _public_job_state(status.state, status.failure_kind)
-            return {"job_id": str(status.id), "status": state, "updated_at": _utc_rfc3339(status.updated_at)}
+            return {
+                "job_id": str(status.id),
+                "status": state,
+                "updated_at": _utc_rfc3339(status.updated_at),
+                "terminal": _public_terminal_answer_metadata(getattr(status, "answer_decision", None)),
+            }
 
         return await anyio.to_thread.run_sync(read)
 
@@ -59,18 +69,164 @@ class RavenMetadataService:
 
         return await anyio.to_thread.run_sync(cancel)
 
-    async def active_facts(self, *, owner_user_id: str, limit: int) -> list[dict[str, str]]:
-        """List only the requesting student's explicitly approved active facts."""
+    async def library_citations(self, *, question) -> list[dict[str, object]]:
+        """Return only durable, display-safe citations for one verified source revision."""
+
+        def read() -> list[dict[str, object]]:
+            with self._session_factory() as session:
+                citations = native_answer_evidence.NativeAnswerEvidenceRepository(
+                    session
+                ).list_delivered_native_library_citations(question=question)
+            return [_citation_response(citation) for citation in citations]
+
+        return await anyio.to_thread.run_sync(read)
+
+    async def library_citations_for_reply(
+        self, *, owner_user_id: str, channel_id: str, reply_message_id: str
+    ) -> dict[str, object]:
+        """Return display-safe citations or an exact durable receipt state."""
+
+        answer = RavenMessageRef(
+            owner_user_id=owner_user_id.strip(),
+            site=self._adapter.site,
+            channel_id=channel_id.strip(),
+            message_id=reply_message_id.strip(),
+        )
+
+        def read() -> dict[str, object]:
+            with self._session_factory() as session:
+                repository = native_answer_evidence.NativeAnswerEvidenceRepository(session)
+                state = repository.native_library_citation_state_for_reply(answer=answer)
+                citations = (
+                    repository.list_delivered_native_library_citations_for_reply(answer=answer)
+                    if state == "available"
+                    else ()
+                )
+            return {
+                "state": state,
+                "citations": [_citation_response(citation) for citation in citations],
+            }
+
+        return await anyio.to_thread.run_sync(read)
+
+    async def library_relevance_for_reply(
+        self, *, owner_user_id: str, channel_id: str, reply_message_id: str
+    ) -> dict[str, object]:
+        """Return label-only reranker metadata for one authenticated reply."""
+
+        result = await self.library_citations_for_reply(
+            owner_user_id=owner_user_id, channel_id=channel_id, reply_message_id=reply_message_id,
+        )
+        # The citation projection intentionally does not serialize this raw
+        # score. It remains available here only as paired, label-only metadata
+        # after the same durable owner/reply check.
+        answer = RavenMessageRef(
+            owner_user_id=owner_user_id.strip(), site=self._adapter.site,
+            channel_id=channel_id.strip(), message_id=reply_message_id.strip(),
+        )
+
+        def read() -> list[dict[str, object]]:
+            with self._session_factory() as session:
+                citations = native_answer_evidence.NativeAnswerEvidenceRepository(
+                    session
+                ).list_delivered_native_library_citations_for_reply(answer=answer)
+            return [_relevance_response(citation) for citation in citations]
+
+        if result["state"] != "available":
+            return {"state": result["state"], "sources": []}
+        return {"state": "available", "sources": await anyio.to_thread.run_sync(read)}
+
+    async def terminal_answer_for_reply(
+        self, *, owner_user_id: str, channel_id: str, reply_message_id: str
+    ) -> dict[str, object]:
+        """Read only an exact reply's fenced terminal decision projection."""
 
         access = _access(owner_user_id)
 
-        def read() -> list[dict[str, str]]:
+        def read() -> dict[str, object]:
             from scr.DB.crud.jobs import RagChatJobWorkerStore
 
-            facts = RagChatJobWorkerStore(self._session_factory).list_active_facts(access=access, limit=limit)
-            return [{"fact_id": str(fact.id), "kind": fact.kind, "content": fact.content} for fact in facts]
+            status = RagChatJobWorkerStore(self._session_factory).get_owned_native_answer_decision_for_reply(
+                access=access,
+                site=self._adapter.site,
+                channel_id=channel_id.strip(),
+                raven_reply_message_id=reply_message_id.strip(),
+            )
+            if status.state not in {"pending", "available", "none"}:
+                raise RuntimeError("native terminal state is invalid")
+            return {
+                "state": status.state,
+                "terminal": _public_terminal_answer_metadata(status.answer_decision),
+            }
 
         return await anyio.to_thread.run_sync(read)
+
+
+def _citation_response(citation) -> dict[str, object]:
+    """Expose pages only for a true multi-page citation; old clients stay valid."""
+
+    result: dict[str, object] = {
+        "label": citation.label,
+        "title": citation.title,
+        "page_number_zero_based": citation.page_number_zero_based,
+        "rank": citation.rank,
+        "scope": citation.scope,
+    }
+    pages = getattr(citation, "page_numbers_zero_based", None)
+    if pages is not None:
+        result["page_numbers_zero_based"] = list(pages)
+    return result
+
+
+def _relevance_response(citation) -> dict[str, object]:
+    raw = getattr(citation, "reranker_score", None)
+    result: dict[str, object] = {"label": citation.label}
+    if raw is not None:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not isfinite(float(raw)):
+            raise RuntimeError("stored reranker score is invalid")
+        score = float(raw)
+        relevance = 1.0 / (1.0 + exp(-score)) if score >= 0 else exp(score) / (1.0 + exp(score))
+        result.update({
+            "reranker_score": score,
+            "reranker_relevance": relevance,
+            "reranker_relevance_transform": "sigmoid-v1",
+        })
+    return result
+
+
+def _public_terminal_answer_metadata(decision: object) -> dict[str, str | None] | None:
+    """Project the fenced answer decision to the tiny bridge/UI contract."""
+
+    if decision is None:
+        return None
+    outcome = getattr(decision, "outcome", None)
+    finish_reason = getattr(decision, "finish_reason", None)
+    fallback_status = getattr(decision, "fallback_status", None)
+    if outcome not in {"model", "no_context", "clarification"}:
+        return None
+    if fallback_status not in {"none", "reranker_fallback", "rewrite_fallback", "no_context", "clarification"}:
+        return None
+    if outcome in {"no_context", "clarification"}:
+        if finish_reason is not None or fallback_status != outcome:
+            return None
+    elif finish_reason not in {"stop", "length", "content_filter", "unknown"} or fallback_status in {"no_context", "clarification"}:
+        return None
+    result: dict[str, str | None] = {
+        "outcome": outcome,
+        "finish_reason": finish_reason,
+        "fallback_status": fallback_status,
+    }
+    observation_kind = getattr(decision, "observation_kind", None)
+    if observation_kind is not None:
+        if (
+            observation_kind != "visual_observation"
+            or outcome != "model"
+            or finish_reason not in {"stop", "length", "content_filter", "unknown"}
+            or fallback_status in {"no_context", "clarification"}
+        ):
+            return None
+        result["observation_kind"] = observation_kind
+    return result
 
 
 

@@ -1,10 +1,20 @@
-"""Opt-in replay durability test against the isolated replay-only Redis service."""
+"""Opt-in replay durability test against isolated replay-only Redis.
+
+Preferred local mode: RAVEN_TEST_REPLAY_CONTAINER=rag-replay-test-<unique>,
+RAVEN_TEST_REPLAY_OWNER_TOKEN=<24+ random characters>, and a fixed loopback
+RAVEN_TEST_REPLAY_REDIS_URL. Container and its sole dedicated network must carry
+rag.test.role=service-auth-replay-durability and rag.test.owner=<same token>.
+Use Redis appendonly=yes, appendfsync=always, maxmemory-policy=noeviction.
+The caller owns creation/cleanup; this test restarts only the validated target.
+Docker ephemeral published ports can change on restart: use an explicit port.
+"""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
 import os
+import json
 import secrets
 import shlex
 import socket
@@ -26,13 +36,52 @@ pytestmark = pytest.mark.skipif(
 def _isolated_replay_url() -> str:
     value = os.environ["RAVEN_TEST_REPLAY_REDIS_URL"]
     parsed = urlsplit(value)
+    if os.getenv("RAVEN_TEST_REPLAY_OWNER_TOKEN"):
+        _owned_replay_container(value)
+        return value
     if parsed.scheme != "redis" or parsed.hostname != "raven-service-auth-replay" or parsed.port not in {None, 6379}:
         raise AssertionError("the replay durability test accepts only the isolated replay service URL")
     return value
 
 
+def _owned_replay_container(value: str) -> str:
+    """Validate a disposable, labelled loopback target before any restart."""
+    name = os.environ.get("RAVEN_TEST_REPLAY_CONTAINER", "")
+    owner = os.environ.get("RAVEN_TEST_REPLAY_OWNER_TOKEN", "")
+    parsed = urlsplit(value)
+    if not name.startswith("rag-replay-test-") or len(owner) < 24:
+        raise AssertionError("dedicated replay ownership is required")
+    if parsed.scheme != "redis" or parsed.hostname != "127.0.0.1" or not parsed.port or parsed.username or parsed.password:
+        raise AssertionError("owned replay URL must use the published loopback port")
+    def inspect(kind, target):
+        result = subprocess.run(["docker", kind, "inspect", target], check=True, capture_output=True, text=True, timeout=10)
+        return json.loads(result.stdout)[0]
+    container = inspect("container", name)
+    labels = container["Config"].get("Labels") or {}
+    expected = {"rag.test.role": "service-auth-replay-durability", "rag.test.owner": owner}
+    if any(labels.get(k) != v for k, v in expected.items()):
+        raise AssertionError("replay container ownership mismatch")
+    ports = container["NetworkSettings"].get("Ports", {}).get("6379/tcp") or []
+    if ports != [{"HostIp": "127.0.0.1", "HostPort": str(parsed.port)}]:
+        raise AssertionError("replay container port mismatch")
+    networks = container["NetworkSettings"].get("Networks", {})
+    if len(networks) != 1:
+        raise AssertionError("replay container must use one dedicated network")
+    for network in networks:
+        if not network.startswith("rag-replay-test-"):
+            raise AssertionError("replay network is not disposable")
+        network_labels = inspect("network", network).get("Labels") or {}
+        if any(network_labels.get(k) != v for k, v in expected.items()):
+            raise AssertionError("replay network ownership mismatch")
+    return container["Id"]
+
+
 def _restart_isolated_replay() -> None:
     """Restart only the named isolated replay container, never a general Redis."""
+    if os.getenv("RAVEN_TEST_REPLAY_OWNER_TOKEN"):
+        container_id = _owned_replay_container(os.environ["RAVEN_TEST_REPLAY_REDIS_URL"])
+        subprocess.run(["docker", "restart", "--time", "10", container_id], check=True, capture_output=True, timeout=20)
+        return
     container = os.getenv("RAVEN_TEST_REPLAY_CONTAINER")
     if container:
         if container != "raven_isolated-raven-service-auth-replay-1":

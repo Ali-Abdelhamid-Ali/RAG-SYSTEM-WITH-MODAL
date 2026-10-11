@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME, external_user_name
+from ..external_user import ERP_USER_NAME
 from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER, RAVEN_PROVENANCE_KEY
 
@@ -24,7 +24,7 @@ class TrainingExample(Base):
     chat_id: Mapped[UUID | None] = mapped_column(nullable=True)
     question_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
     answer_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
-    raven_owner_user_id: Mapped[str | None] = mapped_column(ERP_USER_NAME, ForeignKey(external_user_name, ondelete="CASCADE", onupdate="CASCADE"), nullable=True)
+    raven_owner_user_id: Mapped[str | None] = mapped_column(ERP_USER_NAME, nullable=True)
     raven_site: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
     raven_channel_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
     raven_question_message_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
@@ -45,7 +45,7 @@ class TrainingExample(Base):
         String(16), nullable=False, default="pending", server_default=text("'pending'")
     )
     reviewer_user_id: Mapped[str | None] = mapped_column(
-        ERP_USER_NAME, ForeignKey(external_user_name, ondelete="SET NULL", onupdate="CASCADE"), nullable=True
+        ERP_USER_NAME, nullable=True
     )
     reviewed_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
@@ -62,6 +62,11 @@ class TrainingExample(Base):
         Index("ix_training_examples_export", "dataset_version", "review_state", "eligible", "created_at", "id"),
         Index("ix_training_examples_chat_created", "chat_id", "created_at", "id"),
         Index("ix_training_examples_raven_owner_created", "raven_owner_user_id", "created_at", "id"),
+        # Replaces the index MariaDB created implicitly for the dropped
+        # ``tabUser`` foreign key. The identity retention sweep
+        # (``scr.DB.migration.purge_retired_identity``) scans by this
+        # column, so losing the index would turn it into a table scan.
+        Index("ix_training_examples_reviewer", "reviewer_user_id"),
         {
             "mysql_engine": "InnoDB",
             "mysql_charset": "utf8mb4",

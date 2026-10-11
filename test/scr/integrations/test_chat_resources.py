@@ -167,7 +167,10 @@ def test_configured_native_read_facade_requires_explicit_matching_installation()
     app = SimpleNamespace(state=SimpleNamespace(raven_native_read_enabled=False))
     request = SimpleNamespace(app=app)
 
-    assert configured_native_read_facade(request, access=access) is None
+    # There is no projection to fall back to any more: an uninstalled reader
+    # is an outage (every route maps it to 503), never ``None``.
+    with pytest.raises(RuntimeError, match="not installed"):
+        configured_native_read_facade(request, access=access)
 
     app.state.raven_native_read_enabled = True
     with pytest.raises(RuntimeError, match="not configured"):

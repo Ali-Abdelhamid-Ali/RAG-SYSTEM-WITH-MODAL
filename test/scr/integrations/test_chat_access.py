@@ -149,13 +149,23 @@ def test_local_access_is_unavailable_in_a_production_profile_without_local_runti
     assert error.value.status_code == 404
 
 
-def test_explicit_local_profile_resolves_only_the_cookie_digest_after_loopback_check(monkeypatch) -> None:
-    import scr.integrations.local_dev_chat as local_dev
+def test_a_loopback_cookie_request_is_the_same_404_now_that_local_access_is_retired() -> None:
+    """The local-anonymous resolver went with the legacy projection.
+
+    Before, an app that had the local runtime mounted resolved this request
+    to a cookie-digest owner.  No runtime can mount it any more, so the
+    request -- loopback peer, loopback Host, a cookie, local state on the app
+    -- gets exactly the 404 every signed deployment always gave a request
+    with no bridge credential.  Nothing on the request is consulted.
+    """
 
     chat_id = uuid4()
-    calls: dict[str, object] = {}
-    settings = SimpleNamespace(cookie_key="k" * 32, trusted_docker_peer="172.20.0.2")
-    app = SimpleNamespace(state=SimpleNamespace(local_dev_analytics_session_factory=lambda: None))
+    app = SimpleNamespace(
+        state=SimpleNamespace(
+            local_dev_analytics_session_factory=lambda: pytest.fail("no session may open"),
+            local_dev_chat=(object(), object(), object(), object()),
+        )
+    )
     request = Request(
         {
             "type": "http", "method": "GET", "scheme": "http", "path": f"/v1/chats/{chat_id}",
@@ -164,20 +174,47 @@ def test_explicit_local_profile_resolves_only_the_cookie_digest_after_loopback_c
             "client": ("127.0.0.1", 1), "server": ("localhost", 80), "app": app,
         }
     )
-    monkeypatch.setattr(local_dev, "_runtime", lambda _request: (settings, object(), object(), object()))
-    monkeypatch.setattr(
-        local_dev,
-        "_loopback_request",
-        lambda _request, **kwargs: calls.setdefault("loopback", kwargs),
+
+    for state_changing in (False, True):
+        with pytest.raises(HTTPException) as error:
+            asyncio.run(resolve_chat_access(request, chat_id, state_changing=state_changing))
+        assert (error.value.status_code, error.value.detail) == (404, "not_found")
+
+
+@pytest.mark.parametrize(
+    "channel", [" channel-a", "channel-a ", "c" * 256, "ﻻ" * 256], ids=["leading", "trailing", "256-ascii", "256-arabic"]
+)
+def test_a_signed_channel_claim_persistence_would_refuse_is_401_not_a_500(channel: str) -> None:
+    """The channel claim goes through the native provenance rule, as the owner
+    claim goes through the ERP identity rule: a claim the native state rows
+    would refuse is a bad claim (401), never a ValueError behind the route."""
+
+    chat_id = uuid4()
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a",
+            purpose=ServicePurpose.CHAT_METADATA,
+            site="raven.localhost",
+            owner_user_id="student-a",
+            channel_id=channel,
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=chat_id,
     )
-    monkeypatch.setattr(local_dev, "_digest_from_cookie", lambda value, key: (calls.setdefault("digest", (value, key)), "d" * 64)[1])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
+    assert (error.value.status_code, error.value.detail) == (401, "unauthorized")
 
-    access = asyncio.run(resolve_chat_access(request, chat_id, state_changing=False))
 
-    assert access.owner_kind == "local"
-    assert access.owner.digest == "d" * 64
-    assert access.cursor_secret == b"k" * 32
-    assert calls == {
-        "loopback": {"state_changing": False, "trusted_docker_peer": "172.20.0.2"},
-        "digest": ("valid", "k" * 32),
-    }
+def test_an_at_limit_arabic_channel_claim_is_still_accepted() -> None:
+    chat_id = uuid4()
+    channel = "ﻻ" * 255  # 255 characters, 765 bytes
+    request = _signed_request(
+        principal=ServicePrincipal(
+            key_id="metadata-a", purpose=ServicePurpose.CHAT_METADATA, site="raven.localhost",
+            owner_user_id="student-a", channel_id=channel,
+        ),
+        chat_id=chat_id,
+        mapped_chat_id=chat_id,
+    )
+    assert asyncio.run(resolve_chat_access(request, chat_id, state_changing=False)).channel_id == channel

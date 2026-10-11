@@ -9,6 +9,7 @@ from .events import (
     _feature_enabled,
     _managed_bot_for_channel,
     _text,
+    capture_library_selection_for_source,
     enqueue_verified_handoff,
     initial_dm_bot,
 )
@@ -48,6 +49,9 @@ class BridgeRavenMessage:
         from raven.ai.ai import publish_ai_thread_created_event
 
         publish_ai_thread_created_event(self, self.channel_id)
+        # Initial parent-DM questions bypass the ordinary managed-thread hook.
+        # Persist any exact-batch selection before creating their first handoff.
+        capture_library_selection_for_source(self)
         enqueue_verified_handoff(
             channel_id=thread.name,
             user=self.owner,
