@@ -996,6 +996,328 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
 })
 
+# M3.4 (plan item 1.3): the opt-in GPU student simulation harness. Every key is
+# a symbol the mapped test calls; the harness's own live path is never run
+# by the suite (subprocess and the real network transports are poisoned).
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:load_question_file": (
+        "test/tools/student_simulation/test_questions.py::test_the_shipped_smoke_file_has_five_questions_in_the_planned_order",
+        "test/tools/student_simulation/test_questions.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/student_simulation/test_questions.py::test_unknown_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_missing_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_wrong_schema_version_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_conversation_cannot_open_with_a_follow_up",
+        "test/tools/student_simulation/test_questions.py::test_yaml_tags_are_not_executed",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_keys_are_refused_in_both_formats",
+        "test/tools/student_simulation/test_questions.py::test_symlink_and_oversize_files_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_refusal_never_echoes_the_question_text",
+    ),
+    "tools/student_simulation/questions.py:Student._synthetic_only": (
+        "test/tools/student_simulation/test_questions.py::test_a_non_synthetic_owner_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._text_is_not_blank": (
+        "test/tools/student_simulation/test_questions.py::test_empty_and_over_limit_text_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._reason_needs_feedback": (
+        "test/tools/student_simulation/test_questions.py::test_a_reason_code_needs_feedback_and_a_valid_shape",
+    ),
+    "tools/student_simulation/questions.py:Expectations._bounds_are_ordered": (
+        "test/tools/student_simulation/test_questions.py::test_strict_types_refuse_coercion",
+    ),
+    "tools/student_simulation/questions.py:QuestionFile._file_wide_rules": (
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_an_id_that_repeats_a_word_of_a_question_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+    ),
+    "tools/student_simulation/questions.py:question_fragments": (
+        "test/tools/student_simulation/test_questions.py::test_question_fragments_are_lowercase_words_of_four_or_more_letters",
+    ),
+    "tools/student_simulation/guard.py:preflight": (
+        "test/tools/student_simulation/test_guard.py::test_without_opt_in_preflight_refuses_before_any_side_effect",
+        "test/tools/student_simulation/test_guard.py::test_a_full_preflight_passes_without_waking_sending_or_stopping",
+        "test/tools/student_simulation/test_guard.py::test_preflight_never_creates_a_lock_or_state_file_on_the_host",
+        "test/tools/student_simulation/test_guard.py::test_the_allocation_must_be_confirmed_exactly",
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_a_stack_spending_another_envelope_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_an_unavailable_stream_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:planned_paid_calls": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:minimum_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:embedding_retry_margin": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+    ),
+    "tools/student_simulation/guard.py:plan_refusals": (
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:run_seconds_needed": (
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+    ),
+    "tools/student_simulation/guard.py:check_window": (
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+    ),
+    "tools/student_simulation/guard.py:read_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_an_envelope_outside_the_serving_ledger_directory_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_each_envelope_refusal_is_reported_with_its_ledger_code",
+    ),
+    "tools/student_simulation/guard.py:load_keyring": (
+        "test/tools/student_simulation/test_guard.py::test_a_non_private_or_wrong_purpose_keyring_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_stream_keyring_must_hold_only_the_relay_purpose",
+    ),
+    "tools/student_simulation/guard.py:check_budget": (
+        "test/tools/student_simulation/test_guard.py::test_insufficient_budget_is_refused_and_worst_case_only_warns",
+    ),
+    "tools/student_simulation/guard.py:check_modal": (
+        "test/tools/student_simulation/test_guard.py::test_modal_check_exit_one_and_two_both_refuse",
+        "test/tools/student_simulation/test_guard.py::test_an_undeployed_live_app_is_refused_and_the_tool_never_deploys",
+        "test/tools/student_simulation/test_guard.py::test_a_stopped_live_app_is_not_deployed",
+    ),
+    "tools/student_simulation/guard.py:compose_container": (
+        "test/tools/student_simulation/test_guard.py::test_a_stack_that_is_not_running_is_refused",
+    ),
+    "tools/student_simulation/guard.py:api_ready": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_that_is_not_ready_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_readiness_probe_never_goes_through_an_environment_proxy",
+    ),
+    "tools/student_simulation/guard.py:check_bench": (
+        "test/tools/student_simulation/test_guard.py::test_a_bench_without_the_fixture_is_refused",
+    ),
+    "tools/student_simulation/guard.py:image_warning": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_image_older_than_head_is_a_warning_not_a_refusal",
+    ),
+    "tools/student_simulation/guard.py:_docker_runner": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:_check_tool": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:default_deps": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:PreflightRefused.__init__": (
+        "test/tools/student_simulation/test_guard.py::test_the_refusal_vocabulary_is_closed",
+    ),
+    "tools/student_simulation/driver.py:run_simulation": (
+        "test/tools/student_simulation/test_driver.py::test_a_full_simulated_run_signs_each_route_with_its_purpose",
+        "test/tools/student_simulation/test_driver.py::test_the_question_text_reaches_the_bench_only_on_stdin",
+        "test/tools/student_simulation/test_driver.py::test_no_output_contains_question_or_answer_text",
+        "test/tools/student_simulation/test_driver.py::test_a_bench_status_with_extra_keys_is_refused_without_printing_them",
+        "test/tools/student_simulation/test_driver.py::test_per_question_cost_is_the_ledger_delta_after_quiescence",
+        "test/tools/student_simulation/test_driver.py::test_feedback_is_sent_with_the_configured_value_and_reason",
+        "test/tools/student_simulation/test_driver.py::test_expectations_are_report_only_unless_strict_quality",
+        "test/tools/student_simulation/test_driver.py::test_a_refused_preflight_touches_nothing_and_exits_two",
+        "test/tools/student_simulation/test_driver.py::test_sigterm_raises_into_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_sigint_and_sigterm_are_ignored_during_the_teardown_and_restored_after",
+        "test/tools/student_simulation/test_driver.py::test_a_second_run_is_refused_while_the_lock_is_held",
+        "test/tools/student_simulation/test_driver.py::test_no_question_is_sent_that_could_outlive_the_envelope_window",
+        "test/tools/student_simulation/test_driver.py::test_a_job_that_is_not_delivered_fails_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_handoff_before_the_thread_skips_the_rest_of_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_stage_failing_after_the_thread_appeared_does_not_orphan_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_feedback_answer_other_than_updated_fails_the_question",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_missing_from_the_listing_is_not_listed",
+        "test/tools/student_simulation/test_driver.py::test_a_history_with_a_message_the_run_did_not_send_is_a_mismatch",
+        "test/tools/student_simulation/test_driver.py::test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit",
+        "test/tools/student_simulation/test_driver.py::test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout",
+        "test/tools/student_simulation/test_driver.py::test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null",
+        "test/tools/student_simulation/test_driver.py::test_one_failed_snapshot_nulls_only_that_questions_cost",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null",
+        "test/tools/student_simulation/test_driver.py::test_server_stage_latencies_come_from_this_jobs_dispatcher_log_lines",
+        "test/tools/student_simulation/test_driver.py::test_negative_driver_branches_fail_with_their_own_code",
+        "test/tools/student_simulation/test_driver.py::test_a_title_that_is_not_generated_is_reported_as_such",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+        "test/tools/student_simulation/test_driver.py::test_the_terminal_job_states_are_exactly_the_public_terminal_states",
+    ),
+    "tools/student_simulation/driver.py:teardown": (
+        "test/tools/student_simulation/test_driver.py::test_teardown_stops_the_live_app_by_name_even_when_a_stage_raises",
+        "test/tools/student_simulation/test_driver.py::test_containers_that_never_reach_zero_exit_four",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_stop_exits_four_and_prints_the_manual_command",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_two_is_not_ok_and_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_one_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_memory_facts_created_by_the_run_are_deleted_in_teardown",
+        "test/tools/student_simulation/test_driver.py::test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_that_was_not_deleted_fails_the_cleanup",
+        "test/tools/student_simulation/test_driver.py::test_jobs_still_running_are_polled_before_the_final_ledger_snapshot",
+        "test/tools/student_simulation/test_driver.py::test_an_app_still_listed_live_after_the_stop_is_not_zero_containers",
+    ),
+    "tools/student_simulation/driver.py:prewake": (
+        "test/tools/student_simulation/test_driver.py::test_prewake_polls_the_gateway_until_ready_and_records_the_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_an_open_gateway_circuit_fails_the_wake_fast_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_gateway_that_never_becomes_ready_fails_the_wake_at_the_timeout",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_without_any_pool_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_no_prewake_sends_no_gateway_probe_before_the_first_question",
+        "test/tools/student_simulation/test_driver.py::test_an_unverified_200_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_with_a_pool_not_ready_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_an_app_already_warm_reports_no_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_a_cold_app_is_recorded_as_cold_at_start",
+    ),
+    "tools/student_simulation/driver.py:chat_id_for_thread": (
+        "test/tools/student_simulation/test_driver.py::test_the_chat_id_is_the_apis_own_derivation",
+    ),
+    "tools/student_simulation/driver.py:expected_reply_name": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+    ),
+    "tools/student_simulation/driver.py:_pick_reply": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+        "test/tools/student_simulation/test_driver.py::test_without_a_name_match_there_is_no_reply_rather_than_a_guess",
+        "test/tools/student_simulation/test_driver.py::test_the_streamed_reply_name_is_accepted_when_it_matches",
+    ),
+    "tools/student_simulation/driver.py:SignedApi.__init__": (
+        "test/tools/student_simulation/test_driver.py::test_a_proxy_in_the_environment_never_carries_signed_requests",
+    ),
+    "tools/student_simulation/stream.py:consume_job_stream": (
+        "test/tools/student_simulation/test_stream.py::test_a_lease_close_reconnects_and_resubscribes_after_the_last_seq_and_epoch",
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_reconnects_are_bounded",
+        "test/tools/student_simulation/test_stream.py::test_ttft_is_the_first_nonempty_delta",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+    ),
+    "tools/student_simulation/stream.py:observe_frame": (
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+    ),
+    "tools/student_simulation/stream.py:websockets_connector": (
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+        "test/tools/student_simulation/test_stream.py::test_the_installed_websockets_client_accepts_the_proxy_argument",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.recv": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.send": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+    ),
+    "tools/student_simulation/stream.py:connect_factory": (
+        "test/tools/student_simulation/test_stream.py::test_the_connector_gets_the_service_host_in_the_uri_and_the_published_port_as_socket",
+    ),
+    "tools/student_simulation/stream.py:signed_stream_headers": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+    ),
+    "tools/student_simulation/stream.py:stream_handshake_ok": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+    ),
+    "tools/student_simulation/stream.py:StreamWorker.finish": (
+        "test/tools/student_simulation/test_stream.py::test_the_worker_runs_on_its_own_thread_and_reports_failures_by_type",
+    ),
+    "tools/student_simulation/reports.py:write_text_free_json": (
+        "test/tools/student_simulation/test_reports.py::test_text_free_writer_refuses_spaces_arabic_and_question_substrings",
+        "test/tools/student_simulation/test_reports.py::test_the_writer_refuses_a_question_text_anywhere_including_keys",
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_opaque_hex_identifiers_are_exempt_from_the_question_word_rule_only",
+    ),
+    "tools/student_simulation/reports.py:report_base": (
+        "test/tools/student_simulation/test_reports.py::test_report_dir_outside_the_simulation_directory_is_refused",
+    ),
+    "tools/student_simulation/reports.py:prepare_report_base": (
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+    ),
+    "tools/student_simulation/reports.py:resolve_report_directory": (
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+    ),
+    "tools/student_simulation/reports.py:percentile_nearest_rank": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:summarize": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:answer_language": (
+        "test/tools/student_simulation/test_reports.py::test_answer_language_thresholds",
+    ),
+    "tools/student_simulation/reports.py:modal_estimate": (
+        "test/tools/student_simulation/test_reports.py::test_modal_estimate_uses_the_prepare2_rate_and_window",
+    ),
+    "tools/student_simulation/reports.py:parse_stage_metrics": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+    ),
+    "tools/student_simulation/reports.py:stage_latencies": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+        "test/tools/student_simulation/test_reports.py::test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_latency",
+    ),
+    "tools/student_simulation/reports.py:question_quality": (
+        "test/tools/student_simulation/test_reports.py::test_cited_vs_displayed_label_sets",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:question_latency": (
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:build_cost_receipt": (
+        "test/tools/student_simulation/test_reports.py::test_cost_receipt_deltas_and_remaining_cap",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+        "test/tools/student_simulation/test_reports.py::test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot",
+    ),
+    "tools/student_simulation/reports.py:build_quality_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/reports.py:build_latency_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+        "test/tools/student_simulation/test_reports.py::test_a_warm_or_unknown_start_reports_no_cold_start",
+        "test/tools/student_simulation/test_reports.py::test_a_cold_start_without_prewake_is_the_first_delivery",
+        "test/tools/student_simulation/test_reports.py::test_the_error_rate_slo_counts_every_question_not_delivered_cleanly",
+        "test/tools/student_simulation/test_reports.py::test_the_cold_first_question_without_prewake_is_kept_out_of_the_warm_slos",
+    ),
+    "tools/student_simulation/reports.py:build_run_manifest": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/bench_probe.py:main": (
+        "test/tools/student_simulation/test_bench_probe.py::test_ask_prepares_a_selection_then_sends_with_its_token_as_the_student",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+        "test/tools/student_simulation/test_bench_probe.py::test_check_reports_booleans_and_a_course_count",
+        "test/tools/student_simulation/test_bench_probe.py::test_usage_and_failures_print_codes_only",
+        "test/tools/student_simulation/test_bench_probe.py::test_the_source_compiles_and_imports_frappe_only_inside_main",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_without_the_handoff_field_falls_back_to_the_rooted_thread",
+    ),
+    "tools/student_simulation/bench_probe.py:reply_counts": (
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+    ),
+    "tools/student_simulation/ledger_probe.py:main": (
+        "test/tools/student_simulation/test_ledger_probe.py::test_verify_returns_the_digest_approved_envelope_returns",
+        "test/tools/student_simulation/test_ledger_probe.py::test_a_refusal_is_reported_by_code_only",
+        "test/tools/student_simulation/test_ledger_probe.py::test_snapshot_keys_are_exactly_the_ledger_state_fields",
+        "test/tools/student_simulation/test_ledger_probe.py::test_the_probe_never_reserves_or_writes_state",
+        "test/tools/student_simulation/test_ledger_probe.py::test_unknown_commands_are_usage_errors",
+    ),
+    "tools/student_simulation/gateway_probe.py:main": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_it_requests_readyz_with_probe_upstream_and_emits_pool_states_only",
+        "test/tools/student_simulation/test_gateway_probe.py::test_a_503_body_is_reduced_to_upstream_and_circuit",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+    ),
+    "tools/student_simulation/gateway_probe.py:reduce_readiness": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unverified_200_keeps_verified_false",
+    ),
+    "tools/student_simulation/__main__.py:main": (
+        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_minimum_envelope",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_an_invalid_question_file",
+        "test/tools/student_simulation/test___main__.py::test_run_without_yes_refuses",
+        "test/tools/student_simulation/test___main__.py::test_run_without_opt_in_exits_two_and_touches_nothing",
+        "test/tools/student_simulation/test___main__.py::test_unknown_subcommand_and_bad_timeouts_are_usage_errors",
+        "test/tools/student_simulation/test___main__.py::test_a_report_dir_outside_cache_is_refused_before_preflight",
+        "test/tools/student_simulation/test___main__.py::test_preflight_and_run_through_the_cli",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+    ),
+})
+
 # A packaging/config module can have observable module-level behavior without
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
