@@ -117,6 +117,56 @@ def _active_public(factory, actor, *, chapter_ref: str | None = None, title: str
         return resource.id, version.id
 
 
+def _active_private_hybrid(factory, actor, *, content: str = "hybrid retained text"):
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        resource = repository.create_resource(
+            actor=actor, draft=ResourceDraft("private", COURSE, None, "Hybrid notes", _digest("hybrid"), "private"),
+        )
+        version = repository.stage_source_version(
+            actor=actor, resource_id=resource.id, index_profile="hybrid-v1",
+            draft=SourceVersionDraft("private/r/v/hybrid.txt", _digest("hybrid"), "hybrid.txt", "text/plain"),
+        )
+        job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+        claim = repository.claim_next_job(lease_seconds=30)
+        assert claim is not None and claim.id == job.id
+        repository.record_extracted_text(job_id=job.id, lease_fence=claim.lease_fence, draft=VersionDraft(content, _digest(content)))
+        repository.complete_job(
+            job_id=job.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile="hybrid-v1",
+        )
+        return resource.id, version.id
+
+
+def test_retry_index_keeps_the_active_hybrid_profile(session_factory, actors):
+    """M13 T10: a reindex never falls back to dense-v1 for a hybrid resource."""
+
+    resource_id, version_id = _active_private_hybrid(session_factory, actors["student"])
+
+    retry = _service(session_factory).retry_index(
+        actor=actors["student"], resource_id=resource_id, version_id=version_id,
+    )
+
+    with session_factory.begin() as session:
+        staged = session.get(RagLibraryVersion, retry.version_id)
+        assert (staged.index_profile, staged.state) == ("hybrid-v1", "staged")
+        assert session.get(RagLibraryVersion, version_id).state == "active"
+
+
+def test_retry_index_without_an_active_version_keeps_the_source_profile(session_factory, actors):
+    resource_id, version_id = _active_private_hybrid(session_factory, actors["student"])
+    with session_factory.begin() as session:
+        resource = session.get(RagLibraryResource, resource_id)
+        session.get(RagLibraryVersion, version_id).state = "ready"
+        resource.active_version_id = None
+
+    retry = _service(session_factory).retry_index(
+        actor=actors["student"], resource_id=resource_id, version_id=version_id,
+    )
+
+    with session_factory.begin() as session:
+        assert session.get(RagLibraryVersion, retry.version_id).index_profile == "hybrid-v1"
+
+
 def test_local_chapter_tree_rename_and_empty_delete_use_short_transactions(session_factory, actors):
     service = _service(session_factory)
     chapter = service.create_chapter(

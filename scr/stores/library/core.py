@@ -255,6 +255,8 @@ class LibraryRepository:
             if prior is None or prior.resource_id != resource.id or prior.state != "active":
                 raise LibraryConflict("resource active-version pointer is invalid")
             prior.state = "superseded"
+        else:
+            prior = None
         version.state = "active"
         version.approved_by_user_id = actor.owner_user_id if resource.scope == "public" else None
         version.approved_at = utc_now() if resource.scope == "public" else None
@@ -262,6 +264,12 @@ class LibraryRepository:
         resource.publication_state = "published" if resource.scope == "public" else "private"
         self._session.flush()
         self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_activated")
+        if prior is not None:
+            # M13 T10: a superseded version can never be activated again, so
+            # its vectors and original are queued for the fenced cleanup in
+            # this same transaction.  A live search lease on it defers the
+            # job (``_queue_version_cleanup``) and blocks its completion.
+            self._queue_version_cleanup(resource, prior, audit_user_id=actor.owner_user_id)
         return version
 
     def enqueue_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, kind: str, max_attempts: int = 3, correlation: LibraryCorrelation | None = None) -> RagLibraryJob:
@@ -272,15 +280,36 @@ class LibraryRepository:
         version = self._version_for_resource(version_id, resource.id, lock=True)
         if version.state in {"deleted", "deletion_pending"}:
             raise LibraryConflict("deleted version cannot receive work")
-        key = sha256(f"{kind}:{version.id}".encode("utf-8")).hexdigest()
-        existing = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.job_key == key).with_for_update())
+        return self._enqueue_locked_job(
+            resource, version, kind=kind, audit_user_id=actor.owner_user_id,
+            max_attempts=max_attempts, correlation=correlation,
+        )
+
+    @staticmethod
+    def _job_key(*, kind: str, version_id: UUID) -> str:
+        return sha256(f"{kind}:{version_id}".encode("utf-8")).hexdigest()
+
+    def _existing_job(self, *, kind: str, version_id: UUID) -> RagLibraryJob | None:
+        return self._session.scalar(select(RagLibraryJob).where(
+            RagLibraryJob.job_key == self._job_key(kind=kind, version_id=version_id)
+        ).with_for_update())
+
+    def _enqueue_locked_job(
+        self, resource: RagLibraryResource, version: RagLibraryVersion, *, kind: str, audit_user_id: str,
+        max_attempts: int = 3, correlation: LibraryCorrelation | None = None,
+    ) -> RagLibraryJob:
+        """Insert one idempotent job for a version the caller locked and authorized."""
+        existing = self._existing_job(kind=kind, version_id=version.id)
         if existing is not None:
             return existing
         request_id, trace_id, traceparent = self._validated_correlation(correlation)
-        job = RagLibraryJob(job_key=key, resource_id=resource.id, version_id=version.id, kind=kind, max_attempts=max_attempts, request_id=request_id, trace_id=trace_id, traceparent=traceparent)
+        job = RagLibraryJob(job_key=self._job_key(kind=kind, version_id=version.id), resource_id=resource.id, version_id=version.id, kind=kind, max_attempts=max_attempts, request_id=request_id, trace_id=trace_id, traceparent=traceparent)
         self._session.add(job)
         self._session.flush()
-        self._audit(actor, resource_id=resource.id, version_id=version.id, action=f"job_{kind}_queued")
+        queue_library_audit(
+            self._session, actor_user_id=audit_user_id, action=f"job_{kind}_queued",
+            resource_id=resource.id, version_id=version.id,
+        )
         return job
 
     def claim_next_job(self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None) -> ClaimedLibraryJob | None:
@@ -339,13 +368,21 @@ class LibraryRepository:
                 version.state = "ready"
             resource = self._resource_locked(job.resource_id)
             if resource.scope == "private":
+                superseded = None
                 if resource.active_version_id is not None and resource.active_version_id != version.id:
                     prior = self._version_for_resource(resource.active_version_id, resource.id, lock=True)
                     if prior.state == "active":
                         prior.state = "superseded"
+                        superseded = prior
                 version.state = "active"
                 resource.active_version_id = version.id
                 resource.publication_state = "private"
+                if superseded is not None:
+                    # M13 T10: the same rule as ``activate_version``.  The
+                    # fenced worker has no actor, so the audit event names
+                    # the resource owner whose upload caused the switch.
+                    self._session.flush()
+                    self._queue_version_cleanup(resource, superseded, audit_user_id=resource.owner_user_id)
         elif job.kind == "cleanup":
             now = utc_now()
             version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
@@ -532,6 +569,15 @@ class LibraryRepository:
         resource = self._resource_locked(resource_id)
         self._require_resource_writer(actor, resource)
         version = self._version_for_resource(version_id, resource.id, lock=True)
+        return self._queue_version_cleanup(resource, version, audit_user_id=actor.owner_user_id)
+
+    def _queue_version_cleanup(self, resource: RagLibraryResource, version: RagLibraryVersion, *, audit_user_id: str) -> RagLibraryJob:
+        """Fence one non-active version and queue its deferred cleanup job.
+
+        The caller holds the resource and version locks and has authorized
+        the write: an actor's ``request_version_cleanup``, an activation, or
+        the fenced worker completion that switched a private resource.
+        """
         if resource.active_version_id == version.id:
             raise LibraryConflict("active version pointer must change before deletion")
         if version.state not in {"superseded", "staged", "ready", "failed"}:
@@ -555,7 +601,7 @@ class LibraryRepository:
         now = utc_now()
         self._session.execute(delete(RagLibrarySearchLease).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at <= now))
         live_until = self._session.scalar(select(RagLibrarySearchLease.expires_at).where(RagLibrarySearchLease.version_id == version.id, RagLibrarySearchLease.expires_at > now).order_by(RagLibrarySearchLease.expires_at.desc()).with_for_update())
-        job = self.enqueue_job(actor=actor, resource_id=resource.id, version_id=version.id, kind="cleanup")
+        job = self._enqueue_locked_job(resource, version, kind="cleanup", audit_user_id=audit_user_id)
         deferred_until = live_until
         if inflight_until is not None:
             safe_after_inflight = inflight_until + timedelta(seconds=_CLEANUP_INFLIGHT_GRACE_SECONDS)
@@ -803,7 +849,17 @@ class LibraryRepository:
         # Queue every cleanup while the resource is still writable.  The
         # resource deletion fence is installed only after those calls have
         # obtained their own version locks.
-        jobs = [self.request_version_cleanup(actor=actor, resource_id=resource.id, version_id=version.id) for version in versions]
+        jobs = []
+        for version in versions:
+            if version.state == "deletion_pending":
+                # An activation already queued this superseded version's
+                # cleanup (M13 T10).  Report that job instead of refusing.
+                existing = self._existing_job(kind="cleanup", version_id=version.id)
+                if existing is None:
+                    raise LibraryConflict("deletion-pending version has no cleanup job")
+                jobs.append(existing)
+                continue
+            jobs.append(self.request_version_cleanup(actor=actor, resource_id=resource.id, version_id=version.id))
         resource.publication_state = "deletion_pending"
         self._audit(actor, resource_id=resource.id, action="resource_deletion_requested")
         self._session.flush()
