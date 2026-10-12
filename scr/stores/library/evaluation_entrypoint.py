@@ -269,6 +269,7 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         "prompt_tokenizer",
     } != {
         "collection_policy_version", "prompt_contract", "extraction_quality_policy", "dense_calibration", "rerank", "hybrid", "neighbors", "diversity", "query_rewrite",
+        "retrieval_cycle",
     }:
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     collection_policy = value.get("collection_policy_version")
@@ -276,7 +277,13 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     prompt_contract = value.get("prompt_contract")
     try:
-        from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, source_grounded_prompt_contract_evidence
+        from scr.stores.library.retrieval_context import (
+            LibraryConflict,
+            NEIGHBOR_CONTEXT_POLICY,
+            RERANK_QUERY_CONSTRUCTION,
+            RetrievalPostProcessingPolicy,
+            source_grounded_prompt_contract_evidence,
+        )
 
         expected_prompt_contract = dict(source_grounded_prompt_contract_evidence())
     except (TypeError, ValueError) as error:
@@ -328,10 +335,34 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
             raise EvaluationContractError("paid evaluation reranker calibration is invalid")
         relevance["min_relevance"] = float(relevance["min_relevance"])
     hybrid = _normalize_feature(value.get("hybrid"), enabled_fields=set())
-    neighbors = _normalize_feature(value.get("neighbors"), enabled_fields={"timeout_seconds", "evaluation_sha256"})
+    # M13 T18: the resolved retrieval cycle is bound explicitly.  The policy
+    # dataclass is the oracle for its bounds, so a receipt cannot state a cycle
+    # the runtime would refuse.
+    cycle = value.get("retrieval_cycle")
+    cycle_fields = ("candidates", "keep", "neighbor_seeds", "neighbors_per_seed")
+    if (
+        not isinstance(cycle, dict)
+        or set(cycle) != set(cycle_fields)
+        or any(not isinstance(cycle[field], int) or isinstance(cycle[field], bool) for field in cycle_fields)
+    ):
+        raise EvaluationContractError("paid evaluation runtime policy is invalid")
+    try:
+        RetrievalPostProcessingPolicy(
+            rerank_candidates=cycle["candidates"], rerank_keep=cycle["keep"],
+            neighbor_seeds=cycle["neighbor_seeds"], neighbors_per_seed=cycle["neighbors_per_seed"],
+        )
+    except LibraryConflict as error:
+        raise EvaluationContractError("paid evaluation runtime policy is invalid") from error
+    retrieval_cycle = {field: cycle[field] for field in cycle_fields}
+    # Neighbour chunks are merged into each kept source (never separate
+    # sources); a receipt from the retired evaluation-gated mode refuses.
+    neighbors = _normalize_feature(value.get("neighbors"), enabled_fields={"timeout_seconds", "context"})
     if neighbors["enabled"]:
         _normalize_timeout(neighbors, maximum=60.0)
-        _normalize_evaluation_hash(neighbors)
+        if neighbors["context"] != NEIGHBOR_CONTEXT_POLICY:
+            raise EvaluationContractError("paid evaluation runtime policy is invalid")
+    if neighbors["enabled"] != bool(retrieval_cycle["neighbor_seeds"] and retrieval_cycle["neighbors_per_seed"]):
+        raise EvaluationContractError("paid evaluation runtime policy is invalid")
     diversity = _normalize_feature(value.get("diversity"), enabled_fields={"evaluation_sha256"})
     if diversity["enabled"]:
         _normalize_evaluation_hash(diversity)
@@ -352,6 +383,7 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         "rerank": rerank,
         "hybrid": hybrid,
         "neighbors": neighbors,
+        "retrieval_cycle": retrieval_cycle,
         "diversity": diversity,
         "query_rewrite": rewrite,
     }

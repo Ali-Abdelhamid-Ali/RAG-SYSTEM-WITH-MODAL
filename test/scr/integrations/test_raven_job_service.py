@@ -4010,7 +4010,14 @@ def test_native_runtime_policy_evidence_fingerprints_the_local_query_configurati
     assert evidence["retrieval_timeout_seconds"] == 60
     assert evidence["lease_seconds"] == 720
     assert evidence["end_to_end_timeout_seconds"] == 600
+    # M13 T18: these are the GPU query service's own rerank caps, now read from
+    # its settings (they were literals); the backend's 20/3 cycle is recorded
+    # in ``retrieval_cycle``.
     assert (evidence["max_new_tokens"], evidence["rerank_candidates"], evidence["rerank_keep"]) == (512, 50, 5)
+    monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_IN", "30")
+    monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_OUT", "4")
+    moved = jobs.native_library_runtime_policy_evidence()["local_query"]
+    assert (moved["rerank_candidates"], moved["rerank_keep"]) == (30, 4)
     assert "private-query" not in repr(evidence)
 
 
@@ -4186,48 +4193,205 @@ def test_native_library_hybrid_readiness_failure_closes_the_dense_transport(monk
     assert closed == ["dense", "readiness"]
 
 
-def test_native_library_rejects_hybrid_neighbors_until_a_named_vector_port_exists(monkeypatch) -> None:
+def _patch_composition(monkeypatch, *, created: dict[str, object], hybrid: bool) -> None:
+    """Replace every store, transport and provider ``compose_native_library_context`` opens."""
     import importlib
-    import scr.integrations.raven_job_service as jobs
-    import scr.stores.library.search_pipeline as search_pipeline_module
-    import scr.stores.library.qdrant as qdrant_module
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
     import scr.stores.library.hybrid_qdrant as hybrid_qdrant_module
+    import scr.stores.library.management as management_module
+    import scr.stores.library.neighbors as neighbors_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
 
     dense_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
     hybrid_embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider")
-    closed: list[str] = []
+    reranker_module = importlib.import_module("scr.stores.rerankers.providers.modal_bge_reranker")
 
-    class DenseSearch:
-        def __init__(self, **_kwargs): pass
-        def close(self): closed.append("dense")
-
-    class Readiness:
-        def __init__(self, **_kwargs): pass
+    class Search:
+        def __init__(self, **kwargs):
+            created.setdefault("search_kwargs", []).append(kwargs)
         def check_ready(self): pass
-        def close(self): closed.append("readiness")
+        def close(self): pass
 
-    class HybridSearch:
-        def __init__(self, **_kwargs): pass
-        def close(self): closed.append("hybrid")
+    class FakeNeighbors:
+        def __init__(self, **kwargs):
+            created["neighbor_kwargs"] = kwargs
 
+    class FakeReranker:
+        def __init__(self, **kwargs):
+            created["reranker_kwargs"] = kwargs
+        def validate_configuration(self): pass
+        def close(self): pass
+
+    created["dense_store"] = object()
+    created["hybrid_store"] = object()
     monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
-    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
-    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", DenseSearch)
-    monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", Readiness)
-    monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", HybridSearch)
-    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: object())
-    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: object())
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true" if hybrid else "false")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", Search)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibraryPipelineReadiness", Search)
+    monkeypatch.setattr(search_pipeline_module, "HybridLibrarySearchPipeline", Search)
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: created["dense_store"])
+    hybrid_stores = iter((object(), created["hybrid_store"]))
+    monkeypatch.setattr(hybrid_qdrant_module, "LibraryHybridQdrantStore", lambda: next(hybrid_stores))
     monkeypatch.setattr(dense_embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
     monkeypatch.setattr(hybrid_embedding_module, "ModalBGEHybridEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(reranker_module, "ModalBGEReranker", FakeReranker)
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(neighbors_module, "LibraryManifestNeighbors", FakeNeighbors)
 
-    with pytest.raises(ValueError, match="hybrid library neighbors"):
+
+def test_native_library_hybrid_neighbors_read_the_same_hybrid_store_as_the_search(monkeypatch) -> None:
+    """M13 T18 (intended change): hybrid neighbours used to refuse startup
+    ("not implemented"); they are now a filtered read of the hybrid store the
+    search itself reads, merged into each kept source."""
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=True)
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    for name in ("RAVEN_LIBRARY_RERANK_CANDIDATES", "RAVEN_LIBRARY_RERANK_KEEP", "RAVEN_LIBRARY_NEIGHBOR_SEEDS",
+                 "RAVEN_LIBRARY_NEIGHBORS_ENABLED", "RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+
+    assembler, _search, reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    assert reranker is not None
+    hybrid_search_kwargs = created["search_kwargs"][-1]
+    assert hybrid_search_kwargs["qdrant"] is created["hybrid_store"]
+    assert created["neighbor_kwargs"] == {
+        "qdrant": created["dense_store"], "hybrid_qdrant": created["hybrid_store"], "deadline_seconds": 15.0,
+    }
+    post_processor = assembler._retrieval._post_processor
+    assert post_processor._neighbors is not None
+    assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
+            post_processor._policy.neighbor_seeds, post_processor._policy.neighbors_per_seed) == (20, 3, 3, 2)
+    # Only the reranker is reserved from the 120-second envelope, so the
+    # reviewed 90-second query embedding still fits.
+    assert assembler._policy.search_deadline_seconds == 100.0
+    assert assembler._policy.max_sources == 3
+    assert assembler._policy.search_limit >= 20
+    assert assembler._policy.per_version_limit == 20
+
+
+def test_native_library_retired_neighbor_gate_refuses_before_any_store_opens(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=True)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
+
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired"):
         jobs.compose_native_library_context(
             session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
         )
-    assert closed == ["readiness", "hybrid", "dense"]
+    assert "search_kwargs" not in created
+    with pytest.raises(ValueError, match="retired"):
+        jobs.native_library_runtime_policy_evidence()
+    # ``false`` (as the older overlays still say) keeps its meaning: nothing.
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "false")
+    assert jobs._library_post_processing_policy().neighbor_seeds == 3
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("RAVEN_LIBRARY_RERANK_CANDIDATES", "0"),
+        ("RAVEN_LIBRARY_RERANK_CANDIDATES", "51"),
+        ("RAVEN_LIBRARY_RERANK_CANDIDATES", "twenty"),
+        ("RAVEN_LIBRARY_RERANK_KEEP", "21"),
+        ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "4"),
+    ],
+)
+def test_native_library_invalid_retrieval_cycle_refuses_before_any_store_opens(monkeypatch, name, value) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=True)
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValueError, match=name):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    assert "search_kwargs" not in created
+
+
+def test_native_library_retrieval_cycle_is_configurable_and_zero_seeds_turn_the_merge_off(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "12")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_KEEP", "4")
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "0")
+
+    assembler, _search, _reranker = jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+
+    post_processor = assembler._retrieval._post_processor
+    assert post_processor._neighbors is None
+    assert "neighbor_kwargs" not in created
+    assert (post_processor._policy.rerank_candidates, post_processor._policy.rerank_keep,
+            post_processor._policy.neighbor_seeds) == (12, 4, 0)
+    assert assembler._policy.max_sources == 4
+    # One dense version may fill the reranker window.
+    assert assembler._policy.per_version_limit == 12
+    evidence = jobs.native_library_runtime_policy_evidence()
+    assert evidence["retrieval_cycle"] == {
+        "candidates": 12, "keep": 4, "neighbor_seeds": 0, "neighbors_per_seed": 2,
+    }
+    assert evidence["neighbors"] == {"enabled": False}
+
+
+def test_native_library_rerank_window_cannot_exceed_the_local_query_window(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://gateway.invalid")
+    monkeypatch.setenv("RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS", "20")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_IN", "10")
+    monkeypatch.setenv("RAG_QUERY_RERANK_TOP_K_OUT", "5")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "11")
+
+    with pytest.raises(ValueError, match="must not exceed the local query rerank window"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    assert "search_kwargs" not in created
+
+
+def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(monkeypatch) -> None:
+    """M13 T18: the receipt states the real cycle (20/3/3/2 by default) and the
+    merged-neighbour context policy, never literals."""
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    for name in ("RAVEN_LIBRARY_RERANK_CANDIDATES", "RAVEN_LIBRARY_RERANK_KEEP", "RAVEN_LIBRARY_NEIGHBOR_SEEDS",
+                 "RAVEN_LIBRARY_NEIGHBORS_ENABLED", "RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+
+    policy = jobs.native_library_runtime_policy_evidence()
+
+    assert policy["retrieval_cycle"] == {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2}
+    assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
+    assert _normalize_runtime_policy(policy)["retrieval_cycle"] == policy["retrieval_cycle"]
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "30")
+    assert jobs.native_library_runtime_policy_evidence()["retrieval_cycle"]["candidates"] == 30
 
 
 def test_native_library_rerank_timeout_is_rejected_before_worker_starts(monkeypatch) -> None:
@@ -4238,17 +4402,20 @@ def test_native_library_rerank_timeout_is_rejected_before_worker_starts(monkeypa
         jobs._library_rerank_timeout_seconds()
 
 
-def test_native_library_neighbors_are_default_off_and_require_a_frozen_retrieval_artifact(monkeypatch) -> None:
+def test_native_library_neighbor_merge_is_on_by_default_and_needs_no_evaluation_artifact(monkeypatch) -> None:
+    """M13 T18 (intended change): neighbours were default-off and gated by a
+    frozen evaluation hash while they were separate sources.  Merged into each
+    kept source they are the user's decided default; NEIGHBOR_SEEDS=0 is off."""
     import scr.integrations.raven_job_service as jobs
 
-    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", raising=False)
-    assert jobs._library_neighbors_evaluation_hash() is None
-
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
-    with pytest.raises(ValueError, match="frozen SHA-256"):
-        jobs._library_neighbors_evaluation_hash()
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
-    assert jobs._library_neighbors_evaluation_hash() == "a" * 64
+    for name in ("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256",
+                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS", "RAVEN_LIBRARY_RERANK_KEEP", "RAVEN_LIBRARY_RERANK_CANDIDATES"):
+        monkeypatch.delenv(name, raising=False)
+    policy = jobs._library_post_processing_policy()
+    assert jobs._library_neighbor_merge_enabled(policy)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "0")
+    assert not jobs._library_neighbor_merge_enabled(jobs._library_post_processing_policy())
+    assert not hasattr(jobs, "_library_neighbors_evaluation_hash")
 
 
 def test_native_library_page_diversity_is_default_off_and_requires_frozen_development_evidence(monkeypatch) -> None:
@@ -4384,7 +4551,10 @@ def test_native_query_rewriter_records_one_auxiliary_model_run_without_prompt_or
     assert result.finish_reason == "stop" and result.returned_model == "medmo-8b-fp8"
 
 
-def test_native_library_neighbors_reuse_the_selected_qdrant_store_and_reserve_dense_budget(monkeypatch) -> None:
+def test_native_library_neighbors_reuse_the_selected_qdrant_store_outside_the_vector_budget(monkeypatch) -> None:
+    """M13 T18 (intended change): the neighbour read is no longer reserved
+    from the vector envelope (it ran 120 - 15 = 105 s); it runs after the
+    search under its own bound, inside the search lease."""
     import importlib
     import scr.integrations.raven_job_service as jobs
     import scr.integrations.library_access as library_access
@@ -4408,8 +4578,9 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_and_reserve_de
     qdrant = object()
     monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "a" * 64)
+    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBOR_SEEDS", raising=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
     monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
     monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", lambda: qdrant)
@@ -4425,9 +4596,12 @@ def test_native_library_neighbors_reuse_the_selected_qdrant_store_and_reserve_de
 
     assert reranker is None
     assert created["search_kwargs"]["qdrant"] is qdrant
-    assert created["neighbor_kwargs"] == {"qdrant": qdrant, "deadline_seconds": 15.0}
-    assert assembler._policy.search_deadline_seconds == 105.0
+    assert created["neighbor_kwargs"] == {"qdrant": qdrant, "hybrid_qdrant": None, "deadline_seconds": 15.0}
+    assert assembler._policy.search_deadline_seconds == 120.0
     assert assembler._retrieval._post_processor._neighbors is not None
+    # No reranker: the vector order is kept, but the student still sees 3.
+    assert assembler._policy.max_sources == 3
+    assert assembler._policy.per_version_limit == 8
 
 
 def test_native_runner_closes_the_dedicated_reranker_client() -> None:

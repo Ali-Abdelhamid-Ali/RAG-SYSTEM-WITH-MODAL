@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from math import exp, isfinite
 import json
+import os
 import re
 from time import monotonic
 from typing import Iterable, Literal, Mapping, Protocol, Sequence, TypeAlias
@@ -45,8 +46,8 @@ from .hybrid_qdrant import (
     HYBRID_UNIVERSITY_COLLECTION,
     HybridFusedSearchHit,
 )
-from .qdrant import LibrarySearchHit, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
-from .source_spans import SourceSpan, normalize_chunk_page_metadata, read_chunk_page_metadata
+from .qdrant import LibraryAdjacentChunk, LibrarySearchHit, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
+from .source_spans import ChunkPageMetadata, SourceSpan, normalize_chunk_page_metadata, read_chunk_page_metadata
 
 
 # ``LibrarySearchHit.score`` is a physical dense cosine score.  Hybrid RRF
@@ -79,6 +80,31 @@ _MAX_QUERY_CHARS = 2_000
 #: reranker scores depend on this text, so evaluation captures, reranker
 #: calibration artifacts and the runtime policy receipt all bind this value.
 RERANK_QUERY_CONSTRUCTION = "bare-question-v1"
+#: The retrieval cycle (the user's decision, M13 T18, 2026-10-12): hybrid
+#: search -> the best ``rerank_candidates`` (20) are scored by the reranker ->
+#: only the best ``rerank_keep`` (3) are kept -> each of the first
+#: ``neighbor_seeds`` (3) kept sources is widened with the chunk before and the
+#: chunk after it in the same immutable extraction, merged into that source's
+#: own text and label (small-to-big).  The student sees at most 3 references.
+#: ``RetrievalPostProcessingPolicy.from_environment`` reads the three numbers.
+DEFAULT_RERANK_CANDIDATES = 20
+DEFAULT_RERANK_KEEP = 3
+DEFAULT_NEIGHBOR_SEEDS = 3
+#: One chunk before and one after each seed; not configurable.
+NEIGHBORS_PER_SEED = 2
+#: How neighbour chunks reach the prompt, bound by the runtime policy receipt:
+#: merged into the kept source's own text and label, never a source of their
+#: own (the evaluation-gated "separate neighbour sources" mode is retired).
+NEIGHBOR_CONTEXT_POLICY = "merged-into-source-v1"
+#: The GPU reranker's own input ceiling (``QueryPathSettings.rerank_top_k_in``
+#: defaults to 50) and the ``RetrievalPolicy.search_limit`` maximum.
+MAX_RERANK_CANDIDATES = 50
+RERANK_CANDIDATES_ENV = "RAVEN_LIBRARY_RERANK_CANDIDATES"
+RERANK_KEEP_ENV = "RAVEN_LIBRARY_RERANK_KEEP"
+NEIGHBOR_SEEDS_ENV = "RAVEN_LIBRARY_NEIGHBOR_SEEDS"
+#: A suffix of one chunk shorter than this that equals the next chunk's prefix
+#: is treated as coincidence, not as the chunker's overlap.
+_MIN_MERGE_OVERLAP_CHARS = 16
 _MAX_SELECTIONS = 50
 _CITATION = re.compile(r"\[S(\d+)\]")
 # A bracket holding a list of plain labels, e.g. ``[S1, S2]``, ``[S1، S2]`` or
@@ -153,23 +179,25 @@ class LibraryRerankerPort(Protocol):
 
 
 class LibraryNeighborPort(Protocol):
-    """Return manifest-adjacent hits for already-authorized seed points.
+    """Return manifest-adjacent chunks for already-authorized seed points.
 
     An implementation must return only physical points whose payload carries
     the same immutable ``extraction_manifest_digest`` as its seed and a
     contiguous ``chunk_index``.  The context boundary repeats those checks
-    before a neighbor can enter a prompt.
+    before a neighbor can enter a prompt.  A dense seed needs ``query_vector``;
+    a hybrid seed does not.  The returned chunks are merged into their seed's
+    text (M13 T18); they never become sources of their own.
     """
 
     def adjacent(
         self,
         *,
-        seeds: Sequence[LibrarySearchHit],
+        seeds: Sequence["LibraryRetrievalHit"],
         candidates: Sequence["LibrarySearchCandidate"],
         owner_user_id: str,
-        query_vector: tuple[float, ...],
+        query_vector: tuple[float, ...] | None,
         per_seed_limit: int,
-    ) -> list[LibrarySearchHit]: ...
+    ) -> list[LibrarySearchHit | LibraryAdjacentChunk]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,25 +220,71 @@ class LibraryQueryRewriterPort(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class RetrievalPostProcessingPolicy:
-    """Caps for optional reranking and immutable-manifest neighbor context."""
+    """Caps for optional reranking and immutable-manifest neighbor context.
 
-    # The local query profile scores a bounded 50 authorized candidates and
-    # carries only the best five forward into prompt assembly.  The raw vector
-    # provenance remains attached to each retained hit.
-    rerank_candidates: int = 50
-    rerank_keep: int = 5
-    neighbor_seeds: int = 4
-    neighbors_per_seed: int = 2
+    The reranker scores the first ``rerank_candidates`` authorized hits and
+    keeps the best ``rerank_keep``; the raw vector provenance remains attached
+    to each retained hit.  The first ``neighbor_seeds`` kept hits are widened
+    with ``neighbors_per_seed`` adjacent chunks merged into their own text.
+    """
+
+    rerank_candidates: int = DEFAULT_RERANK_CANDIDATES
+    rerank_keep: int = DEFAULT_RERANK_KEEP
+    neighbor_seeds: int = DEFAULT_NEIGHBOR_SEEDS
+    neighbors_per_seed: int = NEIGHBORS_PER_SEED
 
     def __post_init__(self) -> None:
-        if not 1 <= self.rerank_candidates <= 50:
+        for value in (self.rerank_candidates, self.rerank_keep, self.neighbor_seeds, self.neighbors_per_seed):
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise LibraryConflict("library retrieval post-processing policy is invalid")
+        if not 1 <= self.rerank_candidates <= MAX_RERANK_CANDIDATES:
             raise LibraryConflict("library rerank candidate limit is invalid")
         if not 1 <= self.rerank_keep <= self.rerank_candidates:
             raise LibraryConflict("library rerank retained limit is invalid")
-        if not 0 <= self.neighbor_seeds <= self.rerank_candidates:
+        # Only kept hits reach the prompt, so only they can be widened.
+        if not 0 <= self.neighbor_seeds <= self.rerank_keep:
             raise LibraryConflict("library neighbor seed limit is invalid")
         if not 0 <= self.neighbors_per_seed <= 2:
             raise LibraryConflict("library neighbor limit is invalid")
+
+    @classmethod
+    def from_environment(cls, environ: Mapping[str, str] | None = None) -> "RetrievalPostProcessingPolicy":
+        """Read the three retrieval-cycle numbers strictly, or refuse to start.
+
+        ``RAVEN_LIBRARY_RERANK_CANDIDATES`` (default 20, 1..50),
+        ``RAVEN_LIBRARY_RERANK_KEEP`` (default 3, 1..candidates) and
+        ``RAVEN_LIBRARY_NEIGHBOR_SEEDS`` (default 3, 0..keep; 0 turns the
+        neighbour merge off).  Unset or blank means the default.  Only ASCII
+        digits are accepted, so ``+3``, ``3.0``, Arabic-Indic digits, ``1e1``
+        and booleans are refused rather than coerced (the M4.10 parser).  A
+        refusal names the variable and its bounds, never the value.
+        """
+
+        values = os.environ if environ is None else environ
+
+        def _read(name: str, default: int, minimum: int, maximum: int) -> int:
+            raw = values.get(name)
+            if raw is None or not raw.strip():
+                return default
+            text = raw.strip()
+            if not (text.isascii() and text.isdigit()) or not minimum <= int(text) <= maximum:
+                raise ValueError(f"{name} must be an integer {minimum}..{maximum}")
+            return int(text)
+
+        candidates = _read(RERANK_CANDIDATES_ENV, DEFAULT_RERANK_CANDIDATES, 1, MAX_RERANK_CANDIDATES)
+        keep = _read(RERANK_KEEP_ENV, min(DEFAULT_RERANK_KEEP, candidates), 1, candidates)
+        seeds = _read(NEIGHBOR_SEEDS_ENV, min(DEFAULT_NEIGHBOR_SEEDS, keep), 0, keep)
+        return cls(rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds)
+
+    def evidence(self) -> dict[str, int]:
+        """The resolved numbers, for the runtime policy receipt."""
+
+        return {
+            "candidates": self.rerank_candidates,
+            "keep": self.rerank_keep,
+            "neighbor_seeds": self.neighbor_seeds,
+            "neighbors_per_seed": self.neighbors_per_seed,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,6 +299,12 @@ class PostProcessedSearchHits:
     # into the retrieval decision, and normal decisions discard it.
     rerank_window: tuple[LibraryRetrievalHit, ...] = ()
     reranker_revision: str | None = None
+    # Manifest-proven adjacent chunks per seed point id (M13 T18).  They are
+    # merged into the seed's own source text and label after authorization;
+    # they never become prompt sources of their own.
+    context_neighbors: Mapping[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]] = field(
+        default_factory=dict
+    )
 
 
 class BoundedRetrievalPostProcessor:
@@ -263,7 +343,14 @@ class BoundedRetrievalPostProcessor:
         status = "vector_baseline"
         if self._reranker is not None and ordered:
             rerank_started = monotonic()
-            log_metric("stage_begin", stage="rerank", provider="gateway", model="bge-reranker-v2-m3", input_candidates=min(len(ordered), self._policy.rerank_candidates))
+            # ``retrieved_candidates`` is the pre-window count (taken from the
+            # paused M4.10 branch, D8), so a log alone proves which window was
+            # in force: the scored count is ``min(retrieved, window)``.
+            log_metric(
+                "stage_begin", stage="rerank", provider="gateway", model="bge-reranker-v2-m3",
+                input_candidates=min(len(ordered), self._policy.rerank_candidates),
+                retrieved_candidates=len(ordered),
+            )
             try:
                 rerank_window = ordered[: self._policy.rerank_candidates]
                 if len({hit.id for hit in rerank_window}) != len(rerank_window):
@@ -305,21 +392,21 @@ class BoundedRetrievalPostProcessor:
                     error_class=type(error).__name__, input_candidates=min(len(ordered), self._policy.rerank_candidates),
                 )
                 raise LibraryRetrievalUnavailable("library reranker unavailable") from None
+        context_neighbors: dict[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]] = {}
+        seeds = ordered[: self._policy.neighbor_seeds]
         if (
-            # Adjacent-point lookup is currently dense-collection-only.  A
-            # hybrid RRF result may be sparse-only, so reusing a dense vector
-            # here would silently change its provenance.  Hybrid neighbors
-            # remain disabled until their named-vector contract exists.
             self._neighbors is not None
-            and all(isinstance(hit, LibrarySearchHit) for hit in ordered)
-            and query_vector is not None
-            and self._policy.neighbor_seeds
+            and seeds
             and self._policy.neighbors_per_seed
+            # A dense seed's neighbours are scored with the one dense query
+            # vector of this search; without it the dense lookup is skipped,
+            # never re-embedded.  A hybrid seed's neighbours are a filtered
+            # read of the same hybrid collection and need no vector.
+            and (query_vector is not None or not any(isinstance(seed, LibrarySearchHit) for seed in seeds))
         ):
             neighbor_started = monotonic()
-            log_metric("stage_begin", stage="neighbor_lookup", provider="qdrant", input_candidates=self._policy.neighbor_seeds)
+            log_metric("stage_begin", stage="neighbor_lookup", provider="qdrant", input_candidates=len(seeds))
             try:
-                seeds = ordered[: self._policy.neighbor_seeds]
                 neighbor_hits = self._neighbors.adjacent(
                     seeds=seeds,
                     candidates=candidates,
@@ -330,15 +417,11 @@ class BoundedRetrievalPostProcessor:
                 maximum = len(seeds) * self._policy.neighbors_per_seed
                 if not isinstance(neighbor_hits, list) or len(neighbor_hits) > maximum:
                     raise ValueError("invalid neighbor response")
-                verified_neighbors = _manifest_adjacent_neighbors(seeds=seeds, neighbors=neighbor_hits)
-                # Put a newly fetched physical neighbour immediately after
-                # its first selected seed. Appending it after a 20–30-result
-                # dense list made the normal eight-source context cap render
-                # the feature inert even when its exact manifest proof was
-                # valid. Existing dense hits are never duplicated or moved.
-                ordered = _interleave_manifest_neighbors(
-                    ordered=ordered, seeds=seeds, neighbors=verified_neighbors,
-                )
+                # Small-to-big (M13 T18): a proven neighbour is attached to
+                # each seed it borders and later merged into that seed's own
+                # text and label.  It is never a ranked hit of its own, so the
+                # kept order and the source count stay exactly the reranker's.
+                context_neighbors = _manifest_adjacent_neighbors(seeds=seeds, neighbors=neighbor_hits)
                 status = (
                     "reranked_neighbors"
                     if status == "reranked"
@@ -349,16 +432,21 @@ class BoundedRetrievalPostProcessor:
                 log_metric(
                     "stage_end", stage="neighbor_lookup", outcome="success", provider="qdrant",
                     duration_ms=max(0, int((monotonic() - neighbor_started) * 1000)),
-                    input_candidates=len(seeds), retrieved_candidates=len(verified_neighbors),
+                    input_candidates=len(seeds), retrieved_candidates=len(neighbor_hits),
                 )
             except Exception as error:
+                context_neighbors = {}
                 status = "neighbor_fallback" if status == "vector_baseline" else f"{status}_neighbor_fallback"
                 log_metric(
                     "stage_failure", stage="neighbor_lookup", outcome="failure", provider="qdrant",
                     duration_ms=max(0, int((monotonic() - neighbor_started) * 1000)),
                     error_class=type(error).__name__,
                 )
-        return PostProcessedSearchHits(tuple(ordered), reranker_scores, status, rerank_window, reranker_revision if 'reranker_revision' in locals() else None)
+        return PostProcessedSearchHits(
+            tuple(ordered), reranker_scores, status, rerank_window,
+            reranker_revision if 'reranker_revision' in locals() else None,
+            context_neighbors=context_neighbors,
+        )
 
 
 class LibraryRetrievalUnavailable(RuntimeError):
@@ -843,9 +931,17 @@ class LibrarySource:
     fused_rank_score: float | None = None
     score_basis: Literal["raw_dense_cosine", "rrf-v1"] = "raw_dense_cosine"
     collection_policy_version: Literal["qdrant-v1", "hybrid-v1"] = "qdrant-v1"
+    # ``text_digest`` stays the digest of the kept chunk itself (the seed), the
+    # physical point the reranker scored, even when ``text`` also carries its
+    # merged neighbours.
     text_digest: str = ""
     pages: tuple[int, ...] | None = None
     source_spans: tuple[SourceSpan, ...] = ()
+    # Small-to-big (M13 T18): the chunks whose text ``text`` carries, in
+    # manifest order, with their offsets in ``text``.  Empty for a source that
+    # carries only its own chunk.  ``chunk_index`` and ``point_id`` remain the
+    # kept (seed) chunk's; ``page``/``pages``/``source_spans`` cover them all.
+    merged_parts: tuple["MergedChunkPart", ...] = ()
 
     def __post_init__(self) -> None:
         metadata = normalize_chunk_page_metadata(
@@ -853,6 +949,30 @@ class LibrarySource:
         )
         object.__setattr__(self, "pages", metadata.pages)
         object.__setattr__(self, "source_spans", metadata.source_spans)
+        if self.merged_parts and (
+            sum(part.chunk_index == self.chunk_index for part in self.merged_parts) != 1
+            or tuple(part.chunk_index for part in self.merged_parts)
+            != tuple(sorted({part.chunk_index for part in self.merged_parts}))
+        ):
+            raise LibraryConflict("library merged source context is invalid")
+
+    @property
+    def chunk_indexes(self) -> tuple[int, ...]:
+        """Every immutable chunk index this source's text carries."""
+
+        return tuple(part.chunk_index for part in self.merged_parts) or (self.chunk_index,)
+
+
+@dataclass(frozen=True, slots=True)
+class MergedChunkPart:
+    """One chunk inside a merged source: its index, offsets and page provenance."""
+
+    chunk_index: int
+    start: int
+    end: int
+    page: int | None
+    pages: tuple[int, ...]
+    source_spans: tuple[SourceSpan, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -1071,6 +1191,14 @@ class AuthorizedLibraryRetrievalService:
                 owner_user_id=owner,
                 reranker_scores=processed.reranker_scores,
             )
+            # Copied while the leases are held, like the sources themselves.
+            # Neighbours widen a kept source's text; they never add a label.
+            sources = _merge_neighbor_context(
+                sources=sources,
+                neighbors=processed.context_neighbors,
+                owner_user_id=owner,
+                max_context_tokens=policy.max_context_tokens,
+            )
             capture_candidates: tuple[RetrievalCaptureCandidate, ...] = ()
             capture_status: str | None = None
             if capture_retrieval:
@@ -1282,22 +1410,34 @@ def build_source_grounded_prompt(
         if len(prompt_sources) >= 20 or remaining <= 0:
             break
         label = f"S{len(prompt_sources) + 1}"
-        header = {
-            "label": label, "scope": source.scope,
-            "course_ref": source.course_ref, "chapter_ref": source.chapter_ref,
-            "page": source.page, "pages": list(source.pages),
-            "source_spans": [span.as_dict() for span in source.source_spans],
-            "resource_id": str(source.resource_id),
-            "version_id": str(source.version_id), "chunk_index": source.chunk_index,
-        }
-        fixed = "<source_data_json>\n" + _encode_untrusted(json.dumps(header, separators=(",", ":"))) + "\n"
+
+        def _fixed_for(item: LibrarySource) -> str:
+            header = {
+                "label": label, "scope": item.scope,
+                "course_ref": item.course_ref, "chapter_ref": item.chapter_ref,
+                "page": item.page, "pages": list(item.pages),
+                "source_spans": [span.as_dict() for span in item.source_spans],
+                "resource_id": str(item.resource_id),
+                "version_id": str(item.version_id), "chunk_index": item.chunk_index,
+            }
+            return "<source_data_json>\n" + _encode_untrusted(json.dumps(header, separators=(",", ":"))) + "\n"
+
+        fixed = _fixed_for(source)
         closing = "\n</source_data_json>"
         # ``remaining`` is a fast raw-text bound.  The final prompt is JSON
         # encoded, however, so quotes/newlines can grow at that boundary.  Use
         # the exact model-envelope count below before accepting a source.
         separator_cost = token_counter.count("\n\n")
         available_text = remaining - separator_cost - token_counter.count(fixed + closing)
-        bounded = _truncate_tokens(source.text, available_text, token_counter)
+        # A merged source (M13 T18) that does not fit whole first loses the
+        # neighbour *before* its own chunk, so a prefix cut below can never
+        # drop the kept chunk while keeping the context that precedes it.
+        text_start = 0
+        if source.merged_parts and token_counter.count(source.text) > available_text:
+            text_start = next(
+                part.start for part in source.merged_parts if part.chunk_index == source.chunk_index
+            )
+        bounded = _truncate_tokens(source.text[text_start:], available_text, token_counter)
         if not bounded:
             continue
 
@@ -1322,6 +1462,16 @@ def build_source_grounded_prompt(
                 continue
             bounded = best
             block = _block_for(bounded)
+        prompt_source = (
+            _source_text_window(source, text_start, text_start + len(bounded))
+            if source.merged_parts
+            else replace(source, text=bounded)
+        )
+        if prompt_source.pages != source.pages or prompt_source.source_spans != source.source_spans:
+            # A cut merged source states only the pages its text still shows;
+            # that header is never longer than the one it replaces.
+            fixed = _fixed_for(prompt_source)
+            block = _block_for(bounded)
         source_blocks.append(block)
         # Recompute from the exact serialized envelope rather than assuming
         # raw text and JSON string encoding consume the same budget.
@@ -1332,7 +1482,7 @@ def build_source_grounded_prompt(
         # relabelling and token-trimming source text for the prompt.  In
         # particular, hybrid RRF provenance is not interchangeable with a
         # dense cosine score and must survive this copy.
-        prompt_sources.append(replace(source, label=label, text=bounded))
+        prompt_sources.append(replace(prompt_source, label=label))
     # The incremental source estimate is deliberately conservative, but the
     # final sequence check includes every actual join and role boundary.  Drop
     # trailing sources until the exact rendered message estimate fits.
@@ -1969,14 +2119,26 @@ def _hit_text(hit: LibraryRetrievalHit) -> str:
 
 
 def _manifest_adjacent_neighbors(
-    *, seeds: Sequence[LibrarySearchHit], neighbors: Sequence[LibrarySearchHit]
-) -> tuple[LibrarySearchHit, ...]:
-    """Accept only true manifest-adjacent points, never same-version guesses."""
+    *,
+    seeds: Sequence[LibraryRetrievalHit],
+    neighbors: Sequence[LibrarySearchHit | LibraryAdjacentChunk],
+) -> dict[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]]:
+    """Accept only true manifest-adjacent points, never same-version guesses.
 
-    accepted: list[LibrarySearchHit] = []
+    Returns each seed's proven neighbours, keyed by the seed's point id, in
+    chunk order.  A physical chunk can border two seeds (chunks 0 and 2 both
+    surround chunk 1).  It is listed under both; the merge gives its text to
+    the higher-ranked source only.
+    """
+
+    by_seed: dict[UUID, list[LibrarySearchHit | LibraryAdjacentChunk]] = {}
     seen: set[UUID] = set()
     for neighbor in neighbors:
-        if not isinstance(neighbor, LibrarySearchHit) or not isinstance(neighbor.id, UUID) or neighbor.id in seen:
+        if (
+            not isinstance(neighbor, (LibrarySearchHit, LibraryAdjacentChunk))
+            or not isinstance(neighbor.id, UUID)
+            or neighbor.id in seen
+        ):
             raise ValueError("invalid neighbor point")
         payload = neighbor.payload
         if not isinstance(payload, Mapping):
@@ -2009,58 +2171,258 @@ def _manifest_adjacent_neighbors(
                 and seed_payload.get("extraction_manifest_digest") == manifest_digest
                 and isinstance(seed_payload.get("chunk_index"), int)
                 and abs(index - seed_payload["chunk_index"]) == 1
+                and (not seed.collection_name or neighbor.collection_name == seed.collection_name)
             ):
+                by_seed.setdefault(seed.id, []).append(neighbor)
                 matches += 1
-        # A physical chunk can be adjacent to two selected seeds (for example
-        # chunks 0 and 2 both surround chunk 1).  It is still one manifest-
-        # fenced point; reject only points that match no authorized seed.
         if matches < 1:
             raise ValueError("neighbor is not manifest-adjacent")
         seen.add(neighbor.id)
-        accepted.append(neighbor)
-    return tuple(accepted)
+    return {
+        seed_id: tuple(sorted(items, key=lambda item: item.payload["chunk_index"]))
+        for seed_id, items in by_seed.items()
+    }
 
 
-def _interleave_manifest_neighbors(
-    *, ordered: Sequence[LibrarySearchHit], seeds: Sequence[LibrarySearchHit], neighbors: Sequence[LibrarySearchHit]
-) -> tuple[LibrarySearchHit, ...]:
-    """Place new proven neighbours beside a seed without changing dense order."""
+def _verified_context_neighbor(
+    *, source: LibrarySource, neighbor: LibrarySearchHit | LibraryAdjacentChunk, owner_user_id: str,
+) -> tuple[int, str, ChunkPageMetadata]:
+    """Re-prove a neighbour against its already-authorized source.
 
-    dense_ids = {hit.id for hit in ordered}
-    by_seed: dict[UUID, list[LibrarySearchHit]] = {}
-    for neighbor in neighbors:
-        if neighbor.id in dense_ids:
-            continue
-        for seed in seeds:
-            if _same_manifest_adjacent(seed=seed, neighbor=neighbor):
-                by_seed.setdefault(seed.id, []).append(neighbor)
-                break
-    result: list[LibrarySearchHit] = []
-    emitted: set[UUID] = set()
-    for hit in ordered:
-        if hit.id not in emitted:
-            result.append(hit)
-            emitted.add(hit.id)
-        for neighbor in by_seed.get(hit.id, ()):
-            if neighbor.id not in emitted:
-                result.append(neighbor)
-                emitted.add(neighbor.id)
-    return tuple(result)
+    The source passed the full lease/selection/owner check in
+    ``_authorized_sources``; a neighbour may enter its text only when it is the
+    same immutable version, resource, course, chapter, scope, owner and
+    physical collection, one chunk away, with intact text provenance.
+    """
 
-
-def _same_manifest_adjacent(*, seed: LibrarySearchHit, neighbor: LibrarySearchHit) -> bool:
-    seed_payload, neighbor_payload = seed.payload, neighbor.payload
+    payload = neighbor.payload
     try:
-        return (
-            str(seed_payload["version_id"]) == str(neighbor_payload["version_id"])
-            and str(seed_payload["resource_id"]) == str(neighbor_payload["resource_id"])
-            and seed_payload["course_ref"] == neighbor_payload["course_ref"]
-            and seed_payload["scope"] == neighbor_payload["scope"]
-            and seed_payload["extraction_manifest_digest"] == neighbor_payload["extraction_manifest_digest"]
-            and abs(int(seed_payload["chunk_index"]) - int(neighbor_payload["chunk_index"])) == 1
-        )
+        if not isinstance(payload, Mapping) or not isinstance(neighbor.id, UUID):
+            raise ValueError
+        version_id = UUID(str(payload["version_id"]))
+        resource_id = UUID(str(payload["resource_id"]))
+        index = payload["chunk_index"]
+        text = payload["text"]
+        text_digest = payload["text_digest"]
     except (KeyError, TypeError, ValueError):
-        return False
+        raise LibraryRetrievalUnavailable("library neighbor returned invalid provenance") from None
+    owner = payload.get("owner_user_id")
+    if (
+        neighbor.collection_name != source.collection_name
+        or version_id != source.version_id
+        or resource_id != source.resource_id
+        or payload.get("course_ref") != source.course_ref
+        or payload.get("chapter_ref") != source.chapter_ref
+        or payload.get("scope") != source.scope
+        or (source.scope == "private" and owner != owner_user_id)
+        or (source.scope == "public" and owner is not None)
+        or (
+            source.collection_policy_version == "hybrid-v1"
+            and payload.get("index_profile") != HYBRID_INDEX_PROFILE
+        )
+        or not isinstance(index, int)
+        or isinstance(index, bool)
+        or abs(index - source.chunk_index) != 1
+        or not isinstance(text, str)
+        or not text.strip()
+        or not isinstance(text_digest, str)
+        or len(text_digest) != 64
+        or any(character not in "0123456789abcdef" for character in text_digest)
+        or sha256(text.encode("utf-8")).hexdigest() != text_digest
+    ):
+        raise LibraryRetrievalUnavailable("library neighbor returned invalid provenance")
+    try:
+        metadata = read_chunk_page_metadata(payload)
+    except LibraryConflict:
+        raise LibraryRetrievalUnavailable("library neighbor returned invalid page provenance") from None
+    return index, text.strip(), metadata
+
+
+def _chunk_overlap(first: str, second: str) -> int:
+    """Length of the longest suffix of ``first`` that is a prefix of ``second``.
+
+    The chunker cuts consecutive chunks with an overlap; merging them naively
+    would repeat that text.  A prefix function over ``second`` + sentinel +
+    the tail of ``first`` finds it in linear time; the result is re-checked,
+    so a sentinel that also occurs in the text can only lower it to 0.
+    """
+
+    if not first or not second:
+        return 0
+    window = first[-len(second):]
+    combined = second + "\x00" + window
+    prefix = [0] * len(combined)
+    for position in range(1, len(combined)):
+        length = prefix[position - 1]
+        while length and combined[position] != combined[length]:
+            length = prefix[length - 1]
+        if combined[position] == combined[length]:
+            length += 1
+        prefix[position] = length
+    overlap = min(prefix[-1], len(second), len(first))
+    return overlap if overlap and first.endswith(second[:overlap]) else 0
+
+
+def _truncate_tokens_from_start(text: str, budget: int, counter: TokenCounter) -> str:
+    """Return the longest suffix of ``text`` that fits ``budget`` (lstripped).
+
+    The mirror of ``truncate_to_token_budget`` for the chunk *before* a source:
+    the part nearest the source is the part kept.
+    """
+
+    if budget <= 0:
+        return ""
+    if counter.count(text) <= budget:
+        return text
+    low, high, best = 0, len(text), ""
+    while low <= high:
+        middle = (low + high) // 2
+        candidate = text[len(text) - middle:].lstrip()
+        if candidate and counter.count(candidate) <= budget:
+            best, low = candidate, middle + 1
+        else:
+            high = middle - 1
+    return best
+
+
+def _merged_page_metadata(parts: Sequence[MergedChunkPart]) -> ChunkPageMetadata:
+    """Pages (a range) and coalesced spans of every chunk merged into a source."""
+
+    pages = tuple(sorted({page for part in parts for page in part.pages}))
+    page = pages[0] if len(pages) == 1 else None
+    spans: list[SourceSpan] = []
+    if parts and all(part.source_spans for part in parts):
+        for span in sorted((span for part in parts for span in part.source_spans), key=lambda item: (item.start, item.end)):
+            if spans and span.start <= spans[-1].end and span.page == spans[-1].page:
+                last = spans[-1]
+                spans[-1] = SourceSpan(page=last.page, start=last.start, end=max(last.end, span.end))
+            else:
+                spans.append(span)
+    try:
+        return normalize_chunk_page_metadata(
+            page=page, pages=pages, source_spans=[span.as_dict() for span in spans] if spans else None,
+        )
+    except LibraryConflict:
+        # Spans from different chunks that cannot be stated as one ordered,
+        # non-overlapping list are dropped; the page range itself is exact.
+        return normalize_chunk_page_metadata(page=page, pages=pages)
+
+
+def _merge_neighbor_context(
+    *,
+    sources: Sequence[LibrarySource],
+    neighbors: Mapping[UUID, Sequence[LibrarySearchHit | LibraryAdjacentChunk]],
+    owner_user_id: str,
+    max_context_tokens: int,
+    token_counter: TokenCounter = _CONSERVATIVE_COUNTER,
+) -> tuple[LibrarySource, ...]:
+    """Merge each kept source's adjacent chunks into its own text and label.
+
+    Small-to-big (the user's decision, M13 T18): the source keeps its label,
+    rank, point and scores; its text becomes before + source + after in
+    manifest order, with the chunker's overlap removed, and its pages become
+    the range of every merged chunk.  A chunk that is itself a kept source, or
+    that an earlier (higher-ranked) source already took, is never repeated.
+    The whole context stays inside ``max_context_tokens``: the chunk after a
+    source is added first (it continues the passage), then the one before it;
+    a neighbour that does not fit whole is cut at its far end, never the
+    source's own text.
+    """
+
+    if not neighbors or not sources:
+        return tuple(sources)
+    occupied = {(source.version_id, source.chunk_index) for source in sources}
+    remaining = max_context_tokens - sum(token_counter.count(source.text) for source in sources)
+    separator_cost = token_counter.count("\n")
+    merged_sources: list[LibrarySource] = []
+    for source in sources:
+        before: tuple[int, str, ChunkPageMetadata] | None = None
+        after: tuple[int, str, ChunkPageMetadata] | None = None
+        for neighbor in neighbors.get(source.point_id, ()):
+            index, text, metadata = _verified_context_neighbor(
+                source=source, neighbor=neighbor, owner_user_id=owner_user_id,
+            )
+            if (source.version_id, index) in occupied:
+                continue
+            if index == source.chunk_index - 1:
+                before = (index, text, metadata)
+            else:
+                after = (index, text, metadata)
+        if before is None and after is None:
+            merged_sources.append(source)
+            continue
+        core = source.text
+        after_text = ""
+        after_joined_by_overlap = False
+        if after is not None and remaining > 0:
+            overlap = _chunk_overlap(core, after[1])
+            after_joined_by_overlap = overlap >= _MIN_MERGE_OVERLAP_CHARS
+            portion = after[1][overlap:] if after_joined_by_overlap else after[1]
+            budget = remaining - (0 if after_joined_by_overlap else separator_cost)
+            after_text = _truncate_tokens(portion, budget, token_counter) if portion.strip() else ""
+            if after_text:
+                remaining -= token_counter.count(after_text) + (0 if after_joined_by_overlap else separator_cost)
+                occupied.add((source.version_id, after[0]))
+        before_text = ""
+        before_joined_by_overlap = False
+        if before is not None and remaining > 0:
+            overlap = _chunk_overlap(before[1], core)
+            before_joined_by_overlap = overlap >= _MIN_MERGE_OVERLAP_CHARS
+            portion = before[1][: len(before[1]) - overlap] if before_joined_by_overlap else before[1]
+            budget = remaining - (0 if before_joined_by_overlap else separator_cost)
+            before_text = _truncate_tokens_from_start(portion, budget, token_counter) if portion.strip() else ""
+            if before_text:
+                remaining -= token_counter.count(before_text) + (0 if before_joined_by_overlap else separator_cost)
+                occupied.add((source.version_id, before[0]))
+        if not before_text and not after_text:
+            merged_sources.append(source)
+            continue
+        parts: list[MergedChunkPart] = []
+        text = ""
+        if before_text and before is not None:
+            text = before_text if before_joined_by_overlap else before_text + "\n"
+            parts.append(MergedChunkPart(
+                chunk_index=before[0], start=0, end=len(before_text), page=before[2].page,
+                pages=before[2].pages, source_spans=before[2].source_spans,
+            ))
+        core_start = len(text)
+        text += core
+        parts.append(MergedChunkPart(
+            chunk_index=source.chunk_index, start=core_start, end=len(text), page=source.page,
+            pages=source.pages or (), source_spans=source.source_spans,
+        ))
+        if after_text and after is not None:
+            if not after_joined_by_overlap:
+                text += "\n"
+            after_start = len(text)
+            text += after_text
+            parts.append(MergedChunkPart(
+                chunk_index=after[0], start=after_start, end=len(text), page=after[2].page,
+                pages=after[2].pages, source_spans=after[2].source_spans,
+            ))
+        metadata = _merged_page_metadata(parts)
+        merged_sources.append(replace(
+            source, text=text, page=metadata.page, pages=metadata.pages,
+            source_spans=metadata.source_spans, merged_parts=tuple(parts),
+        ))
+    return tuple(merged_sources)
+
+
+def _source_text_window(source: LibrarySource, start: int, end: int) -> LibrarySource:
+    """Copy a source cut to ``text[start:end]``, keeping only the parts it still shows."""
+
+    if not source.merged_parts:
+        return replace(source, text=source.text[start:end])
+    kept = tuple(
+        replace(part, start=max(part.start, start) - start, end=min(part.end, end) - start)
+        for part in source.merged_parts
+        if part.start < end and part.end > start
+    )
+    metadata = _merged_page_metadata(kept)
+    return replace(
+        source, text=source.text[start:end], page=metadata.page, pages=metadata.pages,
+        source_spans=metadata.source_spans, merged_parts=kept,
+    )
 
 
 def _encode_untrusted(text: str) -> str:

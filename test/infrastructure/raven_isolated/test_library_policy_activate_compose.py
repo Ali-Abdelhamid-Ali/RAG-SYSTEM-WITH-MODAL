@@ -37,7 +37,12 @@ FIRST_QUESTION_RUN_OVERLAY = {
     "RAVEN_LIBRARY_RERANK_ENABLED": "true",
     "RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS": "20",
     "RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED": "false",
-    "RAVEN_LIBRARY_NEIGHBORS_ENABLED": "false",
+    # M13 T18 (the user's decision): 20 reranked, 3 kept, each widened with its
+    # neighbours merged into its own label.  The retired neighbour gate
+    # (neighbours as separate sources) refuses when true, so it is not set.
+    "RAVEN_LIBRARY_RERANK_CANDIDATES": "20",
+    "RAVEN_LIBRARY_RERANK_KEEP": "3",
+    "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "3",
     "RAVEN_LIBRARY_DIVERSITY_ENABLED": "false",
     "RAVEN_LIBRARY_QUERY_REWRITE_ENABLED": "false",
 }
@@ -47,8 +52,11 @@ def test_the_default_hybrid_policy_is_the_reviewed_one_and_cannot_be_flipped_by_
     import yaml
 
     services = yaml.safe_load(HYBRID)["services"]
-    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher"}
-    for name, service in services.items():
+    # The worker (2d86a23) gets only the hybrid switch: it reads no query policy.
+    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher", "raven-library-worker"}
+    assert services["raven-library-worker"] == {"environment": {"RAVEN_LIBRARY_HYBRID_ENABLED": "true"}}
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+        service = services[name]
         assert service["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
         assert "volumes" not in service, name
     # Literals only: a ${...} default could be flipped by a sourced private file.

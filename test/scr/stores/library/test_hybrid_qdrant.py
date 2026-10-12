@@ -551,3 +551,130 @@ def test_hybrid_api_readiness_path_performs_zero_provisioning_calls() -> None:
     readiness.check_ready()
     readiness.close()
     assert client.mutations == []
+
+
+# M13 T18: the neighbour merge reads adjacent chunks with one filtered scroll.
+
+from scr.stores.library.qdrant import LibraryAdjacentChunk  # noqa: E402
+
+
+def _version_chunks(count: int, *, collection=HYBRID_STUDENT_COLLECTION):
+    template = _point(collection)
+    points = []
+    for index in range(count):
+        text = f"chunk {index} of one immutable extraction"
+        points.append(HybridLibraryVectorPoint(
+            uuid4(), template.dense, template.sparse_indices, template.sparse_values,
+            {**template.payload, "chunk_index": index, "text": text,
+             "text_digest": sha256(text.encode()).hexdigest()},
+        ))
+    return points
+
+
+def test_adjacent_chunks_are_one_filtered_scroll_on_a_real_memory_client():
+    from qdrant_client import QdrantClient
+
+    class _MemoryStore(LibraryHybridQdrantStore):
+        def _validate_indexes(self, _name, _indexes):
+            return None
+
+    import warnings
+
+    store = _MemoryStore(client=QdrantClient(":memory:"))
+    with warnings.catch_warnings():
+        # Local mode warns once per process that payload indexes are inert.
+        warnings.simplefilter("ignore", UserWarning)
+        store.provision()
+    chunks = _version_chunks(4)
+    other_owner = HybridLibraryVectorPoint(
+        uuid4(), chunks[0].dense, chunks[0].sparse_indices, chunks[0].sparse_values,
+        {**chunks[2].payload, "owner_user_id": "student-b"},
+    )
+    other_version = _point()
+    store.upsert_verified(collection_name=HYBRID_STUDENT_COLLECTION, points=[*chunks, other_owner, other_version])
+    payload = chunks[1].payload
+
+    result = store.fetch_authorized_adjacent_chunks(
+        collection_name=HYBRID_STUDENT_COLLECTION, version_id=UUID(payload["version_id"]),
+        resource_id=UUID(payload["resource_id"]), course_ref=payload["course_ref"],
+        extraction_manifest_digest=payload["extraction_manifest_digest"], neighbor_indexes=(2, 0),
+        owner_user_id="student-a", timeout_seconds=5,
+    )
+
+    assert all(isinstance(item, LibraryAdjacentChunk) for item in result)
+    assert [item.id for item in result] == [chunks[0].id, chunks[2].id]
+    assert [item.payload["chunk_index"] for item in result] == [0, 2]
+    assert {item.collection_name for item in result} == {HYBRID_STUDENT_COLLECTION}
+
+
+class _ScrollQdrant(_Qdrant):
+    def __init__(self, points=None):
+        super().__init__()
+        self.scrolls = []
+        self.scroll_points = points or []
+
+    def scroll(self, **kwargs):
+        self.scrolls.append(kwargs)
+        return self.scroll_points, None
+
+
+def _fetch(store, payload, **overrides):
+    arguments = dict(
+        collection_name=HYBRID_STUDENT_COLLECTION, version_id=UUID(payload["version_id"]),
+        resource_id=UUID(payload["resource_id"]), course_ref=payload["course_ref"],
+        extraction_manifest_digest=payload["extraction_manifest_digest"], neighbor_indexes=(0, 2),
+        owner_user_id="student-a", timeout_seconds=5,
+    )
+    arguments.update(overrides)
+    return store.fetch_authorized_adjacent_chunks(**arguments)
+
+
+def test_adjacent_scroll_filters_every_authorization_field_and_never_reads_vectors():
+    client = _ScrollQdrant(); store = LibraryHybridQdrantStore(client=client); store.provision()
+    payload = _version_chunks(3)[1].payload
+    _fetch(store, payload)
+    (call,) = client.scrolls
+    assert call["with_vectors"] is False and call["limit"] == 2 and call["timeout"] == 5
+    fields = {item.key: item.match.value for item in call["scroll_filter"].must if hasattr(item.match, "value")}
+    anys = {item.key: list(item.match.any) for item in call["scroll_filter"].must if hasattr(item.match, "any")}
+    assert fields == {
+        "version_id": payload["version_id"], "resource_id": payload["resource_id"],
+        "course_ref": payload["course_ref"], "index_profile": HYBRID_INDEX_PROFILE,
+        "extraction_manifest_digest": payload["extraction_manifest_digest"], "owner_user_id": "student-a",
+    }
+    assert anys == {"chunk_index": [0, 2]}
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"neighbor_indexes": ()}, "neighbor indexes"),
+        ({"neighbor_indexes": (0, 1, 2)}, "neighbor indexes"),
+        ({"neighbor_indexes": (1, 1)}, "neighbor indexes"),
+        ({"neighbor_indexes": (-1,)}, "neighbor indexes"),
+        ({"neighbor_indexes": (True,)}, "neighbor indexes"),
+        ({"extraction_manifest_digest": "x" * 64}, "manifest"),
+        ({"owner_user_id": None}, "owner"),
+        ({"collection_name": HYBRID_UNIVERSITY_COLLECTION}, "must not carry a private owner"),
+        ({"collection_name": "student_materials"}, "unknown hybrid library collection"),
+        ({"timeout_seconds": 121}, "timeout"),
+    ],
+)
+def test_adjacent_scroll_refuses_an_unbounded_or_unauthorized_request_before_io(overrides, message):
+    client = _ScrollQdrant(); store = LibraryHybridQdrantStore(client=client); store.provision()
+    with pytest.raises(HybridQdrantError, match=message):
+        _fetch(store, _version_chunks(3)[1].payload, **overrides)
+    assert client.scrolls == []
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [{"version_id": str(uuid4())}, {"chunk_index": 7}, {"owner_user_id": "student-b"},
+     {"extraction_manifest_digest": "e" * 64}],
+)
+def test_adjacent_scroll_revalidates_every_returned_point(mutation):
+    chunks = _version_chunks(3)
+    returned = SimpleNamespace(id=str(chunks[0].id), payload={**chunks[0].payload, **mutation})
+    client = _ScrollQdrant([returned]); store = LibraryHybridQdrantStore(client=client); store.provision()
+    with pytest.raises(HybridQdrantError, match="crossed an authorization filter"):
+        _fetch(store, chunks[1].payload)
