@@ -82,5 +82,5 @@ def test_current_native_head_retains_owned_tables_and_preserves_external_fixture
     # The fixture sentinel and ERP-shaped user table survive; no cutover test
     # is allowed to touch either.
     assert {"tabUser", "rag_nonrag_test_sentinel", "rag_alembic_version"} <= tables
-    assert revision == "20261014_local_identity_boundary"
+    assert revision == "20261015_retrieval_cited"
     assert "rag_memory_facts_owner_insert" in set(trigger_rows)

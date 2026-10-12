@@ -1,4 +1,7 @@
-"""Read-only gates for the isolated migration-12 rollout.
+"""Read-only gates for the isolated rollout to the reviewed migration head.
+
+The head is ``EXPECTED_REVISION`` below; the tool is not tied to one migration
+number.
 
 This tool never opens a database connection, starts a container, or changes a
 file.  It verifies that a current, private backup and the reviewed local
@@ -14,7 +17,7 @@ from pathlib import Path
 from stat import S_IMODE
 
 
-EXPECTED_REVISION = "20261012_library_multicourse"
+EXPECTED_REVISION = "20261015_retrieval_cited"
 RUNTIME_FILES = (
     ".runtime.env",
     ".api.runtime.env",
@@ -24,6 +27,9 @@ RUNTIME_FILES = (
 )
 REQUIRED_SPAN_COLUMNS = ("rag_library_pages_json", "rag_library_source_spans_json")
 REQUIRED_SCOPE_COLUMNS = ("rag_library_selection_scope_digest",)
+# ``retrieval_results.cited``: the column ``20261015_retrieval_cited`` adds so
+# only the sources an answer cites are displayed.
+REQUIRED_CITATION_COLUMNS = ("cited",)
 
 
 def _private_regular_file(path: Path, *, description: str) -> None:
@@ -67,6 +73,8 @@ def validate_preflight(*, runtime_dir: Path, backup: Path, root: Path) -> dict[s
         raise ValueError("runtime and evaluation do not require both source-span columns")
     if any(column not in persistence or column not in evaluation for column in REQUIRED_SCOPE_COLUMNS):
         raise ValueError("runtime and evaluation do not require the native selection scope column")
+    if any(f'"{column}"' not in persistence or f'"{column}"' not in evaluation for column in REQUIRED_CITATION_COLUMNS):
+        raise ValueError("runtime and evaluation do not require the retrieval cited column")
     if 'command: ["alembic", "upgrade", "head"]' not in compose:
         raise ValueError("isolated migration profile no longer uses explicit Alembic head")
     if "EXPECTED_REVISION = _REQUIRED_NATIVE_SCHEMA_REVISION" not in postflight:
@@ -77,6 +85,7 @@ def validate_preflight(*, runtime_dir: Path, backup: Path, root: Path) -> dict[s
         "backup_sha256": digest,
         "required_span_columns": list(REQUIRED_SPAN_COLUMNS),
         "required_scope_columns": list(REQUIRED_SCOPE_COLUMNS),
+        "required_citation_columns": list(REQUIRED_CITATION_COLUMNS),
     }
 
 

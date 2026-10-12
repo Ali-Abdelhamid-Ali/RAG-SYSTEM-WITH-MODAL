@@ -105,6 +105,7 @@ from scr.stores.library.retrieval_context import (
     QueryRewritePolicy,
     RetrievalPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
+    normalize_citation_markers,
     source_grounded_prompt_contract_evidence,
     strip_unknown_citations,
     validate_answer_citations,
@@ -1374,17 +1375,35 @@ class NativeRavenJobGenerationHandler:
             citation_unknown_overflow = False
             if library_context is not None and library_context.prompt is not None:
                 if structured_answer_enabled:
-                    # Parser validation already rejects unprompted labels and
-                    # never mutates model output.  The service derives only
-                    # bounded diagnostics from that accepted contract.
-                    citation_valid_count = len(structured.citation_labels)
-                    citation_valid_labels = structured.citation_labels
+                    # Parser validation already rejects unprompted or
+                    # undeclared labels, in canonical and grouped inline
+                    # markers alike, and never mutates model output.
+                    # Displayed = cited: a declared label counts as cited only
+                    # when the delivered text also marks it inline, and the
+                    # durable decision counts that same set, so the audit, the
+                    # ``cited`` flags and the displayed sources never disagree.
+                    # The text is never rewritten here (streamed and durable
+                    # text must stay byte-identical).
+                    inline_labels = frozenset(structured.inline_citation_labels)
+                    displayed_cited_labels = tuple(
+                        label for label in structured.citation_labels if label in inline_labels
+                    )
+                    citation_valid_labels = displayed_cited_labels
+                    citation_valid_count = len(displayed_cited_labels)
                 else:
-                    # Legacy free-text behavior remains untouched while the
-                    # structured profile is disabled.
+                    # A grouped list such as ``[S1, S2]`` whose labels were all
+                    # sent is rewritten to ``[S1][S2]`` in the delivered text
+                    # first, so the labels counted below are exactly the
+                    # markers shown.  Ranges and lists naming an unsent label
+                    # stay as written and count as nothing (``S2-S4`` is also
+                    # medical notation).
+                    answer = normalize_citation_markers(
+                        answer, sent_labels=(item.label for item in library_context.prompt.sources),
+                    )
                     citation_validation = validate_answer_citations(answer, library_context.prompt.sources)
                     citation_valid_count = len(citation_validation.cited_labels)
                     citation_valid_labels = tuple(citation_validation.cited_labels)
+                    displayed_cited_labels = citation_valid_labels
                     raw_unknown_count = len(citation_validation.unknown_labels)
                     citation_unknown_overflow = raw_unknown_count > 20
                     citation_unknown_count = min(raw_unknown_count, 20)
@@ -1401,8 +1420,15 @@ class NativeRavenJobGenerationHandler:
                         )
                         self._preview(job, "failed", state="failed")
                         return
+                # ``displayed_cited_labels`` was derived just above from these
+                # same prompt sources and from the delivered text (free text:
+                # after fully sent grouped lists were normalized and unknown
+                # labels stripped; structured: the declared labels the text
+                # marks inline), so it is exactly the set of labels the
+                # delivered answer cites.
                 await self._record_native_library_retrieval(
-                    job=job, source=source, run_id=run_id, sources=library_context.prompt.sources
+                    job=job, source=source, run_id=run_id, sources=library_context.prompt.sources,
+                    cited_labels=displayed_cited_labels,
                 )
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
@@ -1787,9 +1813,14 @@ class NativeRavenJobGenerationHandler:
             return await operation
 
     async def _record_native_library_retrieval(
-        self, *, job: Any, source: Any, run_id: UUID, sources: tuple[Any, ...]
+        self, *, job: Any, source: Any, run_id: UUID, sources: tuple[Any, ...],
+        cited_labels: tuple[str, ...],
     ) -> None:
         """Store source/version/page provenance after an actual model run.
+
+        Every prompt source is recorded for audit; ``cited_labels`` marks the
+        ones the delivered answer cited, and only those are ever displayed.
+        It is required with no default so a caller cannot forget it.
 
         This is intentionally after telemetry creates the ModelRun and before
         the Raven answer fence.  If audit persistence fails, the existing
@@ -1811,6 +1842,7 @@ class NativeRavenJobGenerationHandler:
                         question=source,
                         model_run_id=run_id,
                         sources=sources,
+                        cited_labels=cited_labels,
                     )
         await anyio.to_thread.run_sync(record)
 

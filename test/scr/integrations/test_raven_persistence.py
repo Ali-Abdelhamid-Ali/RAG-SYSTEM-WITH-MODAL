@@ -85,7 +85,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261014_local_identity_boundary")
+    session = _SchemaSession(columns=_native_columns(), revision="20261015_retrieval_cited")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,7 +135,30 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261012_library_multicourse"
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261015_retrieval_cited"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261015_retrieval_cited"})
+    assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
+
+
+@pytest.mark.parametrize(
+    "revision",
+    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary"],
+)
+def test_native_readiness_rejects_every_head_without_the_cited_column(monkeypatch, revision) -> None:
+    """The ORM reads and writes ``retrieval_results.cited``; an older head lacks it."""
+    monkeypatch.setenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", "1")
+    session = _SchemaSession(columns=_native_columns(), revision=revision)
+    with pytest.raises(RuntimeError, match="required migration head"):
+        persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
+
+
+def test_native_readiness_requires_the_cited_column_at_the_current_head(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", "1")
+    columns = _native_columns()
+    columns["retrieval_results"].discard("cited")
+    session = _SchemaSession(columns=columns, revision=persistence._REQUIRED_NATIVE_SCHEMA_REVISION)
+    with pytest.raises(RuntimeError, match="columns are missing from retrieval_results"):
+        persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
 
 
 def test_native_readiness_rejects_pre_decision_library_head(monkeypatch) -> None:

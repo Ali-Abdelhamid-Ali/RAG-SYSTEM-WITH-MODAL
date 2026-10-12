@@ -17,6 +17,15 @@ _BASE_KINDS = frozenset(("answer", "clarification", "insufficient_sources"))
 _VISUAL_OBSERVATION_KIND = "visual_observation"
 _LABEL = re.compile(r"S[1-9][0-9]*\Z")
 _INLINE_LABEL = re.compile(r"\[(S[0-9]+)\]")
+# A grouped inline marker: a bracket holding labels and label ranges, e.g.
+# ``[S1, S2]``, ``[S1-S3]``, ``[S1، S2]`` or ``[ S2 ]``.  ``_INLINE_LABEL`` only
+# sees the canonical ``[S1]``, so without this a grouped marker naming an
+# undeclared or unsent label would reach the student with no source under it.
+_GROUPED_INLINE_ITEM = r"S[0-9]+(?:\s*[-\u2013\u2014]\s*S[0-9]+)?"
+_GROUPED_INLINE_MARKER = re.compile(
+    r"\[\s*(" + _GROUPED_INLINE_ITEM + r"(?:\s*[,\u060c;\u061b]\s*" + _GROUPED_INLINE_ITEM + r")*)\s*\]"
+)
+_GROUPED_INLINE_PART = re.compile(r"(S[0-9]+)(?:\s*[-\u2013\u2014]\s*(S[0-9]+))?")
 _MAX_TEXT_BYTES = 60_000
 _MAX_CITATIONS = 20
 _REQUIRED_FIELDS = frozenset(("kind", "text", "citations"))
@@ -33,11 +42,15 @@ class StructuredAnswer:
 
     ``citation_labels`` names labels retained in the prompt that was actually
     sent to the provider.  It never carries source text or service metadata.
+    ``inline_citation_labels`` names, in first-appearance order and without
+    duplicates, the declared labels the text marks inline, canonical and
+    grouped markers alike; it is always a subset of ``citation_labels``.
     """
 
     kind: AnswerKind
     text: str
     citation_labels: tuple[str, ...]
+    inline_citation_labels: tuple[str, ...]
 
 
 class StructuredAnswerTextStreamDecoder:
@@ -313,10 +326,49 @@ def parse_structured_answer(
     for label in _INLINE_LABEL.findall(text):
         if not _LABEL.fullmatch(label) or label not in normalized_citations:
             raise AnswerContractError("structured inline citation is invalid or undeclared")
+    # Grouped markers are held to the same rule, label by label: the text is
+    # delivered byte for byte, so a grouped marker is either fully declared or
+    # the whole output fails terminally, like a canonical one.  The grouped
+    # pattern also matches every canonical marker, so this one pass yields the
+    # inline labels in the order the text shows them.
+    inline_labels: list[str] = []
+    for marker in _GROUPED_INLINE_MARKER.finditer(text):
+        for label in _grouped_inline_labels(marker.group(1), declared=normalized_citations):
+            if label not in inline_labels:
+                inline_labels.append(label)
     # Keep exact provider-visible whitespace: streamed decoded text and the
     # durable final answer must be byte-for-byte identical.  ``strip`` above
     # is validation only, never output normalization.
-    return StructuredAnswer(kind=kind, text=text, citation_labels=tuple(normalized_citations))
+    return StructuredAnswer(
+        kind=kind, text=text, citation_labels=tuple(normalized_citations),
+        inline_citation_labels=tuple(inline_labels),
+    )
+
+
+def _grouped_inline_labels(body: str, *, declared: Sequence[str]) -> tuple[str, ...]:
+    """Expand one grouped marker body, failing on any invalid or undeclared label.
+
+    A range ``S<a>-S<b>`` expands to every label from ``a`` to ``b``; a reversed
+    range, or one wider than the citation bound, cannot name declared labels
+    only and fails rather than being guessed at.
+    """
+
+    labels: list[str] = []
+    for part in _GROUPED_INLINE_PART.finditer(body):
+        first, last = part.group(1), part.group(2)
+        if not _LABEL.fullmatch(first) or (last is not None and not _LABEL.fullmatch(last)):
+            raise AnswerContractError("structured inline citation is invalid or undeclared")
+        if last is None:
+            labels.append(first)
+            continue
+        start, end = int(first[1:]), int(last[1:])
+        if start > end or end - start + 1 > _MAX_CITATIONS:
+            raise AnswerContractError("structured inline citation is invalid or undeclared")
+        labels.extend(f"S{number}" for number in range(start, end + 1))
+    for label in labels:
+        if label not in declared:
+            raise AnswerContractError("structured inline citation is invalid or undeclared")
+    return tuple(labels)
 
 
 def _utf8_size(value: str) -> int:

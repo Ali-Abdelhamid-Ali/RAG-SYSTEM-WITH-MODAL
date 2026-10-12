@@ -308,7 +308,7 @@ def test_schema_preflight_rejects_a_partial_hybrid_analytics_migration(
                 # Only the first of the six analytics columns is present.
                 connection.execute(text("CREATE TABLE retrieval_results (sparse_score FLOAT NULL)"))
                 connection.execute(
-                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261012_library_multicourse')")
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261015_retrieval_cited')")
                 )
             with pytest.raises(EvaluationContractError, match="required library profile head"):
                 preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
@@ -318,6 +318,76 @@ def test_schema_preflight_rejects_a_partial_hybrid_analytics_migration(
         with admin.begin() as connection:
             connection.execute(text(f"DROP DATABASE IF EXISTS `{scratch}`"))
         admin.dispose()
+
+
+@pytest.mark.non_rag_mariadb
+@pytest.mark.parametrize(
+    ("cited_column", "accepted"),
+    [(None, False), ("cited TINYINT(1) NULL DEFAULT 0", False), ("cited TINYINT(1) NOT NULL DEFAULT 0", True)],
+    ids=["cited-missing", "cited-nullable", "cited-not-null"],
+)
+def test_schema_preflight_requires_a_not_null_cited_column(
+    synthetic_mariadb_target, migrated_native_schema, cited_column, accepted,
+) -> None:
+    """``select(RetrievalResult)`` reads ``cited``; the preflight must require it.
+
+    Every other column the preflight inspects is present and correct, so the
+    only variable is ``cited``.  The accepted case proves the scratch schema is
+    otherwise complete, so the two refusals are about ``cited`` alone.
+    """
+
+    from sqlalchemy import create_engine as _create_engine
+
+    from test.conftest import SYNTHETIC_SCHEMA_PREFIX
+
+    scratch = synthetic_mariadb_target.database + "_cited"
+    assert scratch.startswith(SYNTHETIC_SCHEMA_PREFIX) and scratch.isidentifier()
+    base, _, _ = synthetic_mariadb_target.url.rpartition("/")
+    admin = _create_engine(base + "/", hide_parameters=True)
+    columns = [
+        "sparse_score FLOAT NULL", "fused_rank_score FLOAT NULL", "score_basis VARCHAR(32) NULL",
+        "collection_policy_version VARCHAR(32) NULL", "rag_library_pages_json TEXT NULL",
+        "rag_library_source_spans_json TEXT NULL",
+    ]
+    if cited_column is not None:
+        columns.append(cited_column)
+    try:
+        with admin.begin() as connection:
+            connection.execute(text(f"DROP DATABASE IF EXISTS `{scratch}`"))
+            connection.execute(
+                text(f"CREATE DATABASE `{scratch}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+            )
+        engine = _create_engine(base + "/" + scratch, hide_parameters=True)
+        try:
+            with engine.begin() as connection:
+                connection.execute(text("CREATE TABLE rag_alembic_version (version_num VARCHAR(64) NOT NULL)"))
+                connection.execute(text("CREATE TABLE rag_library_versions (index_profile VARCHAR(16) NOT NULL)"))
+                connection.execute(text(f"CREATE TABLE retrieval_results ({', '.join(columns)})"))
+                connection.execute(
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261015_retrieval_cited')")
+                )
+            if accepted:
+                preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
+            else:
+                with pytest.raises(EvaluationContractError, match="required library profile head"):
+                    preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
+        finally:
+            engine.dispose()
+    finally:
+        with admin.begin() as connection:
+            connection.execute(text(f"DROP DATABASE IF EXISTS `{scratch}`"))
+        admin.dispose()
+
+
+@pytest.mark.parametrize(
+    "revision",
+    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary"],
+)
+def test_evaluation_schema_heads_are_only_the_cited_head(revision) -> None:
+    import scr.stores.library.evaluation_entrypoint as entrypoint
+
+    assert entrypoint._EVALUATION_SCHEMA_HEADS == frozenset({"20261015_retrieval_cited"})
+    assert revision not in entrypoint._EVALUATION_SCHEMA_HEADS
 
 
 def test_paid_policy_missing_or_mismatched_fails_before_runtime_construction(

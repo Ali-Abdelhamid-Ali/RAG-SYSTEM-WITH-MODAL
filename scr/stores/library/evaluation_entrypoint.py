@@ -48,16 +48,12 @@ from .evaluation_runtime import (
 
 
 _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
-_EVALUATION_SCHEMA_HEAD = "20261012_library_multicourse"
-# The later revision only repairs RAG-library timestamp defaults/precision; it
-# changes no column this contract inspects, so both heads are acceptable.
-# ``20261014`` moves the identity boundary into our own database: it drops the
-# ERP foreign keys and renames five of their indexes, and inspects no column
-# this contract reads.  Added rather than promoted, so the required head stays
-# where it is.
-_EVALUATION_SCHEMA_HEADS = frozenset({
-    _EVALUATION_SCHEMA_HEAD, "20261013_library_utc_default", "20261014_local_identity_boundary",
-})
+# ``20261015_retrieval_cited`` adds ``retrieval_results.cited``, which the
+# evaluation evidence reader now loads with every ``RetrievalResult`` entity.
+# Each older head lacks the column, so the required head is the only one
+# accepted.
+_EVALUATION_SCHEMA_HEAD = "20261015_retrieval_cited"
+_EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -526,6 +522,7 @@ def preflight_isolated_evaluation_schema(*, session_factory: Any) -> None:
     except Exception as error:
         raise EvaluationContractError("isolated evaluation schema is unavailable") from error
     profile = version_columns.get("index_profile")
+    cited = result_columns.get("cited")
     analytics_columns = (
         "sparse_score", "fused_rank_score", "score_basis", "collection_policy_version",
         "rag_library_pages_json", "rag_library_source_spans_json",
@@ -533,6 +530,7 @@ def preflight_isolated_evaluation_schema(*, session_factory: Any) -> None:
     if (
         revision not in _EVALUATION_SCHEMA_HEADS
         or profile is None or profile.get("nullable") is not False
+        or cited is None or cited.get("nullable") is not False
         or any(result_columns.get(name) is None or result_columns[name].get("nullable") is not True for name in analytics_columns)
     ):
         raise EvaluationContractError("isolated evaluation schema is not at the required library profile head")
