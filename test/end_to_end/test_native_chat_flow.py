@@ -24,10 +24,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from scr.DB.crud.jobs import RagChatJobNativeStore, RagChatJobRepository
-from scr.DB.models.model_run import ModelRun
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.user_memory_fact import UserMemoryFact
-from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
+from scr.integrations.model_telemetry import TraceModelRunRecorder
 from scr.integrations.raven_chat_app import install_raven_chat_routes
 from scr.integrations.raven_chat_service import (
     MedMoHttpChatClient,
@@ -249,10 +248,21 @@ def _app_and_runtime(migrated_native_schema):
         allow_insecure_same_host_http=True,
     )
     provider_calls: list[httpx.Request] = []
+
+    class _TraceSink:
+        """Collects the in-process run facts the dispatcher's trace sink receives (M8.2)."""
+
+        def __init__(self) -> None:
+            self.runs: list[tuple[object, object]] = []
+
+        def record_model_run(self, job_id, fact) -> None:
+            self.runs.append((job_id, fact))
+
+    trace_sink = _TraceSink()
     provider = MedMoHttpChatClient(
         _settings(),
         http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda request: _fake_provider(request, provider_calls))),
-        model_run_recorder=SQLAlchemyModelRunRecorder(sessions),
+        model_run_recorder=TraceModelRunRecorder(trace_sink),
         service_auth_settings=gateway_auth,
     )
     chat = _NativeChat(_settings(), provider, _Leases(), SQLChatMemoryOrchestrator(token_budget=512))
@@ -296,6 +306,7 @@ def _app_and_runtime(migrated_native_schema):
     app.state.raven_native_job_lifecycle = lifecycle
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
     install_raven_chat_routes(app)
+    app.state.test_trace_sink = trace_sink
     return app, key, dispatcher, delivery, provider, provider_calls, sessions
 
 
@@ -306,6 +317,7 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
     import scr.integrations.raven_job_service as job_service
 
     app, key, dispatcher, delivery, provider, provider_calls, sessions = _app_and_runtime(migrated_native_schema)
+    trace_sink = app.state.test_trace_sink
     stage_events: list[tuple[str, dict[str, object]]] = []
 
     def capture_stage_metric(event: str, **fields: object) -> bool:
@@ -334,7 +346,7 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
         assert accepted_payload["status"] == "pending"
         assert accepted_payload["source_revision"] == 1
 
-        assert asyncio.run(dispatcher.run_once()) is True  # real native generation + ModelRun persistence
+        assert asyncio.run(dispatcher.run_once()) is True  # real native generation + in-process run capture
         assert asyncio.run(dispatcher.run_once()) is True  # real receipt transaction
         assert len(provider_calls) == 1
         assert len(delivery.payloads) == 1
@@ -346,15 +358,15 @@ def test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_re
             assert job.raven_reply_message_id == accepted_payload["reply_message_id"]
             assert job.answer_content == _ANSWER
             assert job.accepted_at is not None and job.completed_at is not None and job.completed_at >= job.accepted_at
-            runs = session.scalars(select(ModelRun).where(ModelRun.logical_request_id == str(job.id))).all()
-            assert len(runs) == 1
-            run = runs[0]
-            # The provider fixture reports these counters; the persisted label
-            # remains the production contract's explicit upstream provenance.
+            # ``model_runs`` was dropped in M8.2: the one model call is
+            # captured in process, filed under the job id, for the trace.
+            assert [job_key for job_key, _fact in trace_sink.runs] == [str(job.id)]
+            run = trace_sink.runs[0][1]
+            # The provider fixture reports these counters; the label remains
+            # the production contract's explicit upstream provenance.
             assert (run.outcome, run.provider, run.usage_source) == ("succeeded", "gateway", "upstream_reported")
             assert (run.input_tokens, run.output_tokens, run.total_tokens) == (7, 5, 12)
-            assert (run.raven_site, run.raven_channel_id, run.raven_triggering_message_id) == (_SITE, _CHANNEL, _SOURCE)
-            assert (run.raven_source_revision, run.raven_answer_message_id) == (1, job.raven_reply_message_id)
+            assert run.invocation_kind == "answer" and run.prompt_messages
             state = session.scalar(
                 select(UserMemoryFact).where(
                     UserMemoryFact.record_type == "conversation_state",

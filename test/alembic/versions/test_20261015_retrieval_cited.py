@@ -29,7 +29,11 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261015_retrieval_cited.py"
 PREVIOUS = "20261014_local_identity_boundary"
 HEAD = "20261015_retrieval_cited"
+# The schema head is ``20261016_drop_trace_tables`` since M8.2: it drops the
+# four trace tables and their six triggers, which its downgrade restores.
+SCHEMA_HEAD = "20261016_drop_trace_tables"
 SCHEMA_TRIGGER_COUNT = 12
+SCHEMA_HEAD_TRIGGER_COUNT = 6
 
 
 def _module():
@@ -171,7 +175,7 @@ def test_the_model_declares_the_same_not_null_default_zero_flag() -> None:
 def test_cited_is_a_not_null_boolean_defaulting_to_zero_at_head(migrated_native_schema) -> None:
     columns = _columns(migrated_native_schema)
     cited = columns["cited"]
-    assert _version(migrated_native_schema) == HEAD
+    assert _version(migrated_native_schema) == SCHEMA_HEAD
     assert cited["nullable"] is False
     assert str(cited["type"]).upper() in {"TINYINT(1)", "TINYINT", "BOOL", "BOOLEAN"}
     assert str(cited["default"]).strip("'\"") == "0"
@@ -189,7 +193,7 @@ def test_the_round_trip_leaves_the_retrieval_triggers_identical(migrated_native_
     assert {(event, timing) for _name, event, timing, _statement in at_head} == {
         ("INSERT", "BEFORE"), ("UPDATE", "BEFORE"),
     }
-    assert _schema_trigger_count(engine) == SCHEMA_TRIGGER_COUNT
+    assert _schema_trigger_count(engine) == SCHEMA_HEAD_TRIGGER_COUNT
     try:
         command.downgrade(_config(), PREVIOUS)
         assert _version(engine) == PREVIOUS
@@ -198,10 +202,10 @@ def test_the_round_trip_leaves_the_retrieval_triggers_identical(migrated_native_
         assert _schema_trigger_count(engine) == SCHEMA_TRIGGER_COUNT
     finally:
         command.upgrade(_config(), "head")
-    assert _version(engine) == HEAD
+    assert _version(engine) == SCHEMA_HEAD
     assert "cited" in _columns(engine)
     assert _retrieval_triggers(engine) == at_head
-    assert _schema_trigger_count(engine) == SCHEMA_TRIGGER_COUNT
+    assert _schema_trigger_count(engine) == SCHEMA_HEAD_TRIGGER_COUNT
 
 
 @pytest.mark.non_rag_mariadb
@@ -211,6 +215,10 @@ def test_the_downgrade_refuses_while_cited_evidence_exists(migrated_native_schem
     engine = migrated_native_schema
     _insert_legacy_row(engine, cited=False)
     cited_id = _insert_legacy_row(engine, cited=True)
+    # Step back over ``20261016_drop_trace_tables`` first, so the refusal
+    # under test is this revision's alone.
+    command.downgrade(_config(), HEAD)
+    assert _version(engine) == HEAD
 
     with pytest.raises(RuntimeError, match="cited retrieval evidence exists"):
         command.downgrade(_config(), PREVIOUS)
@@ -235,7 +243,7 @@ def test_a_row_recorded_before_the_revision_reads_as_uncited(migrated_native_sch
     finally:
         command.upgrade(_config(), "head")
 
-    assert _version(engine) == HEAD
+    assert _version(engine) == SCHEMA_HEAD
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT cited FROM retrieval_results WHERE id = :id"), {"id": legacy_id}

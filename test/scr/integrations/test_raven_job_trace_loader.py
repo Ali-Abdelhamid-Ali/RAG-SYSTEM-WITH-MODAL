@@ -1,10 +1,15 @@
 """Mirror test for ``scr/integrations/raven_job_trace_loader.py`` (M8.1).
 
 The MariaDB tests seed one delivered native library answer through the real
-writers (``ModelRunRepository``, ``NativeAnswerEvidenceRepository``), with a
-library version whose extraction manifest holds the chunk texts, then load it
-and push it through the real redaction boundary into a *fake* LangSmith
-client.  No test opens a connection other than the loopback MariaDB.
+writer (``NativeAnswerEvidenceRepository``), with a library version whose
+extraction manifest holds the chunk texts, then load it and push it through
+the real redaction boundary into a *fake* LangSmith client.  No test opens a
+connection other than the loopback MariaDB.
+
+Since M8.2 (2026-10-12) ``model_runs`` is gone: the loader reads no model run,
+and the two runs (rewrite and answer) reach the trace in process, through
+``TraceModelRunRecorder`` -> the sink's fact buffer, exactly as the
+dispatcher composes them.
 """
 from __future__ import annotations
 
@@ -70,21 +75,49 @@ def test_an_unknown_job_loads_nothing() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _run_facts(job_id: UUID, rewrite_id: UUID, answer_id: UUID, native_ref, source_revision: int):
+    """The two model calls as the dispatcher's recorder captures them in process."""
+    from scr.integrations.model_telemetry import (
+        ModelInvocation, ModelInvocationFinish, PromptMessageSnapshot, ProviderUsage, RequestParametersSnapshot,
+        model_run_fact,
+    )
+    from scr.stores.access.backend_client import StudentAccessContext
+
+    access = StudentAccessContext(OWNER, "student", ())
+    started = datetime(2026, 10, 12, 9, 0, 1, tzinfo=UTC)
+    facts = []
+    for offset, (run_id, kind, prompt) in enumerate(((rewrite_id, "query_rewrite", None), (answer_id, "answer", PROMPT))):
+        invocation = ModelInvocation(
+            run_id=run_id, chat_id=None, kind=kind, configured_model="rag-query-medmo", owner=access,
+            provider="gateway", logical_request_id=str(job_id), native_ref=native_ref,
+            native_source_revision=source_revision,
+            prompt_version="raven-library-query-rewrite-v1" if kind == "query_rewrite" else "raven-native-library-answer-v5",
+            prompt_messages=tuple(PromptMessageSnapshot(**item) for item in prompt) if prompt is not None else None,
+            request_parameters=RequestParametersSnapshot(model="rag-query-medmo", max_tokens=512) if prompt is not None else None,
+        )
+        finish = ModelInvocationFinish(
+            outcome="succeeded", latency_ms=1_800 if kind == "answer" else 300, returned_model="rag-query-medmo",
+            finish_reason="stop", usage=ProviderUsage(
+                input_tokens=2_400 if kind == "answer" else 90, output_tokens=180 if kind == "answer" else 12,
+                total_tokens=2_580 if kind == "answer" else 102, usage_source="upstream_reported",
+            ),
+        )
+        begin = started + timedelta(seconds=2 * offset)
+        facts.append(model_run_fact(invocation, finish, started_at=begin, completed_at=begin + timedelta(seconds=1)))
+    return tuple(facts)
+
+
 def _seed(engine) -> dict[str, object]:
-    from scr.DB.crud.model_runs import ModelRunRepository
     from scr.DB.crud.native_answer_evidence import NativeAnswerEvidenceRepository
     from scr.DB.crud.raven_provenance import canonical_raven_provenance_key
     from scr.DB.models import MessageFeedback
     from scr.DB.models.rag_chat_job import RagChatJob
     from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
-    from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
     from scr.DB.schemas.native_library import NativeAnswerDecision, NativeLibrarySelection
     from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.access.backend_client import StudentAccessContext
     from scr.stores.library.pipeline import deterministic_point_id
     from test.scr.DB.crud._native_rows import verified_source
 
-    access = StudentAccessContext(OWNER, "student", ())
     channel = f"thread-{uuid4().hex}"
     question = verified_source(owner=OWNER, channel=channel, message_id="trace-question", content=QUESTION, role="user")
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64, chapter_refs=("chapter:verified",))
@@ -120,22 +153,6 @@ def _seed(engine) -> dict[str, object]:
             rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
             rag_library_selection_version=1, accepted_at=accepted, first_pre_dispatch_at=accepted + timedelta(milliseconds=50),
         ))
-        runs = ModelRunRepository(session)
-        for run_id, kind, prompt in ((rewrite_id, "query_rewrite", None), (answer_id, "answer", PROMPT)):
-            runs.start_model_run(owner=access, payload=ModelRunStart(
-                run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-                invocation_kind=kind, provider="gateway", configured_model="rag-query-medmo",
-                logical_request_id=str(job_id),
-                prompt_version="raven-library-query-rewrite-v1" if kind == "query_rewrite" else "raven-native-library-answer-v5",
-                prompt_messages=prompt,
-                request_parameters={"model": "rag-query-medmo", "max_tokens": 512} if prompt is not None else None,
-            ))
-            runs.finish_model_run(owner=access, run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-                payload=ModelRunFinish(
-                    outcome="succeeded", latency_ms=1_800 if kind == "answer" else 300, returned_model="rag-query-medmo",
-                    input_tokens=2_400 if kind == "answer" else 90, output_tokens=180 if kind == "answer" else 12,
-                    total_tokens=2_580 if kind == "answer" else 102, usage_source="upstream_reported", finish_reason="stop",
-                ))
         sources = tuple(
             SimpleNamespace(
                 resource_id=resource_id, version_id=version_id, chunk_index=index, page=index, scope="private",
@@ -144,7 +161,7 @@ def _seed(engine) -> dict[str, object]:
             for index, point, score, rerank in ((4, points[0], 0.88, 2.5), (9, points[1], 0.71, -0.4))
         )
         NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-            job_id=job_id, lease_fence=7, question=question, model_run_id=answer_id, sources=sources, cited_labels=("S1",),
+            job_id=job_id, lease_fence=7, question=question, generation_run_id=answer_id, sources=sources, cited_labels=("S1",),
         )
         job = session.get(RagChatJob, job_id)
         decision = NativeAnswerDecision(
@@ -167,7 +184,10 @@ def _seed(engine) -> dict[str, object]:
             ),
         ))
         session.commit()
-    return {"job_id": job_id, "answer_id": answer_id, "rewrite_id": rewrite_id, "version_id": version_id}
+    return {
+        "job_id": job_id, "answer_id": answer_id, "rewrite_id": rewrite_id, "version_id": version_id,
+        "run_facts": _run_facts(job_id, rewrite_id, answer_id, native_ref, question.source_revision),
+    }
 
 
 @pytest.mark.non_rag_mariadb
@@ -179,15 +199,15 @@ def test_the_loader_reads_every_recorded_fact_of_a_delivered_answer(migrated_nat
     assert record.state == "delivered" and record.question_text == QUESTION and record.answer_text == ANSWER
     assert record.answer_outcome == "model" and record.citation_status == "valid" and record.query_rewrite_status == "rewrite_used"
     assert record.valid_citation_count == 1 and record.source_count == 2
-    assert [run.invocation_kind for run in record.model_runs] == ["query_rewrite", "answer"]
-    answer = record.model_runs[1]
-    assert answer.prompt_messages == tuple(PROMPT)
-    assert (answer.input_tokens, answer.output_tokens, answer.finish_reason, answer.returned_model) == (2_400, 180, "stop", "rag-query-medmo")
+    # M8.2: no model run comes from the database any more.
+    assert record.model_runs == ()
     assert [item.selected_rank for item in record.evidence] == [1, 2]
     assert [item.cited for item in record.evidence] == [True, False]
     assert [item.chunk_index for item in record.evidence] == [4, 9]
     assert [item.chunk_text for item in record.evidence] == list(CHUNK_TEXTS)
     assert {item.text_origin for item in record.evidence} == {"extraction_manifest"}
+    assert {item.model_run_id for item in record.evidence} == {None}
+    assert len({item.retrieval_request_id for item in record.evidence}) == 1
     assert record.evidence[0].reranker_score == 2.5 and record.evidence[0].vector_score == 0.88
     assert record.evidence[0].source_title == "Paediatric Haematology — Lecture 7"
     assert record.evidence[0].source_name == "haematology-07.pdf"
@@ -201,7 +221,7 @@ def test_identifiers_only_loads_no_text_at_all(migrated_native_schema) -> None:
     record = SqlAlchemyJobTraceLoader(sessionmaker(migrated_native_schema), include_text=False).load_job_trace(seeded["job_id"])  # type: ignore[arg-type]
     assert record is not None
     assert record.question_text is None and record.answer_text is None
-    assert all(run.prompt_messages is None for run in record.model_runs)
+    assert record.model_runs == ()
     assert all(item.chunk_text is None and item.source_title is None for item in record.evidence)
     # The numbers still load: identifiers_only keeps scores, rank and the cited flag.
     assert [item.reranker_score for item in record.evidence] == [2.5, -0.4]
@@ -232,6 +252,9 @@ def test_a_delivered_answer_reaches_a_fake_langsmith_client_as_one_full_run_tree
         redactor=TraceRedactor(mode=FULL, pseudonym_key=b"k" * 32), capacity=4, max_age_seconds=60.0,
     )
     sink.record_retrieval_query(job_id, search_query="iron deficiency anaemia causes children", query_rewrite_status="rewrite_used")
+    # The two model calls arrive in process, as the dispatcher's recorder files them.
+    for fact in seeded["run_facts"]:  # type: ignore[union-attr]
+        sink.record_model_run(str(job_id), fact)
     for stage, duration in (("query_embedding", 120), ("qdrant_query", 40), ("rerank", 300), ("library_retrieval", 600)):
         sink.observe_safe_event({"event": "stage_end", "stage": stage, "job_id": str(job_id), "duration_ms": duration})
     sink.observe_safe_event({"event": "stage_end", "stage": "job_delivery", "job_phase": "delivery_callback", "job_id": str(job_id), "duration_ms": 90})
@@ -254,6 +277,8 @@ def test_a_delivered_answer_reaches_a_fake_langsmith_client_as_one_full_run_tree
     assert generation["inputs"]["messages"] == PROMPT
     assert generation["outputs"]["choices"][0]["message"]["content"] == ANSWER
     assert generation["outputs"]["usage_metadata"] == {"input_tokens": 2_400, "output_tokens": 180, "total_tokens": 2_580}
+    # M8.2: the request parameters captured in process reach LangSmith too.
+    assert generation["extra"]["metadata"]["ls_max_tokens"] == 512
     assert OWNER not in repr(client.runs), "the student's identity leaves only as a pseudonym"
 
 

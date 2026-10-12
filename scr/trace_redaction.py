@@ -287,6 +287,9 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "token_count": "int",
     "extracted_characters": "int",
     "prompt_message_count": "int",
+    # M8.2: the model call's request parameters, captured in process.
+    "max_tokens": "int",
+    "temperature": "float",
     "pages": "int_tuple",
     "query_rewrite_status": "enum:query_status",
     "index_profile": "enum:index_profile",

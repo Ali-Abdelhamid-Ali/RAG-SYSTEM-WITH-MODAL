@@ -311,7 +311,7 @@ def test_schema_preflight_rejects_a_partial_hybrid_analytics_migration(
                 # Only the first of the six analytics columns is present.
                 connection.execute(text("CREATE TABLE retrieval_results (sparse_score FLOAT NULL)"))
                 connection.execute(
-                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261015_retrieval_cited')")
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261016_drop_trace_tables')")
                 )
             with pytest.raises(EvaluationContractError, match="required library profile head"):
                 preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
@@ -367,7 +367,7 @@ def test_schema_preflight_requires_a_not_null_cited_column(
                 connection.execute(text("CREATE TABLE rag_library_versions (index_profile VARCHAR(16) NOT NULL)"))
                 connection.execute(text(f"CREATE TABLE retrieval_results ({', '.join(columns)})"))
                 connection.execute(
-                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261015_retrieval_cited')")
+                    text("INSERT INTO rag_alembic_version (version_num) VALUES ('20261016_drop_trace_tables')")
                 )
             if accepted:
                 preflight_isolated_evaluation_schema(session_factory=lambda: Session(engine))
@@ -389,7 +389,7 @@ def test_schema_preflight_requires_a_not_null_cited_column(
 def test_evaluation_schema_heads_are_only_the_cited_head(revision) -> None:
     import scr.stores.library.evaluation_entrypoint as entrypoint
 
-    assert entrypoint._EVALUATION_SCHEMA_HEADS == frozenset({"20261015_retrieval_cited"})
+    assert entrypoint._EVALUATION_SCHEMA_HEADS == frozenset({"20261016_drop_trace_tables"})
     assert revision not in entrypoint._EVALUATION_SCHEMA_HEADS
 
 

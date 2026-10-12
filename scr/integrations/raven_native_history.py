@@ -71,23 +71,6 @@ class NativeRavenHistoryProvider(Protocol):
     ) -> VerifiedRavenSource: ...
 
 
-class NativeRavenTrainingPairProvider(Protocol):
-    """Admin-only server port for a native training pair.
-
-    ``chat_locator`` is the canonical deterministic Raven channel locator, but
-    this provider must prove it maps to one site-bound conversation before it
-    returns any source.  It never accepts owner/site/content from the request.
-    """
-
-    def resolve_training_pair(
-        self,
-        *,
-        chat_locator: object,
-        question_message_id: str,
-        answer_message_id: str,
-    ) -> tuple[VerifiedRavenSource, VerifiedRavenSource]: ...
-
-
 @dataclass(frozen=True)
 class NativeConversationMetadata:
     """Verified native timestamps; title intentionally remains state-owned."""

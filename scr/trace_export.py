@@ -3,15 +3,18 @@
 What it is
 ----------
 One answered question produces **one** trace whose root span is its
-``rag_chat_jobs`` row.  Children are built only from facts the system already
-records durably (plan rule ق-د: extend, do not build a second path):
+``rag_chat_jobs`` row.  Children come from the product tables and from facts
+captured in process:
 
 * ``queue_wait``  -- ``accepted_at`` → ``first_pre_dispatch_at`` of the job;
-* ``model_run``   -- one per ``model_runs`` row whose ``logical_request_id`` is
-  the job id (tokens in/out, latency, model, prompt version, outcome);
-* ``evidence``    -- one per ``retrieval_results`` row, under the model run it
-  was selected for (resource/version UUIDs, rank, dense/sparse/RRF/rerank
-  scores);
+* ``model_run``   -- one per model call filed under the job id (tokens in/out,
+  latency, model, request parameters, prompt version, outcome, and the exact
+  prompt in ``full`` mode).  Since M8.2 (2026-10-12) these are **captured in
+  process** by ``scr.integrations.model_telemetry.TraceModelRunRecorder`` at
+  the call: the ``model_runs`` table was dropped by the owner's decision
+  ("نشيل جداول التسجيل البحت بس"), so LangSmith is the only record of a run;
+* ``evidence``    -- one per ``retrieval_results`` row of the job's question
+  (resource/version UUIDs, rank, dense/sparse/RRF/rerank scores, ``cited``);
 * ``feedback``    -- the student's rating, when one exists.
 
 Per-stage durations (embedding, Qdrant search, rerank, retrieval, delivery)
@@ -23,9 +26,9 @@ stage spans ``retrieval`` (with ``embedding``, ``qdrant_search``, ``rerank``,
 ``neighbor_lookup`` beneath it), ``prompt_build`` and ``delivery``.  A stage
 the process did not observe (another worker, a restart) is simply absent: no
 node is invented.  The search query and rewrite text are captured the same
-way, because neither is stored; everything else comes from the database.
-Tracing is a mirror of the database, never a replacement: nothing here
-writes, and no database write was removed for it.
+way, because neither is stored.  The job, its retrieval rows, the chunk text
+and the rating come from the database; the model runs, stage timings and
+queries come from the process.  Nothing here writes.
 
 The local database is the source of truth; an exporter is a mirror for viewing
 (plan P11 "موضع الحقيقة").  A lost trace is acceptable; a delayed student
@@ -109,7 +112,11 @@ class StageTimingFact:
 
 @dataclass(frozen=True)
 class ModelRunFact:
-    """One ``model_runs`` row (``scr/DB/models/model_run.py``)."""
+    """One model call, captured in process at the call (M8.2).
+
+    The fields are those the dropped ``model_runs`` table held, plus the
+    request parameters; ``scr/integrations/model_telemetry.py`` builds it.
+    """
 
     run_id: UUID
     invocation_kind: str
@@ -129,16 +136,25 @@ class ModelRunFact:
     failure_kind: str | None = None
     upstream_http_status: int | None = None
     usage_source: str | None = None
-    # ``model_runs.prompt_messages`` -- exported only in ``full`` mode.
+    max_tokens: int | None = None
+    temperature: float | None = None
+    has_image: bool | None = None
+    # The exact rendered prompt -- exported only in ``full`` mode.
     prompt_messages: tuple[Mapping[str, str], ...] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
 class EvidenceFact:
-    """One ``retrieval_results`` row (``scr/DB/models/retrieval_result.py``)."""
+    """One ``retrieval_results`` row (``scr/DB/models/retrieval_result.py``).
+
+    ``model_run_id`` is always ``None`` since M8.2: the column and the table
+    it referenced were dropped.  ``retrieval_request_id`` groups the rows of
+    one generation attempt.
+    """
 
     model_run_id: UUID | None
     selected_rank: int
+    retrieval_request_id: UUID | None = None
     resource_id: UUID | None = None
     version_id: UUID | None = None
     page: int | None = None
@@ -322,6 +338,9 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     "run_failure_kind": run.failure_kind,
                     "upstream_http_status": run.upstream_http_status,
                     "usage_source": run.usage_source,
+                    "max_tokens": run.max_tokens,
+                    "temperature": run.temperature,
+                    "has_image": run.has_image,
                     "prompt_messages": run.prompt_messages,
                 },
             )
@@ -343,7 +362,7 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "prompt_messages": answer_run.prompt_messages,
             },
         ))
-    for evidence in sorted(record.evidence, key=lambda item: (str(item.model_run_id), item.selected_rank)):
+    for evidence in sorted(record.evidence, key=lambda item: (str(item.retrieval_request_id or item.model_run_id), item.selected_rank)):
         if retrieval_span is not None:
             parent = retrieval_span
         else:
@@ -351,7 +370,10 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
         spans.append(
             RawSpan(
                 name="evidence",
-                span_id=_span_id(record.job_id, "evidence", evidence.model_run_id, evidence.selected_rank),
+                span_id=_span_id(
+                    record.job_id, "evidence", evidence.retrieval_request_id or evidence.model_run_id,
+                    evidence.selected_rank,
+                ),
                 parent_span_id=parent,
                 start=evidence.recorded_at,
                 end=evidence.recorded_at,
@@ -456,6 +478,7 @@ _STAGE_SPAN_BY_JOB_PHASE: Mapping[str, str] = {
 _MERGED_STAGES = frozenset({"delivery"})
 _MAX_FACT_JOBS = 2_048
 _MAX_STAGES_PER_JOB = 64
+_MAX_RUNS_PER_JOB = 16
 _MAX_CAPTURED_QUERY_CHARACTERS = 8_192
 
 
@@ -464,6 +487,7 @@ class _JobFacts:
     stages: list[StageTimingFact] = field(default_factory=list)
     search_query: str | None = field(default=None, repr=False)
     rewritten_query: str | None = field(default=None, repr=False)
+    model_runs: list[ModelRunFact] = field(default_factory=list)
 
     def apply(self, record: JobTraceRecord) -> JobTraceRecord:
         merged: dict[str, StageTimingFact] = {}
@@ -484,6 +508,7 @@ class _JobFacts:
             ordered.append(stage)
         return replace(
             record,
+            model_runs=tuple(self.model_runs) or record.model_runs,
             stage_timings=tuple(ordered) or record.stage_timings,
             search_query=self.search_query if self.search_query is not None else record.search_query,
             rewritten_query=self.rewritten_query if self.rewritten_query is not None else record.rewritten_query,
@@ -494,8 +519,9 @@ class JobTraceFactBuffer:
     """A bounded, thread-safe, in-process side channel keyed by job id.
 
     It holds only what the database does not: stage timings observed from
-    the safe metric stream and the search query a job actually used.  Old
-    jobs are evicted first; nothing here ever blocks, raises or persists.
+    the safe metric stream, the search query a job actually used and, since
+    M8.2, every model call of the job.  Old jobs are evicted first; nothing
+    here ever blocks, raises or persists.
     """
 
     def __init__(
@@ -576,6 +602,20 @@ class JobTraceFactBuffer:
         except Exception:
             return
 
+    def record_model_run(self, job_id: UUID | str | None, fact: object) -> None:
+        """Remember one model call of a job (M8.2).  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None or not isinstance(fact, ModelRunFact):
+                return
+            with self._lock:
+                facts = self._facts_for(parsed)
+                if len(facts.model_runs) < _MAX_RUNS_PER_JOB:
+                    facts.model_runs.append(fact)
+        except Exception:
+            return
+
     def take(self, job_id: UUID) -> _JobFacts | None:
         with self._lock:
             return self._jobs.pop(job_id, None)
@@ -631,6 +671,9 @@ class NullJobTraceSink:
         return False
 
     def record_retrieval_query(self, job_id: UUID | str, *, search_query: object, query_rewrite_status: object) -> None:
+        return None
+
+    def record_model_run(self, job_id: UUID | str | None, fact: object) -> None:
         return None
 
 
@@ -700,6 +743,11 @@ class BoundedJobTraceSink:
         """Remember the search query one job used.  Never raises or blocks."""
 
         self.facts.record_retrieval_query(job_id, search_query=search_query, query_rewrite_status=query_rewrite_status)
+
+    def record_model_run(self, job_id: UUID | str | None, fact: object) -> None:
+        """Remember one model call of a job (M8.2).  Never raises or blocks."""
+
+        self.facts.record_model_run(job_id, fact)
 
     @property
     def capacity(self) -> int:

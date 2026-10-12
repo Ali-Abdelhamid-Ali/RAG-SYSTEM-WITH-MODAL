@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, text
+from sqlalchemy import Boolean, Float, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..external_user import ERP_USER_NAME
@@ -39,12 +39,11 @@ class RetrievalResult(Base):
     rag_library_source_spans_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     rag_library_scope: Mapped[str | None] = mapped_column(String(16), nullable=True)
     query_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
-    # One retrieval request can select several chunks even when the current
-    # NLP route has no persisted chat message or model-run binding yet.
+    # One retrieval request groups the chunks one generation attempt sent to
+    # the model.  ``model_run_id`` (FK to the retired ``model_runs``) was
+    # dropped by ``20261016_drop_trace_tables`` (M8.2, 2026-10-12): model
+    # calls are traced to LangSmith, not stored.
     retrieval_request_id: Mapped[UUID] = mapped_column(nullable=False)
-    model_run_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("model_runs.id", ondelete="SET NULL"), nullable=True
-    )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     collection_name: Mapped[str] = mapped_column(String(255), nullable=False)
     # Historical external document IDs are bounded by request validation, but
@@ -75,7 +74,6 @@ class RetrievalResult(Base):
         Index("ix_retrieval_results_chat_recorded", "chat_id", "recorded_at", "id"),
         Index("ix_retrieval_results_raven_owner_recorded", "raven_owner_user_id", "recorded_at", "id"),
         Index("ix_retrieval_results_request_rank", "retrieval_request_id", "selected_rank", "id"),
-        Index("ix_retrieval_results_run_rank", "model_run_id", "selected_rank", "id"),
         Index("ix_retrieval_results_library_version", "rag_library_version_id", "recorded_at", "id"),
         {
             "mysql_engine": "InnoDB",

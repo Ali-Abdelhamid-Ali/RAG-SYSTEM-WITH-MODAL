@@ -1040,105 +1040,29 @@ def chat_events(ctx: JourneyContext) -> None:
     response = meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)
     assert ok(response) == {"status": "recorded"}
     assert ok(meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body=event)) == {"status": "deduplicated"}
+    # The same event id with other immutable data is a conflict, as before.
+    refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"),
+                      json_body={**event, "event_type": "close"}), 409)
     refused(ctx, meta(ctx, "POST", chat_path(ctx, CHANNEL_A, "/events"), json_body={**event, "event_type": "scroll"}), 422)
+    # M8.2: the event is not stored (``chat_events`` was dropped).
+    from sqlalchemy import inspect
+
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        assert "chat_events" not in set(inspect(session.connection()).get_table_names())
 
 
 # ---------------------------------------------------------------------------
-# 6 . Administrator authorities
+# 6 . Administrator authorities -- removed in M8.2 (2026-10-12)
 # ---------------------------------------------------------------------------
+# The analytics report and the five training-draft operations were removed
+# with ``model_runs``, ``chat_events`` and ``training_examples``: the owner's
+# decision keeps only product data in the database and traces the rest to
+# LangSmith.  The only administrator operation left is identity retirement
+# (step 9 below).
 
 
 def admin(ctx: JourneyContext, method: str, path: str, **kwargs):
     return ctx.api.call(method, path, purpose=ADMIN, **kwargs)
-
-
-@step("POST", "/v1/admin/analytics/report")
-def analytics_report(ctx: JourneyContext) -> None:
-    window = {"start_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
-              "end_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(), "limit": 24}
-    response = admin(ctx, "POST", "/v1/admin/analytics/report", json_body=window)
-    report = ok(response)
-    exact_keys(report, {"window", "chat_events", "questions", "question_scope", "model_runs", "latency_ms", "peak_hours", "chats"})
-    assert report["question_scope"]["native_accepted_count"] >= 2
-    assert report["questions"] == report["question_scope"]["legacy_projection_count"] + report["question_scope"]["native_accepted_count"]
-    assert report["model_runs"]["count"] >= 1
-    text = response.text
-    for secret in (QUESTION_A, QUESTION_B, PRIVATE_A_TEXT, ctx.ids.get("reply_text_a") or "\x00"):
-        assert secret not in text, "the aggregate report carried transcript content"
-    refused(ctx, admin(ctx, "POST", "/v1/admin/analytics/report",
-                       json_body={**window, "start_at": window["end_at"], "end_at": window["start_at"]}), 422)
-
-
-def _delivered_answer_run(ctx: JourneyContext, reply_message_id: str) -> str:
-    """The succeeded answer ``model_runs`` row the worker wrote for one reply."""
-
-    from sqlalchemy import text
-
-    with ctx.api.app.state.raven_chat_session_factory() as session:
-        rows = session.execute(text(
-            "SELECT id FROM model_runs WHERE raven_answer_message_id = :reply AND outcome = 'succeeded'"
-            " AND invocation_kind = 'answer'"
-        ), {"reply": reply_message_id}).scalars().all()
-    assert len(rows) == 1, f"expected one succeeded answer run for the delivered reply, found {len(rows)}"
-    return str(UUID(str(rows[0])))
-
-
-@step("POST", "/v1/admin/training/drafts")
-def training_draft(ctx: JourneyContext) -> None:
-    body = {"source": "native", "chat_id": str(ctx.api.chat_id(CHANNEL_A)), "native_question_message_id": ctx.ids["q_a"],
-            "native_answer_message_id": ctx.ids["reply_a"], "dataset_version": "api-flow-v1",
-            "model_run_id": _delivered_answer_run(ctx, ctx.ids["reply_a"])}
-    # A locator for another conversation, and a model run that is not this
-    # pair's, are the same 404 as an absent pair -- never a 503 or a 500.
-    for wrong in ({"chat_id": str(ctx.api.chat_id(CHANNEL_B))}, {"model_run_id": str(uuid4())}):
-        refused(ctx, admin(ctx, "POST", "/v1/admin/training/drafts", json_body={**body, **wrong}), 404)
-    response = admin(ctx, "POST", "/v1/admin/training/drafts", json_body=body)
-    ctx.ids["draft_status"] = response.status_code
-    # The native runtime installs a training-pair resolver, so the delivered
-    # pair becomes a pending draft the review pipeline receives.
-    draft = ok(response)
-    exact_keys(draft, {"example_id", "review_state", "eligible", "review_version"})
-    assert draft["review_state"] == "pending", draft
-    assert QUESTION_A not in response.text and ctx.ids["reply_text_a"] not in response.text
-    ctx.ids["example"] = draft["example_id"]
-
-
-@step("POST", "/v1/admin/training/list")
-def training_list(ctx: JourneyContext) -> None:
-    page = ok(admin(ctx, "POST", "/v1/admin/training/list", json_body={"limit": 10}))
-    exact_keys(page, {"examples", "next_cursor", "has_more"})
-    assert page["has_more"] is False
-    refused(ctx, admin(ctx, "POST", "/v1/admin/training/list", json_body={"cursor": "forged-cursor"}), 422)
-
-
-@step("PATCH", "/v1/admin/training/{example_id}")
-def training_edit(ctx: JourneyContext) -> None:
-    example = ctx.ids.get("example", str(uuid4()))
-    response = admin(ctx, "PATCH", f"/v1/admin/training/{example}",
-                     json_body={"completion_snapshot": "Corrected completion.", "expected_review_version": 0})
-    if "example" in ctx.ids:
-        assert ok(response)["review_state"] == "pending"
-    else:
-        refused(ctx, response, 404)
-
-
-@step("POST", "/v1/admin/training/{example_id}/review")
-def training_review(ctx: JourneyContext) -> None:
-    example = ctx.ids.get("example", str(uuid4()))
-    response = admin(ctx, "POST", f"/v1/admin/training/{example}/review",
-                     json_body={"review_state": "approved", "expected_review_version": 1})
-    if "example" in ctx.ids:
-        assert ok(response)["review_state"] == "approved"
-    else:
-        refused(ctx, response, 404)
-
-
-@step("POST", "/v1/admin/training/export")
-def training_export(ctx: JourneyContext) -> None:
-    page = ok(admin(ctx, "POST", "/v1/admin/training/export", json_body={"dataset_version": "api-flow-v1", "limit": 10}))
-    exact_keys(page, {"examples", "next_cursor", "has_more"})
-    for item in page["examples"]:
-        assert QUESTION_B not in json.dumps(item, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------------------

@@ -41,6 +41,11 @@ RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 # tables; it is now written out directly, table for table and column for
 # column the same value, so ``tools/verify_chat_schema_postflight.py`` (which
 # imports it) checks exactly what it checked before.
+#
+# M8.2 (2026-10-12): ``model_runs``, ``chat_events`` and ``training_examples``
+# (and ``rag_library_audit``) were dropped by ``20261016_drop_trace_tables``,
+# and ``retrieval_results.model_run_id`` with them; model calls, UI events and
+# library audit are traced, not stored.
 _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
     "user_memory_facts": {
         "id", "user_id", "source_chat_id", "source_message_id", "content",
@@ -55,41 +60,28 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "summary_coalesce_version", "raven_reply_message_id", "answer_content", "answer_content_digest",
         "source_revision", "request_id", "trace_id", "traceparent", "answer_decision_json",
     },
-    "model_runs": {
-        "id", "chat_id", "triggering_message_id", "answer_message_id",
-        "invocation_kind", "outcome", "provider", "configured_model", "started_at",
-        "prompt_messages", "request_parameters", "input_attachment", "raven_owner_user_id",
-        "raven_site", "raven_channel_id", "raven_triggering_message_id",
-        "raven_answer_message_id", "raven_provenance_key", "raven_source_revision",
-    },
-    "chat_events": {
-        "id", "chat_id", "ui_session_id", "event_type", "bucket_started_at", "received_at",
-        "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_provenance_key",
-    },
     "message_feedback": {
         "id", "chat_id", "message_id", "feedback", "updated_at", "raven_owner_user_id",
         "raven_site", "raven_channel_id", "raven_message_id", "raven_provenance_key",
     },
     "retrieval_results": {
-        "id", "chat_id", "retrieval_request_id", "model_run_id", "provider",
+        "id", "chat_id", "retrieval_request_id", "provider",
         "collection_name", "chunk_id", "selected_rank", "raven_owner_user_id", "raven_site",
         "raven_channel_id", "raven_query_message_id", "raven_provenance_key",
         "rag_library_pages_json", "rag_library_source_spans_json", "cited",
-    },
-    "training_examples": {
-        "id", "chat_id", "question_message_id", "answer_message_id",
-        "dataset_version", "eligible", "review_state", "review_version", "raven_owner_user_id",
-        "raven_site", "raven_channel_id", "raven_question_message_id",
-        "raven_answer_message_id", "raven_provenance_key",
     },
 }
 # Native answer evidence reads and writes ``retrieval_results.cited`` (added
 # by ``20261015_retrieval_cited``) as well as both span columns.  Every older
 # head -- ``20261012_library_multicourse``, ``20261013_library_utc_default``
 # and ``20261014_local_identity_boundary`` -- lacks ``cited``, so accepting one
-# would report ready and then fail the first retrieval read or write.  The
-# compatible set is therefore the required head alone.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261015_retrieval_cited"
+# would report ready and then fail the first retrieval read or write.
+# ``20261015_retrieval_cited`` still has the trace tables and the nullable
+# ``retrieval_results.model_run_id``.  This code would run on it (it never
+# names them), but readiness pins the schema the code is written for, so a
+# deployment that has not applied ``20261016_drop_trace_tables`` reports not
+# ready.  The compatible set is therefore the new head alone.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261016_drop_trace_tables"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

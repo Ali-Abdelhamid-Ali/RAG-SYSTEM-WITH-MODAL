@@ -34,7 +34,6 @@ from scr.DB.validation import (
     ChatEventType,
     MemoryFactKind,
     MessageFeedbackValue,
-    ModelRunReviewState,
     validate_analytics_detail,
     validate_chat_title,
     validate_feedback_reason_code,
@@ -156,67 +155,13 @@ class MessageFeedbackPayload(BaseModel):
 
 
 class AnalyticsReceipt(BaseModel):
+    """Receipt of an event or feedback write.
+
+    The administrator analytics/training contracts that used to follow were
+    removed with their routes and tables in M8.2 (2026-10-12).
+    """
+
     status: Literal["recorded", "deduplicated", "updated"]
-
-
-class AnalyticsWindowResponse(BaseModel):
-    start_at: str
-    end_at: str
-
-
-class AnalyticsChatEventsResponse(BaseModel):
-    count: int
-    open_count: int
-    observed_unique_sessions: int
-    observed_focus_seconds: int
-    focus_pair_count: int
-    focus_unmatched_count: int
-
-
-class AnalyticsRunOutcomesResponse(BaseModel):
-    succeeded: int
-    failed: int
-    uncertain: int
-    started: int
-    cancelled: int
-
-
-class AnalyticsUsageResponse(BaseModel):
-    known_run_count: int
-    unknown_run_count: int
-    input_tokens: int | None = None
-    input_unknown_count: int
-    output_tokens: int | None = None
-    output_unknown_count: int
-    total_tokens: int | None = None
-    total_unknown_count: int
-
-
-class AnalyticsModelRunsResponse(BaseModel):
-    count: int
-    outcomes: AnalyticsRunOutcomesResponse
-    usage: AnalyticsUsageResponse
-
-
-class AnalyticsQuestionScopeResponse(BaseModel):
-    """Question provenance without replacing the established total field."""
-
-    legacy_projection_count: int
-    native_accepted_count: int
-    native_basis: Literal["accepted_native_answer_jobs"]
-
-
-class AnalyticsLatencyResponse(BaseModel):
-    sample_count: int
-    average: float | None = None
-    scope: Literal["gateway_call_only"]
-
-
-class AnalyticsPeakHourResponse(BaseModel):
-    timezone: Literal["Africa/Khartoum"]
-    hour_start: str
-    event_count: int
-    observed_unique_sessions: int
 
 
 class NativeConversationReferenceResponse(BaseModel):
@@ -231,106 +176,6 @@ class NativeConversationReferenceResponse(BaseModel):
 class NativeMessageReferenceResponse(NativeConversationReferenceResponse):
     message_channel_id: str = Field(min_length=1, max_length=255)
     message_id: str = Field(min_length=1, max_length=255)
-
-
-class AnalyticsChatMetricsResponse(BaseModel):
-    """Per-conversation metrics retain the actual identity source explicitly."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    source: Literal["native"]
-    chat_id: UUID | None = None
-    native_conversation: NativeConversationReferenceResponse | None = None
-    event_count: int
-    open_count: int
-    observed_unique_sessions: int
-    question_count: int
-    model_run_count: int
-    input_tokens: int | None = None
-    output_tokens: int | None = None
-    total_tokens: int | None = None
-
-    @model_validator(mode="after")
-    def validate_identity_source(self) -> "AnalyticsChatMetricsResponse":
-        if self.chat_id is None and self.native_conversation is not None:
-            return self
-        raise ValueError("metrics must contain exactly the native identity source")
-
-
-class AnalyticsSummaryResponse(BaseModel):
-    window: AnalyticsWindowResponse
-    chat_events: AnalyticsChatEventsResponse
-    questions: int
-    question_scope: AnalyticsQuestionScopeResponse
-    model_runs: AnalyticsModelRunsResponse
-    latency_ms: AnalyticsLatencyResponse
-    peak_hours: list[AnalyticsPeakHourResponse]
-    chats: list[AnalyticsChatMetricsResponse]
-
-    @model_validator(mode="after")
-    def validate_question_provenance_total(self) -> "AnalyticsSummaryResponse":
-        if self.questions != (
-            self.question_scope.legacy_projection_count + self.question_scope.native_accepted_count
-        ):
-            raise ValueError("questions must equal the explicit legacy (always 0) and native counts")
-        return self
-
-
-class TrainingMutationResponse(BaseModel):
-    example_id: UUID
-    review_state: ModelRunReviewState
-    eligible: bool
-    review_version: int
-
-
-class TrainingNativeLineageResponse(NativeConversationReferenceResponse):
-    """Stored native source references for privileged training review only."""
-
-    question_message_id: str = Field(min_length=1, max_length=255)
-    answer_message_id: str = Field(min_length=1, max_length=255)
-
-
-class _TrainingLineageResponse(BaseModel):
-    source: Literal["native"]
-    native_lineage: TrainingNativeLineageResponse | None = None
-
-    @model_validator(mode="after")
-    def validate_lineage(self):
-        if self.native_lineage is not None:
-            return self
-        raise ValueError("training item must expose its stored native lineage")
-
-
-class TrainingReviewItemResponse(_TrainingLineageResponse):
-    example_id: UUID
-    dataset_version: str
-    prompt: str
-    completion: str
-    review_state: ModelRunReviewState
-    eligible: bool
-    review_version: int
-    source_feedback_id: UUID | None = None
-
-
-class TrainingExportItemResponse(_TrainingLineageResponse):
-    example_id: UUID
-    dataset_version: str
-    prompt: str
-    completion: str
-    source_feedback_id: UUID | None = None
-    model_run_id: UUID | None = None
-
-
-class TrainingReviewPageResponse(BaseModel):
-    examples: list[TrainingReviewItemResponse]
-    next_cursor: str | None = None
-    has_more: bool
-
-
-class TrainingExportPageResponse(BaseModel):
-    examples: list[TrainingExportItemResponse]
-    next_cursor: str | None = None
-    has_more: bool
 
 
 class ChatHeaderResponse(BaseModel):

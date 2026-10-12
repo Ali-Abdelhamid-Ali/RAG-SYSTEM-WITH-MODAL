@@ -23,12 +23,11 @@ def test_chat_not_found_is_still_the_permission_error_routes_map_to_404() -> Non
 
     The class object is shared: the memory and job repositories both import
     this one definition, so ``except ChatNotFound`` in one catches a raise in
-    the other.  (The analytics repository raised it only from its projection
-    arms, retired on 2026-10-06; it no longer imports it.)
+    the other.  (The analytics repository, which also imported
+    ``DevSessionOwner``, was removed with its tables in M8.2.)
     """
 
-    from scr.DB.crud import analytics, jobs, memory
+    from scr.DB.crud import jobs, memory
 
     assert issubclass(ChatNotFound, PermissionError)
     assert jobs.ChatNotFound is memory.ChatNotFound is ChatNotFound
-    assert analytics.DevSessionOwner is DevSessionOwner

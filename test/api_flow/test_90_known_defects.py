@@ -140,15 +140,29 @@ def test_cancelling_a_question_that_has_no_job_is_404(db, start_api):
     assert response.status_code == 404 and response.json()["detail"] == "not_found"
 
 
-def test_the_native_runtime_can_create_a_training_draft(start_api):
-    """Fixed NATIVE_TRAINING_UNCONFIGURED: nothing set
-    ``app.state.raven_native_training_pair_provider``, so every native draft
-    was 503.  The composition now installs the resolver beside the native
-    history reader; the journey (test_10) creates, reviews and exports a
-    real draft through it."""
+@pytest.mark.parametrize("label", h.RUNTIME_LABELS)
+def test_the_removed_analytics_and_training_operations_answer_404_in_every_runtime(start_api, label):
+    """M8.2 (2026-10-12): the administrator analytics report and the five
+    training-draft operations were removed with ``model_runs``,
+    ``chat_events`` and ``training_examples`` (the owner's decision: only
+    product data stays in the database; tracing goes to LangSmith).  This
+    replaces the guards that pinned NATIVE_TRAINING_UNCONFIGURED and
+    LEGACY_TRAINING_DRAFT_500: neither route exists any more, a correctly
+    signed administrator call is an absent route, and the training-pair
+    resolver is no longer installed."""
 
-    api = start_api("native", ledger=False)
-    assert getattr(api.app.state, "raven_native_training_pair_provider", None) is not None
+    api = start_api(label, ledger=False, workers=False)
+    schema = api.call("GET", "/openapi.json").json()
+    assert not [path for path in schema["paths"] if path.startswith(("/v1/admin/analytics", "/v1/admin/training"))]
+    assert not {"admin-analytics", "admin-training"} & {tag["name"] for tag in schema["tags"]}
+    for method, path in (
+        ("POST", "/v1/admin/analytics/report"), ("POST", "/v1/admin/training/drafts"),
+        ("POST", "/v1/admin/training/list"), ("POST", "/v1/admin/training/export"),
+        ("PATCH", f"/v1/admin/training/{uuid4()}"), ("POST", f"/v1/admin/training/{uuid4()}/review"),
+    ):
+        response = api.call(method, path, purpose=ServicePurpose.ADMIN, json_body={})
+        assert response.status_code == 404, (method, path, response.status_code)
+    assert getattr(api.app.state, "raven_native_training_pair_provider", None) is None
 
 
 def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api):
@@ -174,34 +188,6 @@ def test_no_runtime_can_reach_the_retired_projection_schema(db, start_api):
     assert response.status_code == 503
     assert response.json() == {"error": "service_unavailable", "detail": "native_read_not_configured",
                                "request_id": response.headers["x-request-id"]}
-
-
-@pytest.mark.parametrize("explicit_source", [True, False], ids=["source-legacy", "source-omitted"])
-def test_a_legacy_training_draft_is_a_422_not_a_500_at_the_migrated_head(db, start_api, explicit_source):
-    """Fixed LEGACY_TRAINING_DRAFT_500 (2026-10-06): ``POST
-    /v1/admin/training/drafts`` with ``source="legacy"`` -- or with ``source``
-    omitted, which defaulted to it -- reached the projection arm of the
-    analytics repository, which selected from the dropped ``chats`` table and
-    answered 500 (``ProgrammingError`` from ``scr.DB.crud.analytics._chat``,
-    reproduced against this migrated head before the fix).  ``source`` is now
-    required and native-only, so the request is the canonical 422 before any
-    query runs, and nothing is written."""
-
-    from sqlalchemy import text
-
-    api = start_api("native", workers=False)
-    body = {"chat_id": str(uuid4()), "question_message_id": str(uuid4()), "answer_message_id": str(uuid4()),
-            "dataset_version": "legacy-probe-v1"}
-    if explicit_source:
-        body["source"] = "legacy"
-    with api.app.state.raven_chat_session_factory() as session:
-        before = session.execute(text("SELECT COUNT(*) FROM training_examples")).scalar_one()
-    response = api.call("POST", "/v1/admin/training/drafts", purpose=ServicePurpose.ADMIN, json_body=body)
-    assert response.status_code == 422, response.text[:300]
-    assert response.json() == {"error": "validation_error", "detail": "Invalid request",
-                               "request_id": response.headers["x-request-id"]}
-    with api.app.state.raven_chat_session_factory() as session:
-        assert session.execute(text("SELECT COUNT(*) FROM training_examples")).scalar_one() == before
 
 
 def test_the_private_file_list_reports_the_uploaded_size(db, start_api):
@@ -271,7 +257,7 @@ def test_no_runtime_renders_the_retired_local_development_operations(start_api, 
     api = start_api(label, ledger=False)
     schema = api.call("GET", "/openapi.json").json()
     operations = set(s.operations(schema))
-    s.assert_scan_matched_something(operations, minimum=43)
+    s.assert_scan_matched_something(operations, minimum=37)
     assert not {
         ("POST", "/v1/local/session"), ("POST", "/v1/chats"), ("POST", "/v1/chats/{chat_id}/messages"),
         ("GET", "/v1/analytics/summary"),

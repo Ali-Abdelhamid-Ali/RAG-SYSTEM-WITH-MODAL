@@ -61,13 +61,13 @@ do not read.
 
 Table prefixes: deliberately unchanged
 --------------------------------------
-Seven of the thirteen active tables carry no ``rag_`` prefix.  That was a real
+Three of the nine active tables carry no ``rag_`` prefix.  That was a real
 hazard while they shared a namespace with ``tab*`` tables, and it is the first
 thing to reconsider now that the namespace is ours.  The decision is to leave
 the names alone:
 
 * The hazard was collision inside a shared database.  We own the database; the
-  namespace contains our thirteen tables, ``rag_alembic_version``, and nothing
+  namespace contains our nine tables, ``rag_alembic_version``, and nothing
   else.
 * What actually prevents this package from touching a foreign table is
   ``owned_table_name`` plus the two autogenerate guards below -- not the
@@ -103,10 +103,18 @@ HISTORICAL_OWNED_TABLES = frozenset({
 # Historical revisions must retain authority to create and then retire the
 # projection tables on a fresh database.  Active metadata and autogenerate,
 # however, must not propose recreating projections after the cutover.
-ACTIVE_OWNED_TABLES = HISTORICAL_OWNED_TABLES - {"chats", "messages"}
+# M8.2 (2026-10-12), the owner's decision to keep only product data in the
+# database: the four pure logging tables were dropped by
+# ``20261016_drop_trace_tables``.  Model calls, UI events, training drafts and
+# library audit are traced to LangSmith / structured logs instead.
+# Historical revisions (and that revision's downgrade) still create them, so
+# ``owned_table_name`` keeps authority over them; active metadata and
+# autogenerate do not.
+RETIRED_TRACE_TABLES = frozenset({"model_runs", "chat_events", "training_examples", "rag_library_audit"})
+ACTIVE_OWNED_TABLES = HISTORICAL_OWNED_TABLES - {"chats", "messages"} - RETIRED_TRACE_TABLES
 LIBRARY_OWNED_TABLES = frozenset({
     "rag_library_nodes", "rag_library_resources", "rag_library_versions",
-    "rag_library_jobs", "rag_library_audit", "rag_library_search_leases",
+    "rag_library_jobs", "rag_library_search_leases",
 })
 ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES
 # Compatibility name for historical tests and handwritten revisions.  It must
@@ -133,23 +141,24 @@ RETAIN_ROW = "retain_row"          # was ON DELETE RESTRICT
 # ``test/scr/DB/test_alembic_ownership.py`` -- a new identity column that is
 # not listed
 # here fails that test rather than silently escaping the sweep.
+#
+# M8.2 (2026-10-12) removed the rows of the four dropped trace tables
+# (``training_examples`` x2, ``chat_events``, ``model_runs`` and the retained
+# ``rag_library_audit.actor_user_id``): there is nothing left in them to purge
+# or retain.  What a retirement cannot reach is the traced copy in LangSmith,
+# which is outside this database (see ``scr/stores/access/identity_retirement.py``).
 IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
-    ("training_examples", "raven_owner_user_id", PURGE_ROW),
-    ("training_examples", "reviewer_user_id", CLEAR_REFERENCE),
     ("retrieval_results", "raven_owner_user_id", PURGE_ROW),
-    ("chat_events", "raven_owner_user_id", PURGE_ROW),
     ("message_feedback", "raven_owner_user_id", PURGE_ROW),
-    ("model_runs", "raven_owner_user_id", PURGE_ROW),
     ("rag_chat_jobs", "owner_user_id", PURGE_ROW),
     ("user_memory_facts", "user_id", PURGE_ROW),
     ("user_memory_facts", "approved_by_user_id", PURGE_ROW),
     ("rag_library_versions", "approved_by_user_id", CLEAR_REFERENCE),
     ("rag_library_resources", "owner_user_id", PURGE_ROW),
-    # ``RESTRICT`` before the separation: library provenance and the audit
-    # trail must survive the retirement of the identity that created them.
+    # ``RESTRICT`` before the separation: library provenance must survive the
+    # retirement of the identity that created it.
     ("rag_library_resources", "created_by_user_id", RETAIN_ROW),
     ("rag_library_versions", "created_by_user_id", RETAIN_ROW),
-    ("rag_library_audit", "actor_user_id", RETAIN_ROW),
 )
 
 
@@ -200,7 +209,7 @@ def owned_table_name(name: str) -> str:
     helper for every table operation they own.
     """
 
-    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES:
+    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | RETIRED_TRACE_TABLES:
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name
 
@@ -438,7 +447,7 @@ def drop_column_reclaiming_row_size(bind, table: str, column: str) -> None:
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
     "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "LIBRARY_OWNED_TABLES",
-    "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "active_metadata",
+    "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",
     "purge_retired_identity", "suppress_external_erp_foreign_keys",

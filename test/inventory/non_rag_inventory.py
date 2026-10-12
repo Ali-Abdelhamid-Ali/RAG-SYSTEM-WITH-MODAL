@@ -38,7 +38,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
     "scr/integrations/api_contracts.py": "api_contract",
-    "scr/integrations/analytics_reporting.py": "analytics_api",
     "scr/integrations/model_telemetry.py": "model_telemetry",
     # Ledger-free ``GET /readyz`` client: cold-start wait and wake-on-open.
     "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
@@ -131,6 +130,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/chunk_provenance.py": "library_provenance",
     "scr/stores/library/contracts.py": "library_contract",
     "scr/stores/library/core.py": "library_core",
+    # M8.2: library audit as a structured log line (``rag_library_audit`` dropped).
+    "scr/stores/library/audit_log.py": "library_core",
     "scr/stores/library/evaluation.py": "evaluation_runner",
     # The durable dispatch cap. Same governance concern as
     # `scr/model_cost_ledger.py`; the *policy* ledger stays here on purpose.
@@ -138,7 +139,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/evaluation_calibration.py": "retrieval_calibration",
     "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
-    "scr/stores/library/evaluation_ui_evidence.py": "evaluation_runner",
     "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
     "scr/stores/library/management.py": "library_core",
     "scr/stores/library/medmo_prompt_tokenizer.py": "prompt_budget_governance",
@@ -248,9 +248,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/validation.py:validate_memory_fact_kind": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
     "scr/DB/validation.py:validate_job_source_identifier": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
     "scr/DB/validation.py:validate_analytics_choice": "test/scr/DB/test_validation.py::test_validation_rejects_boolean_counts_and_preserves_only_explicit_choices",
-    "scr/DB/schemas/model_run.py:ModelRunStart": "test/scr/DB/schemas/test_model_run.py::test_model_run_start_requires_one_complete_identity_and_coherent_snapshot",
-    "scr/DB/schemas/model_run.py:ModelRunFinish": "test/scr/DB/schemas/test_model_run.py::test_model_run_finish_never_invents_usage_and_rejects_impossible_usage_source",
-    "scr/DB/schemas/analytics.py:AnalyticsWindow": "test/scr/DB/schemas/test_analytics.py::test_analytics_window_normalizes_utc_and_rejects_reversed_or_unbounded_windows",
     "scr/DB/crud/raven_provenance.py:canonical_raven_provenance_key": "test/scr/DB/crud/test_raven_provenance.py::test_provenance_key_is_order_sensitive_and_rejects_empty_identity",
     "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_answer_in_transaction": "test/scr/DB/crud/test_jobs.py::test_native_acceptance_replay_is_idempotent_but_same_job_id_cannot_change_source",
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_generation": (
@@ -274,28 +271,9 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/jobs.py:RagChatJobRepository.reschedule_known_rejection": "test/scr/DB/crud/test_jobs.py::test_native_uncertain_and_pre_dispatch_transitions_are_fenced_and_owner_scoped",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch_if_budget_exhausted": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
     "scr/DB/crud/jobs.py:PreDispatchRescheduleResult": "test/scr/DB/crud/test_jobs.py::test_native_pre_dispatch_retry_budget_is_fenced_and_does_not_use_delivery_attempts",
-    # ق-ل (2026-10-11): the model-run writes moved to ``crud/model_runs.py``.
-    "scr/DB/crud/model_runs.py:ModelRunRepository.start_model_run": "test/scr/DB/crud/test_model_runs.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
-    "scr/DB/crud/model_runs.py:ModelRunRepository.finish_model_run": "test/scr/DB/crud/test_model_runs.py::test_native_model_run_start_and_finish_commit_all_supplied_provider_metadata",
-    "scr/DB/crud/model_runs.py:ModelRunRepository.bind_native_model_run_answer": "test/scr/DB/crud/test_model_runs.py::test_model_run_writer_refuses_projection_absent_conflicting_and_unsucceeded_binds",
-    "scr/DB/crud/model_runs.py:ModelRunRepository.reconcile_native_answer_run": "test/scr/integrations/test_model_telemetry.py::test_confirmed_native_receipt_reconciles_the_succeeded_run_without_a_second_model_call",
-    "scr/DB/crud/model_runs.py:ModelRunRepository.reconcile_unbound_raven_answer_runs": "test/scr/integrations/test_model_telemetry.py::test_reconcile_scan_skips_bound_native_run_and_repairs_following_delivered_rows",
-    "scr/DB/crud/model_runs.py:ModelRunConflict": "test/scr/DB/crud/test_model_runs.py::test_model_run_errors_keep_the_base_classes_every_caller_maps",
-    "scr/DB/crud/model_runs.py:ModelRunNotFound": "test/scr/DB/crud/test_model_runs.py::test_model_run_errors_keep_the_base_classes_every_caller_maps",
     # ق-ل: the read model ``answering`` publishes for ``analytics`` and, through
     # its own port, ``conversation``.
     "scr/DB/crud/answer_read_model.py:AnswerReadModel.require_delivered_answer": "test/scr/DB/crud/test_answer_read_model.py::test_delivered_answer_is_verified_against_state_kind_owner_text_and_digest",
-    "scr/DB/crud/answer_read_model.py:AnswerReadModel.is_succeeded_answer_run": "test/scr/DB/crud/test_answer_read_model.py::test_succeeded_answer_run_must_bind_exactly_the_question_and_reply",
-    "scr/DB/crud/answer_read_model.py:accepted_answer_questions": (
-        "test/scr/DB/crud/test_answer_read_model.py::test_the_report_projections_expose_only_their_declared_columns",
-        "test/scr/DB/crud/test_answer_read_model.py::test_report_projections_count_only_native_answer_jobs_and_runs_inside_the_window",
-        "test/scr/integrations/test_analytics_reporting.py::test_report_documents_are_byte_identical_to_the_pre_split_repository",
-    ),
-    "scr/DB/crud/answer_read_model.py:native_model_runs": (
-        "test/scr/DB/crud/test_answer_read_model.py::test_the_report_projections_expose_only_their_declared_columns",
-        "test/scr/DB/crud/test_answer_read_model.py::test_report_projections_count_only_native_answer_jobs_and_runs_inside_the_window",
-        "test/scr/integrations/test_analytics_reporting.py::test_report_documents_are_byte_identical_to_the_pre_split_repository",
-    ),
     "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_ensure_native_state_commits_default_title_without_approval",
     "scr/DB/crud/memory.py:ChatMemoryRepository.add_native_approved_fact": "test/scr/DB/crud/test_memory.py::test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied",
     "scr/DB/crud/memory.py:ChatMemoryRepository.delete_native_fact": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
@@ -309,10 +287,45 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/ownership.py:DevSessionOwner.__post_init__": "test/scr/DB/crud/test_ownership.py::test_dev_session_owner_normalizes_only_a_sha256_digest",
     "scr/DB/crud/ownership.py:ChatNotFound": "test/scr/DB/crud/test_ownership.py::test_chat_not_found_is_still_the_permission_error_routes_map_to_404",
     "scr/DB/crud/memory.py:ChatMemoryRepository.touch_facts_used_in_prompt": "test/scr/DB/crud/test_memory.py::test_prompt_fact_touch_marks_only_the_students_own_rendered_facts",
-    # ق-ل: event and feedback writes moved to ``conversation``.
+    # ق-ل: event and feedback writes moved to ``conversation``.  M8.2: the
+    # event is no longer stored; the state row and the ledger rules remain.
     "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.record_event": (
-        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_replay_is_deduplicated_without_creating_a_second_row",
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_creates_the_conversation_state_row_and_stores_no_event",
+        "test/scr/DB/crud/test_conversation_activity.py::test_native_event_replay_is_deduplicated_and_reuses_the_one_state_row",
         "test/scr/integrations/test_chat_metadata_api.py::test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.admit": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_keeps_the_dropped_unique_keys_rules",
+    ),
+    "scr/DB/crud/conversation_activity.py:NativeConversationEventLedger.forget": (
+        "test/scr/DB/crud/test_conversation_activity.py::test_the_event_ledger_forgets_an_uncommitted_admission_and_evicts_oldest_first",
+    ),
+    # M8.2 (2026-10-12): model calls are captured in process for the trace.
+    "scr/integrations/model_telemetry.py:TraceModelRunRecorder.start": (
+        "test/scr/integrations/test_model_telemetry.py::test_capture_never_blocks_a_call_and_never_raises",
+    ),
+    "scr/integrations/model_telemetry.py:TraceModelRunRecorder.finish": (
+        "test/scr/integrations/test_model_telemetry.py::test_a_finished_call_is_filed_under_its_job_with_every_traced_field",
+        "test/scr/integrations/test_model_telemetry.py::test_a_run_reaches_the_job_trace_through_the_bounded_sink",
+    ),
+    "scr/integrations/model_telemetry.py:model_run_fact": (
+        "test/scr/integrations/test_model_telemetry.py::test_unknown_usage_stays_null_and_a_failure_keeps_its_kind",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer.record_model_run": (
+        "test/scr/test_trace_export.py::test_model_runs_reach_the_record_through_the_fact_buffer_bounded_per_job",
+    ),
+    "scr/stores/library/audit_log.py:queue_library_audit": (
+        "test/scr/stores/library/test_audit_log.py::test_an_audit_event_is_logged_once_and_only_after_commit",
+        "test/scr/stores/library/test_audit_log.py::test_a_rolled_back_mutation_leaves_no_audit_line",
+    ),
+    "scr/stores/library/audit_log.py:actor_reference": (
+        "test/scr/stores/library/test_audit_log.py::test_the_actor_identity_never_reaches_the_line_and_bad_input_is_refused",
+    ),
+    "scr/stores/access/identity_retirement.py:AdminBearerSettings.from_environment": (
+        "test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed",
+    ),
+    "scr/stores/access/identity_retirement.py:install_admin_bearer_settings": (
+        "test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed",
     ),
     "scr/DB/crud/conversation_activity.py:NativeConversationActivityRepository.set_feedback": (
         "test/scr/DB/crud/test_conversation_activity.py::test_native_feedback_writer_commits_only_a_verified_delivered_assistant_reply",
@@ -377,10 +390,6 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_job_service.py::test_a_structured_clarification_with_sources_and_no_citation_is_declared_today",
     ),
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
-    "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.create_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.review_training_example": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.edit_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
-    "scr/DB/schemas/native_analytics.py:NativeTrainingDraftCreate": "test/scr/DB/schemas/test_native_analytics.py::test_native_training_draft_requires_a_uuid_run_identifier_and_nonempty_dataset_version",
     "scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
     "tools/verify_medmo_stream.py:_settings": (
         "test/tools/test_verify_medmo_stream.py::test_settings_requires_explicit_gateway_credentials",
@@ -392,12 +401,7 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/tools/test_verify_medmo_stream.py::test_main_reports_only_error_classification_when_probe_fails",
     ),
     "scr/integrations/raven_job_contract.py:deterministic_job_id": "test/scr/integrations/test_raven_job_contract.py::test_revision_zero_preserves_legacy_identity_and_positive_revision_is_distinct",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.start": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_and_finish_commit_in_separate_transactions",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.finish": "test/scr/integrations/test_model_telemetry.py::test_recorder_start_and_finish_commit_in_separate_transactions",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.reconcile_native_answer": "test/scr/integrations/test_model_telemetry.py::test_confirmed_native_receipt_reconciles_the_succeeded_run_without_a_second_model_call",
-    "scr/integrations/model_telemetry.py:SQLAlchemyModelRunRecorder.reconcile_raven_answer_binds": "test/scr/integrations/test_model_telemetry.py::test_reconcile_scan_skips_bound_native_run_and_repairs_following_delivered_rows",
-    "scr/integrations/raven_job_service.py:RavenJobDispatcher.run_forever": "test/scr/integrations/test_raven_job_service.py::test_native_receipt_reconcile_loop_runs_at_startup_retries_and_stops",
-    "scr/integrations/raven_job_service.py:RavenJobDispatcher._reconcile_native_receipt_binds_once": "test/scr/integrations/test_raven_job_service.py::test_native_receipt_reconcile_loop_runs_at_startup_retries_and_stops",
+    "scr/integrations/raven_job_service.py:RavenJobDispatcher.run_forever": "test/scr/integrations/test_raven_job_service.py::test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_cleanly",
     "scr/integrations/raven_persistence.py:require_native_persistence_mode": (
         "test/scr/integrations/test_raven_persistence.py::test_the_mode_check_accepts_native_spellings_and_refuses_the_retired_mode",
         "test/scr/integrations/test_environment_bool_parity.py::test_the_runtime_accepts_exactly_the_spellings_the_migration_gate_accepts",
@@ -429,7 +433,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/shared/service_auth.py:verify_http_request": "test/scr/shared/test_service_auth.py",
     "scr/main.py:RequestObservabilityMiddleware": "test/scr/test_main.py::test_request_observability_uses_safe_route_labels_and_a_validated_trace_id",
     "scr/main.py:_close_lifespan_resources": "test/scr/test_main.py::test_lifespan_cleanup_attempts_every_resource_after_one_close_failure",
-    "scr/integrations/analytics_reporting.py:AnalyticsReportService.summary": "test/scr/integrations/test_analytics_reporting.py::test_summary_scopes_native_owner_across_sites_and_keeps_unknown_usage_null_without_content",
     "scr/stores/documents/token_count.py:count_tokens": "test/scr/stores/documents/test_token_count.py::test_count_tokens_uses_the_deterministic_unicode_regex_contract",
     "scr/integrations/streaming/websocket_api.py:raven_stream": "test/scr/integrations/streaming/test_websocket_api.py",
     "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:deliver_job_result": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py",
@@ -475,8 +478,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/crud/jobs.py:RagChatJobRepository.accept_native_thread_title_intent": "test/scr/DB/crud/test_jobs.py::test_native_thread_title_intent_keeps_actual_first_source_and_revision",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_pre_dispatch": "test/scr/DB/crud/test_jobs.py::test_native_channel_waits_for_confirmed_receipt_but_not_other_channels_or_terminal_failure",
     "scr/DB/crud/jobs.py:RagChatJobRepository.fail_delivery_terminal": "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_summary": "test/scr/DB/crud/test_analytics.py::test_native_head_aggregate_summary_does_not_query_retired_projection_tables",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_owned_chat_metrics": "test/scr/DB/crud/test_analytics.py::test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_chat_uuid",
 })
 
 
@@ -687,15 +688,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
     # symbol (``_iter_symbols`` records classes and functions only), so it has
     # no key here; the same test pins it to 255.
     "scr/DB/validation.py:validate_raven_identifier": "test/scr/DB/test_validation.py::test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_activity_peaks": "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_summary": (
-        "test/scr/DB/crud/test_analytics.py::test_native_head_aggregate_summary_does_not_query_retired_projection_tables",
-        "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
-    ),
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_owned_chat_metrics": (
-        "test/scr/DB/crud/test_analytics.py::test_native_per_conversation_aggregate_uses_site_and_channel_not_retired_chat_uuid",
-        "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
-    ),
 })
 
 # The identity boundary: one whitelisted bridge method replaces every direct
@@ -1857,26 +1849,7 @@ AUTHORED_MODULE_TESTS = {
 # row transitions, or assignment-based writers.  These narrow notes prevent a
 # blank scanner result from being misreported as an unwired column.
 COLUMN_LIFECYCLE_NOTES = {
-    "training_examples": {
-        "created_at": "server_default_utc_timestamp",
-        "review_version": "server_default_then_review_or_edit_cas_transition",
-    },
     "message_feedback": {"created_at": "server_default_utc_timestamp"},
-    "model_runs": {
-        "started_at": "runtime_start_transition",
-        "completed_at": "terminal_finish_transition",
-        "latency_ms": "gateway_roundtrip_observation_including_warmup_and_network_not_pure_gpu_compute",
-        "input_tokens": "provider_or_gateway_reported_only_null_when_unknown",
-        "output_tokens": "provider_or_gateway_reported_only_null_when_unknown",
-        "total_tokens": "provider_or_gateway_reported_only_null_when_unknown",
-        "cached_tokens": "provider_or_gateway_reported_only_null_when_unknown",
-        "usage_source": "records_report_provenance_or_unavailable_never_inferred",
-        "input_attachment": "optional_metadata_null_when_no_attachment_was_sent",
-        "prompt_messages": "protected_rendered_request_snapshot_optional_for_pre_capture_rows",
-        "request_parameters": "allowlisted_request_snapshot_optional_for_pre_capture_rows",
-        "finish_reason": "provider_terminal_metadata_optional_when_not_reported",
-        "raven_answer_message_id": "callback_confirmed_native_receipt_bind_or_null_until_reconciled",
-    },
     "user_memory_facts": {"last_used_at": "later_prompt_use_touch"},
     "rag_chat_jobs": {
         "accepted_at": "server_default_utc_timestamp",
@@ -2121,7 +2094,7 @@ def _write_candidates() -> dict[str, list[str]]:
                     candidates[node.target.attr].add(f"{relative}:{'.'.join(scopes) or '<module>'}")
                 self.generic_visit(node)
             def visit_Call(self, node: ast.Call) -> None:
-                if isinstance(node.func, ast.Name) and node.func.id in {"Chat", "Message", "RagChatJob", "UserMemoryFact", "ModelRun", "ChatEvent", "MessageFeedback", "RetrievalResult", "TrainingExample"}:
+                if isinstance(node.func, ast.Name) and node.func.id in {"Chat", "Message", "RagChatJob", "UserMemoryFact", "MessageFeedback", "RetrievalResult"}:
                     for keyword in node.keywords:
                         if keyword.arg:
                             candidates[keyword.arg].add(f"{relative}:{'.'.join(scopes) or '<module>'}")
@@ -2619,6 +2592,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/chunk_provenance.py": "library",
     "scr/stores/library/contracts.py": "library",
     "scr/stores/library/core.py": "library",
+    "scr/stores/library/audit_log.py": "library",
     # The writer owns the index (the user's decision ق-ك, 2026-10-06): the two
     # Qdrant stores provision, upsert and delete for the worker and publish
     # read ports (``LibraryDenseIndexReader``, ``LibraryHybridIndexReader``)
@@ -2655,13 +2629,12 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/Orchestration/native_langgraph_memory.py": "conversation",
     "scr/DB/crud/memory.py": "conversation",
     "scr/DB/models/chat.py": "conversation",
-    "scr/DB/models/chat_event.py": "conversation",
     "scr/DB/models/message_feedback.py": "conversation",
     "scr/DB/models/messages.py": "conversation",
     "scr/DB/models/user_memory_fact.py": "conversation",
     # Native UI events and assistant feedback, the writes of conversation-owned
-    # ``chat_events`` and ``message_feedback`` (the user's decision ق-ل,
-    # 2026-10-11).  Split out of ``crud/native_analytics.py`` and
+    # ``chat_events`` (dropped in M8.2, 2026-10-12) and ``message_feedback``
+    # (the user's decision ق-ل, 2026-10-11).  Split out of ``crud/native_analytics.py`` and
     # ``schemas/native_analytics.py``.  The feedback writer reaches
     # ``answering`` only through its own ``DeliveredAnswerVerifier`` port.
     "scr/DB/crud/conversation_activity.py": "conversation",
@@ -2693,35 +2666,23 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/evaluation_entrypoint.py": "answering",
     "scr/stores/library/evaluation_budget.py": "answering",
     "scr/stores/library/evaluation_runtime.py": "answering",
-    "scr/stores/library/evaluation_ui_evidence.py": "answering",
     "scr/stores/library/medmo_prompt_tokenizer.py": "answering",
     "scr/stores/llm/": "answering",
     "scr/DB/crud/jobs.py": "answering",
     "scr/DB/models/rag_chat_job.py": "answering",
-    # The user's decision ق-ل (2026-10-11): ``answering`` owns ``model_runs``
-    # (the plan's table), so the model is relabelled from ``analytics`` and the
-    # telemetry writer below with it; both are relabelled, not moved.  The
-    # four new files are split out of ``analytics`` files:
-    # ``crud/model_runs.py`` (the run writes, from ``crud/analytics.py``),
-    # ``schemas/model_run.py`` (their contracts, from ``schemas/analytics.py``),
-    # ``crud/native_answer_evidence.py`` (retrieval provenance and citations,
-    # from ``crud/native_analytics.py``) and ``crud/answer_read_model.py``, the
-    # read model ``analytics`` queries instead of naming these tables.
-    "scr/DB/models/model_run.py": "answering",
+    # The user's decision ق-ل (2026-10-11) gave ``answering`` the model-run
+    # telemetry; M8.2 (2026-10-12) dropped ``model_runs`` with its writer and
+    # schema, so ``model_telemetry`` now captures calls in process for the
+    # trace.  ``crud/native_answer_evidence.py`` (retrieval provenance and
+    # citations) and ``crud/answer_read_model.py`` (the delivered-answer
+    # check ``conversation`` reaches through its port) remain.
     "scr/integrations/model_telemetry.py": "answering",
-    "scr/DB/crud/model_runs.py": "answering",
-    "scr/DB/schemas/model_run.py": "answering",
     "scr/DB/crud/native_answer_evidence.py": "answering",
     "scr/DB/crud/answer_read_model.py": "answering",
 
     # --- analytics: reports, training-data review -----------------------
-    "scr/integrations/analytics_reporting.py": "analytics",
-    "scr/integrations/raven_analytics_service.py": "analytics",
-    "scr/DB/crud/analytics.py": "analytics",
-    "scr/DB/crud/native_analytics.py": "analytics",
-    "scr/DB/models/training_example.py": "analytics",
-    "scr/DB/schemas/analytics.py": "analytics",
-    "scr/DB/schemas/native_analytics.py": "analytics",
+    # Empty since M8.2 (2026-10-12): the report and training routes, their
+    # service and repositories were removed with their tables.
 
     # --- separately deployed GPU services (not the monolith) ------------
     "scr/gpu_modal/": GPU_SERVICE_MODULE,

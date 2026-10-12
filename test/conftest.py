@@ -31,18 +31,16 @@ SYNTHETIC_SENTINEL_TABLE = "rag_nonrag_test_sentinel"
 # This is the only non-loopback DNS name accepted. It must name the disposable
 # container created specifically for this suite, never a shared application DB.
 SYNTHETIC_MARIADB_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "rag-nonrag-mariadb"})
+# ``rag_library_audit``, ``training_examples``, ``chat_events`` and
+# ``model_runs`` were dropped by ``20261016_drop_trace_tables`` (M8.2).
 OWNED_NATIVE_TABLES_IN_DELETE_ORDER = (
     "rag_library_search_leases",
-    "rag_library_audit",
     "rag_library_jobs",
     "rag_library_versions",
     "rag_library_resources",
     "rag_library_nodes",
-    "training_examples",
     "message_feedback",
-    "chat_events",
     "retrieval_results",
-    "model_runs",
     "rag_chat_jobs",
     "user_memory_facts",
 )

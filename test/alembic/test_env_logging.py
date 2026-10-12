@@ -63,6 +63,8 @@ PROJECT_LOGGERS = (
     "rag.api",
     "rag.identity.retirement",
     "rag.library.api",
+    # M8.2: library audit events, replacing the dropped rag_library_audit table.
+    "rag.library.audit",
     "rag.metrics",
     "raven.chat_service",
     "raven.job_service",

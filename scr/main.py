@@ -35,7 +35,6 @@ from scr.integrations.api_documentation import install_scalar_documentation
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
-from scr.integrations.raven_analytics_service import install_raven_analytics_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
@@ -196,10 +195,6 @@ def _request_route_label(path: str) -> str:
         "/v1/health/chat/live": "chat_live",
         "/v1/health/chat/ready": "chat_ready",
         "/v1/chats": "chats_collection",
-        "/v1/admin/analytics/report": "admin_analytics",
-        "/v1/admin/training/drafts": "admin_training_drafts",
-        "/v1/admin/training/list": "admin_training_list",
-        "/v1/admin/training/export": "admin_training_export",
     }
     if path in exact:
         return exact[path]
@@ -241,8 +236,6 @@ OPENAPI_TAGS = [
     {"name": "chat-memory", "description": "Explicit approved-memory operations using a verified conversation source."},
     {"name": "chat-feedback", "description": "Feedback for a verified assistant reply."},
     {"name": "chat-activity", "description": "Bounded UI activity events for an authorized conversation."},
-    {"name": "admin-analytics", "description": "Separate administrator authority for bounded aggregate reporting."},
-    {"name": "admin-training", "description": "Separate administrator authority for review and export of eligible training drafts."},
     {"name": "health", "description": "API process liveness, and the readiness an orchestrator probes: chat wiring, the database and, when mounted, the library. It never contacts a model."},
     {"name": "admin-identity", "description": "Separate administrator authority that retires a departed student's identity and data. Destructive, so the walk-through runs it last."},
 ]
@@ -262,8 +255,6 @@ _TAG_TEST_STEP: dict[str, str] = {
     "chat-memory": "Step 5a · needs a resolver-proven message from step 4b",
     "chat-feedback": "Step 5b · needs an assistant reply from step 4b",
     "chat-activity": "Step 5c · needs an owner-scoped conversation from step 4a",
-    "admin-analytics": "Step 6a · reads aggregates produced by steps 3 to 5",
-    "admin-training": "Step 6b · reads drafts produced by steps 3 to 5",
     "health": "Step 7 · runnable without a credential; never contacts a model",
     "admin-identity": "Step 9 · destructive: retires a student's identity and data, so it runs last",
 }
@@ -280,7 +271,9 @@ _OPENAPI_TAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("3 · Ask a question", ("chat-jobs", )),
     ("4 · Conversation readback", ("chats", "chat-messages", )),
     ("5 · Memory, feedback, activity", ("chat-memory", "chat-feedback", "chat-activity", )),
-    ("6 · Administrator authorities", ("admin-analytics", "admin-training", )),
+    # Group 6 was "Administrator authorities" (analytics report and training
+    # drafts), removed with their tables in M8.2 (2026-10-12).  The remaining
+    # numbers are kept as they were.
     ("7 · API health", ("health", )),
     # Group 8 was "Local development only" (the retired local-anonymous chat
     # analytics).  The remaining numbers are kept as they were: the signed
@@ -321,13 +314,6 @@ OPENAPI_PATH_ORDER = (
     "/v1/chats/{chat_id}/memory/facts/{fact_id}",
     "/v1/chats/{chat_id}/messages/{message_id}/feedback",
     "/v1/chats/{chat_id}/events",
-    # Steps 6a-6b - separate administrator authorities.
-    "/v1/admin/analytics/report",
-    "/v1/admin/training/drafts",
-    "/v1/admin/training/list",
-    "/v1/admin/training/{example_id}",
-    "/v1/admin/training/{example_id}/review",
-    "/v1/admin/training/export",
     # Step 7 - API health; runnable without a credential.
     "/v1/health/live",
     "/v1/health/ready",
@@ -337,7 +323,8 @@ OPENAPI_PATH_ORDER = (
 
 _JOBS_TAGS = frozenset({"chat-jobs"})
 _METADATA_TAGS = frozenset({"chats", "chat-messages", "chat-memory", "chat-feedback", "chat-activity"})
-_ADMIN_TAGS = frozenset({"admin-analytics", "admin-training"})
+# ``admin-analytics`` and ``admin-training`` left with their routes (M8.2).
+_ADMIN_TAGS = frozenset({"admin-identity"})
 
 
 def _library_openapi_enabled(app: FastAPI) -> bool:
@@ -665,15 +652,14 @@ class RequestObservabilityMiddleware:
 
 # The composition this process installs in ``_lifespan`` and needs before it
 # can serve the signed bridge.  ``initialize_raven_chat_service`` writes the
-# first group; ``install_native_raven_job_lifecycle`` and the native training
-# resolver write the second.  Native persistence is the only mode, so both
+# first group; ``install_native_raven_job_lifecycle`` writes the second (the
+# native training resolver left with the training routes in M8.2).  Native persistence is the only mode, so both
 # groups are always required.
 _READINESS_CHAT_WIRING = ("chat_store", "raven_chat_session_factory", "raven_job_service", "raven_metadata_service")
 _READINESS_NATIVE_WIRING = (
     "raven_native_job_lifecycle",
     "raven_native_read_facade",
     "raven_native_history_provider",
-    "raven_native_training_pair_provider",
 )
 
 
@@ -695,7 +681,7 @@ def _readiness_probe(app: FastAPI) -> None:
 
     1. **Chat wiring** -- the chat store, session factory, job and metadata
        services the lifespan installs, plus the native lifecycle, read facade,
-       history reader and training resolver.
+       history reader.
     2. **Database** -- one ``SELECT 1`` and the read-only native schema check
        (``information_schema`` plus the migration revision).  It never creates
        or migrates anything, and a schema older than the native head is
@@ -912,7 +898,6 @@ def create_app() -> FastAPI:
     register_rag_routes(app)
     install_raven_chat_routes(app)
     install_raven_stream_routes(app)
-    install_raven_analytics_routes(app)
     install_chat_api_routes(app)
     # Feedback is accepted only on a delivered answer; ``answering`` proves it.
     install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)

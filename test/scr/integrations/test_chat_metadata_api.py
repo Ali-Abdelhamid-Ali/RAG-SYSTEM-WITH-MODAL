@@ -96,8 +96,9 @@ def test_signed_native_event_and_feedback_use_only_resolver_proven_references(mo
         def __init__(self, session):
             pass
 
-        def record_event(self, *, reference, payload):
+        def record_event(self, *, reference, payload, ledger):
             assert reference.owner_user_id == "student-a"
+            assert isinstance(ledger, conversation_activity.NativeConversationEventLedger)
             writes.append("event")
             return "recorded", uuid4()
 
@@ -265,7 +266,12 @@ def test_native_metadata_write_cancellation_is_logged_as_cancelled_not_success(m
     monkeypatch.setattr(metadata_api, "configured_native_read_facade", lambda request, access: None)
     monkeypatch.setattr(metadata_api, "SafeStageTimer", _Timer)
     monkeypatch.setattr(metadata_api.anyio.to_thread, "run_sync", cancelled)
-    request = SimpleNamespace(state=SimpleNamespace(request_id="trace_12345678"))
+    request = SimpleNamespace(
+        state=SimpleNamespace(request_id="trace_12345678"),
+        app=SimpleNamespace(state=SimpleNamespace(
+            chat_metadata_event_ledger=conversation_activity.NativeConversationEventLedger(),
+        )),
+    )
     payload = ChatEventPayload(event_id=uuid4(), ui_session_id=uuid4(), event_type="open")
 
     with pytest.raises(asyncio.CancelledError):
@@ -288,7 +294,7 @@ def test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_own
     from sqlalchemy import func, select
     from sqlalchemy.orm import sessionmaker
 
-    from scr.DB.models import ChatEvent, MessageFeedback, RagChatJob
+    from scr.DB.models import MessageFeedback, RagChatJob, UserMemoryFact
     from scr.integrations.raven_native_source import VerifiedRavenSource
 
     chat_id = uuid4()
@@ -399,14 +405,19 @@ def test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_own
     assert feedback.json() == cleared.json() == {"status": "updated"}
     assert denied.status_code == 404
     with factory() as session:
-        event = session.get(ChatEvent, event_id)
-        assert event is not None
-        assert (event.chat_id, event.raven_owner_user_id, event.raven_site, event.raven_channel_id, event.ui_session_id, event.event_type) == (
-            None, owner_id, "synthetic.test", channel_id, session_id, "focus"
-        )
-        assert session.scalar(select(func.count()).select_from(ChatEvent)) == 1
+        # ``chat_events`` was dropped in M8.2: the event leaves no row, but it
+        # still created the conversation's one typed state row.
+        assert session.scalar(
+            select(func.count()).select_from(UserMemoryFact).where(
+                UserMemoryFact.record_type == "conversation_state",
+                UserMemoryFact.user_id == owner_id,
+                UserMemoryFact.raven_channel_id == channel_id,
+            )
+        ) == 1
         assert session.scalar(select(func.count()).select_from(MessageFeedback)) == 0
-    assert sum(item["event"] == "stage_end" and item["stage"] == "metadata_event" for item in emitted) == 2
+    event_stages = [item for item in emitted if item["event"] == "stage_end" and item["stage"] == "metadata_event"]
+    # The event itself is the structured stage event, with its outcome.
+    assert [item.get("status") for item in event_stages] == ["recorded", "deduplicated"]
     assert sum(item["event"] == "stage_end" and item["stage"] == "metadata_feedback" for item in emitted) == 2
     assert any(
         item["event"] == "stage_failure"
@@ -440,7 +451,7 @@ def test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move(
     from sqlalchemy import select
     from sqlalchemy.orm import sessionmaker
 
-    from scr.DB.models import ChatEvent, MessageFeedback, RagChatJob
+    from scr.DB.models import MessageFeedback, RagChatJob, UserMemoryFact
     from scr.integrations.raven_native_source import VerifiedRavenSource
 
     frozen = datetime(2026, 3, 1, 10, 0, 7, tzinfo=UTC)
@@ -555,10 +566,7 @@ def test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move(
         ):
             results.append(call(client, "PATCH", f"/v1/chats/{chat_id}/messages/{message_id}/feedback", body))
     with factory() as session:
-        stored_events = sorted(
-            (str(row.ui_session_id), row.event_type, row.bucket_started_at.isoformat())
-            for row in session.scalars(select(ChatEvent))
-        )
+        states = list(session.scalars(select(UserMemoryFact).where(UserMemoryFact.record_type == "conversation_state")))
         stored_feedback = [
             (row.raven_message_id, row.feedback, row.reason_code, row.detail, row.suggested_answer)
             for row in session.scalars(select(MessageFeedback))
@@ -583,9 +591,10 @@ def test_metadata_route_responses_are_unchanged_by_the_conversation_writer_move(
     # Pydantic rejects the invalid payloads before any writer runs.
     assert {item["loc"][-1] for item in results[12][1]["detail"]} == {"event_type"}
     assert {item["loc"][-1] for item in results[17][1]["detail"]} == {"feedback"}
-    assert sorted((session_index[s], t, b) for s, t, b in stored_events) == sorted(
-        [(0, "focus", "2026-03-01T10:00:00")] + [(index, "open", "2026-03-01T10:00:00") for index in range(1, 8)]
-    )
+    # M8.2: no event row is stored any more; the responses above are the
+    # unchanged contract (kept by the process-local ledger), and the events
+    # created exactly one conversation-state row.
+    assert session_index and [(state.user_id, state.raven_channel_id) for state in states] == [(owner_id, channel_id)]
     assert stored_feedback == [("answer-delivered", "dislike", "incorrect", None, "Golden fix")]
 
 

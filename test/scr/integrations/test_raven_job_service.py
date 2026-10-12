@@ -233,12 +233,23 @@ def test_worker_factory_passes_signed_gateway_settings_to_model_client() -> None
         replay_redis_url="redis://replay:6379/0",
         allow_insecure_same_host_http=True,
     )
-    client = _worker_model_client(chat, lambda: None, auth)
+    from scr.integrations.model_telemetry import TraceModelRunRecorder
+
+    class _Sink:
+        def record_model_run(self, job_id, fact) -> None:  # pragma: no cover - not dispatched here
+            raise AssertionError
+
+    sink = _Sink()
+    client = _worker_model_client(chat, auth, sink)
     try:
         assert client._service_auth_settings is auth
+        # M8.2: the worker captures every model call for the job trace in
+        # process, through the dispatcher's sink; it writes no database row.
+        recorder = client._model_run_recorder
+        assert isinstance(recorder, TraceModelRunRecorder)
+        assert recorder._record.__self__ is sink
     finally:
-        # Its injected session factory is never opened; only the owned HTTP
-        # client needs cleanup in this composition test.
+        # Only the owned HTTP client needs cleanup in this composition test.
         import asyncio
 
         asyncio.run(client.close())
@@ -828,41 +839,6 @@ def test_native_summary_rebuilds_edited_context_without_superseded_reply(monkeyp
     assert state["memory"].summary_watermark_message_id == later_reply.message_id
 
 
-def test_native_receipt_reconcile_passes_only_confirmed_reply_identity() -> None:
-    """Receipt attribution is a DB repair call, never a second model dispatch."""
-    import asyncio
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    from scr.integrations.raven_job_service import _reconcile_native_raven_answer_bind
-
-    calls: list[dict[str, object]] = []
-
-    class Recorder:
-        async def reconcile_native_answer(self, **kwargs):
-            calls.append(kwargs)
-            return True
-
-    job_id = uuid4()
-    asyncio.run(
-        _reconcile_native_raven_answer_bind(
-            SimpleNamespace(_model_run_recorder=Recorder()),
-            owner_user_id="student-a",
-            logical_request_id=str(job_id),
-            site="raven.localhost",
-            channel_id="thread-a",
-            raven_reply_message_id="reply-confirmed-a",
-        )
-    )
-
-    assert len(calls) == 1
-    call = calls[0]
-    assert call["logical_request_id"] == str(job_id)
-    assert call["owner"].user_id == "student-a"
-    assert call["native_answer"].message_id == "reply-confirmed-a"
-    assert call["native_answer"].site == "raven.localhost"
-
-
 def test_preview_delta_buffer_keeps_carry_order_and_drops_only_preview_overflow(monkeypatch) -> None:
     """The relay coalescer never reorders model text or back-pressures it."""
 
@@ -1255,57 +1231,61 @@ def test_native_title_does_not_write_after_its_question_is_edited_during_generat
     assert repo_calls == ["mark_generation_started", "mark_ambiguous_failure"]
 
 
-def test_native_receipt_reconcile_loop_runs_at_startup_retries_and_stops(monkeypatch) -> None:
-    """Native maintenance is bounded, receipt-only, and cancellation-clean."""
+def test_the_dispatcher_runs_no_model_run_repair_loop() -> None:
+    """M8.2: ``model_runs`` is gone, and with it the receipt-time bind and its repair loop."""
+
+    import scr.integrations.raven_job_service as jobs
+
+    for name in (
+        "_reconcile_native_raven_answer_bind", "NATIVE_RECEIPT_RECONCILE_SECONDS", "NATIVE_RECEIPT_RECONCILE_LIMIT",
+        "NativeRavenTrainingPairResolver",
+    ):
+        assert not hasattr(jobs, name), name
+    for name in ("_reconcile_native_receipt_binds_once", "_native_receipt_reconcile_loop"):
+        assert not hasattr(jobs.RavenJobDispatcher, name), name
+
+
+def test_run_forever_runs_only_the_generation_and_delivery_loops_and_stops_cleanly() -> None:
+    """The dispatcher's loops, without the retired receipt repair (M8.2)."""
     import asyncio
     from types import SimpleNamespace
 
     import scr.integrations.raven_job_service as jobs
 
-    calls: list[dict[str, object]] = []
-
-    class Recorder:
-        def __init__(self) -> None:
-            self._attempt = 0
-
-        async def reconcile_raven_answer_binds(self, **kwargs):
-            calls.append(kwargs)
-            self._attempt += 1
-            if self._attempt == 1:
-                raise RuntimeError("synthetic short transaction unavailable")
-            return 2 if self._attempt == 2 else 0
+    started: list[str] = []
 
     async def native_handler(_job) -> None:
         return None
 
     async def scenario() -> None:
-        monkeypatch.setattr(jobs, "NATIVE_RECEIPT_RECONCILE_SECONDS", 0.001)
         dispatcher = jobs.RavenJobDispatcher(
             session_factory=lambda: None,
-            chat_service=SimpleNamespace(_llm=SimpleNamespace(_model_run_recorder=Recorder())),
+            chat_service=SimpleNamespace(_llm=SimpleNamespace()),
             delivery_client=SimpleNamespace(),
-            settings=jobs.RavenJobRuntimeSettings(concurrency=1),
+            settings=jobs.RavenJobRuntimeSettings(concurrency=2),
             native_worker_store_factory=lambda: SimpleNamespace(),
             native_generation_handler=native_handler,
             native_only=True,
         )
 
-        async def idle_worker() -> None:
-            await dispatcher._stop.wait()
+        def worker(name: str):
+            async def run() -> None:
+                started.append(name)
+                await dispatcher._stop.wait()
+            return run
 
-        dispatcher._generation_loop = idle_worker
-        dispatcher._delivery_loop = idle_worker
+        dispatcher._generation_loop = worker("generation")
+        dispatcher._delivery_loop = worker("delivery")
         task = asyncio.create_task(dispatcher.run_forever())
         for _ in range(100):
-            if len(calls) >= 2:
+            if len(started) >= 3:
                 break
             await asyncio.sleep(0.001)
         dispatcher.stop()
         await asyncio.wait_for(task, timeout=1)
 
     asyncio.run(scenario())
-    assert len(calls) >= 2
-    assert all(call == {"limit": 16, "native_only": True} for call in calls)
+    assert sorted(started) == ["delivery", "generation", "generation"]
 
 
 def test_claimed_job_exhausted_before_dispatch_publishes_failed_without_worker_call() -> None:
@@ -1760,13 +1740,9 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
                 return None
             raise AssertionError(method)
 
-        async def reconcile(*_args, **_kwargs):
-            return 0
-
         dispatcher._repo_call = repo_call
         dispatcher._native_worker_call = native_call
         dispatcher._schedule_job_preview = lambda _job, event_type, *, state=None, **_kwargs: previews.append((event_type, state))
-        monkeypatch.setattr(jobs, "_reconcile_native_raven_answer_bind", reconcile)
         await dispatcher._run_claimed_delivery(job)
         if twice:
             await dispatcher._run_claimed_delivery(job)
@@ -3437,7 +3413,7 @@ def test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_u
     ))
 
     assert calls == [{
-        "job_id": job.id, "lease_fence": 7, "question": question, "model_run_id": run_id,
+        "job_id": job.id, "lease_fence": 7, "question": question, "generation_run_id": run_id,
         "sources": sources, "cited_labels": ("S3", "S1"),
     }]
 
@@ -4842,111 +4818,6 @@ def test_other_native_acceptance_failures_are_not_retried(monkeypatch) -> None:
     with pytest.raises(RuntimeError, match="synthetic database outage"):
         asyncio.run(service.accept_verified_raven_source(source))
     assert attempts == [1] and sleeps == []
-
-
-class _TrainingRows:
-    def __init__(self, rows):
-        self.rows = rows
-        self.statements = []
-
-    def __call__(self):
-        return self
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return False
-
-    def execute(self, statement):
-        self.statements.append(statement)
-        rows = self.rows
-
-        class _Result:
-            def all(self):
-                return list(rows)
-
-        return _Result()
-
-
-class _TrainingHistory:
-    def __init__(self, error=None):
-        self.calls = []
-        self.error = error
-
-    def resolve_verified_message(self, *, access, channel_id, message_id, expected_role):
-        self.calls.append((access.user_id, channel_id, message_id, expected_role))
-        if self.error is not None:
-            raise self.error
-        return (message_id, expected_role)
-
-
-def _training_resolver(rows, history):
-    from types import SimpleNamespace
-    from uuid import NAMESPACE_URL, uuid5
-
-    from scr.integrations.raven_job_service import NativeRavenTrainingPairResolver
-
-    adapter = SimpleNamespace(site="raven.localhost", chat_id_for_channel=lambda channel: uuid5(NAMESPACE_URL, channel))
-    return NativeRavenTrainingPairResolver(session_factory=_TrainingRows(rows), adapter=adapter, history_provider=history), adapter
-
-
-def test_the_training_resolver_rereads_the_delivered_pair_from_raven_as_its_owner() -> None:
-    history = _TrainingHistory()
-    resolver, adapter = _training_resolver([("student-a", "thread-a", "question-a")], history)
-
-    pair = resolver.resolve_training_pair(
-        chat_locator=adapter.chat_id_for_channel("thread-a"), question_message_id="question-a", answer_message_id="reply-a",
-    )
-
-    assert pair == (("question-a", "user"), ("reply-a", "assistant"))
-    # Owner and channel come from the durable job, never from the request.
-    assert history.calls == [
-        ("student-a", "thread-a", "question-a", "user"), ("student-a", "thread-a", "reply-a", "assistant"),
-    ]
-    compiled = str(resolver._session_factory.statements[0])
-    assert "rag_chat_jobs" in compiled and "raven_reply_message_id" in compiled and "state" in compiled
-
-
-@pytest.mark.parametrize(
-    "rows, locator_channel, question",
-    [
-        ([], "thread-a", "question-a"),  # no delivered job binds this reply
-        ([("student-a", "thread-a", "question-a")] * 2, "thread-a", "question-a"),  # ambiguous
-        ([("student-a", "thread-a", "question-a")], "thread-b", "question-a"),  # foreign locator
-        ([("student-a", "thread-a", "question-a")], "thread-a", "question-z"),  # another question
-    ],
-)
-def test_the_training_resolver_refuses_every_unbound_pair_identically(rows, locator_channel, question) -> None:
-    history = _TrainingHistory()
-    resolver, adapter = _training_resolver(rows, history)
-    with pytest.raises(PermissionError, match="^native training pair is not available$"):
-        resolver.resolve_training_pair(
-            chat_locator=adapter.chat_id_for_channel(locator_channel), question_message_id=question,
-            answer_message_id="reply-a",
-        )
-    assert history.calls == []
-
-
-def test_the_training_resolver_maps_a_raven_denial_to_not_found_and_keeps_an_outage_retryable() -> None:
-    from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
-
-    row = [("student-a", "thread-a", "question-a")]
-    resolver, adapter = _training_resolver(row, _TrainingHistory(RavenNativeSourceDenied("synthetic denial")))
-    locator = adapter.chat_id_for_channel("thread-a")
-    with pytest.raises(PermissionError):
-        resolver.resolve_training_pair(chat_locator=locator, question_message_id="question-a", answer_message_id="reply-a")
-    resolver, adapter = _training_resolver(row, _TrainingHistory(RavenNativeSourceUnavailable("synthetic outage")))
-    with pytest.raises(RavenNativeSourceUnavailable):
-        resolver.resolve_training_pair(chat_locator=locator, question_message_id="question-a", answer_message_id="reply-a")
-    with pytest.raises(PermissionError):
-        resolver.resolve_training_pair(chat_locator="thread-a", question_message_id="question-a", answer_message_id="reply-a")
-
-
-# ---------------------------------------------------------------------------
-# First-question fixes (2026-10-11): summary threshold, cold-start wait and the
-# failure notice.  Pure dispatcher behaviour; every port is an offline fake.
-# ---------------------------------------------------------------------------
 
 
 def _record(content: str, role: str = "user"):

@@ -1,23 +1,31 @@
-"""Safe runtime contracts for recording real Gateway model invocations.
+"""Runtime contracts for tracing real Gateway model invocations.
 
-The contracts deliberately carry identifiers and provider metadata only.  Prompt
-and answer text stays in the chat persistence layer and is never logged here.
+Until M8.2 (2026-10-12) every invocation was written to ``model_runs``.  The
+owner's decision ("نشيل جداول التسجيل البحت بس") dropped that table: a model
+call is now captured **in process**, at the call, and handed to the M8.1 trace
+seam (``scr/trace_export.py``), which exports it to LangSmith with the job's
+trace.  Nothing here writes to the database, so a database outage can no
+longer block a model POST, and the receipt-time "bind the run to the reply"
+repair that ``model_runs`` needed is gone with it.
+
+What a captured run carries (``scr.trace_export.ModelRunFact``): the kind,
+outcome, model (configured and returned), prompt version, request parameters
+(``max_tokens``, ``temperature``), exact prompt messages (exported only in
+``full`` trace mode), tokens, ``finish_reason``, latency, failure kind and
+upstream HTTP status.  With tracing disabled (the default) the recorder is
+handed the null sink and keeps nothing.
 """
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from datetime import UTC, datetime
+import threading
+from typing import Callable, Literal, Protocol
 from uuid import UUID
 
-import anyio
-
 from scr.DB.schemas.raven_provenance import RavenMessageRef
-from scr.observability import SafeStageTimer
-from scr.stores.access import StudentAccessContext
-from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
-from scr.DB.crud.model_runs import ModelRunRepository
+from scr.trace_export import ModelRunFact
 
 
 # Query rewriting is an optional, separately ledgered model call.  It is not
@@ -32,7 +40,7 @@ class PromptMessageSnapshot:
 
     The runtime never places headers, URLs, image bytes, cache keys, or tool
     payloads in this contract.  Those values are not model prompt text and
-    must not reach durable analytics storage.
+    must not reach a trace.
     """
 
     role: Literal["system", "user", "assistant", "tool"]
@@ -69,10 +77,8 @@ class ModelInvocation:
     configured_model: str
     owner: object
     provider: str = "gateway"
+    # The job id for native work: the trace key the run is filed under.
     logical_request_id: str | None = None
-    # Kept although no call site passes it: ``write`` serialises it into
-    # ``ModelRunStart`` and so into the persisted ``model_runs`` column.
-    triggering_message_id: UUID | None = None
     prompt_version: str | None = None
     prompt_messages: tuple[PromptMessageSnapshot, ...] | None = None
     request_parameters: RequestParametersSnapshot | None = None
@@ -85,8 +91,6 @@ class ModelInvocation:
             raise ValueError("model invocation requires exactly one legacy chat_id or native_ref")
         if self.native_ref is not None and getattr(self.owner, "user_id", None) != self.native_ref.owner_user_id:
             raise ValueError("native model invocation owner does not match its verified source")
-        if self.native_ref is not None and self.triggering_message_id is not None:
-            raise ValueError("native model invocation cannot carry legacy message UUIDs")
         if isinstance(self.native_source_revision, bool) or not isinstance(self.native_source_revision, int) or not 0 <= self.native_source_revision <= 2_147_483_647:
             raise ValueError("native_source_revision must be a non-negative 32-bit integer")
         if self.native_ref is None and self.native_source_revision != 0:
@@ -117,22 +121,17 @@ class ModelInvocationFinish:
 
 
 class ModelRunRecorder(Protocol):
-    """Short-transaction recorder; implementations must never retain a DB session."""
+    """In-process capture of one model call.  Must never block, write or raise."""
 
     async def start(self, invocation: ModelInvocation) -> bool:
         """Return false when the model POST must be blocked before dispatch."""
 
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
-        """Best-effort terminal update after a known outcome."""
-
-    async def reconcile_native_answer(
-        self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
-    ) -> bool:
-        """Repair one receipt-linked native run without calling the provider."""
+        """Best-effort terminal capture after a known outcome."""
 
 
 class NullModelRunRecorder:
-    """Explicit no-op for pure tests and compositions without analytics wiring."""
+    """Explicit no-op for pure tests and compositions without a trace sink."""
 
     async def start(self, invocation: ModelInvocation) -> bool:
         return True
@@ -140,184 +139,94 @@ class NullModelRunRecorder:
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
         return True
 
-    async def reconcile_native_answer(
-        self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
-    ) -> bool:
-        return True
+
+_MAX_PENDING_RUNS = 4_096
 
 
-class SQLAlchemyModelRunRecorder:
-    """Persist analytics in short transactions, without importing it at startup.
+class TraceModelRunRecorder:
+    """Capture each model call in process and hand it to the trace sink.
 
-    The lazy imports keep non-analytics test composition importable.  Production
-    readiness separately requires the analytics revision before this recorder is
-    installed.
+    ``sink`` is the dispatcher's job-trace sink: anything with a
+    ``record_model_run(job_id, fact)`` method (``BoundedJobTraceSink``).  The
+    null sink, or no sink, keeps nothing.  ``start`` never blocks a POST: it
+    only notes the wall-clock start.  ``finish`` builds one
+    ``ModelRunFact`` and files it under ``logical_request_id`` (the job id).
+    Neither ever raises; a lost trace fact is acceptable, a failed answer is
+    not.
     """
 
-    def __init__(self, session_factory: object) -> None:
-        self._session_factory = session_factory
+    def __init__(self, sink: object | None = None, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        record = getattr(sink, "record_model_run", None)
+        self._record = record if callable(record) else None
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._started: dict[UUID, datetime] = {}
+
+    def __repr__(self) -> str:
+        return f"TraceModelRunRecorder(enabled={self._record is not None!r})"
 
     async def start(self, invocation: ModelInvocation) -> bool:
-        timer = SafeStageTimer.begin("analytics_start", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
-
-        def write() -> None:
-
-            with self._session_factory() as session:
-                with session.begin():
-                    payload_values = {
-                        "run_id": invocation.run_id,
-                        "chat_id": invocation.chat_id,
-                        "invocation_kind": invocation.kind,
-                        "provider": invocation.provider,
-                        "configured_model": invocation.configured_model,
-                        "logical_request_id": invocation.logical_request_id,
-                        "prompt_version": invocation.prompt_version,
-                        "triggering_message_id": invocation.triggering_message_id,
-                        "native_source_revision": invocation.native_source_revision,
-                        "prompt_messages": (
-                            [
-                                {"role": message.role, "content": message.content}
-                                for message in invocation.prompt_messages
-                            ]
-                            if invocation.prompt_messages is not None
-                            else None
-                        ),
-                        "request_parameters": (
-                            {
-                                "model": invocation.request_parameters.model,
-                                "max_tokens": invocation.request_parameters.max_tokens,
-                                **(
-                                    {"temperature": invocation.request_parameters.temperature}
-                                    if invocation.request_parameters.temperature is not None
-                                    else {}
-                                ),
-                            }
-                            if invocation.request_parameters is not None
-                            else None
-                        ),
-                        "input_attachment": (
-                            {
-                                "present": True,
-                                "content_type": invocation.input_attachment.content_type,
-                                "name": invocation.input_attachment.name,
-                                "byte_count": invocation.input_attachment.byte_count,
-                            }
-                            if invocation.input_attachment is not None
-                            else None
-                        ),
-                    }
-                    if invocation.native_ref is not None:
-                        payload_values["native_ref"] = invocation.native_ref
-                    ModelRunRepository(session).start_model_run(
-                        owner=invocation.owner,
-                        payload=ModelRunStart(**payload_values),
-                    )
-
-        try:
-            await anyio.to_thread.run_sync(write)
-            timer.end(outcome="success")
+        if self._record is None:
             return True
-        except Exception as error:
-            timer.fail(error)
-            return False
+        try:
+            with self._lock:
+                if len(self._started) >= _MAX_PENDING_RUNS:
+                    self._started.pop(next(iter(self._started)))
+                self._started[invocation.run_id] = self._clock()
+        except Exception:
+            pass
+        return True
 
     async def finish(self, invocation: ModelInvocation, result: ModelInvocationFinish) -> bool:
-        timer = SafeStageTimer.begin("analytics_finish", trace_id=invocation.run_id.hex, run_id=str(invocation.run_id), kind=invocation.kind)
-
-        # Keep the terminal payload immutable across the bounded retry.  This
-        # retries only the short analytics transaction; it never repeats the
-        # already-dispatched Gateway request.
-        payload = ModelRunFinish(
-            outcome=result.outcome,
-            gateway_request_id=result.gateway_request_id,
-            upstream_http_status=result.upstream_http_status,
-            failure_kind=result.failure_kind,
-            returned_model=result.returned_model,
-            latency_ms=result.latency_ms,
-            input_tokens=result.usage.input_tokens,
-            output_tokens=result.usage.output_tokens,
-            total_tokens=result.usage.total_tokens,
-            cached_tokens=result.usage.cached_tokens,
-            usage_source=result.usage.usage_source,
-            finish_reason=result.finish_reason,
-        )
-
-        def write() -> None:
-
-            with self._session_factory() as session:
-                with session.begin():
-                    finish_values = {
-                        "owner": invocation.owner,
-                        "run_id": invocation.run_id,
-                        "payload": payload,
-                    }
-                    if invocation.native_ref is not None:
-                        finish_values["native_ref"] = invocation.native_ref
-                        finish_values["native_source_revision"] = invocation.native_source_revision
-                    ModelRunRepository(session).finish_model_run(**finish_values)
-
-        for attempt in range(1, 3):
-            try:
-                await anyio.to_thread.run_sync(write)
-                timer.end(outcome="success", attempts=attempt)
-                return True
-            except Exception as error:
-                if attempt == 2:
-                    # A completed answer remains valid if the bounded terminal
-                    # repair cannot reach analytics. Never repost the model call.
-                    timer.fail(error, attempts=attempt)
-                    return False
-                await asyncio.sleep(0)
-        return False
-
-    async def reconcile_native_answer(
-        self, *, owner: StudentAccessContext, logical_request_id: str, native_answer: RavenMessageRef
-    ) -> bool:
-        """Bind the one already-succeeded native run for a confirmed receipt."""
-        timer = SafeStageTimer.begin("analytics_bind", run_id=logical_request_id, kind="answer")
-
-        def write() -> bool:
-
-            with self._session_factory() as session:
-                with session.begin():
-                    return ModelRunRepository(session).reconcile_native_answer_run(
-                        owner=owner,
-                        logical_request_id=logical_request_id,
-                        native_answer=native_answer,
-                    ) is not None
-
+        if self._record is None:
+            return True
         try:
-            bound = await anyio.to_thread.run_sync(write)
-            timer.end(outcome="success", status="delivered")
-            return bound
-        except Exception as error:
-            timer.fail(error)
+            completed_at = self._clock()
+            with self._lock:
+                started_at = self._started.pop(invocation.run_id, None)
+            self._record(invocation.logical_request_id, model_run_fact(
+                invocation, result, started_at=started_at, completed_at=completed_at,
+            ))
+            return True
+        except Exception:
             return False
 
-    async def reconcile_raven_answer_binds(
-        self, *, limit: int = 16, native_only: bool | None = None
-    ) -> int:
-        """Repair bounded Raven-only answer bindings without calling Gateway.
 
-        The DB resolver relies on the durable Raven job's deterministic answer
-        binding.  Local sessions have no job ledger and therefore remain
-        immediate-bind only instead of guessing an adjacent assistant message.
-        """
+def model_run_fact(
+    invocation: ModelInvocation,
+    result: ModelInvocationFinish,
+    *,
+    started_at: datetime | None,
+    completed_at: datetime | None,
+) -> ModelRunFact:
+    """The trace fact for one finished invocation.  Pure; never raises on data."""
 
-        timer = SafeStageTimer.begin("analytics_reconcile")
-
-        def write() -> int:
-
-            with self._session_factory() as session:
-                with session.begin():
-                    return ModelRunRepository(session).reconcile_unbound_raven_answer_runs(
-                        limit=limit, native_only=native_only
-                    )
-
-        try:
-            repaired = await anyio.to_thread.run_sync(write)
-            timer.end(outcome="success", count=repaired)
-            return repaired
-        except Exception as error:
-            timer.fail(error)
-            return 0
+    parameters = invocation.request_parameters
+    return ModelRunFact(
+        run_id=invocation.run_id,
+        invocation_kind=invocation.kind,
+        outcome=result.outcome,
+        provider=invocation.provider,
+        configured_model=invocation.configured_model,
+        returned_model=result.returned_model,
+        prompt_version=invocation.prompt_version,
+        started_at=started_at,
+        completed_at=completed_at,
+        latency_ms=result.latency_ms,
+        input_tokens=result.usage.input_tokens,
+        output_tokens=result.usage.output_tokens,
+        total_tokens=result.usage.total_tokens,
+        cached_tokens=result.usage.cached_tokens,
+        finish_reason=result.finish_reason,
+        failure_kind=result.failure_kind,
+        upstream_http_status=result.upstream_http_status,
+        usage_source=result.usage.usage_source,
+        max_tokens=parameters.max_tokens if parameters is not None else None,
+        temperature=parameters.temperature if parameters is not None else None,
+        has_image=invocation.input_attachment is not None,
+        prompt_messages=(
+            tuple({"role": message.role, "content": message.content} for message in invocation.prompt_messages)
+            if invocation.prompt_messages is not None
+            else None
+        ),
+    )

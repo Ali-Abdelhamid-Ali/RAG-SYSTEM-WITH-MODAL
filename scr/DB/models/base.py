@@ -85,8 +85,8 @@ UTC_DATETIME = DateTime().with_variant(mysql.DATETIME(fsp=6), "mysql", "mariadb"
 # Where that would be felt, audited across ``scr/``:
 #   * Keyset pagination compares a UUID in SQL -- ``Message.id <
 #     before.message_id`` (``scr/DB/crud/messages.py``,
-#     ``scr/DB/crud/chat_resources.py``) and ``TrainingExample.id <
-#     before.example_id`` (``scr/DB/crud/analytics.py``).  These are correct
+#     ``scr/DB/crud/chat_resources.py``); ``TrainingExample.id`` did the same
+#     until ``training_examples`` was dropped (M8.2, 2026-10-12).  These are correct
 #     today because the comparison and the ``ORDER BY`` are evaluated by the
 #     same engine on the same type.  A type change is still a one-time hazard:
 #     a cursor minted before it, compared after it, can skip or repeat rows

@@ -35,19 +35,17 @@ CHECKPOINTER_TABLES = {
 }
 
 
+# ``model_runs``, ``chat_events``, ``training_examples`` and
+# ``rag_library_audit`` were dropped by ``20261016_drop_trace_tables`` (M8.2).
 RETAINED_TABLES = {
     "rag_chat_jobs",
     "user_memory_facts",
-    "model_runs",
-    "chat_events",
     "message_feedback",
     "retrieval_results",
-    "training_examples",
     "rag_library_nodes",
     "rag_library_resources",
     "rag_library_versions",
     "rag_library_jobs",
-    "rag_library_audit",
     "rag_library_search_leases",
 }
 
@@ -82,5 +80,5 @@ def test_current_native_head_retains_owned_tables_and_preserves_external_fixture
     # The fixture sentinel and ERP-shaped user table survive; no cutover test
     # is allowed to touch either.
     assert {"tabUser", "rag_nonrag_test_sentinel", "rag_alembic_version"} <= tables
-    assert revision == "20261015_retrieval_cited"
+    assert revision == "20261016_drop_trace_tables"
     assert "rag_memory_facts_owner_insert" in set(trigger_rows)

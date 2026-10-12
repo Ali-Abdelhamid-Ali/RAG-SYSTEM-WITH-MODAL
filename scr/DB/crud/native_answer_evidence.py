@@ -1,11 +1,13 @@
 """Durable retrieval provenance and display-safe citations of native answers.
 
-The ``answering`` slice records which library chunks an answer's model run
-used (``retrieval_results``) and serves the citations of a delivered reply.
-Both read the answer's own job (``rag_chat_jobs``) and run (``model_runs``).
-They lived on ``NativeAnalyticsRepository`` until 2026-10-11 (the user's
-decision ق-ل), which made ``answering`` import ``analytics``; they moved here
-unchanged apart from their exception names.
+The ``answering`` slice records which library chunks one generation attempt
+of an answer used (``retrieval_results``) and serves the citations of a
+delivered reply.  Both read the answer's own job (``rag_chat_jobs``).  They
+lived on ``NativeAnalyticsRepository`` until 2026-10-11 (the user's decision
+ق-ل).  Since M8.2 (2026-10-12) there is no ``model_runs`` row to prove the
+attempt against: the table and ``retrieval_results.model_run_id`` were
+dropped, so the write is fenced by the generating job and its lease alone,
+and the attempt's in-process run id only keys the deterministic row ids.
 """
 
 from __future__ import annotations
@@ -20,7 +22,6 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
-from scr.DB.models.model_run import ModelRun
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryResource
 from scr.DB.models.retrieval_result import RetrievalResult
@@ -147,10 +148,14 @@ class NativeAnswerEvidenceRepository:
 
     def record_native_library_retrieval_results(
         self, *, job_id: UUID, lease_fence: int, question: VerifiedRavenSource,
-        model_run_id: UUID, sources: tuple[object, ...], cited_labels: Sequence[str],
+        generation_run_id: UUID, sources: tuple[object, ...], cited_labels: Sequence[str],
         provider: str = "qdrant",
     ) -> tuple[RetrievalResult, ...]:
         """Persist exact physical retrieval provenance for a native invocation.
+
+        ``generation_run_id`` is the in-process id of the model call that
+        received ``sources``; it keys the deterministic row ids so one attempt
+        replays idempotently, and is not stored as a column.
 
         Every candidate sent to the model is recorded for audit; ``cited``
         marks only those whose prompt label ``S<rank>`` the delivered answer
@@ -180,16 +185,9 @@ class NativeAnswerEvidenceRepository:
             or job.rag_library_selection_json is None
         ):
             raise NativeAnswerEvidenceConflict("native library retrieval job is not the active exact source")
-        run = self._session.get(ModelRun, model_run_id)
-        if (
-            run is None or run.chat_id is not None or run.outcome != "succeeded" or run.logical_request_id != str(job_id)
-            or (run.raven_owner_user_id, run.raven_site, run.raven_channel_id,
-                run.raven_triggering_message_id, run.raven_source_revision)
-            != (reference.owner_user_id, reference.site, reference.channel_id,
-                reference.message_id, question.source_revision)
-        ):
-            raise NativeAnswerEvidenceNotFound("native library model run is not bound to the active source")
-        request_id = uuid5(NAMESPACE_URL, f"native-library-retrieval-v1:{job_id}:{model_run_id}")
+        if not isinstance(generation_run_id, UUID):
+            raise NativeAnswerEvidenceConflict("native library generation run id is invalid")
+        request_id = uuid5(NAMESPACE_URL, f"native-library-retrieval-v1:{job_id}:{generation_run_id}")
         rows: list[RetrievalResult] = []
         for rank, source in enumerate(sources, start=1):
             resource_id, version_id = getattr(source, "resource_id", None), getattr(source, "version_id", None)
@@ -224,17 +222,17 @@ class NativeAnswerEvidenceRepository:
             ):
                 raise NativeAnswerEvidenceConflict("native library source provenance is invalid")
             cited = f"S{rank}" in cited_set
-            result_id = uuid5(NAMESPACE_URL, f"native-library-result-v2:{job_id}:{model_run_id}:{collection_name}:{point_id}:{rank}")
+            result_id = uuid5(NAMESPACE_URL, f"native-library-result-v2:{job_id}:{generation_run_id}:{collection_name}:{point_id}:{rank}")
             key = canonical_raven_provenance_key(
                 record_type="native_library_retrieval",
                 values=(reference.owner_user_id, reference.site, reference.channel_id, reference.message_id,
-                        str(question.source_revision), str(model_run_id), str(resource_id), str(version_id),
+                        str(question.source_revision), str(generation_run_id), str(resource_id), str(version_id),
                         collection_name, str(point_id), str(rank)),
             )
             expected = (
                 reference.owner_user_id, reference.site, reference.channel_id, reference.message_id,
                 question.source_revision, key, resource_id, version_id, page, scope, request_id,
-                model_run_id, provider, collection_name, str(resource_id), str(point_id), rank,
+                provider, collection_name, str(resource_id), str(point_id), rank,
                 score_provenance.vector_score,
                 float(reranker_score) if reranker_score is not None else None,
                 score_provenance.sparse_score,
@@ -248,7 +246,7 @@ class NativeAnswerEvidenceRepository:
                     row.raven_owner_user_id, row.raven_site, row.raven_channel_id, row.raven_query_message_id,
                     row.raven_source_revision, row.raven_provenance_key, row.rag_library_resource_id,
                     row.rag_library_version_id, row.rag_library_page, row.rag_library_scope,
-                    row.retrieval_request_id, row.model_run_id, row.provider, row.collection_name,
+                    row.retrieval_request_id, row.provider, row.collection_name,
                     row.document_id, row.chunk_id, row.selected_rank, row.vector_score, row.reranker_score,
                     row.sparse_score, row.fused_rank_score, row.score_basis, row.collection_policy_version,
                 )
@@ -262,8 +260,8 @@ class NativeAnswerEvidenceRepository:
                 # dense qdrant-v1.  Preserve replay safety without rewriting
                 # them or imputing score fields.
                 legacy_dense = (
-                    actual[:19] == expected[:19]
-                    and actual[19:] == (None, None, None, None)
+                    actual[:18] == expected[:18]
+                    and actual[18:] == (None, None, None, None)
                     and score_provenance.is_dense
                 )
                 # ``cited`` is compared outside the tuples so the legacy-dense
@@ -284,7 +282,7 @@ class NativeAnswerEvidenceRepository:
                 rag_library_resource_id=resource_id, rag_library_version_id=version_id,
                 rag_library_page=page, rag_library_pages_json=pages_json,
                 rag_library_source_spans_json=source_spans_json, rag_library_scope=scope, query_message_id=None,
-                retrieval_request_id=request_id, model_run_id=model_run_id, provider=provider,
+                retrieval_request_id=request_id, provider=provider,
                 collection_name=collection_name, document_id=str(resource_id), chunk_id=str(point_id),
                 selected_rank=rank, vector_score=score_provenance.vector_score,
                 reranker_score=float(reranker_score) if reranker_score is not None else None,
@@ -497,7 +495,6 @@ class NativeAnswerEvidenceRepository:
             .join(RagLibraryResource, RagLibraryResource.id == RetrievalResult.rag_library_resource_id)
             .where(
                 RetrievalResult.chat_id.is_(None),
-                RetrievalResult.model_run_id.is_not(None),
                 RetrievalResult.raven_owner_user_id == reference.owner_user_id,
                 RetrievalResult.raven_site == reference.site,
                 RetrievalResult.raven_channel_id == reference.channel_id,

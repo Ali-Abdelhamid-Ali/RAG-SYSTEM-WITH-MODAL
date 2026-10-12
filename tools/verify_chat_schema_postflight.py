@@ -35,38 +35,30 @@ REQUIRED_COLUMNS = {
     for table, columns in _REQUIRED_NATIVE_SCHEMA.items()
 }
 RETIRED_LEGACY_TABLES = frozenset({"chats", "messages"})
+# Dropped by ``20261016_drop_trace_tables`` (M8.2, 2026-10-12): pure logging
+# tables, now traced to LangSmith.  A schema that still has one is not the
+# required head.
+RETIRED_TRACE_TABLES = frozenset({"model_runs", "chat_events", "training_examples", "rag_library_audit"})
 REQUIRED_INDEXES = {
     "user_memory_facts": {"uq_user_memory_facts_raven_provenance_key", "ix_user_memory_facts_raven_owner_channel"},
-    "model_runs": {"uq_model_runs_raven_provenance_key", "ix_model_runs_raven_owner_started"},
-    "chat_events": {"uq_chat_events_raven_provenance_key"},
     "message_feedback": {"uq_message_feedback_raven_provenance_key"},
     "retrieval_results": {"uq_retrieval_results_raven_provenance_key"},
-    "training_examples": {"uq_training_examples_raven_provenance_key"},
 }
 
 
 TRIGGERS = {
     "rag_memory_facts_owner_insert": "INSERT",
     "rag_memory_facts_owner_update": "UPDATE",
-    "rag_model_runs_provenance_insert": "INSERT",
-    "rag_model_runs_provenance_update": "UPDATE",
-    "rag_chat_events_provenance_insert": "INSERT",
-    "rag_chat_events_provenance_update": "UPDATE",
     "rag_message_feedback_provenance_insert": "INSERT",
     "rag_message_feedback_provenance_update": "UPDATE",
     "rag_retrieval_results_provenance_insert": "INSERT",
     "rag_retrieval_results_provenance_update": "UPDATE",
-    "rag_training_examples_provenance_insert": "INSERT",
-    "rag_training_examples_provenance_update": "UPDATE",
 }
 PROVENANCE_TRIGGER_TABLES = {
     name: table
     for table in (
-        "model_runs",
-        "chat_events",
         "message_feedback",
         "retrieval_results",
-        "training_examples",
     )
     for name in (f"rag_{table}_provenance_insert", f"rag_{table}_provenance_update")
 }
@@ -106,6 +98,9 @@ def main() -> None:
             for table in RETIRED_LEGACY_TABLES:
                 if inspector.has_table(table):
                     raise RuntimeError(f"retired legacy projection {table} is still present")
+            for table in sorted(RETIRED_TRACE_TABLES):
+                if inspector.has_table(table):
+                    raise RuntimeError(f"retired trace table {table} is still present")
             for table, required in REQUIRED_COLUMNS.items():
                 actual = {column["name"] for column in inspector.get_columns(table)}
                 missing = required - actual

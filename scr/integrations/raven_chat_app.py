@@ -21,6 +21,13 @@ and imports no business slice.  This module is ``composition_root`` in
 ``MODULE_BY_PREFIX`` and is the only place these slices meet.  The function
 bodies are unchanged except that their function-body imports are module-level
 here, where no import cycle can form.
+
+M8.2 (2026-10-12): the administrator analytics report and training-draft
+routes, their service and the native training-pair resolver were removed
+with the ``model_runs``, ``chat_events`` and ``training_examples`` tables
+(the owner's decision: keep only product data in the database, trace to
+LangSmith).  The API process traces no model call itself -- only the
+dispatcher composes a trace sink -- so its client keeps the null recorder.
 """
 
 from __future__ import annotations
@@ -46,8 +53,6 @@ from scr.integrations.model_gateway_readiness import (
     ModelGatewayWarmer,
     WakeOnOpenSettings,
 )
-from scr.integrations.model_telemetry import SQLAlchemyModelRunRecorder
-from scr.integrations.raven_analytics_service import initialize_raven_analytics_service
 from scr.integrations.raven_chat_service import (
     LOGGER,
     AsyncMedMoClient,
@@ -61,7 +66,6 @@ from scr.integrations.raven_chat_service import (
     raven_router,
 )
 from scr.integrations.raven_job_service import (
-    NativeRavenTrainingPairResolver,
     RavenJobRuntimeSettings,
     RavenJobService,
 )
@@ -83,7 +87,7 @@ from scr.integrations.service_auth import (
 )
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.stores.access import StudentAccessContext
-from scr.stores.access.identity_retirement import install_identity_retirement_route
+from scr.stores.access.identity_retirement import install_admin_bearer_settings, install_identity_retirement_route
 
 
 def create_raven_chat_app(
@@ -107,9 +111,7 @@ def create_raven_chat_app(
         session_factory = create_session_factory(DatabaseSettings.from_environment())
     production_leases = leases is None
     active_leases = leases or RedisLeaseManager(active.redis_url)
-    active_llm = llm or MedMoHttpChatClient(
-        active, model_run_recorder=SQLAlchemyModelRunRecorder(session_factory)
-    )
+    active_llm = llm or MedMoHttpChatClient(active)
     crud = SQLAlchemyRavenChatCrud(session_factory)
     # The Frappe bridge has already checked the channel's member/user and
     # assistant exclusion before this S2S-only route is called; the adapter
@@ -169,8 +171,9 @@ def create_raven_chat_app(
         session_factory=session_factory, adapter=adapter
     )
     install_native_raven_job_lifecycle(app)
-    _install_native_training_pair_provider(app, session_factory=session_factory, adapter=adapter)
-    initialize_raven_analytics_service(app, session_factory=session_factory, adapter=adapter)
+    # The development-mode administrator bearer the identity-retirement route
+    # reads (it was installed with the analytics service until M8.2).
+    install_admin_bearer_settings(app)
     install_model_wake_on_open(app, active)
     app.include_router(raven_router)
     # The standalone service exposes the same canonical resource surface as
@@ -321,7 +324,6 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
     session_factory = create_session_factory(DatabaseSettings.from_environment())
     llm = MedMoHttpChatClient(
         active,
-        model_run_recorder=SQLAlchemyModelRunRecorder(session_factory),
         service_auth_settings=getattr(app.state, "raven_service_auth_settings", None),
     )
     crud = SQLAlchemyRavenChatCrud(session_factory)
@@ -349,8 +351,9 @@ def initialize_raven_chat_service(app: FastAPI) -> tuple[AsyncMedMoClient, Lease
         session_factory=session_factory, adapter=adapter
     )
     install_native_raven_job_lifecycle(app)
-    _install_native_training_pair_provider(app, session_factory=session_factory, adapter=adapter)
-    initialize_raven_analytics_service(app, session_factory=session_factory, adapter=adapter)
+    # The development-mode administrator bearer the identity-retirement route
+    # reads (it was installed with the analytics service until M8.2).
+    install_admin_bearer_settings(app)
     install_model_wake_on_open(app, active)
     return llm, leases
 
@@ -387,23 +390,6 @@ async def close_model_wake_on_open(app: Any) -> None:
     app.state.chat_model_warmer = None
     if warmer is not None:
         await warmer.close()
-
-
-def _install_native_training_pair_provider(app: Any, *, session_factory: Any, adapter: Any) -> None:
-    """Install the admin training-pair port beside its native siblings.
-
-    ``install_native_raven_job_lifecycle`` has just installed the verified
-    native history reader the resolver re-reads Raven through.  Without this
-    port ``POST /v1/admin/training/drafts`` answered every native draft with
-    503 ``native_training_not_configured``.
-    """
-
-    history_provider = getattr(app.state, "raven_native_history_provider", None)
-    if history_provider is None:
-        raise RuntimeError("native training resolution requires the native history reader")
-    app.state.raven_native_training_pair_provider = NativeRavenTrainingPairResolver(
-        session_factory=session_factory, adapter=adapter, history_provider=history_provider,
-    )
 
 
 def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:

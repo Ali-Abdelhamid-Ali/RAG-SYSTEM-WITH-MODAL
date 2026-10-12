@@ -1,14 +1,32 @@
 """Native conversation activity: bounded UI events and assistant feedback.
 
-``chat_events`` and ``message_feedback`` belong to the ``conversation`` slice.
-These writers lived on ``NativeAnalyticsRepository`` until 2026-10-11 (the
-user's decision ق-ل) and moved here unchanged apart from their exception names
-and one dependency: feedback must still be attached only to a delivered native
-answer, and that fact is owned by ``answering`` (``rag_chat_jobs``).  Because
-``answering`` already imports ``conversation``, this module cannot import it
-back.  It declares the port it needs, ``DeliveredAnswerVerifier``; the
-composition root passes ``answering``'s implementation
-(``answer_read_model.AnswerReadModel``) to the metadata routes.
+``message_feedback`` belongs to the ``conversation`` slice.  Feedback must be
+attached only to a delivered native answer, and that fact is owned by
+``answering`` (``rag_chat_jobs``).  Because ``answering`` already imports
+``conversation``, this module cannot import it back.  It declares the port it
+needs, ``DeliveredAnswerVerifier``; the composition root passes
+``answering``'s implementation (``answer_read_model.AnswerReadModel``) to the
+metadata routes.
+
+UI events are no longer stored (M8.2, 2026-10-12)
+------------------------------------------------
+``chat_events`` was a pure logging table.  The owner's decision ("نشيل جداول
+التسجيل البحت بس") dropped it; activity is observed through the route's
+structured ``metadata_event`` stage event and LangSmith instead.  An event
+still does the two things the product depends on: it creates the
+conversation's typed ``conversation_state`` row when absent (a rename is a
+404 until that row exists), and a committed ``open`` wakes the model.
+
+The replay and rate rules that the table's unique keys used to enforce are now
+kept by ``NativeConversationEventLedger``: a bounded, **process-local** memory
+with exactly the same rules and the same answers (200 ``recorded`` /
+``deduplicated``, 409 for a reused event id with different data, 429 once a
+15-second bucket holds eight distinct allowances).  It is not shared between
+API processes and does not survive a restart, so its guarantee is weaker than
+the old unique index: a replay that reaches another process, or arrives after
+eviction or a restart, is answered ``recorded`` again (and can wake the model
+once more, which the wake-on-open cooldown already bounds).  Nothing durable
+depends on an event any more, so that is the accepted cost.
 
 Callers pass only resolver-proven ``VerifiedRavenSource`` / conversation
 references.  This repository never accepts browser owner, site, channel, or
@@ -17,15 +35,18 @@ transcript fields and never derives local Chat/Message UUIDs.
 
 from __future__ import annotations
 
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import datetime
+import threading
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from scr.DB.models.base import normalize_utc, utc_now
-from scr.DB.models.chat_event import ChatEvent
+from scr.DB.models.base import utc_now
 from scr.DB.models.message_feedback import MessageFeedback
 from scr.DB.schemas.conversation_activity import NativeChatEventCreate, NativeMessageFeedbackUpsert
 from scr.DB.schemas.raven_provenance import RavenConversationRef, RavenMessageRef
@@ -44,7 +65,10 @@ __all__ = [
     "ConversationActivityNotFound",
     "ConversationActivityRateLimited",
     "DeliveredAnswerVerifier",
+    "NATIVE_EVENT_BUCKET_CAPACITY",
+    "NATIVE_EVENT_BUCKET_SECONDS",
     "NativeConversationActivityRepository",
+    "NativeConversationEventLedger",
 ]
 
 
@@ -72,6 +96,100 @@ class DeliveredAnswerVerifier(Protocol):
         ...
 
 
+#: One allowance per owner/site/channel/session/type per bucket, at most
+#: this many distinct allowances per owner/site/channel per bucket.
+NATIVE_EVENT_BUCKET_SECONDS = 15
+NATIVE_EVENT_BUCKET_CAPACITY = 8
+_DEFAULT_LEDGER_ENTRIES = 16_384
+
+
+@dataclass(frozen=True, slots=True)
+class _AdmittedEvent:
+    event_id: UUID
+    conversation: tuple[str, str, str]
+    ui_session_id: UUID
+    event_type: str
+    bucket: datetime
+
+
+class NativeConversationEventLedger:
+    """Bounded, process-local replay and rate memory for native UI events.
+
+    Replaces the unique keys of the dropped ``chat_events`` table with the
+    same rules (see the module docstring for what it no longer guarantees).
+    Thread-safe; it never blocks on I/O and never raises except the two
+    domain refusals.  Oldest entries are evicted first.
+    """
+
+    def __init__(self, *, max_entries: int = _DEFAULT_LEDGER_ENTRIES) -> None:
+        if isinstance(max_entries, bool) or not isinstance(max_entries, int) or max_entries < 1:
+            raise ValueError("event ledger capacity must be a positive integer")
+        self._max_entries = max_entries
+        self._lock = threading.Lock()
+        self._by_id: OrderedDict[UUID, _AdmittedEvent] = OrderedDict()
+        self._by_allowance: OrderedDict[tuple[object, ...], _AdmittedEvent] = OrderedDict()
+        self._bucket_counts: dict[tuple[object, ...], int] = {}
+
+    def __len__(self) -> int:
+        return len(self._by_id)
+
+    def admit(
+        self, *, reference: RavenConversationRef, payload: NativeChatEventCreate, bucket: datetime
+    ) -> tuple[str, UUID]:
+        """Return ``("recorded"|"deduplicated", event id)`` or refuse."""
+
+        conversation = (reference.owner_user_id, reference.site, reference.channel_id)
+        allowance = (*conversation, payload.ui_session_id, payload.event_type, bucket)
+        with self._lock:
+            prior = self._by_id.get(payload.event_id)
+            if prior is not None:
+                if (prior.conversation, prior.ui_session_id, prior.event_type) != (
+                    conversation, payload.ui_session_id, payload.event_type
+                ):
+                    raise ConversationActivityConflict("native event identifier conflicts with immutable data")
+                return "deduplicated", prior.event_id
+            winner = self._by_allowance.get(allowance)
+            if winner is not None:
+                return "deduplicated", winner.event_id
+            bucket_key = (*conversation, bucket)
+            if self._bucket_counts.get(bucket_key, 0) >= NATIVE_EVENT_BUCKET_CAPACITY:
+                raise ConversationActivityRateLimited("native event bucket is full")
+            admitted = _AdmittedEvent(
+                event_id=payload.event_id, conversation=conversation,
+                ui_session_id=payload.ui_session_id, event_type=payload.event_type, bucket=bucket,
+            )
+            self._by_id[payload.event_id] = admitted
+            self._by_allowance[allowance] = admitted
+            self._bucket_counts[bucket_key] = self._bucket_counts.get(bucket_key, 0) + 1
+            while len(self._by_id) > self._max_entries:
+                self._evict_oldest()
+            return "recorded", payload.event_id
+
+    def forget(self, event_id: UUID) -> None:
+        """Undo one admission whose surrounding transaction did not commit."""
+
+        with self._lock:
+            admitted = self._by_id.get(event_id)
+            if admitted is not None:
+                self._remove(admitted)
+
+    def _evict_oldest(self) -> None:
+        _, admitted = next(iter(self._by_id.items()))
+        self._remove(admitted)
+
+    def _remove(self, admitted: _AdmittedEvent) -> None:
+        self._by_id.pop(admitted.event_id, None)
+        allowance = (*admitted.conversation, admitted.ui_session_id, admitted.event_type, admitted.bucket)
+        if self._by_allowance.get(allowance) is admitted:
+            del self._by_allowance[allowance]
+        bucket_key = (*admitted.conversation, admitted.bucket)
+        remaining = self._bucket_counts.get(bucket_key, 0) - 1
+        if remaining > 0:
+            self._bucket_counts[bucket_key] = remaining
+        else:
+            self._bucket_counts.pop(bucket_key, None)
+
+
 class NativeConversationActivityRepository:
     """Write native UI events and feedback under exact Raven provenance.  Never commits."""
 
@@ -79,78 +197,26 @@ class NativeConversationActivityRepository:
         self._session = session
 
     def record_event(
-        self, *, reference: RavenConversationRef, payload: NativeChatEventCreate
+        self,
+        *,
+        reference: RavenConversationRef,
+        payload: NativeChatEventCreate,
+        ledger: NativeConversationEventLedger,
     ) -> tuple[str, UUID]:
-        """Store one server-bucketed native event without an ID-bypass path.
+        """Admit one server-bucketed native event; store nothing about it.
 
-        The primary event ID makes an old browser replay idempotent forever.
-        The provenance key instead represents the server-owned 15-second
-        allowance, so fresh event IDs cannot inflate activity within one
-        owner/site/channel/session/type bucket.
+        The conversation's typed ``conversation_state`` row is created when
+        absent and held locked for this transaction, exactly as before.  The
+        replay/rate decision is the process-local ``ledger``'s.  The caller
+        must ``ledger.forget`` the event id if the transaction does not
+        commit.
         """
         now = utc_now()
-        bucket = now.replace(second=(now.second // 15) * 15, microsecond=0)
+        bucket = now.replace(
+            second=(now.second // NATIVE_EVENT_BUCKET_SECONDS) * NATIVE_EVENT_BUCKET_SECONDS, microsecond=0
+        )
         self._lock_native_conversation_bucket(reference=reference, bucket=bucket)
-        prior_by_id = self._session.get(ChatEvent, payload.event_id, with_for_update=True)
-        if prior_by_id is not None:
-            self._assert_same_event(prior_by_id, reference=reference, payload=payload)
-            return "deduplicated", prior_by_id.id
-
-        key = canonical_raven_provenance_key(
-            record_type="native_event_bucket",
-            values=(
-                reference.owner_user_id,
-                reference.site,
-                reference.channel_id,
-                str(payload.ui_session_id),
-                payload.event_type,
-                bucket.isoformat(),
-            ),
-        )
-        winner = self._session.scalar(
-            select(ChatEvent)
-            .where(ChatEvent.raven_provenance_key == key)
-            .with_for_update()
-        )
-        if winner is not None:
-            self._assert_same_bucket(winner, reference=reference, payload=payload, bucket=bucket)
-            return "deduplicated", winner.id
-
-        self._assert_native_event_capacity(reference=reference, bucket=bucket)
-        event = ChatEvent(
-            id=payload.event_id,
-            chat_id=None,
-            raven_owner_user_id=reference.owner_user_id,
-            raven_site=reference.site,
-            raven_channel_id=reference.channel_id,
-            raven_provenance_key=key,
-            ui_session_id=payload.ui_session_id,
-            event_type=payload.event_type,
-            bucket_started_at=bucket,
-            received_at=now,
-        )
-        try:
-            with self._session.begin_nested():
-                self._session.add(event)
-                self._session.flush()
-            return "recorded", event.id
-        except IntegrityError:
-            # A concurrent insert can win either the primary-ID replay race or
-            # the native server-bucket key.  Reload the winner and prove it is
-            # compatible instead of exposing an IntegrityError as HTTP 500.
-            prior_by_id = self._session.get(ChatEvent, payload.event_id, with_for_update=True)
-            if prior_by_id is not None:
-                self._assert_same_event(prior_by_id, reference=reference, payload=payload)
-                return "deduplicated", prior_by_id.id
-            winner = self._session.scalar(
-                select(ChatEvent)
-                .where(ChatEvent.raven_provenance_key == key)
-                .with_for_update()
-            )
-            if winner is None:
-                raise
-            self._assert_same_bucket(winner, reference=reference, payload=payload, bucket=bucket)
-            return "deduplicated", winner.id
+        return ledger.admit(reference=reference, payload=payload, bucket=bucket)
 
     def set_feedback(
         self,
@@ -218,12 +284,12 @@ class NativeConversationActivityRepository:
     def _lock_native_conversation_bucket(
         self, *, reference: RavenConversationRef, bucket
     ) -> None:
-        """Serialize the short native allowance on A's typed state row.
+        """Create the conversation's typed state row if absent, then lock it.
 
-        A first UI open creates the same deterministic ``conversation_state``
-        through A's validated repository port.  The subsequent row lock makes
-        the count-and-insert check atomic without a process-local limiter or a
-        new database table.
+        A first UI open creates the deterministic ``conversation_state``
+        through the memory repository's validated port.  The row lock
+        serializes concurrent events of one conversation for this short
+        transaction.
         """
         access = StudentAccessContext(
             user_id=reference.owner_user_id,
@@ -238,21 +304,6 @@ class NativeConversationActivityRepository:
         )
         if state is None:
             raise ConversationActivityConflict("native conversation state is unavailable")
-
-    def _assert_native_event_capacity(self, *, reference: RavenConversationRef, bucket) -> None:
-        count = self._session.scalar(
-            select(func.count())
-            .select_from(ChatEvent)
-            .where(
-                ChatEvent.chat_id.is_(None),
-                ChatEvent.raven_owner_user_id == reference.owner_user_id,
-                ChatEvent.raven_site == reference.site,
-                ChatEvent.raven_channel_id == reference.channel_id,
-                ChatEvent.bucket_started_at == normalize_utc(bucket),
-            )
-        )
-        if int(count or 0) >= 8:
-            raise ConversationActivityRateLimited("native event bucket is full")
 
     @staticmethod
     def _assert_same_feedback(feedback: MessageFeedback, *, reference: RavenMessageRef) -> None:
@@ -280,27 +331,3 @@ class NativeConversationActivityRepository:
         if source.role != "assistant":
             raise ConversationActivityNotFound("native feedback source is not a verified assistant source")
         return RavenMessageRef(**self._conversation_reference(source).model_dump(), message_id=source.message_id)
-
-    @staticmethod
-    def _assert_same_event(event: ChatEvent, *, reference: RavenConversationRef, payload: NativeChatEventCreate) -> None:
-        if (
-            event.chat_id is not None
-            or (event.raven_owner_user_id, event.raven_site, event.raven_channel_id,
-                event.ui_session_id, event.event_type)
-            != (reference.owner_user_id, reference.site, reference.channel_id,
-                payload.ui_session_id, payload.event_type)
-        ):
-            raise ConversationActivityConflict("native event identifier conflicts with immutable data")
-
-    @staticmethod
-    def _assert_same_bucket(
-        event: ChatEvent, *, reference: RavenConversationRef, payload: NativeChatEventCreate, bucket
-    ) -> None:
-        if (
-            event.chat_id is not None
-            or (event.raven_owner_user_id, event.raven_site, event.raven_channel_id,
-                event.ui_session_id, event.event_type, normalize_utc(event.bucket_started_at))
-            != (reference.owner_user_id, reference.site, reference.channel_id,
-                payload.ui_session_id, payload.event_type, normalize_utc(bucket))
-        ):
-            raise ConversationActivityConflict("native event bucket conflicts with immutable data")

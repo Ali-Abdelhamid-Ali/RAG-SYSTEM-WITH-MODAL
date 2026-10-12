@@ -28,7 +28,6 @@ from uuid import UUID, uuid4
 
 import anyio
 import httpx
-from sqlalchemy import select
 
 from scr.integrations.raven_job_contract import (
     RavenBridgeDeliveryClient,
@@ -62,7 +61,7 @@ from scr.integrations.model_telemetry import (
     ModelInvocation,
     ModelInvocationFinish,
     ProviderUsage,
-    SQLAlchemyModelRunRecorder,
+    TraceModelRunRecorder,
 )
 from scr.integrations.raven_native_source import (
     RavenNativeSourceDenied,
@@ -70,7 +69,6 @@ from scr.integrations.raven_native_source import (
     VerifiedRavenSource,
     deterministic_native_conversation_state_id,
 )
-from scr.DB.models.rag_chat_job import RagChatJob
 # Same slice (``answering``): durable retrieval provenance of an answer run.
 import scr.DB.crud.native_answer_evidence as native_answer_evidence
 from scr.DB.schemas.raven_provenance import RavenMessageRef
@@ -133,10 +131,6 @@ LOGGER = logging.getLogger("raven.job_service")
 # retained verbatim for follow-up fidelity. Token assembly remains the final
 # bound on this four-message context window.
 NATIVE_SUMMARY_RECENT_HISTORY_MESSAGES = 4
-# A crash after Raven receipt persistence can leave analytics unbound. This
-# bounded repair is receipt-only and never calls the provider or callback.
-NATIVE_RECEIPT_RECONCILE_SECONDS = 30.0
-NATIVE_RECEIPT_RECONCILE_LIMIT = 16
 # A selected-library attempt has not reached MedMo when a query-embedding or
 # Qdrant transport fails.  Reuse the durable pre-dispatch budget, but leave a
 # short gap for a cold isolated dependency to become reachable.
@@ -632,65 +626,6 @@ class RavenJobService:
             LOGGER.warning("raven_stream_preview_unavailable stage=accept error_type=%s", type(error).__name__)
 
 
-class NativeRavenTrainingPairResolver:
-    """Server-side ``NativeRavenTrainingPairProvider`` for admin training drafts.
-
-    The admin request carries only locators.  Before any source is returned
-    this resolver proves, from the durable job ledger this slice owns, that
-    the assistant reply is the delivered answer of exactly one native job on
-    this site, that the job binds the named question, and that the channel
-    maps to ``chat_locator``.  It then re-reads both messages from Raven
-    through the verified native history reader as the job's owner, so owner,
-    channel, role and content come from Raven, never from the request.
-
-    Every refusal is the same ``PermissionError`` (404 at the route): an
-    absent job, a foreign locator and a Raven denial are indistinguishable.
-    A Raven outage stays ``RavenNativeSourceUnavailable`` (retryable 503).
-    """
-
-    def __init__(self, *, session_factory: Any, adapter: Any, history_provider: Any) -> None:
-        if session_factory is None or adapter is None or history_provider is None:
-            raise ValueError("native training resolution requires a session factory, adapter and history reader")
-        self._session_factory = session_factory
-        self._adapter = adapter
-        self._history_provider = history_provider
-
-    def resolve_training_pair(
-        self, *, chat_locator: object, question_message_id: str, answer_message_id: str
-    ) -> tuple[Any, Any]:
-        if not isinstance(chat_locator, UUID):
-            raise PermissionError("native training pair is not available")
-        site = self._adapter.site
-        with self._session_factory() as session:
-            rows = session.execute(
-                select(RagChatJob.owner_user_id, RagChatJob.channel_id, RagChatJob.question_message_id)
-                .where(
-                    RagChatJob.kind == "answer",
-                    RagChatJob.chat_id.is_(None),
-                    RagChatJob.site == site,
-                    RagChatJob.raven_reply_message_id == answer_message_id,
-                    RagChatJob.state == "delivered",
-                )
-                .limit(2)
-            ).all()
-        if len(rows) != 1:
-            raise PermissionError("native training pair is not available")
-        owner_user_id, channel_id, bound_question_id = rows[0]
-        if bound_question_id != question_message_id or self._adapter.chat_id_for_channel(channel_id) != chat_locator:
-            raise PermissionError("native training pair is not available")
-        access = StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=())
-        try:
-            question = self._history_provider.resolve_verified_message(
-                access=access, channel_id=channel_id, message_id=question_message_id, expected_role="user",
-            )
-            answer = self._history_provider.resolve_verified_message(
-                access=access, channel_id=channel_id, message_id=answer_message_id, expected_role="assistant",
-            )
-        except RavenNativeSourceDenied as error:
-            raise PermissionError("native training pair is not available") from error
-        return question, answer
-
-
 class NativeRavenConversationStateStore:
     """Short-transaction initialization of the typed state row for a native conversation."""
 
@@ -778,7 +713,7 @@ def _native_recent_history_after_summary_watermark(
 
 
 class _NativeModelRunQueryRewriter:
-    """Persist one auxiliary rewrite without ever treating it as an answer."""
+    """Trace one auxiliary rewrite without ever treating it as an answer."""
 
     def __init__(self, *, delegate: Any, recorder: Any, invocation: ModelInvocation) -> None:
         self._delegate = delegate
@@ -817,7 +752,7 @@ class _NativeModelRunQueryRewriter:
                     input_tokens=result.usage.input_tokens,
                     output_tokens=result.usage.output_tokens,
                     total_tokens=result.usage.total_tokens,
-                    usage_source="provider" if any(
+                    usage_source="upstream_reported" if any(
                         value is not None
                         for value in (result.usage.input_tokens, result.usage.output_tokens, result.usage.total_tokens)
                     ) else "unavailable",
@@ -1950,8 +1885,8 @@ class NativeRavenJobGenerationHandler:
         ones the delivered answer cited, and only those are ever displayed.
         It is required with no default so a caller cannot forget it.
 
-        This is intentionally after telemetry creates the ModelRun and before
-        the Raven answer fence.  If audit persistence fails, the existing
+        This is intentionally after the model call returned and before the
+        Raven answer fence.  If audit persistence fails, the existing
         post-dispatch ambiguity policy applies; the worker never regenerates.
         """
         if not sources:
@@ -1968,7 +1903,7 @@ class NativeRavenJobGenerationHandler:
                         job_id=job.id,
                         lease_fence=job.lease_fence,
                         question=source,
-                        model_run_id=run_id,
+                        generation_run_id=run_id,
                         sources=sources,
                         cited_labels=cited_labels,
                     )
@@ -2658,12 +2593,10 @@ class RavenJobDispatcher:
         # starve already-persisted replies.  Only generation workers consume
         # the configured Gateway-bound concurrency.
         try:
-            await self._reconcile_native_receipt_binds_once()
             async with asyncio.TaskGroup() as group:
                 for _ in range(self._settings.concurrency):
                     group.create_task(self._generation_loop())
                 group.create_task(self._delivery_loop())
-                group.create_task(self._native_receipt_reconcile_loop())
         finally:
             await self._drain_preview_tasks()
 
@@ -2693,41 +2626,6 @@ class RavenJobDispatcher:
             await self._run_claimed_failure_notice(notice)
             return True
         return False
-
-    async def _reconcile_native_receipt_binds_once(self) -> int:
-        """Repair a bounded set of receipt-confirmed native analytics binds.
-
-        This only closes the crash window after a committed Raven receipt. It
-        never claims jobs, calls the model, invokes the callback, or touches
-        legacy projection rows.
-        """
-
-        recorder = getattr(self._chat._llm, "_model_run_recorder", None)
-        reconcile = getattr(recorder, "reconcile_raven_answer_binds", None)
-        if not callable(reconcile):
-            return 0
-        try:
-            repaired = await reconcile(limit=NATIVE_RECEIPT_RECONCILE_LIMIT, native_only=True)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            LOGGER.warning("native_model_run_receipt_reconcile_failed error_type=%s", type(error).__name__)
-            return 0
-        if not isinstance(repaired, int) or isinstance(repaired, bool) or repaired < 0:
-            LOGGER.warning("native_model_run_receipt_reconcile_invalid_result")
-            return 0
-        if repaired:
-            LOGGER.info("native_model_run_receipt_reconciled count=%s", repaired)
-        return repaired
-
-    async def _native_receipt_reconcile_loop(self) -> None:
-        """Run the receipt-only repair at a low fixed cadence until stopped."""
-
-        while not self._stop.is_set():
-            try:
-                await asyncio.wait_for(self._stop.wait(), timeout=NATIVE_RECEIPT_RECONCILE_SECONDS)
-            except TimeoutError:
-                await self._reconcile_native_receipt_binds_once()
 
     async def _generation_loop(self) -> None:
         while not self._stop.is_set():
@@ -3090,18 +2988,6 @@ class RavenJobDispatcher:
                         if _is_meaningful_question(job.question)
                         else None
                     ),
-                )
-                # The receipt transaction is authoritative proof that the
-                # Raven assistant Message exists. Bind telemetry only
-                # after it commits; a binding failure cannot retry the
-                # already-delivered answer or trigger another model call.
-                await _reconcile_native_raven_answer_bind(
-                    self._chat._llm,
-                    owner_user_id=job.owner_user_id,
-                    logical_request_id=str(job.id),
-                    site=job.site,
-                    channel_id=job.channel_id,
-                    raven_reply_message_id=actual_name,
                 )
                 _stage_timing(job.id, "delivery_receipt", receipt_started)
                 self._schedule_job_preview(job, "committed", state="delivered")
@@ -3742,38 +3628,6 @@ def _summary_text_and_output_tokens(result: Any) -> tuple[str, int | None]:
     return str(text), output_tokens if type(output_tokens) is int and output_tokens >= 0 else None
 
 
-async def _reconcile_native_raven_answer_bind(
-    llm: Any,
-    *,
-    owner_user_id: str,
-    logical_request_id: str,
-    site: str,
-    channel_id: str,
-    raven_reply_message_id: str,
-) -> None:
-    """Best-effort receipt-linked native attribution, never a model retry."""
-
-    recorder = getattr(llm, "_model_run_recorder", None)
-    reconcile = getattr(recorder, "reconcile_native_answer", None)
-    if not callable(reconcile):
-        return
-    try:
-        await reconcile(
-            owner=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
-            logical_request_id=logical_request_id,
-            native_answer=RavenMessageRef(
-                owner_user_id=owner_user_id,
-                site=site,
-                channel_id=channel_id,
-                message_id=raven_reply_message_id,
-            ),
-        )
-    except Exception as error:
-        # Receipt persistence has already committed. Leave the bounded DB
-        # reconciler to repair analytics later; never redeliver or regenerate.
-        LOGGER.warning("native_model_run_answer_bind_unavailable error_type=%s", type(error).__name__)
-
-
 def _positive_float(name: str, default: str) -> float:
     try:
         value = float(os.getenv(name, default))
@@ -3861,14 +3715,18 @@ def _require_local_query_hybrid_parity_receipt() -> None:
         raise ValueError("local hybrid parity receipt is invalid")
 
 
-def _worker_model_client(chat_settings: Any, session_factory: Any, service_auth_settings: Any):
-    """Build the worker client with the same signed Gateway policy as the API."""
+def _worker_model_client(chat_settings: Any, service_auth_settings: Any, trace_sink: Any = None):
+    """Build the worker client with the same signed Gateway policy as the API.
+
+    Every model call is captured in process for the job trace (M8.2); with
+    tracing disabled the sink is the null sink and nothing is kept.
+    """
 
     from scr.integrations.raven_chat_service import MedMoHttpChatClient
 
     return MedMoHttpChatClient(
         chat_settings,
-        model_run_recorder=SQLAlchemyModelRunRecorder(session_factory),
+        model_run_recorder=TraceModelRunRecorder(trace_sink),
         service_auth_settings=service_auth_settings,
     )
 
@@ -3977,7 +3835,7 @@ async def run_native_dispatcher_from_environment(
             exporter=trace_exporter,
         )
     leases = RedisLeaseManager(chat_settings.redis_url)
-    llm = _worker_model_client(chat_settings, session_factory, service_auth_settings)
+    llm = _worker_model_client(chat_settings, service_auth_settings, trace_sink)
     delivery: RavenBridgeDeliveryClient | None = None
     stream_store = None
     ports = None

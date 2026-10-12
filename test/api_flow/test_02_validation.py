@@ -51,7 +51,9 @@ def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelo
     api = start_api(label, ledger=False)
     schema = api.call("GET", "/openapi.json").json()
     operations = _json_operations(schema)
-    s.assert_scan_matched_something(operations, minimum=20)
+    # 15 JSON operations since M8.2 removed the five JSON analytics/training
+    # operations (20 before).
+    s.assert_scan_matched_something(operations, minimum=15)
     for method, path in operations:
         purpose = purpose_for(path)
         owner, channel = claims_for(purpose) if purpose else (None, None)

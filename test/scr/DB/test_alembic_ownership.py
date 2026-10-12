@@ -19,6 +19,7 @@ from scr.DB.alembic_ownership import (
     LIBRARY_OWNED_TABLES,
     PURGE_ROW,
     RETAIN_ROW,
+    RETIRED_TRACE_TABLES,
     active_metadata,
     owned_table_name,
     purge_retired_identity,
@@ -30,15 +31,20 @@ from scr.DB.models.base import UTC_DATETIME
 
 def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
-        "rag_chat_jobs", "user_memory_facts", "model_runs", "chat_events", "message_feedback",
-        "retrieval_results", "training_examples", *LIBRARY_OWNED_TABLES,
+        "rag_chat_jobs", "user_memory_facts", "message_feedback",
+        "retrieval_results", *LIBRARY_OWNED_TABLES,
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
-        "rag_library_jobs", "rag_library_audit", "rag_library_search_leases",
+        "rag_library_jobs", "rag_library_search_leases",
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
     assert {"chats", "messages"}.isdisjoint(ACTIVE_OWNED_TABLES)
+    # M8.2: the pure logging tables are retired from the active scope, but a
+    # revision (and the downgrade of 20261016) may still name them.
+    assert RETIRED_TRACE_TABLES == {"model_runs", "chat_events", "training_examples", "rag_library_audit"}
+    assert RETIRED_TRACE_TABLES.isdisjoint(ACTIVE_OWNED_TABLES)
+    assert {owned_table_name(name) for name in RETIRED_TRACE_TABLES} == RETIRED_TRACE_TABLES
 
 
 def test_owned_table_name_rejects_erp_tables() -> None:
@@ -120,12 +126,15 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
         f"{sorted(discovered - registered)}; registered but absent: "
         f"{sorted(registered - discovered)}"
     )
-    assert len(IDENTITY_COLUMNS) == 14
+    assert len(IDENTITY_COLUMNS) == 9
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}
-    # Exactly the rules the dropped foreign keys encoded: 9 CASCADE, 2 SET
-    # NULL, 3 RESTRICT.
+    # The rules the dropped ERP foreign keys encoded (9 CASCADE, 2 SET NULL,
+    # 3 RESTRICT), less the five on the trace tables dropped in M8.2
+    # (3 CASCADE: training_examples, chat_events, model_runs; 1 SET NULL:
+    # training_examples.reviewer_user_id; 1 RESTRICT: rag_library_audit).
     counts = {rule: sum(1 for _t, _c, r in IDENTITY_COLUMNS if r == rule) for rule in (PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW)}
-    assert counts == {PURGE_ROW: 9, CLEAR_REFERENCE: 2, RETAIN_ROW: 3}
+    assert counts == {PURGE_ROW: 6, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
+    assert {table for table, _c, _r in IDENTITY_COLUMNS}.isdisjoint(RETIRED_TRACE_TABLES)
     assert {table for table, _c, _r in IDENTITY_COLUMNS} <= ACTIVE_OWNED_TABLES
 
 

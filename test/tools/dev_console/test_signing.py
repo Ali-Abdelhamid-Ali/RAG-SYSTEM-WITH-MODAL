@@ -34,7 +34,8 @@ _HEALTH = {
     ("/v1/health/live", "GET"),
     ("/v1/health/ready", "GET"),
 }
-_MINIMUM_OPERATIONS = 43
+# 43 before M8.2 (2026-10-12) removed the six analytics/training operations.
+_MINIMUM_OPERATIONS = 37
 
 
 def _concrete(path: str) -> str:
@@ -129,7 +130,7 @@ def test_claims_follow_the_gate_policy_of_each_family() -> None:
     assert claims_for("/v1/chats/x", student, "abc") == Claims(student.user_id, "abc")
     assert claims_for("/v1/data/documents", student, "abc") == Claims(student.user_id, None)
     assert claims_for("/v1/admin/academic-resources", student, None) == Claims(student.user_id, None)
-    assert claims_for("/v1/admin/analytics/report", student, "abc") == Claims(None, None)
+    assert claims_for("/v1/admin/identity-retirements", student, "abc") == Claims(None, None)
     assert claims_for("/v1/health/live", None, None) == Claims(None, None)
     for path, identity, channel, code in (
         ("/v1/raven/jobs", None, "abc", "dev_console_identity_required"),

@@ -2,8 +2,8 @@
 
 Why this lives in the composition root
 --------------------------------------
-A trace of one answer joins rows that four slices own: the job and its model
-runs (``answering``), its retrieval results (``retrieval``), the source
+A trace of one answer joins rows that four slices own: the job
+(``answering``), its retrieval results (``retrieval``), the source
 chunks and titles (``library``) and the student's rating (``conversation``).
 No business slice may read all four without a new cross-slice edge, so this
 read adapter sits beside the other wiring -- like the conversation-state
@@ -16,15 +16,22 @@ What it reads
 -------------
 * ``rag_chat_jobs``: question, answer, state, timestamps, attempts, failure,
   and ``answer_decision_json`` (outcome, citation counts, query status);
-* ``model_runs`` whose ``logical_request_id`` is the job id: the rewrite and
-  the answer, with prompt messages, tokens, latency, model, finish reason;
-* ``retrieval_results`` of those runs: rank, dense/sparse/RRF/rerank scores,
-  page(s), scope and ``cited``;
+* ``retrieval_results`` of the job's exact question revision (same owner,
+  site, channel, question message and source revision): rank,
+  dense/sparse/RRF/rerank scores, page(s), scope and ``cited``;
 * ``rag_library_versions.extraction_manifest`` for the exact text of each
   cited-or-not chunk (the manifest keeps every chunk's text; the chunk is
   found by recomputing its deterministic Qdrant point id), plus the version's
   file name and the resource title -- only when the trace mode is ``full``;
 * ``message_feedback`` for the delivered reply, when the student rated it.
+
+What it no longer reads (M8.2, 2026-10-12)
+------------------------------------------
+``model_runs`` was dropped by the owner's decision ("نشيل جداول التسجيل البحت
+بس").  The rewrite and answer runs -- prompt messages, request parameters,
+tokens, latency, model, finish reason -- are captured in process at the call
+(``scr/integrations/model_telemetry.TraceModelRunRecorder``) and merged into
+the record by the sink's fact buffer, so this loader returns no model runs.
 """
 
 from __future__ import annotations
@@ -38,18 +45,16 @@ from uuid import UUID
 from sqlalchemy import select
 
 from scr.DB.models.message_feedback import MessageFeedback
-from scr.DB.models.model_run import ModelRun
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryResource, RagLibraryVersion
 from scr.DB.models.retrieval_result import RetrievalResult
 from scr.DB.schemas.native_library import NativeAnswerDecision
 from scr.stores.library.pipeline import deterministic_point_id
-from scr.trace_export import EvidenceFact, FeedbackFact, JobTraceRecord, ModelRunFact
+from scr.trace_export import EvidenceFact, FeedbackFact, JobTraceRecord
 
 #: A manifest larger than this is not parsed for trace text (the chunk keeps
 #: its scores and provenance; its text origin reads ``unavailable``).
 _MAX_MANIFEST_CHARACTERS = 64 * 1024 * 1024
-_MAX_PROMPT_MESSAGES = 64
 
 
 class SqlAlchemyJobTraceLoader:
@@ -67,17 +72,18 @@ class SqlAlchemyJobTraceLoader:
             job = session.get(RagChatJob, job_id)
             if job is None:
                 return None
-            runs = list(session.scalars(
-                select(ModelRun)
-                .where(ModelRun.logical_request_id == str(job.id))
-                .order_by(ModelRun.started_at, ModelRun.id)
-            ))
-            run_ids = [run.id for run in runs]
             rows = list(session.scalars(
                 select(RetrievalResult)
-                .where(RetrievalResult.model_run_id.in_(run_ids))
-                .order_by(RetrievalResult.model_run_id, RetrievalResult.selected_rank)
-            )) if run_ids else []
+                .where(
+                    RetrievalResult.chat_id.is_(None),
+                    RetrievalResult.raven_owner_user_id == job.owner_user_id,
+                    RetrievalResult.raven_site == job.site,
+                    RetrievalResult.raven_channel_id == job.channel_id,
+                    RetrievalResult.raven_query_message_id == job.question_message_id,
+                    RetrievalResult.raven_source_revision == job.source_revision,
+                )
+                .order_by(RetrievalResult.recorded_at, RetrievalResult.retrieval_request_id, RetrievalResult.selected_rank)
+            )) if job.kind == "answer" else []
             texts = self._chunk_texts(session, rows) if self._include_text else {}
             titles = self._source_names(session, rows) if self._include_text else {}
             feedback = self._feedback(session, job)
@@ -108,7 +114,6 @@ class SqlAlchemyJobTraceLoader:
                 query_rewrite_status=decision.query_status if decision is not None else None,
                 question_text=job.question if self._include_text else None,
                 answer_text=job.answer_content if self._include_text else None,
-                model_runs=tuple(_run_fact(run, include_text=self._include_text) for run in runs),
                 evidence=tuple(_evidence_fact(row, texts, titles) for row in rows),
                 feedback=feedback,
             )
@@ -214,40 +219,6 @@ def _pages(value: object) -> tuple[int, ...] | None:
     return tuple(pages)
 
 
-def _messages(value: object) -> tuple[dict[str, str], ...] | None:
-    if not isinstance(value, list):
-        return None
-    result = []
-    for item in value[:_MAX_PROMPT_MESSAGES]:
-        if isinstance(item, dict) and isinstance(item.get("role"), str) and isinstance(item.get("content"), str):
-            result.append({"role": item["role"], "content": item["content"]})
-    return tuple(result)
-
-
-def _run_fact(run: ModelRun, *, include_text: bool) -> ModelRunFact:
-    return ModelRunFact(
-        run_id=run.id,
-        invocation_kind=run.invocation_kind,
-        outcome=run.outcome,
-        provider=run.provider,
-        configured_model=run.configured_model,
-        returned_model=run.returned_model,
-        prompt_version=run.prompt_version,
-        started_at=_utc(run.started_at),
-        completed_at=_utc(run.completed_at),
-        latency_ms=run.latency_ms,
-        input_tokens=run.input_tokens,
-        output_tokens=run.output_tokens,
-        total_tokens=run.total_tokens,
-        cached_tokens=run.cached_tokens,
-        finish_reason=run.finish_reason,
-        failure_kind=run.failure_kind,
-        upstream_http_status=run.upstream_http_status,
-        usage_source=run.usage_source,
-        prompt_messages=_messages(run.prompt_messages) if include_text else None,
-    )
-
-
 def _evidence_fact(
     row: RetrievalResult,
     texts: dict[tuple[str, str], tuple[int, str]],
@@ -256,7 +227,8 @@ def _evidence_fact(
     located = texts.get((row.collection_name, row.chunk_id))
     title, source_name = titles.get(row.rag_library_version_id, (None, None)) if row.rag_library_version_id else (None, None)
     return EvidenceFact(
-        model_run_id=row.model_run_id,
+        model_run_id=None,
+        retrieval_request_id=row.retrieval_request_id,
         selected_rank=row.selected_rank,
         resource_id=row.rag_library_resource_id,
         version_id=row.rag_library_version_id,

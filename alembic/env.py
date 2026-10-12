@@ -31,9 +31,12 @@ from sqlalchemy import pool
 
 from alembic import context
 from scr.DB.config import DatabaseSettings
+# ``ChatEvent``, ``ModelRun`` and ``TrainingExample`` left with their tables
+# (``20261016_drop_trace_tables``, M8.2): the models no longer exist, and the
+# active metadata excludes the dropped tables.
 from scr.DB.models import (
-    Base, Chat, ChatEvent, Message, MessageFeedback, ModelRun, RagChatJob,
-    RetrievalResult, TrainingExample, UserMemoryFact,
+    Base, Chat, Message, MessageFeedback, RagChatJob,
+    RetrievalResult, UserMemoryFact,
 )
 from scr.DB.migration import (
     active_metadata, include_name, include_object, suppress_external_erp_foreign_keys,

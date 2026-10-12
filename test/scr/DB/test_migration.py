@@ -68,8 +68,9 @@ def test_the_import_statement_the_applied_revisions_use_still_resolves() -> None
     assert owned_table_name is alembic_ownership.owned_table_name
     assert IDENTITY_COLUMNS is alembic_ownership.IDENTITY_COLUMNS
     # The replacement for the 14 removed foreign keys into the university's
-    # ``tabUser`` table reaches the revisions through this path too.
-    assert len(IDENTITY_COLUMNS) == 14
+    # ``tabUser`` table reaches the revisions through this path too.  Five of
+    # the 14 rules were on the trace tables dropped in M8.2, leaving 9.
+    assert len(IDENTITY_COLUMNS) == 9
 
 
 def test_every_alembic_revision_importing_the_old_path_still_imports_successfully() -> None:

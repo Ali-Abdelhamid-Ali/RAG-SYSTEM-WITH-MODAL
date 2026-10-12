@@ -51,7 +51,8 @@ def _step_evidence(api, ctx: j.JourneyContext, mark: int, started: float) -> str
 def _walk(api) -> tuple[list[str], list[tuple[str, str]], j.JourneyContext]:
     schema = api.call("GET", "/openapi.json").json()
     steps = s.journey(schema)
-    s.assert_scan_matched_something(steps, minimum=43)
+    # 37 journey steps since M8.2 (43 before).
+    s.assert_scan_matched_something(steps, minimum=37)
     templates = s.operations(schema)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)

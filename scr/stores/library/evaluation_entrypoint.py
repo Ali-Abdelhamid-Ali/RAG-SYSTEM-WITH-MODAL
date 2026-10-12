@@ -51,8 +51,10 @@ _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
 # ``20261015_retrieval_cited`` adds ``retrieval_results.cited``, which the
 # evaluation evidence reader now loads with every ``RetrievalResult`` entity.
 # Each older head lacks the column, so the required head is the only one
-# accepted.
-_EVALUATION_SCHEMA_HEAD = "20261015_retrieval_cited"
+# accepted.  ``20261016_drop_trace_tables`` (M8.2) dropped
+# ``retrieval_results.model_run_id`` and the trace tables; the head the code
+# is written for is now that one.
+_EVALUATION_SCHEMA_HEAD = "20261016_drop_trace_tables"
 _EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"

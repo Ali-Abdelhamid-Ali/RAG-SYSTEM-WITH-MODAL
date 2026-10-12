@@ -7,18 +7,14 @@ import json
 from hashlib import sha256
 import os
 from pathlib import Path
-import stat
 
 _ROOT = Path(__file__).resolve().parents[1]
-from scr.DB.config import DatabaseSettings
-from scr.DB.database import create_session_factory
 from scr.stores.library.evaluation_budget import BudgetRefused, require_configured_v2_budget
 from scr.stores.library.evaluation import (
     EvaluationContractError,
     load_frozen_cases,
     reserved_ui_case_ids,
     load_frozen_provenance_contract,
-    record_verified_ui_evaluation_evidence,
     reserve_ui_evaluation_case,
 )
 from scr.stores.library.evaluation_entrypoint import (
@@ -27,12 +23,6 @@ from scr.stores.library.evaluation_entrypoint import (
     run_isolated_evaluation,
     run_isolated_query_rewrite_evaluation,
     run_isolated_retrieval_evaluation,
-)
-from scr.stores.library.evaluation_runtime import FrozenManifestAnchorResolver
-from scr.stores.library.evaluation_ui_evidence import (
-    UiEvaluationEvidenceRequest,
-    load_frozen_media_assets,
-    read_verified_ui_evaluation_evidence,
 )
 
 
@@ -96,7 +86,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--import-ui-evidence", type=Path,
-        help="0600 JSON with exact already-delivered UI job/run identifiers; never dispatches a model",
+        help="retired in M8.2 (2026-10-12): the importer read model_runs, which was dropped; always refuses",
     )
     return parser
 
@@ -291,43 +281,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"status": "ui_dispatch_reserved", "case_id": args.reserve_ui_case, "dataset_version": report["dataset_version"]}))
         return 0
     if args.import_ui_evidence is not None:
-        try:
-            runtime_policy = load_verified_evaluation_runtime_policy()
-            mapping.require_runtime_policy(runtime_policy)
-            request = UiEvaluationEvidenceRequest.from_json(_restricted_json(args.import_ui_evidence))
-            case = next(item for item in cases if item.case_id == request.case_id)
-            provenance = load_frozen_provenance_contract(
-                chunk_map_path=_chunks, source_manifest_path=_sources,
-                expected_chunk_map_version=_chunk_map_version, expected_chunk_map_sha256=_chunk_map_sha256,
-                expected_source_manifest_version=_source_manifest_version,
-                expected_source_manifest_sha256=_source_manifest_sha256,
-            )
-            session_factory = create_session_factory(DatabaseSettings.from_environment())
-            evidence = read_verified_ui_evaluation_evidence(
-                session_factory=session_factory, request=request, case=case,
-                media_assets=load_frozen_media_assets(_sources),
-                collection_policy_version=mapping.collection_policy_version,
-                expected_selection=mapping.selection_for_case(case),
-                expected_private_versions=mapping.private_versions_for_case(case),
-                allowed_version_ids=frozenset(mapping.source_bindings_by_version),
-                anchor_resolver=FrozenManifestAnchorResolver.from_chunk_map(
-                    session_factory=session_factory, bindings_by_version=mapping.source_bindings_by_version,
-                    chunk_map_path=_chunks, source_manifest_path=_sources,
-                ),
-            )
-            report = record_verified_ui_evaluation_evidence(
-                dataset_path=_dataset, expected_dataset_version=_version, expected_dataset_sha256=_sha256,
-                artifact_path=args.artifact, evidence=evidence,
-                collection_policy_version=mapping.collection_policy_version,
-                provenance_contract=provenance, expected_selection=mapping.selection_for_case(case),
-                expected_private_versions=mapping.private_versions_for_case(case),
-                runtime_policy=runtime_policy,
-            )
-        except (EvaluationContractError, OSError, KeyError, StopIteration):
-            print(json.dumps({"status": "ui_evidence_import_failed"}))
-            return 2
-        print(json.dumps({"status": "ui_evidence_imported", "case_id": request.case_id, "dataset_version": report["dataset_version"]}))
-        return 0
+        # The importer (``scr/stores/library/evaluation_ui_evidence.py``)
+        # proved a UI case from its ``model_runs`` row: provider, model,
+        # tokens, prompt version and the image attachment.  ``model_runs``
+        # was dropped in M8.2 (2026-10-12) and those facts now exist only in
+        # the LangSmith trace, so there is nothing in the database to import
+        # from.  Refuse loudly instead of importing weaker evidence.
+        print(json.dumps({"status": "ui_evidence_import_retired"}))
+        return 2
     if not args.execute:
         if args.retrieve_only:
             if not args.capture_retrieval and os.getenv("RAVEN_EVALUATION_RETRIEVAL") != "1":
@@ -408,17 +369,6 @@ def main(argv: list[str] | None = None) -> int:
         payload["limitations"] = scope.get("limitations") if isinstance(scope, dict) else []
     print(json.dumps(payload, sort_keys=True))
     return 0
-
-
-def _restricted_json(path: Path) -> object:
-    """Read exact opaque evidence IDs without accepting a world-readable file."""
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
-        raise EvaluationContractError("UI evidence input must be owner-restricted")
-    try:
-        return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise EvaluationContractError("UI evidence input is invalid") from error
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised through main.

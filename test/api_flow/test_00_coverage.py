@@ -15,14 +15,16 @@ from . import _harness as h
 from . import _journey as j
 from . import _schema as s
 
-# Measured 2026-10-11: 43 operations in every signed profile (49 before the
+# Measured 2026-10-12 (M8.2): 37 operations in every signed profile, after
+# the six administrator analytics/training operations left with their tables
+# (43 on 2026-10-11; 49 before the
 # unused-code pass removed six operations with no caller; 50 on 2026-10-05,
 # 54 with the local-development routes, which were retired on 2026-10-06
 # with the legacy profiles that rendered them).  Every remaining profile is
 # native and signed.  This is an anti-vacuity floor at the measurement, not a
 # count assertion: an empty or shallow scan always trips it.  The set
 # comparison against ``STEPS`` is the real assertion.
-MINIMUM_OPERATIONS = 43
+MINIMUM_OPERATIONS = 37
 
 
 def _schema(start_api, label: str) -> dict:

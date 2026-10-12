@@ -227,10 +227,10 @@ def test_guarded_mariadb_activation_restore_cas_and_live_work_refusal(
     from datetime import timedelta
     from hashlib import sha256
 
-    from sqlalchemy import select, text
+    from sqlalchemy import text
     from sqlalchemy.orm import Session, sessionmaker
 
-    from scr.DB.models import RagLibraryAudit, RagLibraryJob, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
+    from scr.DB.models import RagLibraryJob, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
     from scr.DB.models.base import utc_now
     from scr.stores.library.hybrid_qdrant import HYBRID_STUDENT_COLLECTION
     from scr.stores.library.pipeline import deterministic_point_id
@@ -306,7 +306,6 @@ def test_guarded_mariadb_activation_restore_cas_and_live_work_refusal(
             assert resource.active_version_id == hybrid_id
             assert session.get(RagLibraryVersion, dense_id).state == "superseded"
             assert session.get(RagLibraryVersion, hybrid_id).state == "active"
-            assert session.scalar(select(RagLibraryAudit.action).where(RagLibraryAudit.resource_id == resource_id)) == "isolated_fixture_hybrid_activated"
         helper_module.restore(session_factory=factory, receipt_path=receipt)
         with Session(migrated_native_schema) as session:
             resource = session.get(RagLibraryResource, resource_id)
@@ -336,8 +335,13 @@ def test_guarded_mariadb_activation_restore_cas_and_live_work_refusal(
         # Restore refuses to overwrite a newer mutation after its own swap.
         cas_receipt = tmp_path / "cas.json"
         helper_module.activate(session_factory=factory, proof=proof, receipt_path=cas_receipt, readback_store=_Store())
+        # ``rag_library_audit`` was dropped in M8.2: the newer mutation is
+        # now a version staged after the activation receipt.
         with factory.begin() as session:
-            session.add(RagLibraryAudit(resource_id=resource_id, version_id=hybrid_id, actor_user_id=owner, action="other_fixture_mutation"))
+            session.add(RagLibraryVersion(
+                id=uuid4(), resource_id=resource_id, version_number=3, state="staged", index_profile="hybrid-v1",
+                original_retention="private", created_by_user_id=owner, created_at=utc_now(),
+            ))
         with pytest.raises(helper_module.FixtureActivationError, match="changed after activation"):
             helper_module.restore(session_factory=factory, receipt_path=cas_receipt)
     finally:

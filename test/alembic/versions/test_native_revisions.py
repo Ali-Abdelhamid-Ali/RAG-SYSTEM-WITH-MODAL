@@ -15,11 +15,8 @@ def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
         "rag_chat_jobs",
         "user_memory_facts",
-        "model_runs",
-        "chat_events",
         "message_feedback",
         "retrieval_results",
-        "training_examples",
         *LIBRARY_OWNED_TABLES,
     }
     assert {"chats", "messages"} <= HISTORICAL_OWNED_TABLES
@@ -42,12 +39,11 @@ def test_database_configuration_requires_mariadb_and_has_no_sensitive_echo() -> 
 def test_native_readiness_contract_mentions_source_revision_correlation_and_current_head() -> None:
     source = (ROOT / "scr/integrations/raven_persistence.py").read_text(encoding="utf-8")
     assert '"source_revision"' in source
-    assert '"raven_source_revision"' in source
     assert '"request_id", "trace_id", "traceparent"' in source
     # The worker persists terminal decision metadata for every native answer,
     # so readiness fails closed until that project-owned column is available.
     assert '"answer_decision_json"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261015_retrieval_cited"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261016_drop_trace_tables"' in source
     assert '"rag_library_pages_json", "rag_library_source_spans_json", "cited"' in source
 
 

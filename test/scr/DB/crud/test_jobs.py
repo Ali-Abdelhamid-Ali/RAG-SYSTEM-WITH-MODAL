@@ -1087,7 +1087,7 @@ def test_native_clarification_single_job_accepts_routes_and_persists_without_mod
     from sqlalchemy.orm import sessionmaker
     from scr.DB.crud.jobs import RagChatJobNativeStore
     from scr.DB.models import RagChatJob
-    from scr.DB.models.model_run import ModelRun
+    from scr.DB.models import RetrievalResult
     from scr.DB.schemas.native_library import NativeLibrarySelection, NativeLibraryCourseSelection
     from scr.integrations import raven_job_service as jobs
     from scr.integrations.raven_native_source import VerifiedRavenSource
@@ -1162,7 +1162,9 @@ def test_native_clarification_single_job_accepts_routes_and_persists_without_mod
             channel_id=channel, question_message_id=message, source_revision=1)
         assert _public_terminal_answer_metadata(status.answer_decision) == {
             "outcome": "clarification", "finish_reason": None, "fallback_status": "clarification"}
-        assert session.scalar(select(func.count()).select_from(ModelRun).where(ModelRun.raven_channel_id == channel)) == 0
+        # No model call is proved by ``calls`` below (``model_runs`` was
+        # dropped in M8.2); no retrieval evidence was recorded either.
+        assert session.scalar(select(func.count()).select_from(RetrievalResult).where(RetrievalResult.raven_channel_id == channel)) == 0
     assert calls == ["authorize"]
 
 

@@ -83,13 +83,11 @@ def _deliver(monkeypatch: pytest.MonkeyPatch, outcome_for, *, sink=None, explode
             return None
         raise AssertionError(method)
 
-    async def reconcile(*_args, **_kwargs):
-        return 0
-
     dispatcher._repo_call = repo_call
     dispatcher._native_worker_call = native_call
     dispatcher._schedule_job_preview = lambda _job, event_type, *, state=None, **_kwargs: previews.append((event_type, state))
-    monkeypatch.setattr(jobs, "_reconcile_native_raven_answer_bind", reconcile)
+    # The receipt-time ``model_runs`` bind left with that table (M8.2).
+    assert not hasattr(jobs, "_reconcile_native_raven_answer_bind")
     asyncio.run(dispatcher._run_claimed_delivery(job))
     return job, dispatcher, previews
 

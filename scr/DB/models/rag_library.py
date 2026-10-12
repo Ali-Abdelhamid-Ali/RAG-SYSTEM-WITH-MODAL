@@ -138,28 +138,6 @@ class RagLibraryJob(Base):
     )
 
 
-class RagLibraryAudit(Base):
-    __tablename__ = "rag_library_audit"
-
-    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
-    resource_id: Mapped[UUID | None] = mapped_column(ForeignKey("rag_library_resources.id", ondelete="SET NULL"), nullable=True)
-    version_id: Mapped[UUID | None] = mapped_column(ForeignKey("rag_library_versions.id", ondelete="SET NULL"), nullable=True)
-    node_id: Mapped[UUID | None] = mapped_column(ForeignKey("rag_library_nodes.id", ondelete="SET NULL"), nullable=True)
-    actor_user_id: Mapped[str] = mapped_column(ERP_USER_NAME, nullable=False)
-    action: Mapped[str] = mapped_column(String(48), nullable=False)
-    occurred_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
-
-    __table_args__ = (
-        Index("ix_rag_library_audit_resource", "resource_id", "occurred_at", "id"),
-        # Replaces the index MariaDB created implicitly for the dropped
-        # ``tabUser`` foreign key. The identity retention sweep
-        # (``scr.DB.migration.purge_retired_identity``) scans by this
-        # column, so losing the index would turn it into a table scan.
-        Index("ix_rag_library_audit_actor", "actor_user_id"),
-        {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
-    )
-
-
 class RagLibrarySearchLease(Base):
     __tablename__ = "rag_library_search_leases"
 

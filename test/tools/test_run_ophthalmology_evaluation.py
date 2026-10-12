@@ -305,7 +305,8 @@ def _validation_args() -> list[str]:
 def test_frozen_validation_pack_local_only_no_clients_or_budget(capsys, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("local dataset validation must not construct runtime or read budget")
-    for name in ("require_configured_v2_budget", "create_session_factory", "preflight_isolated_evaluation", "load_verified_evaluation_runtime_policy"):
+    # ``create_session_factory`` left the tool with the UI-evidence importer (M8.2).
+    for name in ("require_configured_v2_budget", "preflight_isolated_evaluation", "load_verified_evaluation_runtime_policy"):
         monkeypatch.setattr("tools.run_ophthalmology_evaluation." + name, forbidden)
     assert main(_validation_args() + ["--validate-dataset"]) == 0
     assert json.loads(capsys.readouterr().out)["paid_approval"] is False
@@ -478,3 +479,37 @@ def test_historical_mapping_requires_exact_reviewed_three_source_scope(mutation)
             _validate_historical_regression_mapping(mapping, pack, sources)
     else:
         _validate_historical_regression_mapping(mapping, pack, sources)
+
+
+def test_ui_evidence_import_is_retired_and_reads_nothing(tmp_path: Path, capsys, monkeypatch) -> None:
+    """M8.2: the importer proved a UI case from ``model_runs``, which was
+    dropped.  The flag stays so a documented command refuses loudly instead
+    of disappearing."""
+
+    import tools.run_ophthalmology_evaluation as tool
+
+    assert not hasattr(tool, "create_session_factory")
+    assert not hasattr(tool, "read_verified_ui_evaluation_evidence")
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps({
+        "owner_user_id": "evaluation.fixture@example.invalid", "site": "library-e2e.test", "channel_id": "evaluation-channel",
+        "source_bindings_by_version": {"33333333-3333-3333-3333-333333333333": {
+            "resource_id": "22222222-2222-2222-2222-222222222222", "source_id": "nei-public-source", "original_digest": "a" * 64,
+        }},
+        "default_selection": {"course_ref": "course/" + "a" * 64},
+        "selections_by_case": {"oph-v1-001": {"course_ref": "course/" + "a" * 64}},
+        "injected_controls_by_case": {"oph-v1-001": {
+            "resource_id": "22222222-2222-2222-2222-222222222222", "version_id": "33333333-3333-3333-3333-333333333333",
+            "chunk_index": 0, "collection_name": "student_materials",
+        }},
+    }), encoding="utf-8")
+    monkeypatch.setattr(
+        "tools.run_ophthalmology_evaluation.load_verified_evaluation_runtime_policy",
+        lambda: pytest.fail("a retired import must not load the runtime policy"),
+    )
+    evidence = tmp_path / "evidence.json"
+    evidence.write_text("{}", encoding="utf-8")
+    assert main([
+        "--mapping", str(mapping), "--artifact", str(tmp_path / "ledger.json"), "--import-ui-evidence", str(evidence),
+    ]) == 2
+    assert json.loads(capsys.readouterr().out) == {"status": "ui_evidence_import_retired"}

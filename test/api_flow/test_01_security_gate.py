@@ -72,7 +72,8 @@ def concrete(path: str) -> str:
 def _rendered(api) -> list[tuple[str, str]]:
     schema = api.call("GET", "/openapi.json").json()
     operations = s.operations(schema)
-    s.assert_scan_matched_something(operations, minimum=43)
+    # 37 since M8.2 (2026-10-12) removed the six analytics/training operations.
+    s.assert_scan_matched_something(operations, minimum=37)
     return operations
 
 
@@ -82,10 +83,11 @@ def _signed_operations(api) -> list[tuple[str, str, ServicePurpose]]:
         for method, path in _rendered(api)
         if (purpose := purpose_for(path)) is not None
     ]
-    # 39 signed operations in every profile (measured 2026-10-11, after the
-    # unused-code pass removed six; 45 before it); the guard keeps a sweep
-    # that silently matched nothing from passing.
-    s.assert_scan_matched_something(operations, minimum=39)
+    # 33 signed operations in every profile (measured 2026-10-12, after M8.2
+    # removed the six analytics/training operations; 39 before it, 45 before
+    # the 2026-10-11 unused-code pass); the guard keeps a sweep that silently
+    # matched nothing from passing.
+    s.assert_scan_matched_something(operations, minimum=33)
     return operations
 
 
@@ -230,7 +232,7 @@ def test_a_student_signature_never_carries_moderator_or_admin_authority(start_ap
     response = api.call("GET", "/v1/admin/academic-resources/tree", purpose=ServicePurpose.LIBRARY_ADMIN, owner=h.STUDENT_A)
     assert response.status_code in {403, 503}, response.text[:200]
     # The library purpose cannot reach an administrator route at all.
-    for path in ("/v1/admin/analytics/report", "/v1/admin/training/list", "/v1/admin/identity-retirements"):
+    for path in ("/v1/admin/identity-retirements",):
         response = api.call("POST", path, purpose=ServicePurpose.LIBRARY, owner=h.STUDENT_A, json_body={})
         assert response.status_code == 401, (path, response.status_code)
 

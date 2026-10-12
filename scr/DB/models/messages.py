@@ -29,7 +29,8 @@ class Message(RetiredBase):
     )
     # Message-level counts are legacy completion-only metadata.  They are
     # nullable because a provider often does not report a completion count.
-    # Authoritative request totals live on the corresponding ModelRun.
+    # Request totals were on ``model_runs`` until M8.2 (2026-10-12); they are
+    # now traced to LangSmith only.
     token_count: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     response_time_ms: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     model_used: Mapped[str] = mapped_column(

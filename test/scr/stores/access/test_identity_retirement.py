@@ -40,10 +40,11 @@ from scr.stores.access.identity_retirement import (
 _RETIRED = "retired-student@example.invalid"
 _KEPT = "other-student@example.invalid"
 # A third identity in every *other* identity column of the same row, so one
-# table's rules cannot be confused with another's: ``training_examples`` holds
-# both a former ``CASCADE`` column and a former ``SET NULL`` one, and a row
-# whose every column named the same person would be deleted before the
-# ``SET NULL`` rule could be observed at all.
+# table's rules cannot be confused with another's: ``rag_library_resources``
+# holds both a former ``CASCADE`` column and a former ``RESTRICT`` one, and a
+# row whose every column named the same person would be deleted before the
+# ``RESTRICT`` rule could be observed at all.  (``training_examples`` played
+# this role until it was dropped in M8.2.)
 _UNRELATED = "unrelated-student@example.invalid"
 _REFERENCE = "ticket-2026-0041"
 _ADMIN_TOKEN = "a" * 48
@@ -406,7 +407,7 @@ def test_the_api_applies_a_confirmed_retirement_and_returns_the_report(session_f
     assert body["status"] == "applied"
     assert body["confirmation_reference"] == _REFERENCE
     assert body["report"]["rag_chat_jobs.owner_user_id"] == 1
-    assert body["report"]["retained.rag_library_audit.actor_user_id"] == 1
+    assert body["report"]["retained.rag_library_resources.created_by_user_id"] == 1
     assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _RETIRED) is None
     assert _row(session_factory, "rag_chat_jobs", "owner_user_id", _KEPT) == (_KEPT,)
 
@@ -458,3 +459,25 @@ def test_a_confirmation_is_a_value_object_not_a_mutable_request(session_factory)
     with pytest.raises(FrozenInstanceError):
         confirmation.user_id = _KEPT  # type: ignore[misc]
     assert confirmation.confirmed_at < datetime.now(UTC) + timedelta(seconds=1)
+
+
+def test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed(monkeypatch) -> None:
+    """M8.2: the development bearer the analytics service used to install."""
+    from scr.stores.access.identity_retirement import AdminBearerSettings, install_admin_bearer_settings
+
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", "signed")
+    monkeypatch.setenv("RAVEN_ANALYTICS_ADMIN_TOKEN", _ADMIN_TOKEN)
+    assert AdminBearerSettings.from_environment() is None
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", "development")
+    settings = AdminBearerSettings.from_environment()
+    assert settings is not None and settings.token == _ADMIN_TOKEN
+    assert _ADMIN_TOKEN not in repr(settings)
+    app = FastAPI()
+    install_admin_bearer_settings(app)
+    assert app.state.raven_analytics_admin_settings == settings
+    monkeypatch.setenv("RAVEN_ANALYTICS_ADMIN_TOKEN", "short")
+    with pytest.raises(RuntimeError, match="invalid") as failure:
+        AdminBearerSettings.from_environment()
+    assert "short" not in str(failure.value)
+    monkeypatch.delenv("RAVEN_ANALYTICS_ADMIN_TOKEN")
+    assert AdminBearerSettings.from_environment() is None

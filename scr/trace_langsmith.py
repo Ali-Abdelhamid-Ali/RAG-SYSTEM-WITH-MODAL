@@ -432,6 +432,11 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
             run.metadata["ls_model_name"] = model
         if attributes.get("provider") is not None:
             run.metadata["ls_provider"] = attributes["provider"]
+        # M8.2: the request parameters, captured in process at the call.
+        if attributes.get("max_tokens") is not None:
+            run.metadata["ls_max_tokens"] = attributes["max_tokens"]
+        if attributes.get("temperature") is not None:
+            run.metadata["ls_temperature"] = attributes["temperature"]
         if attributes.get("run_outcome") in {"failed", "cancelled", "uncertain"}:
             run.error = str(attributes.get("run_failure_kind") or attributes["run_outcome"])
     elif name == "retrieval":

@@ -26,8 +26,20 @@ Two rules it must not bend
    ``purge_retired_identity`` returns, including its ``retained.*`` entries --
    the rows the project deliberately keeps because their foreign key was
    ``RESTRICT`` and ``RESTRICT`` meant "this must never be lost": library
-   provenance and the audit trail.  Losing the report would recreate the
-   silent cascade this replaced.
+   provenance.  Losing the report would recreate the silent cascade this
+   replaced.
+
+What a retirement covers since M8.2 (2026-10-12)
+------------------------------------------------
+The owner's decision to keep only product data in the database dropped
+``model_runs``, ``chat_events``, ``training_examples`` and
+``rag_library_audit``; their rows are no longer in the registry, so a purge
+now covers ``rag_chat_jobs``, ``retrieval_results``, ``message_feedback``,
+``user_memory_facts`` and the student's private ``rag_library_resources``.
+The model calls, UI events and library audit that those tables used to hold
+are traced to LangSmith (and structured logs), outside this database: this
+endpoint does not reach them, and erasing a retired student from LangSmith is
+an operational step on that service, not something this purge can do.
 
 Nothing here logs a student-identifying value
 ---------------------------------------------
@@ -42,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -222,6 +235,44 @@ async def apply_identity_retirement(request: Request) -> dict[str, Any]:
         "confirmation_reference": confirmation.confirmation_reference,
         "report": report,
     }
+
+
+@dataclass(frozen=True, slots=True)
+class AdminBearerSettings:
+    """The development-mode administrator bearer token, and nothing else.
+
+    Until M8.2 (2026-10-12) ``RavenAnalyticsAdminSettings`` held it, together
+    with the analytics reviewer and cursor secret, and this route borrowed it.
+    Those routes were removed with ``model_runs``/``training_examples``; the
+    token is the only part another route still reads (this one, and the
+    ``ADMIN`` purpose check in ``scr/integrations/service_auth.py``).  It is
+    installed on the same ``app.state`` name so neither reader changed.
+
+    Signed mode never reads a bearer: it returns ``None`` there.  The token is
+    never echoed.
+    """
+
+    token: str
+
+    def __repr__(self) -> str:
+        return "AdminBearerSettings(token=<redacted>)"
+
+    @classmethod
+    def from_environment(cls) -> "AdminBearerSettings | None":
+        if os.getenv("RAVEN_SERVICE_AUTH_MODE", "signed").strip().lower() == "signed":
+            return None
+        token = os.getenv("RAVEN_ANALYTICS_ADMIN_TOKEN", "").strip()
+        if not token:
+            return None
+        if len(token) < 32 or any(ch in token for ch in "\r\n"):
+            raise RuntimeError("administrator bearer token settings are invalid")
+        return cls(token=token)
+
+
+def install_admin_bearer_settings(app: Any) -> None:
+    """Install the administrator bearer (development mode only) on app state."""
+
+    app.state.raven_analytics_admin_settings = AdminBearerSettings.from_environment()
 
 
 def install_identity_retirement_route(app: Any) -> None:

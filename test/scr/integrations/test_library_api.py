@@ -15,7 +15,6 @@ from sqlalchemy.orm import sessionmaker
 
 from scr.DB.external_user import external_user_table
 from scr.DB.models.rag_library import (
-    RagLibraryAudit,
     RagLibraryJob,
     RagLibraryNode,
     RagLibraryResource,
@@ -46,7 +45,6 @@ def runtime(tmp_path: Path):
         RagLibraryResource,
         RagLibraryVersion,
         RagLibraryJob,
-        RagLibraryAudit,
         RagLibrarySearchLease,
     ):
         model.__table__.create(engine)
@@ -121,7 +119,7 @@ def _nothing_staged(runtime: IsolatedLibraryRuntime) -> bool:
     with runtime.session_factory() as session:
         return all(
             session.query(model).count() == 0
-            for model in (RagLibraryResource, RagLibraryVersion, RagLibraryJob, RagLibraryAudit)
+            for model in (RagLibraryResource, RagLibraryVersion, RagLibraryJob)
         )
 
 

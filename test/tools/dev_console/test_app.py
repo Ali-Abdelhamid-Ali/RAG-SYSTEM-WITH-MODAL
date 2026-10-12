@@ -75,7 +75,7 @@ def test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it(tmp_pa
         {"method": "POST", "url": "/v1/data/documents", "content": upload,
          "headers": {**_as("student-1"), "content-type": upload_type}},
         {"method": "GET", "url": "/v1/admin/academic-resources/tree", "headers": _as("library-admin")},
-        {"method": "POST", "url": "/v1/admin/analytics/report", "content": b"{}",
+        {"method": "POST", "url": "/v1/admin/identity-retirements", "content": b"{}",
          "headers": {**_as("library-admin"), "content-type": "application/json"}},
     ])
 
@@ -86,7 +86,7 @@ def test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it(tmp_pa
         ("/v1/chats/abc/messages", "chat-metadata", STUDENT.user_id, STUDENT.default_channel),
         ("/v1/data/documents", "library", STUDENT.user_id, None),
         ("/v1/admin/academic-resources/tree", "library-admin", ADMIN.user_id, None),
-        ("/v1/admin/analytics/report", "admin", None, None),
+        ("/v1/admin/identity-retirements", "admin", None, None),
     ]
     assert [response.headers["x-dev-console-purpose"] for response in responses] == [
         "jobs", "chat-metadata", "library", "library-admin", "admin",
@@ -198,7 +198,7 @@ def test_an_ungated_health_probe_is_relayed_unsigned(tmp_path) -> None:
 
 def test_a_purpose_whose_keyring_is_absent_is_refused_as_unavailable(tmp_path) -> None:
     app, entered = _console(tmp_path, skip=("bridge-admin.json",))
-    (response,) = _send(app, [{"method": "POST", "url": "/v1/admin/analytics/report", "content": b"{}",
+    (response,) = _send(app, [{"method": "POST", "url": "/v1/admin/identity-retirements", "content": b"{}",
                                "headers": {**_as("library-admin"), "content-type": "application/json"}}])
     assert (response.status_code, response.json()["error"]) == (503, "dev_console_signing_unavailable")
     assert entered == []
@@ -236,7 +236,7 @@ def test_no_key_appears_in_any_log_or_response(tmp_path, caplog) -> None:
         {"method": "POST", "url": "/v1/data/documents", "content": upload, "headers": {**_as("student-1"), "content-type": upload_type}},
         {"method": "GET", "url": "/v1/data/my-files", "headers": _as()},
         {"method": "GET", "url": "/v1/data/my-files", "headers": _as("student-1", **{"X-Dev-Console-Site": "other.site"})},
-        {"method": "POST", "url": "/v1/admin/analytics/report", "content": b"{}", "headers": _as("library-admin")},
+        {"method": "POST", "url": "/v1/admin/identity-retirements", "content": b"{}", "headers": _as("library-admin")},
         {"method": "GET", "url": "/dev-console/api/status"},
         {"method": "GET", "url": "/dev-console/api/identities"},
         {"method": "GET", "url": "/openapi.json"},
@@ -366,7 +366,7 @@ def test_purpose_label_comes_from_the_gate_for_every_signed_family(tmp_path) -> 
     app, _ = _console(tmp_path)
     responses = _send(app, [
         {"method": "GET", "url": "/v1/processes/123", "headers": _as("student-1")},
-        {"method": "POST", "url": "/v1/admin/training/list", "content": b"{}", "headers": _as("library-admin")},
+        {"method": "POST", "url": "/v1/admin/identity-retirements", "content": b"{}", "headers": _as("library-admin")},
     ])
     assert [r.headers["x-dev-console-purpose"] for r in responses] == [
         ServicePurpose.LIBRARY.value, ServicePurpose.ADMIN.value,

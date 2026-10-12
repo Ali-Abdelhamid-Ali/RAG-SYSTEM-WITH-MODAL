@@ -501,8 +501,10 @@ def _openapi_fixture_app(*, library: bool = False) -> FastAPI:
     async def activity(chat_id: str):
         return {"status": "saved"}
 
-    @router.post("/v1/admin/analytics/report", tags=["admin-analytics"], operation_id="get_admin_analytics_report")
-    async def analytics():
+    # The administrator authority the fixture exercises.  It was the
+    # analytics report until that route was removed in M8.2 (2026-10-12).
+    @router.post("/v1/admin/identity-retirements", tags=["admin-identity"], operation_id="apply_identity_retirement")
+    async def identity_retirement():
         return {"status": "ok"}
 
     if library:
@@ -538,7 +540,7 @@ def test_native_openapi_presents_verified_raven_flow_and_no_local_projection() -
         "/v1/chats/{chat_id}/memory/facts",
         "/v1/chats/{chat_id}/messages/{message_id}/feedback",
         "/v1/chats/{chat_id}/events",
-        "/v1/admin/analytics/report",
+        "/v1/admin/identity-retirements",
     ]
     assert "/v1/local/session" not in schema["paths"]
     assert "/v1/chats" not in schema["paths"]
@@ -546,13 +548,13 @@ def test_native_openapi_presents_verified_raven_flow_and_no_local_projection() -
     # Presentation follows the manual acceptance walk-through, so retrieval
     # reads before the question that depends on it.
     assert [tag["name"] for tag in schema["tags"]] == [
-        "chat-health", "chat-jobs", "chats", "chat-messages", "chat-memory", "chat-feedback", "chat-activity", "admin-analytics"
+        "chat-health", "chat-jobs", "chats", "chat-messages", "chat-memory", "chat-feedback", "chat-activity", "admin-identity"
     ]
     assert "LocalAnonymousCookie" not in schema["components"]["securitySchemes"]
     assert "RavenServiceSignature" not in schema["components"]["securitySchemes"]
     assert schema["paths"]["/v1/raven/jobs"]["post"]["security"] == [{"RavenJobsSignature": []}]
     assert schema["paths"]["/v1/chats/{chat_id}"]["get"]["security"] == [{"RavenMetadataSignature": []}]
-    assert schema["paths"]["/v1/admin/analytics/report"]["post"]["security"] == [{"RavenAdminSignature": []}]
+    assert schema["paths"]["/v1/admin/identity-retirements"]["post"]["security"] == [{"RavenAdminSignature": []}]
     assert "cannot mint" in schema["info"]["description"]
     assert "Swagger cannot mint" in schema["components"]["securitySchemes"]["RavenJobsSignature"]["description"]
 
@@ -645,7 +647,7 @@ def test_openapi_tag_groups_cover_only_visible_tags_in_walk_through_order() -> N
         {"name": "3 \u00b7 Ask a question", "tags": ["chat-jobs"]},
         {"name": "4 \u00b7 Conversation readback", "tags": ["chats", "chat-messages"]},
         {"name": "5 \u00b7 Memory, feedback, activity", "tags": ["chat-memory", "chat-feedback", "chat-activity"]},
-        {"name": "6 \u00b7 Administrator authorities", "tags": ["admin-analytics"]},
+        {"name": "9 \u00b7 Identity retirement", "tags": ["admin-identity"]},
     ]
     # The sidebar extension never invents a tag the flat list does not show.
     visible = [tag["name"] for tag in schema["tags"]]
@@ -662,15 +664,19 @@ def test_openapi_tag_groups_omit_a_group_whose_tags_are_all_hidden() -> None:
     # its group disappears instead of appearing empty.
     assert "1 \u00b7 Library ingestion" not in native_groups
     assert all(group["tags"] for group in native["x-tagGroups"])
-    # Group 8 ("Local development only") went with the retired local chat, and
-    # group 2 ("Retrieval") with ``POST /v1/nlp/search`` (2026-10-11); the
-    # other numbers are unchanged, so the bridge's walk-through is too.
+    # Group 8 ("Local development only") went with the retired local chat,
+    # group 2 ("Retrieval") with ``POST /v1/nlp/search`` (2026-10-11), and
+    # group 6 ("Administrator authorities": analytics report, training
+    # drafts) with their tables (M8.2, 2026-10-12); the other numbers are
+    # unchanged, so the bridge's walk-through is too.
     assert [name for name, _tags in main._OPENAPI_TAG_GROUPS] == [
         "0 \u00b7 Readiness", "1 \u00b7 Library ingestion", "3 \u00b7 Ask a question",
-        "4 \u00b7 Conversation readback", "5 \u00b7 Memory, feedback, activity", "6 \u00b7 Administrator authorities",
+        "4 \u00b7 Conversation readback", "5 \u00b7 Memory, feedback, activity",
         "7 \u00b7 API health", "9 \u00b7 Identity retirement",
     ]
-    assert not {"chat-session", "chat-analytics"} & {tag["name"] for tag in main.OPENAPI_TAGS}
+    assert not {"chat-session", "chat-analytics", "admin-analytics", "admin-training"} & {
+        tag["name"] for tag in main.OPENAPI_TAGS
+    }
 
 
 def test_openapi_tag_descriptions_carry_their_walk_through_step_prefix() -> None:
@@ -753,7 +759,7 @@ def test_native_openapi_security_requirements_match_an_explicit_expected_map() -
         "/v1/chats/{chat_id}/memory/facts": {"get": [{"RavenMetadataSignature": []}]},
         "/v1/chats/{chat_id}/messages/{message_id}/feedback": {"post": [{"RavenMetadataSignature": []}]},
         "/v1/chats/{chat_id}/events": {"post": [{"RavenMetadataSignature": []}]},
-        "/v1/admin/analytics/report": {"post": [{"RavenAdminSignature": []}]},
+        "/v1/admin/identity-retirements": {"post": [{"RavenAdminSignature": []}]},
     }
 
 
@@ -949,12 +955,6 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         # the separate administrator purpose.  It is a new entry, not a
         # changed one -- every other entry in this map is byte-identical.
         "/v1/admin/identity-retirements": "admin",
-        "/v1/admin/analytics/report": "admin",
-        "/v1/admin/training/drafts": "admin",
-        "/v1/admin/training/export": "admin",
-        "/v1/admin/training/list": "admin",
-        "/v1/admin/training/{example_id}": "admin",
-        "/v1/admin/training/{example_id}/review": "admin",
         "/v1/chats/{chat_id}": "chat-metadata",
         "/v1/chats/{chat_id}/events": "chat-metadata",
         "/v1/chats/{chat_id}/memory/facts": "chat-metadata",
@@ -982,9 +982,11 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
 # persistence mode and the local-anonymous chat were retired; the local
 # runtime's four operations used to be mounted whenever the ambient
 # environment enabled them, which is where the earlier floor of 52 against 53
-# came from).  The floor is the measurement itself: an anti-vacuity guard, not
-# a count assertion.
-_MINIMUM_MOUNTED_OPERATIONS = 43
+# came from).  M8.2 (2026-10-12) removed the six administrator analytics and
+# training operations with their tables: measured 37 mounted and rendered.
+# The floor is the measurement itself: an anti-vacuity guard, not a count
+# assertion.
+_MINIMUM_MOUNTED_OPERATIONS = 37
 
 
 def _assert_the_scan_matched_something(operations, *, minimum: int) -> None:
@@ -994,7 +996,8 @@ def _assert_the_scan_matched_something(operations, *, minimum: int) -> None:
     ``app.routes`` holds ``_IncludedRouter`` placeholders whose ``.path`` is
     ``None``.  A shallow walk of ``app.routes`` therefore sees *nothing* an
     installer mounted -- measured on this application: 0 entries with a path,
-    placeholders only, against 43 operations in the rendered schema (49 before
+    placeholders only, against 37 operations in the rendered schema (43 before
+    M8.2 removed the analytics/training routes, 49 before
     the 2026-10-11 unused-code pass, 53 with the retired local-development
     routes, 54 before the dead ``/v1/nlp/generate`` route was removed).  A route
     assertion written that way passes by finding no routes at all.
@@ -1183,11 +1186,12 @@ def test_the_openapi_presentation_changes_no_middleware_accept_or_reject_decisio
     # an unsigned request reached the application, which decoded its body
     # before the resolver answered 404.  The gate now intercepts that family
     # unconditionally, so which operations are enforced no longer depends on
-    # what the caller presents.  The 39 enforced operations (45 before the
+    # what the caller presents.  The 33 enforced operations (39 before M8.2
+    # removed the six analytics/training operations, 45 before the
     # 2026-10-11 unused-code pass removed six) are the full set less the 4
     # health probes; the floor is that measurement, an anti-vacuity guard, not
     # a count.
-    assert len(bare_rejected) >= 39
+    assert len(bare_rejected) >= 33
     assert bare_rejected == signed_rejected
     assert {(path, method) for path, method in operations if path.startswith("/v1/chats")} <= bare_rejected
     # Every signed jobs route rejects an unsigned caller outright.

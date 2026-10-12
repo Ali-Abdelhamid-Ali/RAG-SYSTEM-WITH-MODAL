@@ -14,9 +14,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from scr.DB.models.rag_library import RagLibraryAudit, RagLibraryNode, RagLibraryResource
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
 
+from .audit_log import queue_library_audit
 from .contracts import (
     IndexProfile,
     LibraryAccessDenied,
@@ -479,7 +480,8 @@ def _text(value: str, name: str, limit: int) -> None:
 
 
 def _audit(session: Session, *, actor: LibraryActor, node_id: UUID, action: str) -> None:
-    session.add(RagLibraryAudit(node_id=node_id, actor_user_id=actor.owner_user_id, action=action))
+    # A structured log line after commit since M8.2 (``rag_library_audit`` dropped).
+    queue_library_audit(session, actor_user_id=actor.owner_user_id, action=action, node_id=node_id)
 
 
 def _parent_first_nodes(nodes) -> list[RagLibraryNode]:

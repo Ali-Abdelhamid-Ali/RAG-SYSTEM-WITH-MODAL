@@ -11,6 +11,14 @@ The writers are the ``conversation`` slice's own
 needs proof that the reply is a delivered native answer, which ``answering``
 owns; the composition root passes that slice's verifier to
 ``install_chat_metadata_routes``, so this module never imports ``answering``.
+
+Since M8.2 (2026-10-12) a UI event is not stored: ``chat_events`` was a
+logging table and was dropped.  The event route still creates the
+conversation's ``conversation_state`` row and wakes the model on a committed
+``open``; the event itself is reported as the ``metadata_event`` stage event
+(``status`` ``recorded``/``deduplicated``), and its replay/rate rules are
+kept by the process-local ``NativeConversationEventLedger`` that
+``install_chat_metadata_routes`` installs.
 """
 
 from __future__ import annotations
@@ -28,6 +36,7 @@ from scr.DB.crud.conversation_activity import (
     ConversationActivityRateLimited,
     DeliveredAnswerVerifier,
     NativeConversationActivityRepository,
+    NativeConversationEventLedger,
 )
 from scr.DB.schemas.conversation_activity import NativeChatEventCreate, NativeMessageFeedbackUpsert
 from scr.integrations.api_contracts import (
@@ -69,6 +78,15 @@ def _configured_delivered_answers(request: Request) -> Callable[[Any], Delivered
     return factory
 
 
+def _configured_event_ledger(request: Request) -> NativeConversationEventLedger:
+    """Return the installed event ledger, or refuse like a missing reader."""
+
+    ledger = getattr(request.app.state, "chat_metadata_event_ledger", None)
+    if not isinstance(ledger, NativeConversationEventLedger):
+        raise RuntimeError("native event ledger is not configured")
+    return ledger
+
+
 def _native_conversation_reference(access: Any, facade: Any) -> RavenConversationRef:
     """Resolve bridge channel ownership before a metadata-only native write."""
 
@@ -108,20 +126,32 @@ async def record_chat_event(
     timer = SafeStageTimer.begin("metadata_event", trace_id=getattr(request.state, "request_id", None))
     try:
         native = configured_native_read_facade(request, access=access)
+        ledger = _configured_event_ledger(request)
     except RuntimeError as exc:
         timer.fail(exc)
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
     opened: list[RavenConversationRef] = []
+    outcome: list[str] = []
 
     def write() -> dict[str, str]:
         reference = _native_conversation_reference(access, native)
-        with access.session_factory() as session:
-            with session.begin():
-                status, _ = NativeConversationActivityRepository(session).record_event(
-                    reference=reference,
-                    payload=NativeChatEventCreate(**payload.model_dump()),
-                )
+        event = NativeChatEventCreate(**payload.model_dump())
+        admitted = False
+        try:
+            with access.session_factory() as session:
+                with session.begin():
+                    status, _ = NativeConversationActivityRepository(session).record_event(
+                        reference=reference, payload=event, ledger=ledger,
+                    )
+                    admitted = status == "recorded"
+        except BaseException:
+            # The conversation-state transaction did not commit, so the
+            # admission must not count as a replay or against the bucket.
+            if admitted:
+                ledger.forget(event.event_id)
+            raise
+        outcome.append(status)
         if status == "recorded" and payload.event_type == "open":
             opened.append(reference)
         return {"status": status}
@@ -150,7 +180,7 @@ async def record_chat_event(
         if isinstance(exc, ValueError):
             raise HTTPException(status_code=422, detail="invalid_event") from exc
         raise
-    timer.end()
+    timer.end(**({"status": outcome[0]} if outcome else {}))
     if opened:
         _notify_conversation_opened(request, opened[0])
     return response
@@ -253,8 +283,12 @@ def install_chat_metadata_routes(
 
     ``delivered_answers`` builds, for one database session, the verifier the
     feedback writer needs; the composition root passes ``answering``'s
-    ``AnswerReadModel``.
+    ``AnswerReadModel``.  It also installs the process-local UI event
+    ledger.
     """
 
     app.state.chat_metadata_delivered_answers = delivered_answers
+    # One process-local event ledger per app (M8.2): the replay and rate
+    # rules the dropped ``chat_events`` unique keys used to enforce.
+    app.state.chat_metadata_event_ledger = NativeConversationEventLedger()
     app.include_router(router)

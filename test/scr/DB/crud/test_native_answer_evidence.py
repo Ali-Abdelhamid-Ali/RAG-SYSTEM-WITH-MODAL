@@ -51,16 +51,11 @@ def test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance(m
     from hashlib import sha256
     from types import SimpleNamespace
 
-    from scr.DB.crud.model_runs import ModelRunRepository
     from scr.DB.models import RetrievalResult
     from scr.DB.models.rag_chat_job import RagChatJob
-    from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
     from scr.DB.schemas.native_library import NativeLibrarySelection
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.access.backend_client import StudentAccessContext
 
     owner = "synthetic.student@example.invalid"
-    access = StudentAccessContext(owner, "student", ())
     channel = f"thread-{uuid4().hex}"
     question = verified_source(
         owner=owner, channel=channel, message_id="library-question", content="synthetic library question", role="user"
@@ -69,9 +64,6 @@ def test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance(m
     job_id, run_id = uuid4(), uuid4()
     public_resource, public_version, public_point = uuid4(), uuid4(), uuid4()
     private_resource, private_version, private_point = uuid4(), uuid4(), uuid4()
-    native_ref = RavenMessageRef(
-        owner_user_id=owner, site="synthetic.test", channel_id=channel, message_id=question.message_id
-    )
     with Session(migrated_native_schema) as session:
         session.add(RagChatJob(
             id=job_id, job_key=uuid4().hex * 2, kind="answer", owner_user_id=owner,
@@ -81,16 +73,6 @@ def test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance(m
             rag_library_selection_json=selection.canonical_json,
             rag_library_selection_digest=selection.digest, rag_library_selection_version=1,
         ))
-        analytics = ModelRunRepository(session)
-        analytics.start_model_run(owner=access, payload=ModelRunStart(
-            run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
-            logical_request_id=str(job_id),
-        ))
-        analytics.finish_model_run(
-            owner=access, run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            payload=ModelRunFinish(outcome="succeeded", latency_ms=1),
-        )
         sources = (
             SimpleNamespace(
                 resource_id=public_resource, version_id=public_version, chunk_index=3, page=4,
@@ -104,14 +86,14 @@ def test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance(m
             ),
         )
         rows = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-            job_id=job_id, lease_fence=7, question=question, model_run_id=run_id, sources=sources,
+            job_id=job_id, lease_fence=7, question=question, generation_run_id=run_id, sources=sources,
             cited_labels=("S1", "S2"),
         )
         assert len(rows) == 2
         session.commit()
 
     with Session(migrated_native_schema) as session:
-        stored = list(session.query(RetrievalResult).filter(RetrievalResult.model_run_id == run_id).order_by(RetrievalResult.selected_rank))
+        stored = list(session.query(RetrievalResult).filter(RetrievalResult.raven_query_message_id == question.message_id).order_by(RetrievalResult.selected_rank))
         assert [
             (
                 row.provider, row.collection_name, row.chunk_id, row.document_id,
@@ -189,16 +171,11 @@ def test_native_library_hybrid_retrieval_readback_preserves_nullable_dense_and_r
     from hashlib import sha256
     from types import SimpleNamespace
 
-    from scr.DB.crud.model_runs import ModelRunRepository
     from scr.DB.models import RetrievalResult
     from scr.DB.models.rag_chat_job import RagChatJob
-    from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
     from scr.DB.schemas.native_library import NativeLibrarySelection
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.access.backend_client import StudentAccessContext
 
     owner = f"synthetic.hybrid.{uuid4().hex}@example.invalid"
-    access = StudentAccessContext(owner, "student", ())
     channel = f"thread-{uuid4().hex}"
     question = verified_source(
         owner=owner, channel=channel, message_id="hybrid-question", content="synthetic hybrid question", role="user"
@@ -206,7 +183,6 @@ def test_native_library_hybrid_retrieval_readback_preserves_nullable_dense_and_r
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "b" * 64, chapter_refs=("chapter:verified",))
     job_id, run_id = uuid4(), uuid4()
     resource_id, version_id, point_id = uuid4(), uuid4(), uuid4()
-    native_ref = RavenMessageRef(owner_user_id=owner, site="synthetic.test", channel_id=channel, message_id=question.message_id)
     with Session(migrated_native_schema) as session:
         # ``rag_chat_jobs.owner_user_id`` intentionally has the real external
         # user foreign key.  Seed and remove only this test's fresh marker.
@@ -219,18 +195,8 @@ def test_native_library_hybrid_retrieval_readback_preserves_nullable_dense_and_r
             rag_library_selection_json=selection.canonical_json,
             rag_library_selection_digest=selection.digest, rag_library_selection_version=1,
         ))
-        analytics = ModelRunRepository(session)
-        analytics.start_model_run(owner=access, payload=ModelRunStart(
-            run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
-            logical_request_id=str(job_id),
-        ))
-        analytics.finish_model_run(
-            owner=access, run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            payload=ModelRunFinish(outcome="succeeded", latency_ms=1),
-        )
         row = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-            job_id=job_id, lease_fence=9, question=question, model_run_id=run_id,
+            job_id=job_id, lease_fence=9, question=question, generation_run_id=run_id,
             sources=(SimpleNamespace(
                 resource_id=resource_id, version_id=version_id, chunk_index=2, page=3,
                 scope="private", owner_user_id=owner, score=None, sparse_score=4.25,
@@ -265,26 +231,18 @@ def test_native_library_cross_page_provenance_round_trips_replays_and_rejects_ch
     """The real SQL row keeps immutable cross-page offsets through replay."""
     from hashlib import sha256
 
-    from scr.DB.crud.model_runs import ModelRunRepository
     from scr.DB.crud.native_answer_evidence import NativeAnswerEvidenceConflict
     from scr.DB.models import RetrievalResult
     from scr.DB.models.rag_chat_job import RagChatJob
-    from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
     from scr.DB.schemas.native_library import NativeLibrarySelection
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.access.backend_client import StudentAccessContext
 
     owner = f"synthetic.spans.{uuid4().hex}@example.invalid"
-    access = StudentAccessContext(owner, "student", ())
     channel = f"thread-{uuid4().hex}"
     question = verified_source(
         owner=owner, channel=channel, message_id="span-question", content="synthetic span question", role="user",
     )
     job_id, run_id, resource_id, version_id, point_id = (uuid4() for _ in range(5))
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64, chapter_refs=("chapter:spans",))
-    native_ref = RavenMessageRef(
-        owner_user_id=owner, site="synthetic.test", channel_id=channel, message_id=question.message_id,
-    )
     source = SimpleNamespace(
         resource_id=resource_id, version_id=version_id, chunk_index=2, page=None, pages=(3, 4),
         source_spans=({"page": 3, "start": 0, "end": 5}, {"page": 4, "start": 7, "end": 12}),
@@ -301,18 +259,8 @@ def test_native_library_cross_page_provenance_round_trips_replays_and_rejects_ch
             rag_library_selection_json=selection.canonical_json,
             rag_library_selection_digest=selection.digest, rag_library_selection_version=1,
         ))
-        analytics = ModelRunRepository(session)
-        analytics.start_model_run(owner=access, payload=ModelRunStart(
-            run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
-            logical_request_id=str(job_id),
-        ))
-        analytics.finish_model_run(
-            owner=access, run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-            payload=ModelRunFinish(outcome="succeeded", latency_ms=1),
-        )
         stored = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-            job_id=job_id, lease_fence=9, question=question, model_run_id=run_id, sources=(source,),
+            job_id=job_id, lease_fence=9, question=question, generation_run_id=run_id, sources=(source,),
             cited_labels=("S1",),
         )[0]
         result_id = stored.id
@@ -320,7 +268,7 @@ def test_native_library_cross_page_provenance_round_trips_replays_and_rejects_ch
 
     with Session(migrated_native_schema) as session:
         replayed = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-            job_id=job_id, lease_fence=9, question=question, model_run_id=run_id, sources=(source,),
+            job_id=job_id, lease_fence=9, question=question, generation_run_id=run_id, sources=(source,),
             cited_labels=("S1",),
         )
         assert replayed[0].id == result_id
@@ -329,7 +277,7 @@ def test_native_library_cross_page_provenance_round_trips_replays_and_rejects_ch
         )})
         with pytest.raises(NativeAnswerEvidenceConflict, match="immutable provenance"):
             NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
-                job_id=job_id, lease_fence=9, question=question, model_run_id=run_id, sources=(conflicting,),
+                job_id=job_id, lease_fence=9, question=question, generation_run_id=run_id, sources=(conflicting,),
                 cited_labels=("S1",),
             )
         session.rollback()
@@ -374,7 +322,7 @@ def _record_without_a_session(*, sources, cited_labels):
         message_id="validation-question", content="synthetic question", role="user",
     )
     return NativeAnswerEvidenceRepository(_UntouchableSession()).record_native_library_retrieval_results(
-        job_id=uuid4(), lease_fence=1, question=question, model_run_id=uuid4(),
+        job_id=uuid4(), lease_fence=1, question=question, generation_run_id=uuid4(),
         sources=sources, cited_labels=cited_labels,
     )
 
@@ -420,24 +368,23 @@ def test_cited_labels_are_required_with_no_default() -> None:
     )
     with pytest.raises(TypeError, match="cited_labels"):
         NativeAnswerEvidenceRepository(_UntouchableSession()).record_native_library_retrieval_results(  # type: ignore[call-arg]
-            job_id=uuid4(), lease_fence=1, question=question, model_run_id=uuid4(),
+            job_id=uuid4(), lease_fence=1, question=question, generation_run_id=uuid4(),
             sources=(_labelled_source(1),),
         )
 
 
 def _seed_cited_answer(session, *, owner: str, sources_count: int, lease_fence: int = 5):
-    """Seed a generating library job, its succeeded run and ``sources_count`` resources."""
+    """Seed a generating library job and ``sources_count`` resources.
+
+    No ``model_runs`` row since M8.2: the run id is the in-process id of the
+    model call, used only to key the deterministic retrieval row ids.
+    """
     from hashlib import sha256
 
-    from scr.DB.crud.model_runs import ModelRunRepository
     from scr.DB.models.rag_chat_job import RagChatJob
     from scr.DB.models.rag_library import RagLibraryResource
-    from scr.DB.schemas.model_run import ModelRunFinish, ModelRunStart
     from scr.DB.schemas.native_library import NativeLibrarySelection
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-    from scr.stores.access.backend_client import StudentAccessContext
 
-    access = StudentAccessContext(owner, "student", ())
     channel = f"thread-{uuid4().hex}"
     question = verified_source(
         owner=owner, channel=channel, message_id=f"cited-question-{uuid4().hex[:8]}",
@@ -445,7 +392,6 @@ def _seed_cited_answer(session, *, owner: str, sources_count: int, lease_fence: 
     )
     selection = NativeLibrarySelection.from_values(course_ref="course/" + "c" * 64, chapter_refs=("chapter:cited",))
     job_id, run_id = uuid4(), uuid4()
-    native_ref = RavenMessageRef(owner_user_id=owner, site="synthetic.test", channel_id=channel, message_id=question.message_id)
     session.add(RagChatJob(
         id=job_id, job_key=uuid4().hex * 2, kind="answer", owner_user_id=owner,
         site="synthetic.test", channel_id=channel, question_message_id=question.message_id,
@@ -454,16 +400,6 @@ def _seed_cited_answer(session, *, owner: str, sources_count: int, lease_fence: 
         rag_library_selection_json=selection.canonical_json,
         rag_library_selection_digest=selection.digest, rag_library_selection_version=1,
     ))
-    runs = ModelRunRepository(session)
-    runs.start_model_run(owner=access, payload=ModelRunStart(
-        run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-        invocation_kind="answer", provider="synthetic-provider", configured_model="synthetic-model",
-        logical_request_id=str(job_id),
-    ))
-    runs.finish_model_run(
-        owner=access, run_id=run_id, native_ref=native_ref, native_source_revision=question.source_revision,
-        payload=ModelRunFinish(outcome="succeeded", latency_ms=1),
-    )
     sources = []
     for rank in range(1, sources_count + 1):
         resource_id = uuid4()
@@ -517,7 +453,7 @@ def test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit(migra
         seeded = _seed_cited_answer(session, owner=owner, sources_count=3)
         rows = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
             job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
-            model_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S2",),
+            generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S2",),
         )
         assert [(row.selected_rank, row.cited) for row in rows] == [(1, False), (2, True), (3, False)]
         row_ids = [row.id for row in rows]
@@ -528,13 +464,13 @@ def test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit(migra
     with Session(migrated_native_schema) as session:
         replayed = NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
             job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
-            model_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S2",),
+            generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S2",),
         )
         assert [row.id for row in replayed] == row_ids
         with pytest.raises(NativeAnswerEvidenceConflict, match="immutable provenance"):
             NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
                 job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
-                model_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S1",),
+                generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=("S1",),
             )
         session.rollback()
 
@@ -548,7 +484,7 @@ def test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit(migra
         by_reply = repository.list_delivered_native_library_citations_for_reply(
             answer=_reply_ref(seeded, owner, reply_id),
         )
-        stored = session.query(RetrievalResult).filter(RetrievalResult.model_run_id == seeded.run_id).all()
+        stored = session.query(RetrievalResult).filter(RetrievalResult.raven_query_message_id == seeded.question.message_id).all()
 
     for citations in (by_question, by_reply):
         assert [(citation.label, citation.rank, citation.title) for citation in citations] == [
@@ -567,7 +503,7 @@ def test_an_answer_that_cites_nothing_displays_no_citation(migrated_native_schem
         seeded = _seed_cited_answer(session, owner=owner, sources_count=2)
         NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
             job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
-            model_run_id=seeded.run_id, sources=seeded.sources, cited_labels=(),
+            generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=(),
         )
         _deliver(session, seeded, reply_id=reply_id)
         session.commit()
@@ -581,7 +517,7 @@ def test_an_answer_that_cites_nothing_displays_no_citation(migrated_native_schem
         assert repository.native_library_citation_state_for_reply(
             answer=_reply_ref(seeded, owner, reply_id),
         ) == "available"
-        stored = session.query(RetrievalResult).filter(RetrievalResult.model_run_id == seeded.run_id).all()
+        stored = session.query(RetrievalResult).filter(RetrievalResult.raven_query_message_id == seeded.question.message_id).all()
     assert sorted((row.selected_rank, row.cited) for row in stored) == [(1, False), (2, False)]
 
 
@@ -600,8 +536,8 @@ def test_invalid_cited_labels_write_no_row(migrated_native_schema) -> None:
             with pytest.raises(NativeAnswerEvidenceConflict):
                 NativeAnswerEvidenceRepository(session).record_native_library_retrieval_results(
                     job_id=seeded.job_id, lease_fence=seeded.lease_fence, question=seeded.question,
-                    model_run_id=seeded.run_id, sources=seeded.sources, cited_labels=cited_labels,
+                    generation_run_id=seeded.run_id, sources=seeded.sources, cited_labels=cited_labels,
                 )
             session.commit()
     with Session(migrated_native_schema) as session:
-        assert session.query(RetrievalResult).filter(RetrievalResult.model_run_id == seeded.run_id).count() == 0
+        assert session.query(RetrievalResult).filter(RetrievalResult.raven_query_message_id == seeded.question.message_id).count() == 0

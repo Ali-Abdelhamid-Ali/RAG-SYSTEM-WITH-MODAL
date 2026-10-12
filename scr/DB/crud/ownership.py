@@ -1,17 +1,17 @@
-"""Owner-scope primitives shared by the conversation, answering and analytics stores.
+"""Owner-scope primitives shared by the conversation and answering stores.
 
 These two names outlived the retired legacy projection they were first written
 for, so they live here rather than in any one slice's repository:
 
 * ``ChatNotFound`` is the owner-scoped "absent or not yours" refusal.  Native
-  memory (``memory.py``) and the job ledger (``jobs.py``) raise it, and the
-  analytics repository both raises and catches it.  It is a ``PermissionError``
-  so every route that maps ``PermissionError`` to 404 keeps doing so.
+  memory (``memory.py``) and the job ledger (``jobs.py``) raise it.  It is a
+  ``PermissionError`` so every route that maps ``PermissionError`` to 404
+  keeps doing so.
 * ``DevSessionOwner`` is the validated owner value for rows written by the
-  retired local-anonymous development chat.  ``model_runs``, ``chat_events``
-  and ``user_memory_facts`` still carry a ``dev_session_id`` column, and the
-  administrator analytics report can still scope a window to one digest, so
-  the analytics repository keeps discriminating on this type.
+  retired local-anonymous development chat.  ``user_memory_facts`` still
+  carries a ``dev_session_id`` column.  (The analytics repository that also
+  discriminated on it was removed with ``model_runs`` and ``chat_events`` in
+  M8.2, 2026-10-12.)
 
 Both previously lived in ``crud/chat.py`` and ``crud/dev_session.py``, which
 were deleted with the legacy (non-native) persistence mode.  The class objects

@@ -167,7 +167,9 @@ def test_native_postflight_accepts_only_the_retained_metadata_contract(monkeypat
     assert f"revision={module.EXPECTED_REVISION}" in output
     assert "table=rag_chat_jobs columns_ok=" in output
     assert "table=messages" not in output
-    assert "trigger=rag_model_runs_provenance_insert verified" in output
+    assert "trigger=rag_retrieval_results_provenance_insert verified" in output
+    # M8.2: the dropped trace tables' triggers are no longer required.
+    assert "rag_model_runs" not in output and "rag_chat_events" not in output
     assert engine.disposed is True
 
 
@@ -178,10 +180,17 @@ def test_postflight_fails_closed_for_stale_revision_and_missing_owned_column(mon
         module.main()
     assert stale.disposed is True
 
-    missing = _run_main(monkeypatch, module, missing_column=("model_runs", "raven_answer_message_id"))
-    with pytest.raises(RuntimeError, match="required owned columns are missing from model_runs"):
+    missing = _run_main(monkeypatch, module, missing_column=("retrieval_results", "cited"))
+    with pytest.raises(RuntimeError, match="required owned columns are missing from retrieval_results"):
         module.main()
     assert missing.disposed is True
+
+    # A schema that still has a trace table is not the required head (M8.2).
+    for table in ("model_runs", "chat_events", "training_examples", "rag_library_audit"):
+        stale_trace = _run_main(monkeypatch, module, present_legacy_table=table)
+        with pytest.raises(RuntimeError, match=f"retired trace table {table} is still present"):
+            module.main()
+        assert stale_trace.disposed is True
 
     legacy = _run_main(monkeypatch, module, present_legacy_table="messages")
     with pytest.raises(RuntimeError, match="retired legacy projection messages is still present"):
@@ -194,7 +203,7 @@ def test_postflight_fails_closed_when_a_provenance_trigger_differs(monkeypatch) 
     malformed = {
         "ACTION_TIMING": "AFTER",
         "EVENT_MANIPULATION": "INSERT",
-        "EVENT_OBJECT_TABLE": "model_runs",
+        "EVENT_OBJECT_TABLE": "retrieval_results",
         "ACTION_STATEMENT": "BEGIN RAVEN_PROVENANCE_KEY; END",
     }
     engine = _run_main(monkeypatch, module, trigger_override=malformed)
@@ -225,10 +234,9 @@ def test_native_postflight_reads_only_the_guarded_disposable_native_head(
     module.main()
 
     output = capsys.readouterr().out
-    # The fixture upgrades to ``head``, which is now ``20261015_retrieval_cited``.
-    # The verifier accepts only revisions in its compatible set.  That set is
-    # the required head alone: ``retrieval_results.cited`` exists only from
-    # this head on, so every older head is refused rather than reported ready.
-    assert "revision=20261015_retrieval_cited" in output
-    assert module.COMPATIBLE_REVISIONS == frozenset({"20261015_retrieval_cited"})
+    # The fixture upgrades to ``head``, which is now
+    # ``20261016_drop_trace_tables`` (M8.2).  The verifier accepts only
+    # revisions in its compatible set, which is the required head alone.
+    assert "revision=20261016_drop_trace_tables" in output
+    assert module.COMPATIBLE_REVISIONS == frozenset({"20261016_drop_trace_tables"})
     assert "table=rag_chat_jobs columns_ok=" in output

@@ -775,3 +775,45 @@ def test_ingestion_tracing_is_off_by_default_and_needs_an_exporter(tmp_path: Pat
         assert isinstance(built, BoundedIngestionTraceSink) and called == ["exporter"]
     finally:
         built.close()
+
+
+# ---------------------------------------------------------------------------
+# M8.2: model runs captured in process (``model_runs`` was dropped)
+# ---------------------------------------------------------------------------
+
+
+def test_model_runs_reach_the_record_through_the_fact_buffer_bounded_per_job() -> None:
+    from scr.trace_export import JobTraceFactBuffer, JobTraceRecord, ModelRunFact
+
+    buffer = JobTraceFactBuffer()
+    job_id = uuid4()
+    runs = [ModelRunFact(run_id=uuid4(), invocation_kind="answer", outcome="succeeded", max_tokens=16) for _ in range(20)]
+    for run in runs:
+        buffer.record_model_run(str(job_id), run)
+    buffer.record_model_run(job_id, object())      # not a fact: ignored
+    buffer.record_model_run(None, runs[0])          # no job id: ignored
+    buffer.record_model_run("not-a-uuid", runs[0])  # never raises
+    facts = buffer.take(job_id)
+    assert facts is not None and facts.model_runs == runs[:16]
+    record = facts.apply(JobTraceRecord(
+        job_id=job_id, kind="answer", state="delivered", owner_user_id="o", site="s", channel_id="c", question_message_id="q",
+    ))
+    assert record.model_runs == tuple(runs[:16])
+    assert NULL_JOB_TRACE_SINK.record_model_run(job_id, runs[0]) is None
+
+
+def test_a_model_run_span_carries_the_request_parameters() -> None:
+    from scr.trace_export import JobTraceRecord, ModelRunFact, build_job_trace
+
+    job_id = uuid4()
+    now = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    trace = build_job_trace(JobTraceRecord(
+        job_id=job_id, kind="answer", state="delivered", owner_user_id="o", site="s", channel_id="c",
+        question_message_id="q", accepted_at=now,
+        model_runs=(ModelRunFact(
+            run_id=uuid4(), invocation_kind="answer", outcome="succeeded", started_at=now, completed_at=now,
+            max_tokens=512, temperature=0.2, has_image=False,
+        ),),
+    ))
+    (span,) = [item for item in trace.spans if item.name == "model_run"]
+    assert (span.attributes["max_tokens"], span.attributes["temperature"], span.attributes["has_image"]) == (512, 0.2, False)

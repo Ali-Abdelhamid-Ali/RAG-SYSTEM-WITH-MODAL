@@ -6,24 +6,13 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 
+import scr.integrations.api_contracts as api_contracts
 from scr.integrations.api_contracts import (
-    AnalyticsChatEventsResponse,
-    AnalyticsChatMetricsResponse,
-    AnalyticsLatencyResponse,
-    AnalyticsModelRunsResponse,
-    AnalyticsPeakHourResponse,
-    AnalyticsQuestionScopeResponse,
-    AnalyticsRunOutcomesResponse,
-    AnalyticsSummaryResponse,
-    AnalyticsUsageResponse,
-    AnalyticsWindowResponse,
     ChatHeaderResponse,
     ChatMessageResponse,
     MemoryFactCreatePayload,
     NativeConversationReferenceResponse,
     NativeMessageReferenceResponse,
-    TrainingReviewItemResponse,
-    TrainingNativeLineageResponse,
 )
 
 
@@ -72,33 +61,14 @@ def test_chat_contracts_expose_exactly_the_native_identity() -> None:
         ChatMessageResponse(source="legacy", message_id=uuid4(), role="user", content="question", timestamp="now")
 
 
-def test_analytics_and_training_contracts_reject_lineage_or_count_mismatch() -> None:
-    summary = AnalyticsSummaryResponse(
-        window=AnalyticsWindowResponse(start_at="2026-10-01T00:00:00Z", end_at="2026-10-02T00:00:00Z"),
-        chat_events=AnalyticsChatEventsResponse(count=1, open_count=1, observed_unique_sessions=1, observed_focus_seconds=0, focus_pair_count=0, focus_unmatched_count=1),
-        questions=2,
-        question_scope=AnalyticsQuestionScopeResponse(legacy_projection_count=0, native_accepted_count=2, native_basis="accepted_native_answer_jobs"),
-        model_runs=AnalyticsModelRunsResponse(
-            count=1,
-            outcomes=AnalyticsRunOutcomesResponse(succeeded=1, failed=0, uncertain=0, started=0, cancelled=0),
-            usage=AnalyticsUsageResponse(known_run_count=0, unknown_run_count=1, input_unknown_count=1, output_unknown_count=1, total_unknown_count=1),
-        ),
-        latency_ms=AnalyticsLatencyResponse(sample_count=0, scope="gateway_call_only"),
-        peak_hours=[AnalyticsPeakHourResponse(timezone="Africa/Khartoum", hour_start="2026-10-01T12:00:00Z", event_count=1, observed_unique_sessions=1)],
-        chats=[AnalyticsChatMetricsResponse(source="native", native_conversation=NativeConversationReferenceResponse(site="raven.localhost", conversation_channel_id="thread-a"), event_count=1, open_count=1, observed_unique_sessions=1, question_count=2, model_run_count=1)],
-    )
-    assert summary.questions == 2
-    with pytest.raises(ValueError):
-        summary.model_copy(update={"questions": 1}).validate_question_provenance_total()
+def test_the_analytics_and_training_contracts_left_with_their_routes() -> None:
+    """M8.2 (2026-10-12): the administrator report and training routes, and
+    their wire contracts, were removed with ``model_runs``, ``chat_events``
+    and ``training_examples``."""
 
-    lineage = TrainingNativeLineageResponse(site="raven.localhost", conversation_channel_id="thread-a", question_message_id="question-a", answer_message_id="answer-a")
-    assert TrainingReviewItemResponse(example_id=uuid4(), dataset_version="v1", prompt="q", completion="a", review_state="pending", eligible=False, review_version=0, source="native", native_lineage=lineage).native_lineage == lineage
-    with pytest.raises(ValidationError):
-        TrainingReviewItemResponse(example_id=uuid4(), dataset_version="v1", prompt="q", completion="a", review_state="pending", eligible=False, review_version=0, source="native")
-    with pytest.raises(ValidationError):
-        TrainingReviewItemResponse(example_id=uuid4(), dataset_version="v1", prompt="q", completion="a", review_state="pending", eligible=False, review_version=0, source="legacy")
-    with pytest.raises(ValidationError):
-        AnalyticsChatMetricsResponse(source="legacy", chat_id=uuid4(), event_count=1, open_count=1, observed_unique_sessions=1, question_count=2, model_run_count=1)
+    names = {name for name in dir(api_contracts) if not name.startswith("__")}
+    assert not {name for name in names if name.startswith(("Analytics", "Training", "_Training"))} - {"AnalyticsReceipt"}
+    assert "ModelRunReviewState" not in names
 
 
 # --- Transport and repository limits must be one limit --------------------
@@ -106,7 +76,6 @@ def test_analytics_and_training_contracts_reject_lineage_or_count_mismatch() -> 
 import ast
 import inspect as _inspect
 
-from scr.DB.schemas.analytics import MessageFeedbackUpsert
 from scr.DB.schemas.conversation_activity import NativeMessageFeedbackUpsert
 from scr.DB.validation import (
     MAX_ANALYTICS_DETAIL_BYTES,
@@ -179,9 +148,6 @@ def test_an_arabic_feedback_detail_the_api_accepts_is_accepted_by_the_repository
     payload = MessageFeedbackPayload(feedback="dislike", detail=detail)
     assert validate_analytics_detail(payload.detail) == detail
     assert NativeMessageFeedbackUpsert(**payload.model_dump()).detail == detail
-    assert MessageFeedbackUpsert(
-        chat_id=uuid4(), message_id=uuid4(), **payload.model_dump()
-    ).detail == detail
 
 
 def test_an_over_long_arabic_feedback_detail_is_refused_by_the_api() -> None:
@@ -198,9 +164,6 @@ def test_an_arabic_suggested_answer_the_api_accepts_is_accepted_by_the_repositor
     payload = MessageFeedbackPayload(feedback="dislike", suggested_answer=suggested)
     assert validate_feedback_suggested_answer(payload.suggested_answer) == suggested
     assert NativeMessageFeedbackUpsert(**payload.model_dump()).suggested_answer == suggested
-    assert MessageFeedbackUpsert(
-        chat_id=uuid4(), message_id=uuid4(), **payload.model_dump()
-    ).suggested_answer == suggested
     with pytest.raises(ValidationError):
         MessageFeedbackPayload(suggested_answer=_arabic_bytes(MAX_FEEDBACK_SUGGESTED_ANSWER_BYTES + 2))
 

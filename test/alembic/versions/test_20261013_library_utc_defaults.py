@@ -167,11 +167,15 @@ def test_migrated_library_timestamp_columns_are_datetime_microsecond_utc(
         normalized = str(default).replace(" ", "").lower()
         assert normalized.startswith("utc_timestamp(6)"), f"{table}.{column} default is {default!r}"
         observed.setdefault(table, set()).add(column)
-    assert observed == DEFAULTED
+    # ``rag_library_audit`` (in ``DEFAULTED``: this revision repaired it) was
+    # dropped at the head by ``20261016_drop_trace_tables`` (M8.2).
+    assert observed == {table: columns for table, columns in DEFAULTED.items() if table != "rag_library_audit"}
     # The repair must not have changed any column's nullability.
     nullability = {(table, column): nullable for table, column, _p, _d, nullable in rows}
     assert nullability[("rag_library_search_leases", "expires_at")] == "NO"
     assert nullability[("rag_library_jobs", "completed_at")] == "YES"
     for table, columns in DEFAULTED.items():
+        if table == "rag_library_audit":
+            continue
         for column in columns:
             assert nullability[(table, column)] == "NO"

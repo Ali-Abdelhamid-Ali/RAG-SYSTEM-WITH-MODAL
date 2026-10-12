@@ -71,7 +71,6 @@ STUDENT_A = "api.flow.student.a@example.invalid"
 STUDENT_B = "api.flow.student.b@example.invalid"
 MODERATOR = "api.flow.moderator@example.invalid"
 OUTSIDER = "api.flow.outsider@example.invalid"
-REVIEWER = "api.flow.reviewer@example.invalid"
 DEV_SERVICE_TOKEN = "t" * 40
 
 INBOUND_PURPOSES = (
@@ -188,8 +187,6 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         "RAVEN_BRIDGE_CALLBACK_URL": CALLBACK_URL,
         "RAVEN_BRIDGE_CALLBACK_TOKEN": "b" * 40,
         "RAVEN_BRIDGE_CALLBACK_HOST": BRIDGE_AUTHORITY,
-        "RAVEN_ANALYTICS_ADMIN_REVIEWER_USER_ID": REVIEWER,
-        "RAVEN_ANALYTICS_ADMIN_CURSOR_SECRET": "a" * 48,
         "RAVEN_LIBRARY_EXACT_MEDMO_TOKENIZER_ENABLED": "false",
     }
     keyring = write_keyring(tmp_path / "api-flow-keyring.json")
@@ -512,14 +509,6 @@ class ApiSession:
                         f"chat {row.kind}: {row.state} attempts={row.attempts} failure={row.failure_kind} "
                         f"available={offset(row.available_at)} lease={offset(row.lease_expires_at)} "
                         f"reply={'set' if row.raven_reply_message_id else '-'}"
-                    )
-                for row in session.execute(text(
-                    "SELECT invocation_kind, outcome, failure_kind, raven_answer_message_id FROM model_runs "
-                    "ORDER BY started_at, id"
-                )).all():
-                    lines.append(
-                        f"model_run {row.invocation_kind}: {row.outcome} failure={row.failure_kind} "
-                        f"answer_bound={'yes' if row.raven_answer_message_id else 'no'}"
                     )
                 if self.runtime.library:
                     for row in session.execute(text(

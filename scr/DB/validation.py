@@ -30,7 +30,6 @@ MAX_RAVEN_IDENTIFIER_LENGTH = 255
 # and ``scr/integrations/streaming/contracts.py`` and
 # ``scr/DB/schemas/native_library.py`` each declared the answer vocabularies.
 MemoryFactKind = Literal["preference", "profile"]
-ModelRunReviewState = Literal["pending", "approved", "rejected"]
 ChatEventType = Literal["open", "focus", "blur", "close"]
 MessageFeedbackValue = Literal["like", "dislike"]
 # The terminal answer decision, persisted in the job ledger and carried on the
@@ -54,7 +53,6 @@ MAX_FEEDBACK_REASON_CODE_LENGTH = 64
 MAX_FEEDBACK_SUGGESTED_ANSWER_BYTES = 12_000
 VALID_MODEL_RUN_KINDS = frozenset({"answer", "title", "summary", "query_rewrite"})
 VALID_MODEL_RUN_OUTCOMES = frozenset({"started", "succeeded", "failed", "cancelled", "uncertain"})
-VALID_MODEL_RUN_REVIEW_STATES = frozenset(get_args(ModelRunReviewState))
 VALID_MODEL_RUN_USAGE_SOURCES = frozenset({"upstream_reported", "gateway_reported", "unavailable"})
 VALID_CHAT_EVENT_TYPES = frozenset(get_args(ChatEventType))
 VALID_MESSAGE_FEEDBACK_VALUES = frozenset(get_args(MessageFeedbackValue))

@@ -29,7 +29,7 @@ import pytest
 from sqlalchemy import create_engine, inspect, make_url, text
 
 from scr.DB.migration import (
-    CLEAR_REFERENCE, IDENTITY_COLUMNS, PURGE_ROW, RETAIN_ROW, purge_retired_identity,
+    CLEAR_REFERENCE, IDENTITY_COLUMNS, PURGE_ROW, RETAIN_ROW, RETIRED_TRACE_TABLES, purge_retired_identity,
 )
 
 
@@ -158,7 +158,9 @@ def test_the_revision_reaches_every_table_through_the_ownership_guard() -> None:
     # Every table the offline list names is one the identity registry knows,
     # so the two cannot drift apart.
     offline_tables = {table for table, _name in _assignment("_OFFLINE_KNOWN_ERP_FOREIGN_KEYS")}
-    assert offline_tables == {table for table, _c, _r in IDENTITY_COLUMNS}
+    # ... plus the four trace tables ``20261016_drop_trace_tables`` dropped
+    # later (M8.2): their rules left the registry, the applied revision stays.
+    assert offline_tables == {table for table, _c, _r in IDENTITY_COLUMNS} | RETIRED_TRACE_TABLES
     assert _assignment("_LEASES") == "rag_library_search_leases"
     assert {table for table, _column, _index in _assignment("_REPLACEMENT_INDEXES")} <= offline_tables
 
@@ -187,22 +189,29 @@ def test_no_owned_table_keeps_a_foreign_key_into_the_erp_after_the_cutover(
                 "  AND kcu.REFERENCED_TABLE_NAME IS NOT NULL"
             )
         ).all()
+        # ``training_examples`` and ``rag_library_audit`` (two of the three
+        # replacement-index tables) were dropped by ``20261016`` (M8.2).
+        present = set(inspect(connection).get_table_names())
         indexes = {
             table: {index["name"] for index in inspect(connection).get_indexes(table)}
             for table in (*REPLACEMENT_INDEXES, "rag_library_versions")
+            if table in present
         }
 
     external = [row for row in keys if str(row[3]).startswith("tab")]
     assert external == [], f"foreign keys into the ERP survived the cutover: {external}"
-    # The twelve keys *between our own tables* are the point of owning the
-    # database -- they must all still be there and still be enforced.
-    assert len(keys) == 12
+    # The keys *between our own tables* are the point of owning the database
+    # -- they must all still be there and still be enforced.  There were
+    # twelve; ``20261016_drop_trace_tables`` (M8.2) dropped the six that
+    # belonged to or pointed at the trace tables, leaving the library's six.
+    assert len(keys) == 6
     assert {row[3] for row in keys} <= {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
-        "model_runs", "message_feedback",
     }
 
     for table, index_name in REPLACEMENT_INDEXES.items():
+        if table not in indexes:
+            continue
         assert index_name in indexes[table], f"{table} lost its replacement index"
     assert LIBRARY_REPLACEMENT_INDEXES <= indexes["rag_library_versions"]
     # InnoDB's auto-created foreign-key index was named after the column.
@@ -276,23 +285,26 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261015_retrieval_cited"
+    assert revision == "20261016_drop_trace_tables"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)
-    assert len(keys) == 12
-    # The retired projections must stay retired on a fresh database too.
+    assert len(keys) == 6
+    # The retired projections must stay retired on a fresh database too, and
+    # so must the trace tables ``20261016_drop_trace_tables`` dropped (M8.2).
     assert {"chats", "messages"}.isdisjoint(tables)
     assert {
-        "rag_chat_jobs", "user_memory_facts", "model_runs", "chat_events", "message_feedback",
-        "retrieval_results", "training_examples", "rag_library_nodes", "rag_library_resources",
-        "rag_library_versions", "rag_library_jobs", "rag_library_audit",
+        "rag_chat_jobs", "user_memory_facts", "message_feedback",
+        "retrieval_results", "rag_library_nodes", "rag_library_resources",
+        "rag_library_versions", "rag_library_jobs",
         "rag_library_search_leases", "rag_alembic_version",
     } == tables
     # The provenance and owner triggers are the application-level enforcement
     # that survives; losing them here would mean the standalone path is weaker
-    # than the co-tenanted one.
-    assert triggers == 12
+    # than the co-tenanted one.  Six remain: the owner pair on
+    # ``user_memory_facts`` and the provenance pairs on ``message_feedback``
+    # and ``retrieval_results``.
+    assert triggers == 6
 
 
 @pytest.mark.non_rag_mariadb
@@ -314,7 +326,7 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
 
     from sqlalchemy.orm import Session
 
-    from scr.DB.models import RagChatJob, RagLibraryAudit, RagLibraryResource, RagLibraryVersion
+    from scr.DB.models import RagChatJob, RagLibraryResource, RagLibraryVersion
 
     retired = f"retired.student.{uuid4().hex[:8]}@example.invalid"
     keeper = f"kept.student.{uuid4().hex[:8]}@example.invalid"
@@ -351,7 +363,6 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
             id=uuid4(), resource_id=owned.id, version_number=1, original_retention="private",
             created_by_user_id=retired, approved_by_user_id=None,
         )
-        audit = RagLibraryAudit(id=uuid4(), actor_user_id=retired, action="retention-probe")
         job = RagChatJob(
             id=uuid4(), job_key=f"probe-{uuid4().hex}", kind="answer", owner_user_id=retired,
             site="probe.invalid", channel_id=f"channel-{uuid4().hex[:8]}",
@@ -362,10 +373,12 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
             site="probe.invalid", channel_id=f"channel-{uuid4().hex[:8]}",
             question_message_id=f"message-{uuid4().hex[:8]}",
         )
-        session.add_all([approved, child, audit, job, kept_job])
+        # ``rag_library_audit`` (also RESTRICT) was dropped in M8.2; library
+        # audit is a log line now, outside the purge.
+        session.add_all([approved, child, job, kept_job])
         owned_id, authored_id, untouched_id = owned.id, authored.id, untouched.id
-        approved_id, child_id, audit_id, job_id, kept_job_id = (
-            approved.id, child.id, audit.id, job.id, kept_job.id,
+        approved_id, child_id, job_id, kept_job_id = (
+            approved.id, child.id, job.id, kept_job.id,
         )
 
     with migrated_native_schema.begin() as connection:
@@ -389,9 +402,6 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
         retained_resource = session.get(RagLibraryResource, authored_id)
         assert retained_resource is not None
         assert retained_resource.created_by_user_id == retired
-        retained_audit = session.get(RagLibraryAudit, audit_id)
-        assert retained_audit is not None
-        assert retained_audit.actor_user_id == retired
 
         # --- the other identity is untouched --------------------------------
         assert session.get(RagLibraryResource, untouched_id) is not None
@@ -402,7 +412,6 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
     assert report["rag_library_resources.owner_user_id"] == 1
     assert report["rag_chat_jobs.owner_user_id"] == 1
     assert report["rag_library_versions.approved_by_user_id"] == 1
-    assert report["retained.rag_library_audit.actor_user_id"] == 1
     # ``owned`` was deleted, so only ``authored`` is still counted as retained.
     assert report["retained.rag_library_resources.created_by_user_id"] == 1
     assert all(count > 0 for count in report.values())
@@ -417,7 +426,6 @@ def test_the_retention_sweep_reproduces_cascade_set_null_and_restrict_on_real_ro
         again = purge_retired_identity(connection, retired)
     assert "rag_library_resources.owner_user_id" not in again
     assert "rag_chat_jobs.owner_user_id" not in again
-    assert again["retained.rag_library_audit.actor_user_id"] == 1
     assert again["retained.rag_library_resources.created_by_user_id"] == 1
 
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}

@@ -19,8 +19,10 @@ def test_inventory_is_deterministic_and_never_claims_execution() -> None:
 
 def test_inventory_contains_every_active_native_table_and_column_evidence_plan() -> None:
     inventory = build_inventory()
-    expected_tables = {"rag_chat_jobs", "user_memory_facts", "model_runs", "chat_events", "message_feedback", "retrieval_results", "training_examples"}
+    expected_tables = {"rag_chat_jobs", "user_memory_facts", "message_feedback", "retrieval_results"}
     assert expected_tables <= set(inventory["models"])
+    # M8.2 (2026-10-12): the pure logging tables have no model any more.
+    assert {"model_runs", "chat_events", "training_examples", "rag_library_audit"}.isdisjoint(inventory["models"])
     for table in expected_tables - {"retrieval_results"}:
         assert all(
             spec["planned_evidence"] in {"repository_commit_readback", "synthetic_storage_contract_or_expected_null"}

@@ -11,10 +11,11 @@ from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from scr.DB.models.rag_library import (
-    RagLibraryAudit, RagLibraryJob, RagLibraryNode, RagLibraryResource,
+    RagLibraryJob, RagLibraryNode, RagLibraryResource,
     RagLibrarySearchLease, RagLibraryVersion,
 )
 from scr.DB.models.base import utc_now
+from .audit_log import queue_library_audit
 from .contracts import (
     AcademicNodeInput, ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryAccessDenied, LibraryActor,
     LibraryConflict, LibraryCorrelation, LibraryNotFound, ResourceDraft, SearchLease, VersionDraft,
@@ -1109,7 +1110,12 @@ class LibraryRepository:
         return tuple(result), truncated, common_chunking, common_fingerprint
 
     def _audit(self, actor: LibraryActor, *, action: str, resource_id: UUID | None = None, version_id: UUID | None = None, node_id: UUID | None = None) -> None:
-        self._session.add(RagLibraryAudit(resource_id=resource_id, version_id=version_id, node_id=node_id, actor_user_id=actor.owner_user_id, action=action))
+        # ``rag_library_audit`` was dropped (M8.2, 2026-10-12): the event is
+        # a structured log line emitted after this transaction commits.
+        queue_library_audit(
+            self._session, actor_user_id=actor.owner_user_id, action=action,
+            resource_id=resource_id, version_id=version_id, node_id=node_id,
+        )
 
     @staticmethod
     def _validated_correlation(correlation: LibraryCorrelation | None) -> tuple[str | None, str | None, str | None]:

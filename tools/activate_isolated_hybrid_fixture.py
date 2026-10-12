@@ -24,13 +24,13 @@ from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from scr.DB.models import (
-    RagLibraryAudit,
     RagLibraryJob,
     RagLibraryResource,
     RagLibrarySearchLease,
     RagLibraryVersion,
 )
 from scr.DB.models.base import utc_now
+from scr.stores.library.audit_log import queue_library_audit
 from scr.stores.library.hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_STUDENT_COLLECTION,
@@ -354,10 +354,12 @@ def activate(*, session_factory: sessionmaker[Session], proof: FixtureProof, rec
         )
         _write_new_receipt(receipt_path, receipt)
         dense.state, hybrid.state, resource.active_version_id = "superseded", "active", hybrid.id
-        session.add(RagLibraryAudit(
-            resource_id=resource.id, version_id=hybrid.id, actor_user_id=proof.owner_user_id,
-            action=receipt.audit_action,
-        ))
+        # ``rag_library_audit`` was dropped in M8.2: the action is a
+        # ``rag.library.audit`` log line once this transaction commits.
+        queue_library_audit(
+            session, actor_user_id=proof.owner_user_id, action=receipt.audit_action,
+            resource_id=resource.id, version_id=hybrid.id,
+        )
     return receipt
 
 
@@ -373,17 +375,40 @@ def restore(*, session_factory: sessionmaker[Session], receipt_path: Path) -> No
     with session_factory.begin() as session:
         _assert_isolated_fixture_database(session)
         resource, dense, hybrid = _locked_fixture_for_restore(session, proof, receipt)
-        latest = session.scalar(
-            select(RagLibraryAudit).where(RagLibraryAudit.resource_id == resource.id)
-            .order_by(RagLibraryAudit.occurred_at.desc(), RagLibraryAudit.id.desc()).with_for_update().limit(1)
+        # The CAS used to read the latest ``rag_library_audit`` row; that
+        # table was dropped in M8.2.  Every library mutation of this resource
+        # writes a version or a job, so one created after the activation
+        # receipt means the fixture changed and is never overwritten.
+        activated_at = _receipt_time(receipt.created_at)
+        newer_version = session.scalar(
+            select(RagLibraryVersion.id).where(
+                RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.created_at > activated_at,
+            ).limit(1)
         )
-        if latest is None or latest.action != receipt.audit_action or latest.version_id != hybrid.id or latest.actor_user_id != proof.owner_user_id:
+        newer_job = session.scalar(
+            select(RagLibraryJob.id).where(
+                RagLibraryJob.resource_id == resource.id, RagLibraryJob.created_at > activated_at,
+            ).limit(1)
+        )
+        if newer_version is not None or newer_job is not None:
             raise FixtureActivationError("fixture changed after activation; restore refused")
         hybrid.state, dense.state, resource.active_version_id = receipt.prior_hybrid_state, receipt.prior_dense_state, dense.id
-        session.add(RagLibraryAudit(
-            resource_id=resource.id, version_id=dense.id, actor_user_id=proof.owner_user_id,
-            action="isolated_fixture_dense_restored",
-        ))
+        queue_library_audit(
+            session, actor_user_id=proof.owner_user_id, action="isolated_fixture_dense_restored",
+            resource_id=resource.id, version_id=dense.id,
+        )
+
+
+def _receipt_time(value: object) -> datetime:
+    """The receipt's aware UTC timestamp as the naive UTC the database stores."""
+
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError as error:
+        raise FixtureActivationError("fixture receipt is invalid") from error
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise FixtureActivationError("fixture receipt is invalid")
+    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def load_fixture_proof_from_receipt(raw: object) -> FixtureProof:

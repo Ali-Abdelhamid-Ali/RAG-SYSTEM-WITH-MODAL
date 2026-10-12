@@ -3,7 +3,9 @@
 How the allowlist was built (2026-10-06, P11)
 --------------------------------------------
 1. Every column of every table in ``Base.metadata`` was listed (13 tables, all
-   of ``OWNED_NATIVE_TABLES_IN_DELETE_ORDER``).
+   of ``OWNED_NATIVE_TABLES_IN_DELETE_ORDER``; 9 since M8.2, 2026-10-12, which
+   dropped ``model_runs``, ``chat_events``, ``training_examples`` and
+   ``rag_library_audit`` with their reviews).
 2. Each column was read in its model file and given exactly one category
    below.  No column was given ``aggregate``: none stores a value summarised
    over more than one event (a rate, a mean, a per-window count, a rank of a
@@ -24,8 +26,9 @@ What fails
 * A reviewed entry for a column that no longer exists (a stale review).
 
 Derived figures -- questions per hour, mean latency, citation rate, cost per
-student -- are computed at query time (``scr/DB/crud/analytics.py`` uses
-``func.sum`` / ``func.count`` in ``SELECT`` statements; nothing writes them).
+student -- are never stored.  Since M8.2 there is no reporting repository in
+the database at all: model-call figures (tokens, latency) live in the
+LangSmith traces, and any report is computed there or at query time.
 """
 
 from __future__ import annotations
@@ -65,22 +68,10 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
                                 "lease_expires_at"),
     },
-    "model_runs": {
-        "key": ("id", "raven_provenance_key"),
-        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_triggering_message_id",
-                    "raven_answer_message_id", "triggering_message_id", "answer_message_id"),
-        "correlation": ("logical_request_id", "gateway_request_id"),
-        "time": ("started_at", "completed_at"),
-        "measurement": ("raven_source_revision", "upstream_http_status", "latency_ms", "input_tokens", "output_tokens",
-                        "total_tokens", "cached_tokens"),
-        "state": ("invocation_kind", "outcome", "failure_kind", "usage_source", "finish_reason"),
-        "configuration": ("provider", "configured_model", "returned_model", "prompt_version"),
-        "content": ("prompt_messages", "request_parameters", "input_attachment"),
-    },
     "retrieval_results": {
         "key": ("id", "raven_provenance_key", "retrieval_request_id"),
         "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_query_message_id",
-                    "rag_library_resource_id", "rag_library_version_id", "query_message_id", "model_run_id",
+                    "rag_library_resource_id", "rag_library_version_id", "query_message_id",
                     "collection_name", "document_id", "chunk_id"),
         "time": ("recorded_at",),
         "measurement": ("raven_source_revision", "rag_library_page", "selected_rank", "vector_score", "sparse_score",
@@ -91,12 +82,6 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "configuration": ("provider", "score_basis", "collection_policy_version"),
         "content": ("rag_library_pages_json", "rag_library_source_spans_json"),
     },
-    "chat_events": {
-        "key": ("id", "raven_provenance_key", "ui_session_id"),
-        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id"),
-        "time": ("bucket_started_at", "received_at"),
-        "state": ("event_type",),
-    },
     "message_feedback": {
         "key": ("id", "raven_provenance_key"),
         "locator": ("chat_id", "message_id", "raven_owner_user_id", "raven_site", "raven_channel_id",
@@ -104,17 +89,6 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "time": ("created_at", "updated_at"),
         "state": ("feedback", "reason_code"),
         "content": ("detail", "suggested_answer"),
-    },
-    "training_examples": {
-        "key": ("id", "raven_provenance_key"),
-        "locator": ("chat_id", "question_message_id", "answer_message_id", "raven_owner_user_id", "raven_site",
-                    "raven_channel_id", "raven_question_message_id", "raven_answer_message_id", "source_feedback_id",
-                    "model_run_id", "reviewer_user_id"),
-        "time": ("reviewed_at", "created_at", "updated_at"),
-        "state": ("eligible", "review_state"),
-        "configuration": ("dataset_version",),
-        "content": ("prompt_snapshot", "completion_snapshot"),
-        "operational_control": ("review_version",),
     },
     "user_memory_facts": {
         "key": ("id", "raven_provenance_key"),
@@ -164,12 +138,6 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "state": ("kind", "state", "failure_code"),
         "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at"),
     },
-    "rag_library_audit": {
-        "key": ("id",),
-        "locator": ("resource_id", "version_id", "node_id", "actor_user_id"),
-        "time": ("occurred_at",),
-        "state": ("action",),
-    },
     "rag_library_search_leases": {
         "key": ("id",),
         "locator": ("resource_id", "version_id", "holder"),
@@ -186,7 +154,6 @@ AGGREGATE_NAME = re.compile(
 )
 
 REVIEWED_AGGREGATE_LOOKING_COLUMNS: dict[tuple[str, str], str] = {
-    ("model_runs", "total_tokens"): "the provider-reported total of ONE call (input+output as billed), not a sum over calls",
     ("rag_chat_jobs", "attempts"): "per-row lease-claim counter the fenced claim protocol reads; operational, never a business statistic",
     ("rag_chat_jobs", "pre_dispatch_retry_count"): "per-row pre-dispatch retry budget enforced by the claim protocol; operational",
     ("rag_library_jobs", "attempts"): "per-row lease-claim counter of one ingestion job; operational",
@@ -269,7 +236,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 13 and sum(len(names) for names in columns.values()) > 200, "anti-vacuity"
+    assert len(columns) == 9 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 
@@ -298,8 +265,8 @@ def test_the_answer_decision_json_holds_per_answer_facts_only() -> None:
     ("table", "column"),
     [
         ("rag_chat_jobs", "questions_per_hour"),
-        ("model_runs", "avg_latency_ms"),
-        ("chat_events", "daily_question_count"),
+        ("rag_chat_jobs", "avg_latency_ms"),
+        ("rag_library_versions", "daily_question_count"),
         ("retrieval_results", "citation_rate"),
         ("message_feedback", "like_ratio"),
         ("user_memory_facts", "student_rank"),
@@ -316,18 +283,18 @@ def test_the_check_fails_on_a_planted_aggregate_column(table: str, column: str) 
 
 def test_the_check_fails_on_an_unreviewed_neutral_column_and_on_a_rollup_table() -> None:
     columns = _orm_columns()
-    columns["model_runs"] = {*columns["model_runs"], "brand_new_column"}
+    columns["rag_chat_jobs"] = {*columns["rag_chat_jobs"], "brand_new_column"}
     columns["question_stats_daily"] = {"id", "day", "questions"}
     findings = aggregate_findings(columns)
-    assert "model_runs.brand_new_column is not reviewed" in findings
+    assert "rag_chat_jobs.brand_new_column is not reviewed" in findings
     assert "table question_stats_daily is named like a rollup" in findings
 
 
 def test_the_check_fails_on_a_stale_review() -> None:
     columns = _orm_columns()
-    columns["model_runs"] = columns["model_runs"] - {"total_tokens"}
+    columns["retrieval_results"] = columns["retrieval_results"] - {"selected_rank"}
     findings = aggregate_findings(columns)
-    assert any("model_runs.total_tokens" in finding and "stale" in finding for finding in findings), findings
+    assert any("retrieval_results.selected_rank" in finding and "stale" in finding for finding in findings), findings
 
 
 @pytest.mark.non_rag_mariadb
@@ -351,7 +318,7 @@ def test_the_migrated_mariadb_head_stores_no_unreviewed_or_aggregate_column(migr
         }
         rollups = [name for name in inspector.get_table_names() if TABLE_ROLLUP_NAME.search(name)]
         views = inspector.get_view_names()
-    assert sum(len(names) for names in columns.values()) > 200, "anti-vacuity"
+    assert sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
     assert rollups == []
     assert views == [], "a VIEW may derive figures, but it must be reviewed here first"
