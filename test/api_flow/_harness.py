@@ -71,6 +71,9 @@ STUDENT_A = "api.flow.student.a@example.invalid"
 STUDENT_B = "api.flow.student.b@example.invalid"
 MODERATOR = "api.flow.moderator@example.invalid"
 OUTSIDER = "api.flow.outsider@example.invalid"
+# M13 T13: the LMS sync service principal (``RAVEN_LMS_SYNC_PRINCIPAL``), the
+# only owner the bridge's LMS change notice may be signed for.
+LMS_SYNC_PRINCIPAL = "api-flow-lms-sync@service.invalid"
 DEV_SERVICE_TOKEN = "t" * 40
 
 INBOUND_PURPOSES = (
@@ -188,6 +191,8 @@ def apply_runtime_environment(monkeypatch, runtime: Runtime, *, tmp_path: Path, 
         "RAVEN_BRIDGE_CALLBACK_TOKEN": "b" * 40,
         "RAVEN_BRIDGE_CALLBACK_HOST": BRIDGE_AUTHORITY,
         "RAVEN_LIBRARY_EXACT_MEDMO_TOKENIZER_ENABLED": "false",
+        # Both runtimes: the notice route is mounted (and gated) in both.
+        "RAVEN_LMS_SYNC_PRINCIPAL": LMS_SYNC_PRINCIPAL,
     }
     keyring = write_keyring(tmp_path / "api-flow-keyring.json")
     values.update({

@@ -40,7 +40,32 @@ doc_events = {
         "before_save": "raven_chat_bridge.library_selection.prevent_library_selection_snapshot_mutation",
         "after_insert": "raven_chat_bridge.events.enqueue_student_message",
         "on_update": "raven_chat_bridge.events.enqueue_edited_student_message",
-    }
+    },
+    # M13 T13: tell the API that LMS content changed.  Each handler only
+    # queues a job after commit and never raises, so it cannot fail the
+    # university's save or delete; it is a no-op unless the bridge is enabled
+    # and the LMS sync principal is configured (``lms_sync_notify``).
+    "LMS Course": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+    },
+    "Course Chapter": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+    },
+    "Course Lesson": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
+    },
+    # Only a ``File`` attached to a ``Course Lesson`` is notified; the handler
+    # returns for every other file before doing anything else.
+    "File": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_file_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_file_notice",
+    },
 }
 
 extend_doctype_class = {

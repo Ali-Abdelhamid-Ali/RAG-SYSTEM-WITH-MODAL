@@ -448,6 +448,15 @@ class _RoutePolicy:
     maximum_bytes: int = MAX_SIGNED_BODY_BYTES
 
 
+# The bridge's LMS change notice (``scr/integrations/lms_sync_api.py``).  Kept
+# here, beside the route table that enforces it, so the handler imports the
+# route table's facts rather than the other way round.
+LMS_SYNC_ROUTE_PREFIX = "/v1/admin/lms-sync/"
+# A notice is four short fields; a 140-character name of 4-byte characters is
+# 560 bytes.  2 KiB leaves room for JSON escaping and nothing else.
+LMS_SYNC_NOTICE_MAX_BYTES = 2048
+
+
 PRE_PARSE_JOBS_PATHS = frozenset(
     {
         "/v1/raven/jobs",
@@ -487,6 +496,19 @@ def _route_policy(scope) -> _RoutePolicy | None:
             require_owner=True,
             allow_owner_without_channel=True,
             maximum_bytes=signed_body_limit(ServicePurpose.LIBRARY),
+        )
+    if path.startswith(LMS_SYNC_ROUTE_PREFIX):
+        # M13 (decision ق-R): the bridge's LMS change notice.  Before the
+        # ``/v1/admin/`` catch-all, so it is the library-admin keyring, not the
+        # separate administrator one.  The owner claim is the LMS sync service
+        # principal (owner-only, no channel); the handler compares it with
+        # ``RAVEN_LMS_SYNC_PRINCIPAL``.  A notice is four short fields.
+        return _RoutePolicy(
+            ServicePurpose.LIBRARY_ADMIN,
+            False,
+            require_owner=True,
+            allow_owner_without_channel=True,
+            maximum_bytes=LMS_SYNC_NOTICE_MAX_BYTES,
         )
     if path.startswith("/v1/admin/"):
         return _RoutePolicy(ServicePurpose.ADMIN, False)
