@@ -4026,7 +4026,19 @@ def _library_rerank_timeout_seconds() -> float:
 
 
 def _library_neighbor_timeout_seconds() -> float:
-    """Bound manifest-adjacent scoring inside the selected-source envelope."""
+    """Bound the manifest-adjacent read that widens each kept source.
+
+    Since M13 T18 the neighbour merge is on by default (``NEIGHBOR_SEEDS=3``)
+    and this read runs *after* the vector envelope, not inside it: reserving
+    it from the envelope would cut the reviewed 90 s query embedding.  So the
+    whole retrieval may take up to ``retrieval_timeout_seconds`` plus this
+    timeout before generation starts (60 s + 15 s with the local query
+    settings).  Composition refuses unless envelope + this timeout stays
+    inside the SQL search lease.  The read is one filtered scroll (hybrid) or
+    one filtered two-point query per seed (dense) under one shared deadline,
+    so it normally ends far below the cap; ``RAVEN_LIBRARY_NEIGHBOR_SEEDS=0``
+    turns it off.
+    """
 
     timeout = _positive_float("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
     if timeout > 60:
@@ -4051,6 +4063,17 @@ def _library_post_processing_policy() -> RetrievalPostProcessingPolicy:
         raise ValueError(
             "RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired: neighbour chunks are merged into each kept "
             "source and set by RAVEN_LIBRARY_NEIGHBOR_SEEDS"
+        )
+    # The retired gate's evidence digest is read by nothing any more.  A
+    # deployment that still sets it believes it is pinning an evaluation, so
+    # refuse loudly instead of ignoring it (T18 review).  Every paid
+    # evaluation manifest prepared before T18 is refused too, because its
+    # runtime policy has no ``retrieval_cycle`` and states the retired
+    # ``neighbors.evaluation_sha256``.
+    if os.getenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "").strip():
+        raise ValueError(
+            "RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 is retired with RAVEN_LIBRARY_NEIGHBORS_ENABLED; "
+            "remove it"
         )
     return RetrievalPostProcessingPolicy.from_environment()
 

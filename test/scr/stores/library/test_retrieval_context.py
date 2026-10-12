@@ -2438,14 +2438,17 @@ def test_a_neighbour_with_foreign_or_broken_provenance_fails_retrieval_closed(mu
 
 def test_post_processing_policy_reads_the_environment_strictly() -> None:
     read = RetrievalPostProcessingPolicy.from_environment
-    assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": " 30 ", "RAVEN_LIBRARY_RERANK_KEEP": "5",
-                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "0"}) == RetrievalPostProcessingPolicy(30, 5, 0, 2)
+    assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": " 12 ", "RAVEN_LIBRARY_RERANK_KEEP": "5",
+                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "0"}) == RetrievalPostProcessingPolicy(12, 5, 0, 2)
     assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": "1"}) == RetrievalPostProcessingPolicy(1, 1, 1, 2)
-    assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": "50", "RAVEN_LIBRARY_RERANK_KEEP": "",
-                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "  "}) == RetrievalPostProcessingPolicy(50, 3, 3, 2)
+    assert read({"RAVEN_LIBRARY_RERANK_CANDIDATES": "20", "RAVEN_LIBRARY_RERANK_KEEP": "",
+                 "RAVEN_LIBRARY_NEIGHBOR_SEEDS": "  "}) == RetrievalPostProcessingPolicy(20, 3, 3, 2)
     refused = [
-        ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "0"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..50"),
-        ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "51"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..50"),
+        ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "0"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..20"),
+        # T18 review: one selected version yields at most 20 hits
+        # (per-version cap), so a larger window could never be filled.
+        ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "21"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..20"),
+        ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "50"}, "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 1..20"),
         ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "+20"}, "RAVEN_LIBRARY_RERANK_CANDIDATES"),
         ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "20.0"}, "RAVEN_LIBRARY_RERANK_CANDIDATES"),
         ({"RAVEN_LIBRARY_RERANK_CANDIDATES": "٢٠"}, "RAVEN_LIBRARY_RERANK_CANDIDATES"),
@@ -2462,7 +2465,7 @@ def test_post_processing_policy_reads_the_environment_strictly() -> None:
             read(environ)
         value = next(iter(environ.values()))
         # The refusal names the variable and bounds, never the offending value.
-        assert value.strip() in {"0", "1", "4", "5"} or value.strip() not in str(failure.value)
+        assert value.strip() in {"0", "1", "4", "5", "20"} or value.strip() not in str(failure.value)
 
 
 @pytest.mark.parametrize(
@@ -2515,3 +2518,110 @@ def test_the_merge_itself_refuses_a_neighbour_from_another_physical_collection()
         sources=(source,), neighbors={source.point_id: (same,)}, owner_user_id="student", max_context_tokens=8_000,
     )
     assert merged.chunk_indexes == (0, 1)
+
+
+# --- T18 review fixes -------------------------------------------------------
+
+
+def test_a_neighbour_that_grows_under_json_escaping_never_pushes_the_kept_chunk_out() -> None:
+    """T18 review: the raw count fit but the escaped envelope did not, and the
+    end cut kept the neighbour before and dropped the kept chunk, raising
+    "library merged source context is invalid" for a whole budget range."""
+    candidate = _candidate(index_profile="hybrid-v1")
+    store = _CycleHybridStore(candidate, chunks={
+        3: "<" * 400, 4: "kept passage about glaucoma " * 4, 5: "after passage " * 4,
+    }, total=8)
+    hit = HybridFusedSearchHit(store.points[4].id, store.points[4].payload, HYBRID_UNIVERSITY_COLLECTION,
+                               dense_score=0.9, sparse_score=None, fused_rank_score=0.5)
+    decision, _hybrid = _cycle_retrieve(hits=(hit,), store=store, reranker=_CycleReranker((0,)), candidate=candidate)
+    (merged,) = decision.sources
+    assert merged.chunk_indexes == (3, 4, 5)
+    roomy = build_source_grounded_prompt(question="q", decision=decision)
+    assert roomy.sources[0].chunk_indexes == (3, 4, 5)
+    full_cost = len(roomy.messages[-1][1].encode()) + len(roomy.messages[0][1].encode())
+    seed_text = store.points[4].payload["text"]
+    checked = 0
+    for cut in range(50, 2401, 50):
+        try:
+            prompt = build_source_grounded_prompt(
+                question="q", decision=decision, max_answer_tokens=64, max_total_tokens=full_cost - cut,
+            )
+        except LibraryConflict as error:
+            # Only an honest "nothing fits" is allowed, never a broken merge.
+            assert "merged source context" not in str(error)
+            continue
+        (source,) = prompt.sources
+        assert 4 in source.chunk_indexes
+        # Either the whole merge fits, or the neighbour before goes first and
+        # the text starts at the kept chunk.
+        assert source.chunk_indexes == (3, 4, 5) or source.text.startswith(seed_text[:20])
+        checked += 1
+    assert checked >= 40
+
+
+def test_a_source_cut_to_the_budget_is_never_continued_by_the_chunk_after_it() -> None:
+    """T18 review: a kept chunk cut by ``max_context_tokens`` must not be glued
+    to the start of the next chunk, which would read as its continuation."""
+    candidate = _candidate(index_profile="hybrid-v1")
+    # Four-byte characters leave a few bytes of budget after the cut.
+    store = _CycleHybridStore(candidate, chunks={0: "\U0001F600" * 100, 1: "after text continues"}, total=2)
+    hit = HybridFusedSearchHit(store.points[0].id, store.points[0].payload, HYBRID_UNIVERSITY_COLLECTION,
+                               dense_score=0.9, sparse_score=None, fused_rank_score=0.5)
+    decision, _hybrid = _cycle_retrieve(
+        hits=(hit,), store=store, reranker=_CycleReranker((0,)), candidate=candidate,
+        policy=RetrievalPolicy(max_sources=3, max_context_tokens=203),
+    )
+    (source,) = decision.sources
+    assert source.text_truncated
+    assert source.chunk_indexes == (0,)
+    assert source.text == "\U0001F600" * 50
+    # A whole source still takes the chunk after it.
+    roomy, _hybrid = _cycle_retrieve(hits=(hit,), store=store, reranker=_CycleReranker((0,)), candidate=candidate)
+    assert not roomy.sources[0].text_truncated
+    assert roomy.sources[0].chunk_indexes == (0, 1)
+
+
+def test_neighbours_widen_the_final_sources_not_the_raw_vector_order() -> None:
+    """T18 review: without a reranker, deduplication (or diversity, or the
+    relevance cutoff) can change which hits become sources; the widened
+    sources must be exactly the first ``neighbor_seeds`` final sources."""
+    candidate = _candidate(index_profile="hybrid-v1")
+    store = _CycleHybridStore(candidate)
+    first, second, third = (store.points[index] for index in (2, 4, 6))
+    duplicate = HybridFusedSearchHit(uuid4(), first.payload, HYBRID_UNIVERSITY_COLLECTION,
+                                     dense_score=0.85, sparse_score=None, fused_rank_score=0.4)
+    hits = (
+        HybridFusedSearchHit(first.id, first.payload, HYBRID_UNIVERSITY_COLLECTION,
+                             dense_score=0.9, sparse_score=None, fused_rank_score=0.5),
+        duplicate,
+        HybridFusedSearchHit(second.id, second.payload, HYBRID_UNIVERSITY_COLLECTION,
+                             dense_score=0.8, sparse_score=None, fused_rank_score=0.3),
+        HybridFusedSearchHit(third.id, third.payload, HYBRID_UNIVERSITY_COLLECTION,
+                             dense_score=0.7, sparse_score=None, fused_rank_score=0.2),
+    )
+    decision, _hybrid = _cycle_retrieve(hits=hits, store=store, reranker=None, candidate=candidate)
+    assert decision.post_processing_status == "vector_neighbors"
+    assert [source.chunk_index for source in decision.sources] == [2, 4, 6]
+    # Every final source was a seed, including S3 (chunk 6), which the raw
+    # order (2, duplicate 2, 4) used to leave unwidened.
+    assert [call["neighbor_indexes"] for call in store.calls] == [(1, 3), (3, 5), (5, 7)]
+    assert [source.chunk_indexes for source in decision.sources] == [(1, 2, 3), (4, 5), (6, 7)]
+
+
+def test_the_post_processor_alone_still_widens_its_kept_order() -> None:
+    """A caller that never defers keeps the old one-call contract."""
+    candidate = _candidate(index_profile="hybrid-v1")
+    store = _CycleHybridStore(candidate)
+    hits = _cycle_hits(candidate, store, 2)
+    processor = BoundedRetrievalPostProcessor(
+        neighbors=LibraryManifestNeighbors(qdrant=object(), hybrid_qdrant=store, deadline_seconds=5),
+    )
+    deferred = processor.process(
+        query="q", hits=hits, candidates=[candidate], owner_user_id="student", defer_neighbors=True,
+    )
+    assert deferred.context_neighbors == {} and store.calls == []
+    widened = processor.widen(deferred, seeds=hits[1:], candidates=[candidate], owner_user_id="student")
+    assert list(widened.context_neighbors) == [hits[1].id]
+    assert widened.status == "vector_neighbors"
+    whole = processor.process(query="q", hits=hits, candidates=[candidate], owner_user_id="student")
+    assert list(whole.context_neighbors) == [hits[0].id, hits[1].id]

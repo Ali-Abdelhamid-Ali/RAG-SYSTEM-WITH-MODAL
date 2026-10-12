@@ -22,7 +22,11 @@ What it reads
 * ``rag_library_versions.extraction_manifest`` for the exact text of each
   cited-or-not chunk (the manifest keeps every chunk's text; the chunk is
   found by recomputing its deterministic Qdrant point id), plus the version's
-  file name and the resource title -- only when the trace mode is ``full``;
+  file name and the resource title -- only when the trace mode is ``full``.
+  Since M13 T18 that text is the kept (seed) chunk only: the model saw it
+  merged with the chunk before and after it under the same label, and those
+  neighbour indexes are not persisted, so the span is seed-only by design and
+  its ``pages`` (the stored merged range) can be wider than its text;
 * ``message_feedback`` for the delivered reply, when the student rated it.
 
 What it no longer reads (M8.2, 2026-10-12)

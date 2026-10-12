@@ -435,6 +435,17 @@ class LibraryHybridQdrantStore:
         similarity search: it can return only the requested chunk indexes of the
         one version, resource, course, manifest and (for a private source)
         owner the caller already authorized.  Every point is re-validated.
+
+        Index dependence (T18 review): ``chunk_index`` and ``resource_id`` have
+        no payload index in ``_HYBRID_INDEXES``, so Qdrant narrows by the
+        ``version_id`` (and manifest/course) keyword indexes and checks those
+        two fields on the points of that one version.  That is bounded by one
+        version's chunk count, but it needs Qdrant's strict mode to keep
+        ``unindexed_filtering_retrieve`` allowed (the default).  If strict mode
+        is ever enabled, this read refuses and every source stays unwidened
+        (``*_neighbor_fallback``); add the two indexes in a reviewed,
+        additive provisioning change first (``_validate_indexes`` would then
+        also need existing collections to gain them).
         """
         self._require_collection(collection_name)
         if not isinstance(course_ref, str) or not course_ref:

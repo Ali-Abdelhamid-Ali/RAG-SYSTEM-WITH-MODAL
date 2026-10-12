@@ -99,6 +99,13 @@ NEIGHBOR_CONTEXT_POLICY = "merged-into-source-v1"
 #: The GPU reranker's own input ceiling (``QueryPathSettings.rerank_top_k_in``
 #: defaults to 50) and the ``RetrievalPolicy.search_limit`` maximum.
 MAX_RERANK_CANDIDATES = 50
+#: The most ``RAVEN_LIBRARY_RERANK_CANDIDATES`` may configure.  Qdrant returns
+#: at most 20 hits per selected version (``RetrievalPolicy.per_version_limit``
+#: and the search pipelines cap it at 20), so a larger window could never be
+#: filled when the student selected one file, and the runtime receipt would
+#: state a window the reranker never received (T18 review).  Raise it only
+#: together with the per-version cap.
+MAX_CONFIGURED_RERANK_CANDIDATES = 20
 RERANK_CANDIDATES_ENV = "RAVEN_LIBRARY_RERANK_CANDIDATES"
 RERANK_KEEP_ENV = "RAVEN_LIBRARY_RERANK_KEEP"
 NEIGHBOR_SEEDS_ENV = "RAVEN_LIBRARY_NEIGHBOR_SEEDS"
@@ -251,7 +258,8 @@ class RetrievalPostProcessingPolicy:
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> "RetrievalPostProcessingPolicy":
         """Read the three retrieval-cycle numbers strictly, or refuse to start.
 
-        ``RAVEN_LIBRARY_RERANK_CANDIDATES`` (default 20, 1..50),
+        ``RAVEN_LIBRARY_RERANK_CANDIDATES`` (default 20, 1..20, the
+        per-version search cap; see ``MAX_CONFIGURED_RERANK_CANDIDATES``),
         ``RAVEN_LIBRARY_RERANK_KEEP`` (default 3, 1..candidates) and
         ``RAVEN_LIBRARY_NEIGHBOR_SEEDS`` (default 3, 0..keep; 0 turns the
         neighbour merge off).  Unset or blank means the default.  Only ASCII
@@ -271,7 +279,7 @@ class RetrievalPostProcessingPolicy:
                 raise ValueError(f"{name} must be an integer {minimum}..{maximum}")
             return int(text)
 
-        candidates = _read(RERANK_CANDIDATES_ENV, DEFAULT_RERANK_CANDIDATES, 1, MAX_RERANK_CANDIDATES)
+        candidates = _read(RERANK_CANDIDATES_ENV, DEFAULT_RERANK_CANDIDATES, 1, MAX_CONFIGURED_RERANK_CANDIDATES)
         keep = _read(RERANK_KEEP_ENV, min(DEFAULT_RERANK_KEEP, candidates), 1, candidates)
         seeds = _read(NEIGHBOR_SEEDS_ENV, min(DEFAULT_NEIGHBOR_SEEDS, keep), 0, keep)
         return cls(rerank_candidates=candidates, rerank_keep=keep, neighbor_seeds=seeds)
@@ -336,7 +344,15 @@ class BoundedRetrievalPostProcessor:
         owner_user_id: str,
         query_vector: tuple[float, ...] | None = None,
         capture_retrieval: bool = False,
+        defer_neighbors: bool = False,
     ) -> PostProcessedSearchHits:
+        """Rerank, then (unless ``defer_neighbors``) widen the first kept hits.
+
+        ``defer_neighbors=True`` returns before the neighbour lookup, so the
+        retrieval service can call :meth:`widen` with the hits of the final
+        authorized sources instead of the raw kept order.
+        """
+
         ordered = tuple(hits)
         reranker_scores: dict[UUID, float] = {}
         rerank_window: tuple[LibraryRetrievalHit, ...] = ()
@@ -392,8 +408,39 @@ class BoundedRetrievalPostProcessor:
                     error_class=type(error).__name__, input_candidates=min(len(ordered), self._policy.rerank_candidates),
                 )
                 raise LibraryRetrievalUnavailable("library reranker unavailable") from None
+        processed = PostProcessedSearchHits(
+            tuple(ordered), reranker_scores, status, rerank_window,
+            reranker_revision if 'reranker_revision' in locals() else None,
+        )
+        if defer_neighbors:
+            return processed
+        return self.widen(
+            processed, seeds=ordered, candidates=candidates,
+            owner_user_id=owner_user_id, query_vector=query_vector,
+        )
+
+    def widen(
+        self,
+        processed: PostProcessedSearchHits,
+        *,
+        seeds: Sequence[LibraryRetrievalHit],
+        candidates: Sequence["LibrarySearchCandidate"],
+        owner_user_id: str,
+        query_vector: tuple[float, ...] | None = None,
+    ) -> PostProcessedSearchHits:
+        """Attach manifest-proven neighbours to the first ``neighbor_seeds`` seeds.
+
+        The retrieval service passes the hits of the *final* authorized
+        sources, in source order, after the relevance cutoff, deduplication
+        and page diversity have run (T18 review), so every source that reaches
+        the prompt among the first ``neighbor_seeds`` is the one widened.  A
+        neighbour failure keeps the sources unwidened and records a fallback
+        status; it never widens access.
+        """
+
+        status = processed.status
         context_neighbors: dict[UUID, tuple[LibrarySearchHit | LibraryAdjacentChunk, ...]] = {}
-        seeds = ordered[: self._policy.neighbor_seeds]
+        seeds = tuple(seeds)[: self._policy.neighbor_seeds]
         if (
             self._neighbors is not None
             and seeds
@@ -442,11 +489,7 @@ class BoundedRetrievalPostProcessor:
                     duration_ms=max(0, int((monotonic() - neighbor_started) * 1000)),
                     error_class=type(error).__name__,
                 )
-        return PostProcessedSearchHits(
-            tuple(ordered), reranker_scores, status, rerank_window,
-            reranker_revision if 'reranker_revision' in locals() else None,
-            context_neighbors=context_neighbors,
-        )
+        return replace(processed, status=status, context_neighbors=context_neighbors)
 
 
 class LibraryRetrievalUnavailable(RuntimeError):
@@ -942,6 +985,11 @@ class LibrarySource:
     # carries only its own chunk.  ``chunk_index`` and ``point_id`` remain the
     # kept (seed) chunk's; ``page``/``pages``/``source_spans`` cover them all.
     merged_parts: tuple["MergedChunkPart", ...] = ()
+    # True when ``_authorized_sources`` cut the kept chunk's own text to the
+    # context budget.  A cut source is never widened with the chunk *after*
+    # it: that text would read as the continuation of a passage whose end was
+    # removed (T18 review).
+    text_truncated: bool = False
 
     def __post_init__(self) -> None:
         metadata = normalize_chunk_page_metadata(
@@ -961,6 +1009,20 @@ class LibrarySource:
         """Every immutable chunk index this source's text carries."""
 
         return tuple(part.chunk_index for part in self.merged_parts) or (self.chunk_index,)
+
+    @property
+    def seed_page(self) -> int | None:
+        """The page of the kept (seed) chunk itself.
+
+        ``page`` covers every merged chunk and is ``None`` when they span more
+        than one page; chunk-level consumers (the evaluation hit and its frozen
+        page anchor) need the seed's own page, which merging never changes.
+        """
+
+        for part in self.merged_parts:
+            if part.chunk_index == self.chunk_index:
+                return part.page
+        return self.page
 
 
 @dataclass(frozen=True, slots=True)
@@ -1169,10 +1231,16 @@ class AuthorizedLibraryRetrievalService:
                 hits = active_search.search(**search_kwargs)
             if not isinstance(hits, (list, tuple)) or not all(isinstance(hit, (LibrarySearchHit, HybridFusedSearchHit)) for hit in hits):
                 raise LibraryRetrievalUnavailable("library search execution is invalid")
+            # The neighbour lookup is deferred until the final sources are
+            # known (T18 review): the relevance cutoff, deduplication and page
+            # diversity below can change which hits reach the prompt, and the
+            # widened sources must be exactly those.
+            widen = getattr(self._post_processor, "widen", None)
             processed = (
                 self._post_processor.process(
                     query=rerank_text, hits=hits, candidates=candidates, owner_user_id=owner,
                     query_vector=query_vector, capture_retrieval=capture_retrieval,
+                    **({"defer_neighbors": True} if callable(widen) else {}),
                 )
                 if self._post_processor is not None
                 else PostProcessedSearchHits(tuple(hits), {}, "vector_baseline")
@@ -1191,6 +1259,13 @@ class AuthorizedLibraryRetrievalService:
                 owner_user_id=owner,
                 reranker_scores=processed.reranker_scores,
             )
+            if callable(widen):
+                hit_by_id = {hit.id: hit for hit in processed.hits}
+                processed = widen(
+                    processed,
+                    seeds=[hit_by_id[source.point_id] for source in sources if source.point_id in hit_by_id],
+                    candidates=candidates, owner_user_id=owner, query_vector=query_vector,
+                )
             # Copied while the leases are held, like the sources themselves.
             # Neighbours widen a kept source's text; they never add a label.
             sources = _merge_neighbor_context(
@@ -1429,23 +1504,17 @@ def build_source_grounded_prompt(
         # the exact model-envelope count below before accepting a source.
         separator_cost = token_counter.count("\n\n")
         available_text = remaining - separator_cost - token_counter.count(fixed + closing)
-        # A merged source (M13 T18) that does not fit whole first loses the
-        # neighbour *before* its own chunk, so a prefix cut below can never
-        # drop the kept chunk while keeping the context that precedes it.
-        text_start = 0
-        if source.merged_parts and token_counter.count(source.text) > available_text:
-            text_start = next(
-                part.start for part in source.merged_parts if part.chunk_index == source.chunk_index
-            )
-        bounded = _truncate_tokens(source.text[text_start:], available_text, token_counter)
-        if not bounded:
-            continue
 
         def _block_for(text: str) -> str:
             return fixed + _encode_untrusted(text) + closing
 
-        block = _block_for(bounded)
-        if not _fits_prompt((*source_blocks, block)):
+        def _longest_fitting_prefix(text: str) -> str:
+            """The longest prefix of ``text`` that fits both the raw bound and
+            the exact JSON-rendered envelope ("" when none does)."""
+
+            bounded = _truncate_tokens(text, available_text, token_counter)
+            if not bounded or _fits_prompt((*source_blocks, _block_for(bounded))):
+                return bounded
             # Keep the source by finding the longest prefix that fits the
             # actual JSON-rendered envelope.  Dropping the only source after
             # an approximate byte count would turn a valid grounded request
@@ -1458,10 +1527,28 @@ def build_source_grounded_prompt(
                     best, low = candidate, midpoint + 1
                 else:
                     high = midpoint - 1
-            if not best:
-                continue
-            bounded = best
-            block = _block_for(bounded)
+            return best
+
+        # A merged source (M13 T18) is kept whole only when the whole text
+        # fits both the raw bound and the exact JSON-rendered envelope (which
+        # grows ``<``, ``>``, ``[``, ``]``, ``&`` and newlines).  Otherwise it
+        # first loses the neighbour *before* its own chunk and only then is cut
+        # from the end, so a cut can never drop the kept chunk while keeping
+        # the context that precedes it (T18 review: a neighbour full of
+        # escaped characters used to push the seed out and fail the question).
+        text_start = 0
+        seed_start = next(
+            (part.start for part in source.merged_parts if part.chunk_index == source.chunk_index), 0,
+        )
+        if seed_start and not (
+            token_counter.count(source.text) <= available_text
+            and _fits_prompt((*source_blocks, _block_for(source.text)))
+        ):
+            text_start = seed_start
+        bounded = _longest_fitting_prefix(source.text[text_start:])
+        if not bounded or text_start + len(bounded) <= seed_start:
+            continue
+        block = _block_for(bounded)
         prompt_source = (
             _source_text_window(source, text_start, text_start + len(bounded))
             if source.merged_parts
@@ -2040,6 +2127,7 @@ def _authorized_sources(
             bounded = _truncate_tokens(text.strip(), remaining, _CONSERVATIVE_COUNTER)
         if not bounded:
             continue
+        text_truncated = not capture_window and bounded != text.strip()
         if not capture_window:
             consumed_tokens += _CONSERVATIVE_COUNTER.count(bounded)
         seen_points.add(point)
@@ -2050,7 +2138,7 @@ def _authorized_sources(
             point_id=hit.id, collection_name=collection_name,
             chunk_index=chunk_index, page=page, pages=page_metadata.pages,
             source_spans=page_metadata.source_spans, score=dense_score, text=bounded,
-            text_digest=text_digest, reranker_score=reranker_score,
+            text_digest=text_digest, reranker_score=reranker_score, text_truncated=text_truncated,
             reranker_relevance=(
                 reranker_relevance_from_raw_score(reranker_score)
                 if reranker_score is not None
@@ -2326,7 +2414,9 @@ def _merge_neighbor_context(
     The whole context stays inside ``max_context_tokens``: the chunk after a
     source is added first (it continues the passage), then the one before it;
     a neighbour that does not fit whole is cut at its far end, never the
-    source's own text.
+    source's own text.  A source whose own text was already cut to the budget
+    (``text_truncated``) never takes the chunk after it, which would read as
+    the continuation of a passage whose end is missing.
     """
 
     if not neighbors or not sources:
@@ -2354,7 +2444,7 @@ def _merge_neighbor_context(
         core = source.text
         after_text = ""
         after_joined_by_overlap = False
-        if after is not None and remaining > 0:
+        if after is not None and remaining > 0 and not source.text_truncated:
             overlap = _chunk_overlap(core, after[1])
             after_joined_by_overlap = overlap >= _MIN_MERGE_OVERLAP_CHARS
             portion = after[1][overlap:] if after_joined_by_overlap else after[1]

@@ -138,7 +138,10 @@ class FrozenManifestAnchorResolver:
 
     def resolve(self, source: LibrarySource) -> str | None:
         binding = self.bindings_by_version.get(source.version_id)
-        if binding is None or binding.resource_id != source.resource_id or source.page is None or not source.text_digest:
+        # The anchor is chunk-level: a source widened with neighbours on other
+        # pages (M13 T18) has ``page=None`` but its kept chunk has one page.
+        page = source.seed_page
+        if binding is None or binding.resource_id != source.resource_id or page is None or not source.text_digest:
             return None
         with self.session_factory() as session:
             version = session.scalar(
@@ -165,14 +168,14 @@ class FrozenManifestAnchorResolver:
             item for item in chunks
             if isinstance(item, dict)
             and item.get("index") == source.chunk_index
-            and item.get("page") == source.page
+            and item.get("page") == page
             and isinstance(item.get("text"), str)
             and sha256(item["text"].encode("utf-8")).hexdigest() == source.text_digest
         ]
         if len(matching) != 1:
             return None
-        anchor = self.anchors_by_source_page.get((binding.source_id, source.page))
-        page_text = _retained_page_text(documents=documents, extracted_text=version.extracted_text, page=source.page)
+        anchor = self.anchors_by_source_page.get((binding.source_id, page))
+        page_text = _retained_page_text(documents=documents, extracted_text=version.extracted_text, page=page)
         if (
             anchor is None
             or page_text is None
@@ -651,7 +654,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
             resource_id=source.resource_id,
             version_id=source.version_id,
             chunk_index=source.chunk_index,
-            page=source.page,
+            # The kept chunk's own page, not the merged range (M13 T18).
+            page=source.seed_page,
             score=source.score,
             sparse_score=getattr(source, "sparse_score", None),
             fused_rank_score=getattr(source, "fused_rank_score", None),

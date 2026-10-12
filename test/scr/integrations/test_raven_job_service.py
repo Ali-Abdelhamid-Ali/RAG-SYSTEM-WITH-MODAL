@@ -4295,7 +4295,35 @@ def test_native_library_retired_neighbor_gate_refuses_before_any_store_opens(mon
     with pytest.raises(ValueError, match="retired"):
         jobs.native_library_runtime_policy_evidence()
     # ``false`` (as the older overlays still say) keeps its meaning: nothing.
+    # The retired gate's digest, however, is never silently ignored (T18 review).
     monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "false")
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 is retired") as failure:
+        jobs._library_post_processing_policy()
+    assert "a" * 64 not in str(failure.value)
+    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256")
+    assert jobs._library_post_processing_policy().neighbor_seeds == 3
+
+
+@pytest.mark.parametrize("digest", ["a" * 64, "not-a-digest"])
+def test_native_library_retired_neighbor_digest_alone_refuses_before_any_store_opens(monkeypatch, digest) -> None:
+    """T18 review: a leftover ``RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256`` is
+    read by nothing, so it refuses loudly instead of pinning nothing."""
+    import scr.integrations.raven_job_service as jobs
+
+    created: dict[str, object] = {}
+    _patch_composition(monkeypatch, created=created, hybrid=True)
+    monkeypatch.delenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", raising=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", digest)
+
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 is retired"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    assert "search_kwargs" not in created
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 is retired"):
+        jobs.native_library_runtime_policy_evidence()
+    # Blank is unset.
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "   ")
     assert jobs._library_post_processing_policy().neighbor_seeds == 3
 
 
@@ -4304,6 +4332,8 @@ def test_native_library_retired_neighbor_gate_refuses_before_any_store_opens(mon
     [
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "0"),
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "51"),
+        # T18 review: above the per-version search cap (20), never filled.
+        ("RAVEN_LIBRARY_RERANK_CANDIDATES", "21"),
         ("RAVEN_LIBRARY_RERANK_CANDIDATES", "twenty"),
         ("RAVEN_LIBRARY_RERANK_KEEP", "21"),
         ("RAVEN_LIBRARY_NEIGHBOR_SEEDS", "4"),
@@ -4390,8 +4420,8 @@ def test_native_runtime_policy_evidence_records_the_resolved_retrieval_cycle(mon
     assert policy["retrieval_cycle"] == {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2}
     assert policy["neighbors"] == {"enabled": True, "timeout_seconds": 15.0, "context": "merged-into-source-v1"}
     assert _normalize_runtime_policy(policy)["retrieval_cycle"] == policy["retrieval_cycle"]
-    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "30")
-    assert jobs.native_library_runtime_policy_evidence()["retrieval_cycle"]["candidates"] == 30
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "12")
+    assert jobs.native_library_runtime_policy_evidence()["retrieval_cycle"]["candidates"] == 12
 
 
 def test_native_library_rerank_timeout_is_rejected_before_worker_starts(monkeypatch) -> None:
