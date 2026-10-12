@@ -82,6 +82,39 @@ class WholeCourseSelectionPlan:
     over_limit: bool
 
 
+#: The longest book menu (M13 T20); also the most books one selection takes,
+#: since each chosen book is one of a native selection's fifty source entries.
+MAX_SELECTABLE_BOOKS = 50
+
+
+@dataclass(frozen=True, slots=True)
+class SelectableBook:
+    """One line of the book menu a student picks from (M13 T20).
+
+    A *book* is a public resource a search can return (published, in a
+    chapter, its active version's index verified for its text).  ``ref`` is
+    its resource id; ``course_key`` is the course-menu key it was listed
+    under (its ``course_ref`` in a plan), and ``course_ref`` the authorized
+    course it belongs to.
+    """
+
+    ref: str
+    title: str
+    course_key: str
+    course_ref: str
+    course_title: str
+
+
+@dataclass(frozen=True, slots=True)
+class BookSelectionPlan:
+    """Which chosen books still resolve, and the selection they expand to."""
+
+    kept: tuple[SelectableBook, ...]
+    dropped_refs: tuple[str, ...]
+    course_selections: tuple[NativeLibraryCourseSelection, ...]
+    over_limit: bool
+
+
 @dataclass(frozen=True, slots=True)
 class LibraryReindexAcceptance:
     """A replacement version and its pending immutable reindex job."""
@@ -320,11 +353,18 @@ class LibraryManagementService:
         chapter_refs: tuple[str, ...] | list[str],
         private_resource_ids: tuple[UUID, ...] | list[UUID],
         images=(),
+        public_resource_ids: tuple[UUID, ...] | list[UUID] = (),
     ) -> NativeLibrarySelection:
         """Resolve bridge IDs into a durable, actor-authorized source snapshot.
 
         Empty source lists are deliberate.  They preserve the selected course
         without broadening retrieval to every course resource.
+
+        ``public_resource_ids`` (M13 T20) are books chosen by id.  Each must be
+        a public resource of this course -- which the actor is enrolled in --
+        that is published and whose active version's index is verified.  A
+        selection naming any of them is a v2 snapshot (the v1 shape has no
+        field for them).
         """
 
         def read(repository: LibraryRepository, session: Session) -> NativeLibrarySelection:
@@ -350,6 +390,26 @@ class LibraryManagementService:
                     repository.get_active_version(actor=actor, resource_id=resource_id)
                 except (LibraryAccessDenied, LibraryNotFound):
                     raise LibraryAccessDenied("selected private resource is unavailable") from None
+            books = tuple(public_resource_ids)
+            if books:
+                retrievable = set(session.scalars(
+                    select(RagLibraryResource.id)
+                    .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+                    .where(
+                        RagLibraryResource.id.in_(books),
+                        RagLibraryResource.course_ref == course_ref,
+                        *_retrievable_public_resource_filters(),
+                    )
+                ))
+                if retrievable != set(books):
+                    raise LibraryAccessDenied("selected library book is unavailable")
+                return NativeLibrarySelection.from_course_selections(
+                    course_selections=(NativeLibraryCourseSelection.from_values(
+                        course_ref=course_ref, chapter_refs=aliases,
+                        private_resource_ids=resource_ids, public_resource_ids=books,
+                    ),),
+                    images=images,
+                )
             return NativeLibrarySelection.from_values(
                 course_ref=course_ref,
                 chapter_refs=aliases,
@@ -371,10 +431,9 @@ class LibraryManagementService:
             single = self.validate_native_raven_selection(
                 actor=actor, course_ref=entry.course_ref, chapter_refs=entry.chapter_refs,
                 private_resource_ids=tuple(UUID(value) for value in entry.private_resource_ids),
+                public_resource_ids=tuple(UUID(value) for value in entry.public_resource_ids),
             )
-            validated.append(NativeLibraryCourseSelection(
-                single.course_ref, single.chapter_refs, single.private_resource_ids,
-            ))
+            validated.extend(single.course_entries)
         return NativeLibrarySelection.from_course_selections(course_selections=tuple(validated), images=images)
 
     def list_selectable_courses(self, *, actor: LibraryActor) -> tuple[SelectableCourse, ...]:
@@ -428,6 +487,45 @@ class LibraryManagementService:
 
         return self._read(read)
 
+    def list_selectable_books(
+        self, *, actor: LibraryActor, course_keys: tuple[str, ...],
+    ) -> tuple[SelectableBook, ...]:
+        """The books of the chosen course-menu keys a student may pick (M13 T20).
+
+        Only keys this actor is offered now (``list_selectable_courses``)
+        contribute; within them, every public resource a search can return.
+        Ordered by course title, then book title, then id; at most
+        ``MAX_SELECTABLE_BOOKS``.
+        """
+
+        if not isinstance(course_keys, tuple) or not all(isinstance(value, str) for value in course_keys):
+            raise LibraryConflict("course keys are invalid")
+
+        def read(repository: LibraryRepository, session: Session) -> tuple[SelectableBook, ...]:
+            return _selectable_books(session, actor=actor, course_keys=course_keys)
+
+        return self._read(read)
+
+    def plan_book_selection(
+        self, *, actor: LibraryActor, book_refs: tuple[str, ...],
+    ) -> BookSelectionPlan:
+        """Group chosen books by course, in one read (M13 T20).
+
+        A book that is no longer retrievable, or whose course this actor is no
+        longer enrolled in, is reported in ``dropped_refs`` and contributes
+        nothing.  ``over_limit`` is set, and no selection is built, past eight
+        courses or fifty books.  The caller still authorizes the result with
+        :meth:`validate_native_raven_multi_selection`.
+        """
+
+        if not isinstance(book_refs, tuple) or not all(isinstance(value, str) for value in book_refs):
+            raise LibraryConflict("book references are invalid")
+
+        def read(repository: LibraryRepository, session: Session) -> BookSelectionPlan:
+            return _plan_book_selection(session, actor=actor, book_refs=book_refs)
+
+        return self._read(read)
+
     def acquire_search_candidates(
         self,
         *,
@@ -437,11 +535,16 @@ class LibraryManagementService:
         chapter_refs: frozenset[str],
         private_resource_ids: frozenset[UUID],
         lease_seconds: int = 180,
+        public_resource_ids: frozenset[UUID] = frozenset(),
     ) -> list[LibrarySearchCandidate]:
         """Return only active, actor-readable candidates under short leases.
 
         The caller may pass these opaque identifiers to the worker-side vector
         search.  This service never opens Qdrant or embeds in an HTTP request.
+        ``public_resource_ids`` (M13 T20) are books chosen by id: each must
+        still be a published public resource of this course, and one that
+        lost its active version refuses rather than being skipped, exactly
+        like a chosen private resource.
         """
 
         def write(repository: LibraryRepository, session: Session) -> list[LibrarySearchCandidate]:
@@ -468,8 +571,20 @@ class LibraryManagementService:
                         raise LibraryAccessDenied("selected private resource is unavailable")
                 except (LibraryAccessDenied, LibraryNotFound):
                     raise LibraryAccessDenied("selected private resource is unavailable") from None
+            if public_resource_ids:
+                books = list(session.scalars(
+                    select(RagLibraryResource).where(RagLibraryResource.id.in_(tuple(public_resource_ids)))
+                ))
+                if {book.id for book in books} != set(public_resource_ids) or any(
+                    book.scope != "public"
+                    or book.publication_state != "published"
+                    or book.course_ref != course_ref
+                    or book.chapter_ref is None
+                    for book in books
+                ):
+                    raise LibraryAccessDenied("selected library book is unavailable")
 
-            if not chapter_refs and not private_resource_ids:
+            if not chapter_refs and not private_resource_ids and not public_resource_ids:
                 return []
             public_filter = and_(
                 RagLibraryResource.scope == "public",
@@ -480,8 +595,14 @@ class LibraryManagementService:
                 RagLibraryResource.scope == "private",
                 RagLibraryResource.id.in_(tuple(private_resource_ids)),
             )
+            book_filter = and_(
+                RagLibraryResource.scope == "public",
+                RagLibraryResource.publication_state == "published",
+                RagLibraryResource.id.in_(tuple(public_resource_ids)),
+            )
             selected_filters = [filter_ for filter_, selected in (
-                (public_filter, chapter_refs), (private_filter, private_resource_ids)
+                (public_filter, chapter_refs), (private_filter, private_resource_ids),
+                (book_filter, public_resource_ids),
             ) if selected]
             statement = (
                 select(RagLibraryResource)
@@ -499,6 +620,8 @@ class LibraryManagementService:
                     # be silently replaced with other material.
                     if resource.scope == "private":
                         raise LibraryConflict("selected private resource has no active version")
+                    if resource.id in public_resource_ids:
+                        raise LibraryConflict("selected library book has no active version")
                     continue
                 version = repository.get_active_version(actor=actor, resource_id=resource.id)
                 lease = repository.acquire_search_lease(
@@ -619,6 +742,78 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
             chapter_count=chapter_count,
         ))
     return tuple(sorted(courses, key=lambda course: (course.title.casefold(), course.ref)))
+
+
+def _selectable_books(
+    session: Session, *, actor: LibraryActor, course_keys: tuple[str, ...],
+) -> tuple[SelectableBook, ...]:
+    offered = {course.ref: course for course in _selectable_courses(session, actor=actor)}
+    keys = tuple(key for key in dict.fromkeys(course_keys) if key in offered)
+    key_by_ref = {ref: key for key in keys for ref in offered[key].course_refs}
+    if not key_by_ref:
+        return ()
+    rows = list(session.scalars(
+        select(RagLibraryResource)
+        .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+        .where(RagLibraryResource.course_ref.in_(tuple(sorted(key_by_ref))), *_retrievable_public_resource_filters())
+    ))
+    books = [
+        SelectableBook(
+            ref=str(resource.id),
+            title=resource.title,
+            course_key=key_by_ref[resource.course_ref],
+            course_ref=resource.course_ref,
+            course_title=offered[key_by_ref[resource.course_ref]].title,
+        )
+        for resource in rows
+    ]
+    books.sort(key=lambda book: (book.course_title.casefold(), book.course_key, book.title.casefold(), book.ref))
+    return tuple(books[:MAX_SELECTABLE_BOOKS])
+
+
+def _plan_book_selection(
+    session: Session, *, actor: LibraryActor, book_refs: tuple[str, ...],
+) -> BookSelectionPlan:
+    wanted = tuple(dict.fromkeys(book_refs))
+    parsed: dict[str, UUID] = {}
+    for value in wanted:
+        try:
+            parsed[value] = UUID(value)
+        except ValueError:
+            continue
+    allowed = tuple(sorted(actor.allowed_course_refs))
+    rows: dict[UUID, RagLibraryResource] = {}
+    if parsed and allowed:
+        rows = {
+            resource.id: resource
+            for resource in session.scalars(
+                select(RagLibraryResource)
+                .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+                .where(
+                    RagLibraryResource.id.in_(tuple(parsed.values())),
+                    RagLibraryResource.course_ref.in_(allowed),
+                    *_retrievable_public_resource_filters(),
+                )
+            )
+        }
+    kept = tuple(
+        SelectableBook(
+            ref=value, title=rows[parsed[value]].title, course_key=rows[parsed[value]].course_ref,
+            course_ref=rows[parsed[value]].course_ref, course_title="",
+        )
+        for value in wanted if value in parsed and parsed[value] in rows
+    )
+    dropped = tuple(value for value in wanted if value not in parsed or parsed[value] not in rows)
+    by_course: dict[str, list[str]] = {}
+    for book in kept:
+        by_course.setdefault(book.course_ref, []).append(book.ref)
+    if len(by_course) > WHOLE_COURSE_MAX_COURSE_REFS or len(kept) > MAX_SELECTABLE_BOOKS:
+        return BookSelectionPlan(kept, dropped, (), True)
+    selections = tuple(
+        NativeLibraryCourseSelection.from_values(course_ref=course_ref, public_resource_ids=refs)
+        for course_ref, refs in sorted(by_course.items())
+    )
+    return BookSelectionPlan(kept, dropped, selections, False)
 
 
 def _course_chapter_aliases(session: Session, *, course_refs: tuple[str, ...]) -> dict[str, tuple[str, ...]]:

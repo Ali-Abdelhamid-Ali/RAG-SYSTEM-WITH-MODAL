@@ -337,3 +337,80 @@ def test_a_declaration_behind_invisible_characters_is_still_a_leading_copy(invis
     assert strip_outside_sources_declarations(invisible + "Answer.") == invisible + "Answer."
     # The persistence guard refuses a second, hidden copy after the declaration.
     assert not outside_sources_declared(english + "\n\n" + invisible + arabic + "\n\nAnswer.")
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: books by id, and the cited-sources block
+# ---------------------------------------------------------------------------
+
+
+def test_books_by_id_are_a_v2_field_that_leaves_older_snapshots_byte_identical() -> None:
+    import json
+
+    course = "lms-course/" + "a" * 64
+    book_a, book_b = sorted((str(uuid4()), str(uuid4())))
+    plain = NativeLibraryCourseSelection.from_values(course_ref=course, chapter_refs=["chapter:x"])
+    assert "public_resource_ids" not in plain.canonical_payload
+    books = NativeLibraryCourseSelection.from_values(course_ref=course, public_resource_ids=[book_b, book_a, book_a])
+    assert books.public_resource_ids == (book_a, book_b) and books.item_count == 2
+    selection = NativeLibrarySelection.from_course_selections(course_selections=[books])
+    assert json.loads(selection.canonical_json)["courses"][0]["public_resource_ids"] == [book_a, book_b]
+    assert NativeLibrarySelection.from_canonical_json(selection.canonical_json) == selection
+    assert selection.public_resource_ids == (book_a, book_b)
+    # A different book set is a different material scope.
+    other = NativeLibrarySelection.from_course_selections(
+        course_selections=[NativeLibraryCourseSelection.from_values(course_ref=course, public_resource_ids=[book_a])],
+    )
+    assert other.scope_digest != selection.scope_digest
+    # An explicitly empty list is not canonical (the key is omitted instead).
+    stored = json.loads(selection.canonical_json)
+    stored["courses"][0]["public_resource_ids"] = []
+    with pytest.raises(ValueError):
+        NativeLibrarySelection.from_canonical_json(json.dumps(stored, separators=(",", ":"), sort_keys=True))
+
+
+def test_books_count_toward_the_fifty_item_bound_and_never_overlap_private_ids() -> None:
+    course = "course/" + "a" * 64
+    shared = uuid4()
+    with pytest.raises(ValueError, match="both private and public"):
+        NativeLibraryCourseSelection.from_values(course_ref=course, private_resource_ids=[shared], public_resource_ids=[shared])
+    with pytest.raises(ValueError, match="UUIDs"):
+        NativeLibraryCourseSelection.from_values(course_ref=course, public_resource_ids=["book-1"])
+    many = [NativeLibraryCourseSelection.from_values(
+        course_ref="course/" + str(index) * 64, public_resource_ids=[uuid4() for _ in range(10)],
+        chapter_refs=["chapter:x"] if index == 0 else [],
+    ) for index in range(5)]
+    with pytest.raises(ValueError, match="at most 50 source entries"):
+        NativeLibrarySelection.from_course_selections(course_selections=many)
+
+
+def test_the_cited_sources_block_is_removed_only_in_its_exact_closing_shape() -> None:
+    from scr.DB.schemas.native_library import (
+        CITED_SOURCES_HEADER,
+        append_cited_sources_block,
+        outside_sources_declared,
+        strip_cited_sources_block,
+        OUTSIDE_SOURCES_DECLARATIONS,
+    )
+
+    body = "Loop diuretics act on the loop of Henle [S1]."
+    block = "\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas — ص 4"
+    assert append_cited_sources_block(body, ("[S1] 📕 Atlas — ص 4",)) == body + block
+    assert append_cited_sources_block(body, ()) == body
+    assert strip_cited_sources_block(body + block) == body
+    # Two copies (a model copy, then the server's) both go.
+    assert strip_cited_sources_block(body + block + block) == body
+    # Not the exact shape: unchanged, byte for byte.
+    for text in (
+        body,
+        body + "\n\n" + CITED_SOURCES_HEADER + "\nnot a source line",
+        body + block + "\nand more text after it",
+        body + "\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas",
+    ):
+        assert strip_cited_sources_block(text) == text
+    with pytest.raises(ValueError):
+        append_cited_sources_block(body, ("📕 Atlas without a label",))
+    # An answer declared outside the sources never carries the block.
+    declared = OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + body
+    assert outside_sources_declared(declared)
+    assert not outside_sources_declared(declared + block)

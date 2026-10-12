@@ -11,7 +11,7 @@ from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_polic
 
 import asyncio
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dataclass_replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
@@ -62,7 +62,10 @@ from scr.integrations.assistant_commands import (
     LIBRARY_UNAVAILABLE,
     SELECTION_UNRESOLVED,
     AssistantTurn,
+    book_refs_to_check,
+    book_scope,
     execute_assistant_command,
+    needs_books,
     parse_assistant_command,
     unavailable_selection_turn,
 )
@@ -118,9 +121,11 @@ from scr.stores.library.retrieval_context import (
     RetrievalPolicy,
     RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
+    apply_cited_sources_block,
     apply_outside_sources_declaration,
     normalize_citation_markers,
     source_grounded_prompt_contract_evidence,
+    strip_cited_sources_block,
     strip_outside_sources_declarations,
     strip_unknown_citations,
     validate_answer_citations,
@@ -709,6 +714,26 @@ def load_native_course_selection(
     )
 
 
+def _without_cited_sources_blocks(items: Sequence[Any]) -> Any:
+    """History with the server's «📚 المصادر» block removed from each reply.
+
+    M13 T20: the block is part of the delivered text, but it is the service's
+    rendering of metadata, not conversation content -- like a course-command
+    reply it is never fed back to a later prompt, query rewrite or summary.
+    Items without a closing block are kept as the same objects.
+    """
+
+    stripped = []
+    for item in items:
+        content = getattr(item, "content", None)
+        if getattr(item, "role", None) == "assistant" and isinstance(content, str):
+            body = strip_cited_sources_block(content)
+            if body != content:
+                item = _dataclass_replace(item, content=body)
+        stripped.append(item)
+    return list(stripped) if isinstance(items, list) else tuple(stripped)
+
+
 def _native_history_for_selection_epoch(
     sources: tuple[Any, ...], *, current_source: Any, epoch_message_ids: frozenset[str],
 ) -> tuple[Any, ...]:
@@ -1095,6 +1120,8 @@ class NativeRavenJobGenerationHandler:
                     pass
                 else:
                     raise NativeRavenSourceStale("native summary watermark is not in verified history")
+            # M13 T20: a reply's «📚 المصادر» block never returns to the model.
+            history = _without_cited_sources_blocks(history)
             persistent = PersistentChatMemory(
                 summary=summary,
                 # The final trusted user source becomes ``question`` below;
@@ -1439,6 +1466,13 @@ class NativeRavenJobGenerationHandler:
                         ),
                         allow_visual_observation=(library_context.prompt is None and selected_image is not None),
                     )
+                    if strip_cited_sources_block(structured.text) != structured.text:
+                        # M13 T20: a copy of the server's «📚 المصادر» block
+                        # closing the text.  The parser counted its ``[S#]``
+                        # lines as inline markers, and the structured text is
+                        # never rewritten (streamed and stored text stay
+                        # byte-identical), so the output breaks the contract.
+                        raise AnswerContractError("structured answer text closes with a cited-sources block")
                 except AnswerContractError:
                     if delta_buffer is not None:
                         await delta_buffer.close()
@@ -1461,7 +1495,12 @@ class NativeRavenJobGenerationHandler:
                 # history, so a copy it wrote (in either language, or before
                 # an answer that does cite) is removed before the rule below;
                 # a reply that is nothing but a copy is an empty answer.
-                answer = strip_outside_sources_declarations(answer)
+                # M13 T20: likewise a copy of the server's «📚 المصادر» block
+                # closing a free-text reply; its ``[S#]`` lines must never
+                # count as citations, and the service appends its own block
+                # below.  (A structured text closing with one has already
+                # failed above, so this is a no-op for it.)
+                answer = strip_outside_sources_declarations(strip_cited_sources_block(answer))
             if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
                 if delta_buffer is not None:
                     await delta_buffer.close()
@@ -1563,6 +1602,29 @@ class NativeRavenJobGenerationHandler:
                 and (library_context.prompt is not None or used_general_prompt)
                 and citation_valid_count == 0
             )
+            if (
+                not outside_sources
+                and library_context is not None
+                and library_context.prompt is not None
+                and citation_valid_count > 0
+            ):
+                # M13 T20 (decision ق-G): the server appends «📚 المصادر» with
+                # one line per *displayed* cited label (M5.8), book, lesson and
+                # page or slide from the source metadata -- the model never
+                # writes a page number.  Part of the stored and delivered text;
+                # stripped again before it can be history.
+                answer = apply_cited_sources_block(
+                    answer, sources=library_context.prompt.sources, cited_labels=displayed_cited_labels,
+                )
+                if len(answer.encode("utf-8")) > 60_000:
+                    if delta_buffer is not None:
+                        await delta_buffer.close()
+                    await self._repo_call(
+                        "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                        failure_kind="invalid_model_answer",
+                    )
+                    self._preview(job, "uncertain", state="uncertain")
+                    return
             if outside_sources:
                 if observation_kind is not None:
                     raise NativeRavenGenerationError("outside-sources answer cannot be a visual observation")
@@ -2100,15 +2162,50 @@ class NativeRavenJobGenerationHandler:
         state = await anyio.to_thread.run_sync(
             partial(load, access=access, site=job.site, channel_id=job.channel_id)
         )
-        if command is not None and (marked or not command.bare or state.menu):
+        if command is not None and (marked or not command.bare or state.has_menu):
             if self._course_catalog is None:
                 return AssistantTurn(LIBRARY_UNAVAILABLE)
             offered = await anyio.to_thread.run_sync(
                 partial(self._course_catalog.selectable_courses, owner_user_id=job.owner_user_id)
             )
-            return execute_assistant_command(command, state, offered)
+            books = None
+            still_available: tuple[Any, ...] = ()
+            if needs_books(command, state):
+                # M13 T20: ``/كتب``, a book choice, ``/مادتي`` -- the books
+                # of the chosen (or every offered) course, read fresh.
+                list_books = getattr(self._course_catalog, "selectable_books", None)
+                plan_books = getattr(self._course_catalog, "plan_book_selection", None)
+                if not callable(list_books) or not callable(plan_books):
+                    return AssistantTurn(LIBRARY_UNAVAILABLE)
+                books = await anyio.to_thread.run_sync(partial(
+                    list_books, owner_user_id=job.owner_user_id, course_keys=book_scope(state, offered),
+                ))
+                # The menu is cut to fifty lines; whether a chosen (or
+                # previously listed) book is still available is read without
+                # that cut, so a newly published book never pushes a chosen
+                # one out of the choice.
+                check = book_refs_to_check(state)
+                if check:
+                    plan = await anyio.to_thread.run_sync(partial(
+                        plan_books, owner_user_id=job.owner_user_id, book_refs=check,
+                    ))
+                    still_available = tuple(plan.kept)
+            return execute_assistant_command(command, state, offered, books, still_available)
         if not marked:
             return None
+        if state.books:
+            # M13 T20: a question for chosen books acceptance could not scope.
+            plan_books = getattr(self._course_catalog, "plan_book_selection", None)
+            if not callable(plan_books):
+                return AssistantTurn(LIBRARY_UNAVAILABLE)
+            plan = await anyio.to_thread.run_sync(partial(
+                plan_books, owner_user_id=job.owner_user_id, book_refs=state.books,
+            ))
+            if plan.dropped_refs or plan.over_limit:
+                return unavailable_selection_turn(
+                    state, dropped_refs=(), over_limit=plan.over_limit, dropped_books=plan.dropped_refs,
+                )
+            return AssistantTurn(SELECTION_UNRESOLVED)
         if not state.selected:
             if getattr(job, "answer_reason", None) == ASSISTANT_TURN_IMAGE_REASON:
                 return AssistantTurn(IMAGE_NEEDS_COURSE)
@@ -2446,6 +2543,8 @@ class NativeRavenJobGenerationHandler:
                 # the conversation prefix.  Summary capture is deliberately
                 # deferred rather than claiming complete coverage.
                 raise NativeRavenSummaryCoverageDeferred("native summary range may omit the conversation prefix")
+            # M13 T20: a reply's «📚 المصادر» block is not summarized either.
+            records = _without_cited_sources_blocks(records)
             if not native_summary_compaction_needed(
                 records,
                 memory_token_budget=self._chat._settings.memory_token_budget,
@@ -4340,6 +4439,26 @@ class _NativeLibraryActorResolver:
         if actor is None:
             return ()
         return tuple(self._management.list_selectable_courses(actor=actor))
+
+    def selectable_books(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> tuple[Any, ...]:
+        """The book menu (``LibraryManagementService.list_selectable_books``, M13 T20)."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return ()
+        return tuple(self._management.list_selectable_books(actor=actor, course_keys=tuple(course_keys)))
+
+    def plan_book_selection(self, *, owner_user_id: str, book_refs: tuple[str, ...]) -> Any:
+        """Which chosen books still resolve (``plan_book_selection``, M13 T20)."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            actor = LibraryActor(owner_user_id, frozenset(), frozenset())
+        return self._management.plan_book_selection(actor=actor, book_refs=tuple(book_refs))
 
     def plan_course_selection(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> Any:
         """Which chosen courses still resolve (``plan_whole_course_selection``)."""

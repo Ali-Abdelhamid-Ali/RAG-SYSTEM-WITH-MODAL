@@ -86,7 +86,7 @@ def test_every_spelling_of_a_command_parses(text: str, expected: AssistantComman
     "/مواد كتير",  # extra words after a list command: a question
     "/clear everything",
     "123",  # three digits: not a menu number
-    "1 2 3 4 5 6 7 8 9",  # more than eight numbers
+    " ".join(str(number) for number in range(1, 52)),  # more than fifty numbers
     "2 + 2",
     "",
     "   ",
@@ -211,3 +211,233 @@ def test_a_question_whose_course_was_withdrawn_is_not_answered() -> None:
     assert commands._DROPPED_ALL in alone.text and alone.state.selected == () and alone.clear_library_binding is True
     large = unavailable_selection_turn(state, dropped_refs=(), over_limit=True)
     assert large.text == commands._SELECTION_TOO_LARGE and large.state is None
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: books
+# ---------------------------------------------------------------------------
+
+from scr.DB.schemas.course_selection import BookMenuEntry  # noqa: E402
+from scr.integrations.assistant_commands import book_scope, needs_books  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Book:
+    ref: str
+    title: str
+    course_key: str
+    course_title: str
+
+
+BOOKS = (
+    Book("book-1", "Gray's Anatomy", ANATOMY, "علم التشريح"),
+    Book("book-2", "Netter Atlas", ANATOMY, "علم التشريح"),
+    Book("book-3", "Guyton Physiology", PHYSIOLOGY, "Physiology"),
+)
+BOOK_MENU = tuple(BookMenuEntry(book.ref, book.title, book.course_key) for book in BOOKS)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("/كتب", AssistantCommand("books")),
+    ("/الكتب", AssistantCommand("books")),
+    ("/books", AssistantCommand("books")),
+    ("/كتب 1 3 4", AssistantCommand("book_select", (1, 3, 4))),
+    ("/كتب ١، ٣", AssistantCommand("book_select", (1, 3))),
+    ("/books 2", AssistantCommand("book_select", (2,))),
+    ("/كتب 1 2 3 4 5 6 7 8 9 10", AssistantCommand("book_select", tuple(range(1, 11)))),
+    ("/كتب أطلس", AssistantCommand("book_select", ())),
+])
+def test_every_spelling_of_a_book_command_parses(text: str, expected: AssistantCommand) -> None:
+    assert parse_assistant_command(text) == expected
+
+
+def test_book_scope_is_the_chosen_courses_or_every_offered_one() -> None:
+    assert book_scope(CourseSelectionState(), OFFERED) == (ANATOMY, PHYSIOLOGY, PHARMACOLOGY)
+    assert book_scope(CourseSelectionState(menu=MENU, selected=(PHYSIOLOGY,)), OFFERED) == (PHYSIOLOGY,)
+    # A chosen course no longer offered falls back to every offered course.
+    assert book_scope(CourseSelectionState(menu=MENU, selected=(ANATOMY,)), OFFERED[1:]) == (PHYSIOLOGY, PHARMACOLOGY)
+    assert needs_books(AssistantCommand("books"), CourseSelectionState())
+    assert needs_books(AssistantCommand("select", (1,), bare=True), CourseSelectionState(book_menu=BOOK_MENU, numbers_for="books"))
+    assert not needs_books(AssistantCommand("select", (1,), bare=True), CourseSelectionState(menu=MENU))
+    assert not needs_books(AssistantCommand("clear"), CourseSelectionState())
+
+
+def test_books_lists_numbered_books_with_their_course_and_points_bare_numbers_at_them() -> None:
+    turn = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(menu=MENU), OFFERED, BOOKS)
+    assert commands._BOOKS_HEADER in turn.text and commands._BOOKS_FOOTER in turn.text
+    assert "1. Gray's Anatomy (علم التشريح)" in turn.text and "3. Guyton Physiology (Physiology)" in turn.text
+    assert turn.state == CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, numbers_for="books")
+    # Books of one course only: no course name on each line.
+    single = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), OFFERED, BOOKS[:2])
+    assert "1. Gray's Anatomy\n" in single.text and "(علم التشريح)" not in single.text
+    none = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), OFFERED, ())
+    assert none.text == commands._NO_BOOKS and none.state.numbers_for == "courses"
+    nothing = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), (), ())
+    assert commands._NO_COURSES in nothing.text
+
+
+def test_several_books_are_chosen_by_number_or_by_bare_numbers_after_the_list() -> None:
+    listed = CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, numbers_for="books")
+    turn = execute_assistant_command(AssistantCommand("book_select", (3, 1)), listed, OFFERED, BOOKS)
+    assert turn.state.books == ("book-3", "book-1") and turn.clear_library_binding is False
+    assert commands._BOOKS_CHOSEN in turn.text and "• Guyton Physiology" in turn.text and commands._ASK in turn.text
+    bare = execute_assistant_command(AssistantCommand("select", (2,), bare=True), listed, OFFERED, BOOKS)
+    assert bare.state.books == ("book-2",)
+    shown = execute_assistant_command(AssistantCommand("show"), turn.state, OFFERED, BOOKS)
+    assert commands._SHOW_BOOKS in shown.text and "• Gray's Anatomy" in shown.text
+    assert commands._SHOW_NONE not in shown.text
+    marked = execute_assistant_command(AssistantCommand("books"), turn.state, OFFERED, BOOKS)
+    assert "1. Gray's Anatomy (علم التشريح)  ✓" in marked.text and "2. Netter Atlas (علم التشريح)\n" in marked.text
+
+
+def test_a_book_choice_needs_a_list_numbers_in_range_and_available_books() -> None:
+    listed = CourseSelectionState(book_menu=BOOK_MENU, numbers_for="books")
+    assert execute_assistant_command(AssistantCommand("book_select", (1,)), CourseSelectionState(), OFFERED, BOOKS).text == commands._NEED_BOOK_MENU
+    usage = execute_assistant_command(AssistantCommand("book_select", ()), listed, OFFERED, BOOKS)
+    assert usage.text == commands._BOOK_USAGE and usage.state is None
+    out = execute_assistant_command(AssistantCommand("book_select", (2, 7)), listed, OFFERED, BOOKS)
+    assert "7" in out.text and out.state is None
+    gone = execute_assistant_command(AssistantCommand("book_select", (3,)), listed, OFFERED, BOOKS[:2])
+    assert "«Guyton Physiology»" in gone.text and gone.state is None
+
+
+def test_choosing_courses_drops_books_and_clear_drops_both() -> None:
+    chosen = CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, books=("book-1",), numbers_for="books")
+    turn = execute_assistant_command(AssistantCommand("select", (2,)), chosen, OFFERED)
+    assert turn.state.selected == (PHYSIOLOGY,) and turn.state.books == () and turn.state.numbers_for == "courses"
+    assert turn.clear_library_binding is False
+    cleared = execute_assistant_command(AssistantCommand("clear"), chosen, OFFERED)
+    assert cleared.text == commands._CLEARED and cleared.state.books == () and cleared.clear_library_binding is True
+    # /مواد points bare numbers back at the course list but keeps the chosen books.
+    listed = execute_assistant_command(AssistantCommand("list"), chosen, OFFERED, BOOKS)
+    assert listed.state.numbers_for == "courses" and listed.state.books == ("book-1",)
+
+
+def test_a_withdrawn_book_is_dropped_and_named() -> None:
+    chosen = CourseSelectionState(book_menu=BOOK_MENU, books=("book-1", "book-3"), numbers_for="books")
+    shown = execute_assistant_command(AssistantCommand("show"), chosen, OFFERED, BOOKS[:2])
+    assert "«Guyton Physiology»" in shown.text and shown.state.books == ("book-1",)
+    assert shown.clear_library_binding is False
+    last = execute_assistant_command(
+        AssistantCommand("show"), CourseSelectionState(book_menu=BOOK_MENU, books=("book-3",)), OFFERED, BOOKS[:2],
+    )
+    assert last.state.books == () and last.clear_library_binding is True
+
+
+def test_a_question_whose_book_was_withdrawn_is_not_answered() -> None:
+    chosen = CourseSelectionState(book_menu=BOOK_MENU, books=("book-1", "book-3"), numbers_for="books")
+    turn = unavailable_selection_turn(chosen, dropped_refs=(), over_limit=False, dropped_books=("book-3",))
+    assert "«Guyton Physiology»" in turn.text and "• Gray's Anatomy" in turn.text and commands._RESEND in turn.text
+    assert turn.state.books == ("book-1",) and turn.clear_library_binding is False
+    alone = unavailable_selection_turn(
+        CourseSelectionState(book_menu=BOOK_MENU, books=("book-3",)), dropped_refs=(), over_limit=False,
+        dropped_books=("book-3",),
+    )
+    assert commands._DROPPED_ALL in alone.text and alone.clear_library_binding is True
+    # Books dropped while courses stay chosen: the courses answer again.
+    with_course = unavailable_selection_turn(
+        CourseSelectionState(menu=MENU, selected=(ANATOMY,), book_menu=BOOK_MENU, books=("book-3",)),
+        dropped_refs=(), over_limit=False, dropped_books=("book-3",),
+    )
+    assert "• علم التشريح" in with_course.text and with_course.clear_library_binding is False
+
+
+def test_the_book_bounds_restate_the_native_selection_bound() -> None:
+    from scr.DB.schemas.course_selection import MAX_SELECTED_BOOKS
+    from scr.stores.library import management
+
+    assert MAX_SELECTED_BOOKS == management.MAX_SELECTABLE_BOOKS == native_library._MAX_SELECTION_ITEMS
+
+
+# ---------------------------------------------------------------------------
+# M13 T20 review fixes
+# ---------------------------------------------------------------------------
+
+
+def test_nine_bare_numbers_after_the_book_list_choose_nine_books() -> None:
+    """Bare numbers are parsed to the book bound, not the course bound (eight)."""
+    nine = parse_assistant_command("1 2 3 4 5 6 7 8 9")
+    assert nine == AssistantCommand("select", tuple(range(1, 10)), bare=True)
+    books = tuple(Book(f"book-{index}", f"Book {index}", ANATOMY, "علم التشريح") for index in range(1, 11))
+    listed = CourseSelectionState(
+        book_menu=tuple(BookMenuEntry(book.ref, book.title, book.course_key) for book in books), numbers_for="books",
+    )
+    turn = execute_assistant_command(nine, listed, OFFERED, books)
+    assert turn.state.books == tuple(f"book-{index}" for index in range(1, 10))
+    assert commands._BOOKS_CHOSEN in turn.text
+    # After the course list the same message is refused with the course bound,
+    # never sent to the model as a question.
+    courses = tuple(Offered(f"course/{index}", f"C{index}", (f"course/{index}",), 1) for index in range(10))
+    menu = tuple(CourseMenuEntry(course.ref, course.title) for course in courses)
+    refused = execute_assistant_command(nine, CourseSelectionState(menu=menu), courses)
+    assert refused.state is None and "8" in refused.text
+
+
+def _many_books(count: int) -> tuple[Book, ...]:
+    return tuple(Book(f"book-{index:03d}", f"Book {index:03d}", ANATOMY, "علم التشريح") for index in range(count))
+
+
+def test_a_chosen_book_pushed_out_of_the_cut_menu_stays_chosen() -> None:
+    """More than fifty books: the menu shows fifty, but availability is not cut.
+
+    A book published later sorts before the chosen one and pushes it past the
+    fiftieth line.  The dispatcher reads the chosen books' availability
+    without the cut (``still_available_books``), so ``/مادتي``, ``/مواد`` and
+    ``/كتب`` keep it, and a number from the older menu still chooses it.
+    """
+    from scr.integrations.assistant_commands import book_refs_to_check
+
+    everything = _many_books(60)
+    old_menu = tuple(BookMenuEntry(book.ref, book.title, book.course_key) for book in everything[10:60])
+    last = everything[-1]
+    chosen = CourseSelectionState(book_menu=old_menu, books=(last.ref,), numbers_for="books")
+    menu_now = everything[:50]  # what ``list_selectable_books`` returns now: the chosen book is cut
+    assert last not in menu_now
+    assert book_refs_to_check(chosen)[0] == last.ref and len(book_refs_to_check(chosen)) == 50
+    still = (last,)
+    for command in (AssistantCommand("show"), AssistantCommand("list"), AssistantCommand("books")):
+        turn = execute_assistant_command(command, chosen, OFFERED, menu_now, still)
+        assert turn.state.books == (last.ref,), command
+        assert "مبقاش متاح" not in turn.text, command
+        assert turn.clear_library_binding is False
+    shown = execute_assistant_command(AssistantCommand("show"), chosen, OFFERED, menu_now, still)
+    assert f"• {last.title}" in shown.text
+    # A number of the older menu naming a book outside today's fifty.
+    picked = execute_assistant_command(AssistantCommand("book_select", (50,)), chosen, OFFERED, menu_now, still)
+    assert picked.state.books == (last.ref,) and commands._BOOKS_CHOSEN in picked.text
+    # Mutation: without the uncut availability the book is dropped (the bug).
+    dropped = execute_assistant_command(AssistantCommand("show"), chosen, OFFERED, menu_now)
+    assert dropped.state.books == () and f"«{last.title}»" in dropped.text
+
+
+def test_the_book_list_is_trimmed_to_fit_the_stored_document_and_numbers_match() -> None:
+    """Worst-case titles and refs: the stored menu is cut, and the reply lists exactly it."""
+    from scr.DB.schemas.course_selection import MAX_DOCUMENT_BYTES, MAX_REF_CHARACTERS
+
+    wide = "𝔄" * 200  # 4 UTF-8 bytes each: an 800-byte title
+    courses = tuple(
+        Offered("course/" + f"{index:02d}" * 124, wide + str(index), ("course/" + f"{index:02d}" * 124,), 1)
+        for index in range(40)
+    )
+    assert all(len(course.ref) <= MAX_REF_CHARACTERS for course in courses)
+    menu = tuple(CourseMenuEntry(course.ref, course.title) for course in courses)
+    listed = execute_assistant_command(AssistantCommand("list"), CourseSelectionState(), courses)
+    assert listed.state.menu == menu and listed.state.fits
+    books = tuple(
+        Book(("b" * 250) + f"{index:05d}", wide, courses[index % 8].ref, wide) for index in range(50)
+    )
+    turn = execute_assistant_command(AssistantCommand("books"), listed.state, courses, books)
+    stored = turn.state.canonical_json
+    assert stored is not None and len(stored.encode("utf-8")) <= MAX_DOCUMENT_BYTES
+    # The stale course menu went first; then the book list lost lines from its end.
+    assert turn.state.menu == () and 0 < len(turn.state.book_menu) < 50
+    assert turn.state.book_menu == tuple(
+        BookMenuEntry(book.ref, book.title, book.course_key) for book in books[:len(turn.state.book_menu)]
+    )
+    numbered = [line for line in turn.text.split("\n") if line[:1].isdigit()]
+    assert len(numbered) == len(turn.state.book_menu)
+    assert numbered[-1].startswith(f"{len(turn.state.book_menu)}. ")
+    # Choosing every listed book still fits.
+    every = tuple(range(1, len(turn.state.book_menu) + 1))
+    picked = execute_assistant_command(AssistantCommand("book_select", every), turn.state, courses, books)
+    assert picked.state is not None and picked.state.canonical_json is not None

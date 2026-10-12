@@ -196,6 +196,50 @@ async def resolve_saved_course_selection(
         raise library_error_http(error) from error
 
 
+async def resolve_saved_book_selection(
+    request: Request,
+    *,
+    owner_user_id: str,
+    book_refs: tuple[str, ...],
+    images=(),
+):
+    """Rebuild a question's selection from the books its chat chose (M13 T20).
+
+    The student picked single books with ``/كتب``; the conversation stores
+    their resource ids.  They are grouped by course into ``public_resource_ids``
+    and authorized by the same validator a bridge-sent selection passes: each
+    book must still be published, its version active, and its course one the
+    student is enrolled in.  Returns ``None`` -- never a narrower or wider
+    selection -- when that cannot be honoured as it stands, exactly like
+    :func:`resolve_saved_course_selection`; an identity outage is still the
+    retryable 503.
+    """
+
+    if getattr(request.app.state, "rag_library_runtime", None) is None:
+        return None
+    try:
+        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+    except HTTPException as error:
+        if error.status_code == 403:
+            return None
+        raise
+    service = LibraryManagementService(resolved.runtime.session_factory)
+    try:
+        plan = await run_in_threadpool(
+            service.plan_book_selection, actor=resolved.actor, book_refs=tuple(book_refs),
+        )
+        if plan.dropped_refs or plan.over_limit or not plan.course_selections:
+            return None
+        return await run_in_threadpool(
+            service.validate_native_raven_multi_selection,
+            actor=resolved.actor, course_selections=plan.course_selections, images=images,
+        )
+    except (ValueError, LibraryAccessDenied, LibraryNotFound):
+        return None
+    except Exception as error:
+        raise library_error_http(error) from error
+
+
 def configured_ingestion_index_profile() -> str:
     """Server-owned choice for new versions; never supplied by upload clients."""
     value = os.getenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")

@@ -243,3 +243,58 @@ def test_a_marked_job_skips_the_cold_model_wait(monkeypatch, marker, waits) -> N
     with pytest.raises(_StopAfterTheColdGate):
         asyncio.run(dispatcher._run_claimed_generation_in_span(job))
     assert (deferred == [job]) is waits
+
+
+# ---------------------------------------------------------------------------
+# M13 T20 review fix: book availability is read without the menu's cut
+# ---------------------------------------------------------------------------
+
+
+class _BookCatalog(_Catalog):
+    """Fifty-one books; the menu (``selectable_books``) is cut to fifty."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        from scr.stores.library.management import SelectableBook
+
+        self.books = tuple(
+            SelectableBook(f"book-{index:03d}", f"Book {index:03d}", ANATOMY, ANATOMY, "Anatomy")
+            for index in range(51)
+        )
+        self.checked: list[tuple[str, ...]] = []
+
+    def selectable_books(self, *, owner_user_id, course_keys):
+        self.calls.append("books")
+        return self.books[:50]
+
+    def plan_book_selection(self, *, owner_user_id, book_refs):
+        from scr.stores.library.management import BookSelectionPlan
+
+        self.calls.append("plan_books")
+        self.checked.append(tuple(book_refs))
+        kept = tuple(book for book in self.books if book.ref in book_refs)
+        return BookSelectionPlan(kept, tuple(ref for ref in book_refs if ref not in {b.ref for b in kept}), (), False)
+
+
+def test_a_chosen_book_past_the_fiftieth_menu_line_is_kept_by_every_book_command() -> None:
+    from scr.DB.schemas.course_selection import BookMenuEntry
+
+    last = "book-050"
+    state = CourseSelectionState(
+        menu=MENU.menu, book_menu=(BookMenuEntry(last, "Book 050", ANATOMY),), books=(last,), numbers_for="books",
+    )
+    for content in ("/مادتي", "/كتب", "/مواد"):
+        catalog = _BookCatalog()
+        turn, _ = _turn(content, state=state, catalog=catalog)
+        assert turn.state.books == (last,), content
+        assert "مبقاش متاح" not in turn.text, content
+        assert catalog.checked == [(last,)], content
+    # A number of the older menu still chooses it.
+    picked, _ = _turn("1", state=state, catalog=_BookCatalog())
+    assert picked.state.books == (last,)
+    # A catalog that cannot read availability refuses rather than dropping the choice.
+    class _NoPlan(_BookCatalog):
+        plan_book_selection = None
+
+    refused, _ = _turn("/مادتي", state=state, catalog=_NoPlan())
+    assert refused.text == jobs.LIBRARY_UNAVAILABLE and refused.state is None
