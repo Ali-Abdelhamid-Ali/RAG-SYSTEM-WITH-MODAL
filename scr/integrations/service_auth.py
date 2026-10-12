@@ -498,6 +498,18 @@ def _route_policy(scope) -> _RoutePolicy | None:
     return None
 
 
+def service_route_policy(path: str) -> _RoutePolicy | None:
+    """The policy the signed gate applies to ``path``; ``None`` if it is not gated.
+
+    The same decision ``SignedServiceAuthMiddleware`` makes, published for a
+    caller that has to sign exactly what the gate will demand (the local
+    development signing console, ``tools/dev_console``) instead of keeping a
+    second, hand-written route table that could drift from this one.
+    """
+
+    return _route_policy({"path": path})
+
+
 def _require_credential_headers(scope, settings: ServiceAuthSettings) -> None:
     """Refuse, before any body byte is read, a request that cannot authenticate.
 
