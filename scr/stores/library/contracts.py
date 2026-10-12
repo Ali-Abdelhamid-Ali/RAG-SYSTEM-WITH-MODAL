@@ -51,6 +51,14 @@ LMS_RESOURCE_COMPONENTS: FrozenSet[str] = frozenset({"notes", "slides", "documen
 # worker that cannot run a kind must never be handed one.
 VERSION_JOB_KINDS: FrozenSet[str] = frozenset({"index", "reindex", "cleanup"})
 LMS_SYNC_JOB_KIND = "lms_sync"
+# ``rag_library_nodes.source_system`` of every node the LMS catalogue importer
+# (``lms_import.py``, T11) owns.  An LMS node's title follows the LMS; every
+# other importer's title is identity.
+LMS_SOURCE_SYSTEM = "lms"
+# ``rag_library_nodes.source_system`` of the programme tree the academic
+# snapshot importer (``academic_snapshot.py``) builds.  ``link_lms_course``
+# binds an LMS key only to programme course nodes of this importer.
+ACADEMIC_SNAPSHOT_SOURCE_SYSTEM = "motc"
 LIBRARY_JOB_KINDS: FrozenSet[str] = VERSION_JOB_KINDS | {LMS_SYNC_JOB_KIND}
 
 

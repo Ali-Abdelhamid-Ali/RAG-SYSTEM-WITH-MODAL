@@ -144,6 +144,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
     "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
+    "scr/stores/library/lms_import.py": "library_catalogue",
     # M13: the library's read port onto the LMS, satisfied by lms_reader.py.
     "scr/stores/library/lms_ports.py": "library_contract",
     "scr/stores/library/management.py": "library_core",
@@ -2616,6 +2617,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # read ports (``LibraryDenseIndexReader``, ``LibraryHybridIndexReader``)
     # that ``retrieval`` reads through. Relabelled from ``retrieval``; not moved.
     "scr/stores/library/hybrid_qdrant.py": "library",
+    # The LMS catalogue importer (M13, T11): writes library nodes only.
+    "scr/stores/library/lms_import.py": "library",
     "scr/stores/library/management.py": "library",
     "scr/stores/library/pipeline.py": "library",
     "scr/stores/library/qdrant.py": "library",
