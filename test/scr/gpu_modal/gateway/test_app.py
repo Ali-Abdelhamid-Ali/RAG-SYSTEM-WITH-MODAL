@@ -216,6 +216,120 @@ def test_chat_image_validation_rejects_large_non_image_payload_and_malformed_or_
     assert invalid.value.status_code == 400
 
 
+def _chat_image_request(raw_bytes: int):
+    settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=4096)
+    return type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": raw_bytes})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+
+
+def _png_bytes() -> bytes:
+    encoded = BytesIO()
+    Image.new("RGB", (2, 2), color=(1, 2, 3)).save(encoded, format="PNG")
+    return encoded.getvalue()
+
+
+def _corrupt_idat_crc(png: bytes) -> bytes:
+    """Flip one byte of the IDAT chunk's CRC; the chunk body stays intact."""
+    start = png.index(b"IDAT") - 4
+    length = int.from_bytes(png[start : start + 4], "big")
+    crc = start + 8 + length
+    return png[:crc] + bytes([png[crc] ^ 0xFF]) + png[crc + 1 :]
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        pytest.param(_corrupt_idat_crc, id="bad-idat-crc"),
+        pytest.param(lambda png: png[: png.index(b"IEND") + 2], id="truncated-inside-iend"),
+    ],
+)
+def test_a_corrupt_png_is_a_400_not_an_unhandled_error(corrupt) -> None:
+    # pillow's verify() raises SyntaxError for these; uncaught it was a 500,
+    # which the chat client records as uncertain upstream_5xx, not a refusal.
+    png = corrupt(_png_bytes())
+    image = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+    with pytest.raises(HTTPException) as rejected:
+        _validate_chat_image_payload(_chat_image_request(len(image)), {"messages": [{"content": [
+            {"type": "image_url", "image_url": {"url": image}},
+        ]}]})
+    assert rejected.value.status_code == 400
+    assert rejected.value.detail["error"]["type"] == "invalid_request_error"
+
+
+@pytest.mark.parametrize("image_format", ["PNG", "JPEG", "WEBP"])
+def test_a_valid_image_of_every_supported_format_is_accepted_by_its_own_plugin(
+    monkeypatch: pytest.MonkeyPatch, image_format: str
+) -> None:
+    # WEBP is the one supported format outside pillow's preinit() set, so a
+    # formats= restriction that broke its plugin lookup would refuse every WEBP.
+    from PIL import JpegImagePlugin, PngImagePlugin, WebPImagePlugin
+
+    plugins = {
+        "PNG": PngImagePlugin.PngImageFile,
+        "JPEG": JpegImagePlugin.JpegImageFile,
+        "WEBP": WebPImagePlugin.WebPImageFile,
+    }
+    tried: list[str] = []
+    for name, plugin in plugins.items():
+        original = plugin._open
+
+        def spy(self, _original=original, _name=name):
+            tried.append(_name)
+            return _original(self)
+
+        monkeypatch.setattr(plugin, "_open", spy)
+
+    image = _image_data_uri(image_format=image_format, size=(2, 2))
+    _validate_chat_image_payload(_chat_image_request(len(image)), {"messages": [{"content": [
+        {"type": "image_url", "image_url": {"url": image}},
+    ]}]})
+    assert tried == [image_format]
+
+
+def test_chat_image_validation_parses_only_with_the_declared_formats_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import GifImagePlugin, JpegImagePlugin
+
+    settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=4096)
+    tried: list[str] = []
+    for plugin in (GifImagePlugin.GifImageFile, JpegImagePlugin.JpegImageFile):
+        original = plugin._open
+
+        def spy(self, _original=original, _name=plugin.format):
+            tried.append(_name)
+            return _original(self)
+
+        monkeypatch.setattr(plugin, "_open", spy)
+
+    gif = BytesIO()
+    Image.new("RGB", (1, 1), color=(1, 2, 3)).save(gif, format="GIF")
+    gif_as_png = "data:image/png;base64," + base64.b64encode(gif.getvalue()).decode("ascii")
+    jpeg_as_webp = _image_data_uri(image_format="JPEG").replace("data:image/jpeg", "data:image/webp", 1)
+    for image in (gif_as_png, jpeg_as_webp):
+        request = type("Request", (), {
+            "state": type("State", (), {"gateway_raw_body_bytes": len(image)})(),
+            "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+        })()
+        with pytest.raises(HTTPException) as rejected:
+            _validate_chat_image_payload(request, {"messages": [{"content": [
+                {"type": "image_url", "image_url": {"url": image}},
+            ]}]})
+        assert rejected.value.status_code == 400
+    assert tried == []
+
+    # The spies are live: a correctly declared JPEG reaches its own plugin.
+    jpeg = _image_data_uri(image_format="JPEG")
+    request = type("Request", (), {
+        "state": type("State", (), {"gateway_raw_body_bytes": len(jpeg)})(),
+        "app": type("App", (), {"state": type("State", (), {"settings": settings})()})(),
+    })()
+    _validate_chat_image_payload(request, {"messages": [{"content": [
+        {"type": "image_url", "image_url": {"url": jpeg}},
+    ]}]})
+    assert tried == ["JPEG"]
+
+
 def test_chat_image_validation_rejects_pixel_bomb_before_decode() -> None:
     settings = replace(_gateway_settings(), max_request_bytes=64, max_chat_image_request_bytes=4096)
     oversized = _image_data_uri(size=(5_000, 5_000))
