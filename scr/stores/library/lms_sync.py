@@ -410,6 +410,18 @@ _FRAPPE_DEDUPE_SUFFIX_LENGTH = 6
 _RESOURCE_TITLE_MAX_LENGTH = 512
 
 
+def _attachment_stem(file_name: str) -> str:
+    stem, dot, _extension = file_name.rpartition(".")
+    return stem if dot else file_name
+
+
+def _readable_title(stem: str, *, lesson_title: str, component: str) -> str:
+    stem = " ".join(stem.replace("_", " ").split()).strip(" -.")
+    if not any(character.isalpha() for character in stem):
+        stem = f"{' '.join(lesson_title.split())} — {component}"
+    return stem[:_RESOURCE_TITLE_MAX_LENGTH]
+
+
 def _attachment_title(file_name: str, content: bytes, *, lesson_title: str, component: str) -> str:
     """The display title ("book") of one LMS attachment, from its file name.
 
@@ -422,16 +434,28 @@ def _attachment_title(file_name: str, content: bytes, *, lesson_title: str, comp
     file name as the LMS lists it.
     """
 
-    stem, dot, _extension = file_name.rpartition(".")
-    if not dot:
-        stem = file_name
+    stem = _attachment_stem(file_name)
     suffix = md5(content, usedforsecurity=False).hexdigest()[-_FRAPPE_DEDUPE_SUFFIX_LENGTH:]
     if len(stem) > _FRAPPE_DEDUPE_SUFFIX_LENGTH and stem.endswith(suffix):
         stem = stem[:-_FRAPPE_DEDUPE_SUFFIX_LENGTH]
-    stem = " ".join(stem.replace("_", " ").split()).strip(" -.")
-    if not any(character.isalpha() for character in stem):
-        stem = f"{' '.join(lesson_title.split())} — {component}"
-    return stem[:_RESOURCE_TITLE_MAX_LENGTH]
+    return _readable_title(stem, lesson_title=lesson_title, component=component)
+
+
+def _attachment_title_candidates(file_name: str, *, lesson_title: str, component: str) -> frozenset[str]:
+    """Every title ``_attachment_title`` can give this name, whatever the bytes.
+
+    Two at most: with and without a trailing six-hex-digit suffix.  A stored
+    title outside this set was made by an older rule (before F5 the title was
+    the raw file name) or from a lesson title that has since changed, so the
+    sync works it out again from the bytes (``_retitle_unchanged_attachment``).
+    """
+
+    stem = _attachment_stem(file_name)
+    titles = {_readable_title(stem, lesson_title=lesson_title, component=component)}
+    tail = stem[-_FRAPPE_DEDUPE_SUFFIX_LENGTH:]
+    if len(stem) > _FRAPPE_DEDUPE_SUFFIX_LENGTH and all(character in "0123456789abcdef" for character in tail):
+        titles.add(_readable_title(stem[:-_FRAPPE_DEDUPE_SUFFIX_LENGTH], lesson_title=lesson_title, component=component))
+    return frozenset(titles)
 
 
 def _attachment_digest(attachment: LmsAttachmentLike) -> str:
@@ -704,6 +728,11 @@ class LmsSyncService:
             never_staged = state.latest_version_id is None
             if state.source_digest == item.digest and not never_staged:
                 if not failed_retryably:
+                    if item.lesson_title is not None and state.title not in _attachment_title_candidates(
+                        item.source_name, lesson_title=item.lesson_title, component=item.component,
+                    ):
+                        self._retitle_unchanged_attachment(item, state, counters=counters, restaged=restaged)
+                        return
                     counters.unchanged += 1
                     return
                 if state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
@@ -786,6 +815,69 @@ class LmsSyncService:
         restaged.add(resource_id)
         counters.staged += 1
 
+    def _retitle_unchanged_attachment(
+        self, item: _Desired, state: LmsResourceState, *, counters: _Counters, restaged: set[UUID],
+    ) -> None:
+        """Bring an unchanged attachment's title up to the current rule, once.
+
+        Its change key did not move, so nothing is staged again; but its
+        stored title is not one the current rule can give (an attachment
+        synced before F5 kept its raw file name, ``lecture108714.pdf``, and a
+        ``"<lesson> — <component>"`` fallback keeps a lesson title that has
+        since changed).  The bytes are read again (the dedupe suffix is
+        checked against them), the title is refreshed, and the live version
+        is reindexed so the points' ``resource_title`` follows, as
+        ``_reindex_retitled`` does for a renamed lesson's notes.  A resource
+        with no live version, or with a newer version still indexing (it reads
+        the title when its job is claimed), only gets its title.  Afterwards the stored
+        title is a candidate, so a later sync counts it unchanged again.
+        """
+
+        assert item.lesson_title is not None and state.source_digest is not None
+        try:
+            content = item.fetch()
+        except LmsSyncRejected:
+            counters.fail("lms_file_rejected")
+            return
+        title = _attachment_title(item.source_name, content, lesson_title=item.lesson_title, component=item.component)
+        if title == state.title:
+            counters.unchanged += 1
+            return
+        source_digest = state.source_digest
+        # A newer version still indexing reads the title when it is claimed;
+        # reindexing the active one beside it would only race it.
+        live = (
+            state.active_version_id is not None and state.publication_state == "published"
+            and state.latest_version_id == state.active_version_id
+        )
+
+        def retitle(repository: LibraryRepository) -> None:
+            repository.refresh_lms_resource(
+                actor=self._actor, resource_id=state.resource_id, title=title,
+                source_digest=source_digest, source_modified=None,
+            )
+            if not live:
+                return
+            version = repository.stage_reindex_version(
+                actor=self._actor, resource_id=state.resource_id, source_version_id=state.active_version_id,
+                index_profile=state.active_index_profile or self._profile,
+            )
+            repository.accept_index_job(
+                actor=self._actor, resource_id=state.resource_id, version_id=version.id,
+                max_attempts=self._max_attempts,
+            )
+
+        try:
+            _transaction(self._session_factory, retitle)
+        except LibraryConflict:
+            counters.fail("lms_source_conflict")
+            return
+        restaged.add(state.resource_id)
+        if live:
+            counters.reindexed += 1
+        else:
+            counters.unchanged += 1
+
     # -- withdrawal and titles ---------------------------------------------------
 
     def _withdraw(self, state: LmsResourceState, counters: _Counters) -> None:
@@ -820,8 +912,11 @@ class LmsSyncService:
         """Reindex live versions whose payload carries a lesson or course title that changed.
 
         A ``notes`` resource is titled after its lesson, so its title follows
-        first; an attachment keeps the title its file name gave it (one that
-        fell back to the lesson title follows when the file is staged again).
+        first; an attachment keeps the title its file name gave it.  One that
+        fell back to ``"<lesson> — <component>"`` follows the new lesson title
+        when its lesson is synced (``_retitle_unchanged_attachment``, in the
+        same run for a full sync or a notice naming the lesson), and is then
+        in ``restaged``, so it is not reindexed twice here.
         """
 
         lesson_aliases = {node.local_alias for node in retitled if node.kind == "lesson" and node.local_alias in lesson_titles}

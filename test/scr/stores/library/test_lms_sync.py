@@ -54,6 +54,7 @@ from scr.stores.library.lms_sync import (
     LmsSyncService,
     LmsSyncSettings,
     _attachment_title,
+    _attachment_title_candidates,
     lms_sync_actor,
     notice_targets,
 )
@@ -269,12 +270,6 @@ def _frappe_suffix(content: bytes) -> str:
     return md5(content).hexdigest()[-6:]
 
 
-def test_the_frappe_suffix_is_the_one_t17_saw() -> None:
-    # T17: ``rag-lms-fixture-glaucoma-lecture.pdf`` was stored as
-    # ``...lecture108714.pdf``; its content MD5 is a9ff9afc...ec108714.
-    assert "a9ff9afc237e8331e03cae8eec108714"[-6:] == "108714"
-
-
 @pytest.mark.parametrize("file_name, expected", [
     # Frappe's dedupe suffix (T17 §9-هـ) and the extension both go.
     ("rag-lms-fixture-glaucoma-lecture{suffix}.pdf", "rag-lms-fixture-glaucoma-lecture"),
@@ -294,6 +289,21 @@ def test_an_attachment_title_is_its_readable_file_name(file_name: str, expected:
     content = pdf_bytes([GOOD])
     named = file_name.format(suffix=_frappe_suffix(content))
     assert _attachment_title(named, content, lesson_title="The  optic nerve", component="slides") == expected
+    # The bytes-free candidates always hold the title the bytes give.
+    assert expected in _attachment_title_candidates(named, lesson_title="The  optic nerve", component="slides")
+
+
+def test_the_title_candidates_never_hold_a_raw_file_name() -> None:
+    """A title stored before F5 (the raw name) is never mistaken for a current one."""
+
+    for name in ("Optic nerve.pdf", "lecture108714.pdf", "2026.pdf", "Lecture_3.pptx"):
+        candidates = _attachment_title_candidates(name, lesson_title="L", component="slides")
+        assert name not in candidates and 1 <= len(candidates) <= 2
+    assert _attachment_title_candidates("lecture108714.pdf", lesson_title="L", component="slides") == {
+        "lecture108714", "lecture",
+    }
+    # Upper-case hex is not an MD5 tail: Frappe writes ``hexdigest()``.
+    assert _attachment_title_candidates("lectureABCDEF.pdf", lesson_title="L", component="slides") == {"lectureABCDEF"}
 
 
 def test_the_suffix_is_removed_only_for_the_bytes_it_was_made_from() -> None:
@@ -819,6 +829,115 @@ def test_a_frappe_deduped_attachment_is_titled_without_the_suffix(env) -> None:
     with env.factory.begin() as session:
         version = session.get(RagLibraryVersion, deduped.active_version_id)
         assert version.source_name == f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
+
+
+def _set_title(env, key: str, title: str) -> None:
+    with env.factory.begin() as session:
+        session.execute(
+            text("UPDATE rag_library_resources SET title = :title WHERE lms_source_key = :key"),
+            {"title": title, "key": key},
+        )
+
+
+def test_an_attachment_synced_before_f5_gets_its_readable_title_once(env) -> None:
+    """Review of F5: the change key ignores the title rule, so an unchanged file kept its raw name."""
+
+    content = env.lms.files["F-1"].content
+    raw = f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
+    env.lms.files["F-1"].file_name = raw
+    _queue(env)
+    _drain(env)
+    # What a sync before F5 stored (T17 §9-هـ): the raw file name.
+    _set_title(env, "File:F-1", raw)
+    env.lms.reads.clear()
+
+    report = env.service.run_full_sync()
+    _drain(env)
+
+    assert (report.staged, report.unchanged, report.reindexed, report.failed) == (0, 2, 1, 0)
+    assert ("file", "F-1") in env.lms.reads
+    slides = _resources(env)["File:F-1"]
+    assert slides.title == "Glaucoma lecture" and slides.publication_state == "published"
+    versions = _versions(env, slides.id)
+    assert [version.state for version in versions] == ["deleted", "active"]
+    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Glaucoma lecture"}
+    with env.factory.begin() as session:
+        # A reindex, not a new source: the original's name and digest are the old ones.
+        assert session.get(RagLibraryVersion, versions[-1].id).source_name == raw
+        assert session.get(RagLibraryVersion, versions[-1].id).original_digest == versions[0].original_digest
+
+    env.lms.reads.clear()
+    again = env.service.run_full_sync()
+    assert (again.staged, again.unchanged, again.reindexed, again.failed) == (0, 3, 0, 0)
+    assert not [read for read in env.lms.reads if read[0] == "file"]
+
+
+def test_a_title_the_rule_can_give_is_left_alone_without_reading_the_bytes(env) -> None:
+    """A stem ending in six hex digits has two candidates; either one stored is current."""
+
+    env.lms.files["F-1"].file_name = "Lecture 0a1b2c.pdf"
+    _queue(env)
+    _drain(env)
+    assert _resources(env)["File:F-1"].title == "Lecture 0a1b2c"
+    _set_title(env, "File:F-1", "Lecture")
+    env.lms.reads.clear()
+
+    report = env.service.run_full_sync()
+
+    assert (report.staged, report.unchanged, report.reindexed) == (0, 3, 0)
+    assert not [read for read in env.lms.reads if read[0] == "file"]
+    assert _resources(env)["File:F-1"].title == "Lecture"
+
+
+def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_synced(env) -> None:
+    """A ``"<lesson> — <component>"`` title follows the lesson, reindexed once per run."""
+
+    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
+    env.lms.lessons["l1"].files.append("F-2")
+    _queue(env)
+    _drain(env)
+    assert _resources(env)["File:F-2"].title == "The optic nerve — slides"
+    env.lms.lessons["l1"].title = "Cranial nerve II"
+
+    # A notice for another lesson: l1 is not read, so the retitle pass only
+    # reindexes it for the new lesson title and the fallback stays (documented).
+    _queue(env, LmsSyncTargets(lessons=frozenset({"l2"})))
+    _drain(env)
+    numbered = _resources(env)["File:F-2"]
+    assert numbered.title == "The optic nerve — slides"
+    assert [version.state for version in _versions(env, numbered.id)] == ["deleted", "active"]
+
+    # The next sync that reads l1 brings the title along, and reindexes once.
+    report = env.service.run_full_sync()
+    _drain(env)
+    assert report.reindexed == 1 and report.staged == 0 and report.failed == 0
+    numbered = _resources(env)["File:F-2"]
+    assert numbered.title == "Cranial nerve II — slides"
+    versions = _versions(env, numbered.id)
+    assert [version.state for version in versions] == ["deleted", "deleted", "active"]
+    payloads = _points(env, versions[-1].id)
+    assert {payload["resource_title"] for payload in payloads} == {"Cranial nerve II — slides"}
+    assert {payload["lesson_title"] for payload in payloads} == {"Cranial nerve II"}
+    # The file named after itself keeps its own title.
+    assert _resources(env)["File:F-1"].title == "Optic nerve"
+
+
+def test_a_renamed_lesson_and_its_lesson_named_attachment_are_reindexed_once_in_one_run(env) -> None:
+    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
+    env.lms.lessons["l1"].files.append("F-2")
+    _queue(env)
+    _drain(env)
+    env.lms.lessons["l1"].title = "Cranial nerve II"
+
+    _queue(env)
+    _drain(env)
+
+    resources = _resources(env)
+    assert resources["File:F-2"].title == "Cranial nerve II — slides"
+    assert resources["Course Lesson:l1:body"].title == "Cranial nerve II"
+    for key in ("File:F-1", "File:F-2", "Course Lesson:l1:body"):
+        versions = _versions(env, resources[key].id)
+        assert [version.state for version in versions] == ["deleted", "active"], key
 
 
 def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource(env) -> None:

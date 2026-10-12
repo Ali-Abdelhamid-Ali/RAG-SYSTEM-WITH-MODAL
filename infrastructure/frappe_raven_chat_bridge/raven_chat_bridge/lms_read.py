@@ -672,20 +672,59 @@ def _list_lines(items, *, depth: int) -> list[str]:
 
 
 # Elements whose content is never text a student reads: dropped with their
-# content, not just their tags (T17 §9-ط).  An unclosed one drops the rest of
-# the value; a self-closed one (``<iframe/>``) is only a tag; a comment goes
-# like an element.
-_HIDDEN_ELEMENT = re.compile(
-    r"<(script|style|iframe|noscript|template|object)\b[^>]*(?<!/)>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL,
-)
+# content, not just their tags (T17 §9-ط).  None of them is void, so HTML5
+# ignores a self-closing slash: ``<script/>x</script>`` is a script holding
+# ``x``.  A self-closed one is therefore an opener whenever a closing tag of
+# its name follows, and only a tag otherwise (an editor's bare ``<iframe/>``
+# embed).  Same-name nesting is counted, so ``<script><script>x</script>y</script>``
+# drops ``y`` too; an unclosed element, or an unfinished tag, drops the rest
+# of the value; a stray closing tag goes.  Comments go like elements, and
+# both passes repeat until nothing changes, so a tag rebuilt by a removal
+# (``<scr<script></script>ipt>``) is removed in turn.  Each pass is linear.
+_HIDDEN_TAG = re.compile(r"<(/?)(script|style|iframe|noscript|template|object)\b", re.IGNORECASE)
 _HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
+def _drop_hidden_elements(text: str) -> str:
+    last_closer: dict[str, int] = {}
+    for match in _HIDDEN_TAG.finditer(text):
+        if match.group(1):
+            last_closer[match.group(2).lower()] = match.start()
+    kept: list[str] = []
+    position = 0
+    open_name: str | None = None
+    depth = 0
+    for match in _HIDDEN_TAG.finditer(text):
+        if match.start() < position:
+            continue
+        end = text.find(">", match.end())
+        if end == -1:
+            if open_name is None:
+                kept.append(text[position:match.start()])
+            return "".join(kept)
+        closing, name = bool(match.group(1)), match.group(2).lower()
+        opener = not closing and (text[end - 1] != "/" or last_closer.get(name, -1) > end)
+        if open_name is None:
+            kept.append(text[position:match.start()])
+            if opener:
+                open_name, depth = name, 1
+        elif name == open_name:
+            depth += 1 if opener else -1 if closing else 0
+            if depth == 0:
+                open_name = None
+        position = end + 1
+    if open_name is None:
+        kept.append(text[position:])
+    return "".join(kept)
 
 
 def _inline_text(value) -> str:
     if not isinstance(value, str):
         return ""
-    text = _HTML_COMMENT.sub("", value)
-    text = _HIDDEN_ELEMENT.sub("", text)
+    text, previous = value, None
+    while text != previous:
+        previous = text
+        text = _drop_hidden_elements(_HTML_COMMENT.sub("", text))
     text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]*>", "", text)
     return unescape(text).strip()

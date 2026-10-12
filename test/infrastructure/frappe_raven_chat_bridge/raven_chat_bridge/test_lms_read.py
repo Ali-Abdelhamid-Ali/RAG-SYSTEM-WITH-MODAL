@@ -615,11 +615,31 @@ def test_the_apis_lesson_text_reads_the_bridges_editorjs_text_as_it_is(lms, site
     ("Kept <script>never closed", "Kept"),
     ("<b>Bold</b> &amp; <i>plain</i><br>line", "Bold & plain\nline"),
     ("Escaped &lt;script&gt; stays text", "Escaped <script> stays text"),
+    # HTML5 ignores the slash on a non-void element: this script holds leak().
+    ("A<script/>leak()</script>B", "AB"),
+    ("A<style />p{}</style>B<iframe/>C", "ABC"),
+    # Same-name nesting is counted, so the outer closer ends the element.
+    ("A<script><script>x</script>y</script>B", "AB"),
+    ("A<script>x</script>B<script>y</script>C", "ABC"),
+    # A tag rebuilt by a removal is removed in turn (here the rebuilt script
+    # lost its closer to the first pass, so it drops the rest: fail closed).
+    ("A<scr<script>x</script>ipt>alert(1)</script>B", "A"),
+    ("A<scr<!-- c -->ipt>alert(1)</script>B", "AB"),
+    ("A</script>B", "AB"),
+    ("A<script src=x", "A"),
+    ("<p>Kept</p><style", "Kept"),
 ])
 def test_inline_text_drops_hidden_elements_with_their_content(lms, inline, expected) -> None:
     """``<script>`` inside a paragraph was indexed as text once its tags went (T17 §9-ط)."""
 
     assert lms._inline_text(inline) == expected
+
+
+def test_inline_text_stays_linear_on_unfinished_hidden_tags(lms) -> None:
+    """Many ``<script`` openers with no ``>`` must not cost quadratic time."""
+
+    assert lms._inline_text("Kept" + "<script" * 50_000) == "Kept"
+    assert lms._inline_text("Kept" + "<iframe/>" * 50_000) == "Kept"
 
 
 def test_a_script_in_an_editorjs_paragraph_never_reaches_the_lesson_text(lms, site) -> None:
