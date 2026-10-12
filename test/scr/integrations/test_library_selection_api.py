@@ -212,3 +212,59 @@ def test_only_the_shared_app_mounts_the_route() -> None:
     # standalone chat app (it has no library runtime).
     assert not paths & {route.path for route in service.raven_router.routes}
     assert "install_library_selection_routes" not in inspect.getsource(raven_chat_app)
+
+
+# --- clearing (review fix: the DM's choice must be forgettable) ----------------
+
+
+def _clear_route(monkeypatch: pytest.MonkeyPatch, *, channel: str | None = "dm-student", store=None):
+    cleared: list[dict] = []
+
+    async def access(_request, chat_id, *, state_changing: bool):
+        assert state_changing is True
+        return _access(chat_id, channel=channel)
+
+    def clear(session_factory, **kwargs):
+        assert session_factory == "session-factory"
+        cleared.append(kwargs)
+
+    async def no_library(*_args, **_kwargs):  # clearing never consults the library
+        raise AssertionError("the library was consulted to clear a choice")
+
+    monkeypatch.setattr(service, "resolve_chat_access", access)
+    monkeypatch.setattr(service, "resolve_lms_course_preselection", no_library)
+    monkeypatch.setattr(service, "clear_preselected_native_course", store or clear)
+    return cleared
+
+
+def test_the_clear_route_forgets_the_choice_for_the_signed_owner_and_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+    cleared = _clear_route(monkeypatch)
+    receipt = asyncio.run(service.clear_chat_library_selection(uuid4(), object()))
+    assert receipt.model_dump() == {"status": "cleared"}
+    assert cleared == [{"owner_user_id": STUDENT, "site": "lms.example", "channel_id": "dm-student"}]
+
+
+def test_the_clear_route_without_a_channel_claim_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    cleared = _clear_route(monkeypatch, channel=None)
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(service.clear_chat_library_selection(uuid4(), object()))
+    assert (raised.value.status_code, raised.value.detail) == (404, "not_found")
+    assert cleared == []
+
+
+def test_a_clear_storage_refusal_is_a_422_not_a_500(monkeypatch: pytest.MonkeyPatch) -> None:
+    def invalid(_factory, **_kwargs):
+        raise ValueError("channel_id is invalid")
+
+    _clear_route(monkeypatch, store=invalid)
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(service.clear_chat_library_selection(uuid4(), object()))
+    assert (raised.value.status_code, raised.value.detail) == (422, "invalid_library_selection")
+
+
+def test_both_selection_methods_share_one_path() -> None:
+    methods = {(route.path, method) for route in service.library_selection_router.routes for method in route.methods}
+    assert methods == {
+        ("/v1/chats/{chat_id}/library-selection", "PUT"),
+        ("/v1/chats/{chat_id}/library-selection", "DELETE"),
+    }

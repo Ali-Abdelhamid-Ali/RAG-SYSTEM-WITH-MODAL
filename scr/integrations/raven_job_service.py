@@ -710,14 +710,21 @@ def load_native_course_selection(
 
 
 def inherit_native_course_selection(
-    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, parent_channel_id: str,
+    session_factory: Any,
+    *,
+    owner_user_id: str,
+    site: str,
+    channel_id: str,
+    parent_channel_id: str,
+    clear_parent: bool = False,
 ) -> Any:
     """The thread's chosen courses, seeded from its parent DM (M13 T16).
 
     Acceptance calls this instead of :func:`load_native_course_selection` for
     the root message of an AI thread (the one message whose verified source
     channel is the parent DM).  A course the LMS button chose for the DM is
-    copied into a thread that never stored a choice; see
+    copied into a thread on its first acceptance only; ``clear_parent`` (the
+    root is ``/الغاء``) also empties the DM's choice.  See
     ``RagChatJobRepository.inherit_course_selection``.
     """
 
@@ -726,6 +733,24 @@ def inherit_native_course_selection(
         site=site,
         channel_id=channel_id,
         parent_channel_id=parent_channel_id,
+        clear_parent=clear_parent,
+    )
+
+
+def clear_preselected_native_course(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str,
+) -> Any:
+    """Forget the LMS button's course for a conversation (M13 T16).
+
+    The button sends this when it is pressed on a page that is not a course
+    the student may pick, so the DM stops seeding new threads with an old
+    course.  See ``RagChatJobRepository.clear_preselected_course``.
+    """
+
+    return RagChatJobNativeStore(session_factory).clear_preselected_course(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
     )
 
 

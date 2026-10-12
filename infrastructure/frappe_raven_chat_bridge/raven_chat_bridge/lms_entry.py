@@ -4,8 +4,12 @@ M13 T16: opened from an LMS course page, the DM opens with that course
 chosen.  The button posts the course name to :func:`open_assistant`, which
 opens the DM exactly as ``provisioning.ensure_assistant`` always has and then,
 for a course the session's student is enrolled in, asks the API to make it the
-DM's chosen course (``PUT /v1/chats/{chat}/library-selection``).  The choice
-is best-effort: whatever happens to it, the DM opens.
+DM's chosen course (``PUT /v1/chats/{chat}/library-selection``).  From any
+other page -- no course, a malformed name, a course the student is not
+enrolled in or the API will not offer -- it asks the API to forget the DM's
+earlier choice (``DELETE`` on the same path), so new AI threads stop
+inheriting a course the student has left.  Both are best-effort and bounded
+by a short timeout: whatever happens to them, the DM opens.
 
 The course step lives here rather than inside ``ensure_assistant`` because it
 needs ``events`` (the signed chat client) and ``lms_read`` (enrolments), and
@@ -20,49 +24,63 @@ import json
 
 import frappe
 
-from .events import _canonical_chat_json
+from .events import RavenChatServiceRejected, _canonical_chat_json
+from .lms_read import _is_name as _is_lms_name
 from .lms_read import enrolled_live_lms_courses
 from .provisioning import ensure_assistant, has_configured_student_role
 
 #: ``LmsName`` (``scr/integrations/lms_contract.py``): an LMS Course name is at
-#: most 140 characters.  Anything longer is refused before any lookup.
+#: most 140 characters, with no surrounding whitespace and no control or
+#: invisible format character (``lms_read._is_name``, the same rule).
 MAX_LMS_COURSE_NAME_LENGTH = 140
 #: The identity bound ``native_reader.library_identity`` reads enrolments with.
 _MAX_ENROLMENTS = 512
+#: (connect, read) seconds for the course calls.  They run inside the
+#: student's click, on a Frappe web worker: never the 20-60 s acceptance
+#: budget of ``events._acceptance_timeout``.
+PRESELECTION_TIMEOUT = (2, 3)
+#: The API's expected refusals of a course the student cannot pick yet (no
+#: grant for it in the library, or nothing indexed): a normal outcome, not an
+#: error to log.
+_NOT_SELECTABLE_STATUSES = frozenset({403, 409})
 
 
 @frappe.whitelist(methods=["POST"])
 def open_assistant(course: str | None = None) -> dict[str, str]:
     """Open the student's assistant DM; from a course page, with that course chosen.
 
-    Returns ``ensure_assistant``'s result.  With a ``course``, it also carries
-    ``library_selection``: ``selected``, ``not_enrolled`` (the student holds no
-    live ``LMS Enrollment`` in it, so nothing is sent), or ``unavailable`` (the
-    LMS could not be read or the API refused or failed; logged, the DM still
-    opens with no course chosen).
+    Returns ``ensure_assistant``'s result plus ``library_selection``:
+    ``selected``; ``cleared`` (no course was sent, so the DM's earlier
+    choice is forgotten); ``invalid`` (the name is no LMS Course name);
+    ``not_enrolled`` (the student holds no live ``LMS Enrollment`` in it, so
+    it is never sent); ``not_selectable`` (the API refused it as not offered
+    yet); or ``unavailable`` (the LMS or the API could not be read; logged).
+    In every case but ``selected`` the DM's earlier choice is cleared when
+    the API is reachable.  The DM opens whatever the outcome.
     """
 
     lms_course = _requested_lms_course(course)
     result = ensure_assistant()
-    if lms_course is not None:
-        result["library_selection"] = _preselect_lms_course(
-            frappe.session.user, result["parent_channel_id"], lms_course
-        )
+    user, channel = frappe.session.user, result["parent_channel_id"]
+    if lms_course is None:
+        outcome = "cleared" if course is None or course == "" else "invalid"
+    else:
+        outcome = _preselect_lms_course(user, channel, lms_course)
+    if outcome != "selected" and outcome != "unreachable":
+        _clear_lms_course(user, channel)
+    result["library_selection"] = "unavailable" if outcome == "unreachable" else outcome
     return result
 
 
 def _requested_lms_course(course: object) -> str | None:
-    """The course name the button sent, bounded; refused before the DM is touched."""
+    """The course name the button sent, or ``None`` for none or a malformed one.
 
-    if course is None or course == "":
+    A malformed name (from the browser's address) never stops the DM from
+    opening: it is simply no course.
+    """
+
+    if course is None or course == "" or not _is_lms_name(course):
         return None
-    if (
-        not isinstance(course, str)
-        or len(course) > MAX_LMS_COURSE_NAME_LENGTH
-        or course != course.strip()
-        or any(ord(character) < 32 or 127 <= ord(character) < 160 for character in course)
-    ):
-        raise frappe.ValidationError("The LMS course is invalid")
     return course
 
 
@@ -74,7 +92,9 @@ def _preselect_lms_course(user: str, parent_channel_id: str, lms_course: str) ->
     course from a page the student is not enrolled in is never sent.  The API
     checks it again against the student's fresh grants and indexed content.
     The request is signed for the session's student and the DM ``ensure_assistant``
-    just returned: no owner or channel comes from the browser.
+    just returned: no owner or channel comes from the browser.  Returns
+    ``unreachable`` when the API could not be reached at all (nothing more is
+    sent to it then).
     """
 
     try:
@@ -90,11 +110,34 @@ def _preselect_lms_course(user: str, parent_channel_id: str, lms_course: str) ->
             channel_id=parent_channel_id,
             suffix="/library-selection",
             payload={"lms_course": lms_course},
+            timeout=PRESELECTION_TIMEOUT,
         )
-    except Exception:  # noqa: BLE001 - the DM opens with no course chosen
+    except RavenChatServiceRejected as error:
+        if error.status_code in _NOT_SELECTABLE_STATUSES:
+            # Enrolled in the LMS but not offered by the library yet (not
+            # imported, or nothing indexed): expected, not an operator error.
+            return "not_selectable"
         _log_error("Raven assistant course preselection failed")
         return "unavailable"
+    except Exception:  # noqa: BLE001 - the DM opens with no course chosen
+        _log_error("Raven assistant course preselection failed")
+        return "unreachable"
     return "selected"
+
+
+def _clear_lms_course(user: str, parent_channel_id: str) -> None:
+    """Forget the DM's chosen course; best-effort, bounded, never fails the DM."""
+
+    try:
+        _canonical_chat_json(
+            "delete",
+            user=user,
+            channel_id=parent_channel_id,
+            suffix="/library-selection",
+            timeout=PRESELECTION_TIMEOUT,
+        )
+    except Exception:  # noqa: BLE001 - the DM still opens; a stale choice is re-authorized per question
+        _log_error("Raven assistant course preselection clear failed")
 
 
 def _log_error(title: str) -> None:

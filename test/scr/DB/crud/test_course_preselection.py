@@ -3,10 +3,13 @@
 ``RagChatJobRepository.preselect_course`` writes one chosen course to the
 assistant DM's ``conversation_state`` row -- the column the chat commands of
 T15 use -- and ``inherit_course_selection`` copies it, once, into a new AI
-thread of that DM that never stored a choice of its own.
+thread of that DM on the thread's first acceptance.  ``clear_preselected_course``
+forgets it (the button pressed on a page that is no course), and a ``/الغاء``
+typed in the DM clears it with ``clear_parent``.
 """
 from __future__ import annotations
 
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
@@ -136,3 +139,106 @@ def test_nothing_is_inherited_from_an_empty_dm_or_another_student(migrated_nativ
         assert RagChatJobRepository(session).inherit_course_selection(
             access=OTHER, site=SITE, channel_id=dm, parent_channel_id=dm,
         ) == CourseSelectionState(selected=(ANATOMY,))
+
+
+def _accept(session: Session, channel: str, question: str = "What is the brachial plexus?") -> None:
+    job_id = uuid4()
+    RagChatJobRepository(session).accept_native_answer_in_transaction(
+        access=ACCESS, job_id=job_id, site=SITE, channel_id=channel,
+        question_message_id=f"source-{job_id.hex}", source_revision=1, question=question,
+        question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+        global_queue_limit=100, owner_queue_limit=100,
+    )
+
+
+def _inherit(engine, thread: str, dm: str, *, clear_parent: bool = False) -> CourseSelectionState:
+    with Session(engine) as session, session.begin():
+        return RagChatJobRepository(session).inherit_course_selection(
+            access=ACCESS, site=SITE, channel_id=thread, parent_channel_id=dm, clear_parent=clear_parent,
+        )
+
+
+def test_a_cancelled_inherited_choice_is_not_inherited_again_on_a_root_edit(migrated_native_schema) -> None:
+    """Review finding: ``/الغاء`` in a thread with no menu stores NULL.
+
+    The root message's first acceptance inherited the DM's course and created
+    the thread's job.  ``/الغاء`` then stored the empty state (SQL NULL, no
+    menu).  Editing the root accepts it again; the thread must stay empty.
+    """
+
+    dm, thread = f"dm-{uuid4().hex}", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        _set(session, dm, CourseSelectionState(selected=(ANATOMY,)))
+    assert _inherit(migrated_native_schema, thread, dm) == CourseSelectionState(selected=(ANATOMY,))
+    with Session(migrated_native_schema) as session, session.begin():
+        _accept(session, thread)
+        _set(session, thread, CourseSelectionState())
+        assert _state(session, thread).rag_library_course_selection is None
+    assert _inherit(migrated_native_schema, thread, dm) == CourseSelectionState()
+    assert _load(migrated_native_schema, thread) == CourseSelectionState()
+    # The DM's own choice is untouched by the thread.
+    assert _load(migrated_native_schema, dm) == CourseSelectionState(selected=(ANATOMY,))
+
+
+def test_a_thread_that_already_holds_a_job_is_never_seeded(migrated_native_schema) -> None:
+    dm, thread = f"dm-{uuid4().hex}", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        _accept(session, thread)
+    with Session(migrated_native_schema) as session, session.begin():
+        _set(session, dm, CourseSelectionState(selected=(ANATOMY,)))
+    assert _inherit(migrated_native_schema, thread, dm) == CourseSelectionState()
+    with Session(migrated_native_schema) as session:
+        state = _state(session, thread)
+        assert state is None or state.rag_library_course_selection is None
+
+
+def test_a_retried_first_acceptance_keeps_the_inherited_choice(migrated_native_schema) -> None:
+    dm, thread = f"dm-{uuid4().hex}", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        _set(session, dm, CourseSelectionState(selected=(ANATOMY,)))
+    for _ in range(2):  # the acceptance failed after the copy and was retried
+        assert _inherit(migrated_native_schema, thread, dm) == CourseSelectionState(selected=(ANATOMY,))
+
+
+def test_clear_forgets_the_button_choice_and_keeps_the_menu_and_binding(migrated_native_schema) -> None:
+    dm, thread = f"dm-{uuid4().hex}", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        _set(session, dm, CourseSelectionState(menu=MENU, selected=(ANATOMY,)))
+        state = _state(session, dm)
+        state.rag_library_course_ref = ANATOMY
+        state.rag_library_selection_scope_digest = "d" * 64
+    for _ in range(2):  # idempotent
+        with Session(migrated_native_schema) as session, session.begin():
+            cleared = RagChatJobRepository(session).clear_preselected_course(access=ACCESS, site=SITE, channel_id=dm)
+        assert cleared == CourseSelectionState(menu=MENU, selected=())
+    with Session(migrated_native_schema) as session:
+        state = _state(session, dm)
+        assert (state.rag_library_course_ref, state.rag_library_selection_scope_digest) == (ANATOMY, "d" * 64)
+    # A new thread now inherits nothing.
+    assert _inherit(migrated_native_schema, thread, dm) == CourseSelectionState()
+    # Clearing a conversation with no state row creates none.
+    fresh = f"dm-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        assert RagChatJobRepository(session).clear_preselected_course(
+            access=ACCESS, site=SITE, channel_id=fresh,
+        ) == CourseSelectionState()
+        assert _state(session, fresh) is None
+
+
+def test_cancel_typed_in_the_dm_clears_the_dm_after_the_copy(migrated_native_schema) -> None:
+    """Review finding: the DM's choice stuck to every new thread.
+
+    ``/الغاء`` sent in the DM is the root of a new thread: that thread gets
+    the course (its reply names what was cancelled) and the DM forgets it, so
+    the next thread starts with nothing.
+    """
+
+    dm = f"dm-{uuid4().hex}"
+    first, second = f"thread-{uuid4().hex}", f"thread-{uuid4().hex}"
+    with Session(migrated_native_schema) as session, session.begin():
+        _set(session, dm, CourseSelectionState(selected=(ANATOMY,)))
+    assert _inherit(migrated_native_schema, first, dm, clear_parent=True) == CourseSelectionState(selected=(ANATOMY,))
+    assert _load(migrated_native_schema, dm) == CourseSelectionState()
+    assert _inherit(migrated_native_schema, second, dm) == CourseSelectionState()
+    with pytest.raises(ValueError):
+        _inherit(migrated_native_schema, second, dm, clear_parent="yes")  # type: ignore[arg-type]

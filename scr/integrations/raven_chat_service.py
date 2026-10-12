@@ -54,6 +54,7 @@ from scr.integrations.raven_job_contract import (
 from scr.integrations.raven_job_service import (
     RavenJobQueueFull,
     RavenJobServiceError,
+    clear_preselected_native_course,
     inherit_native_course_selection,
     load_native_course_selection,
     preselect_native_course,
@@ -2132,15 +2133,19 @@ async def mounted_raven_job(
             # chat, as before.
             session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
             saved = None
+            command = parse_assistant_command(source.content)
             if session_factory is not None and source.message_channel_id != source.conversation_channel_id:
                 # M13 T16: the root message of an AI thread lives in the
                 # parent DM (proven by the Raven resolver).  A course the LMS
-                # button chose for that DM seeds a thread with no choice yet.
+                # button chose for that DM seeds the thread on its first
+                # acceptance.  ``/الغاء`` typed in the DM itself also clears
+                # the DM's choice, so the next thread starts with none.
                 saved = await anyio.to_thread.run_sync(partial(
                     inherit_native_course_selection, session_factory,
                     owner_user_id=source.owner_user_id, site=source.site,
                     channel_id=source.conversation_channel_id,
                     parent_channel_id=source.message_channel_id,
+                    clear_parent=command is not None and command.kind == "clear",
                 ))
             elif session_factory is not None:
                 saved = await anyio.to_thread.run_sync(partial(
@@ -2148,7 +2153,6 @@ async def mounted_raven_job(
                     owner_user_id=source.owner_user_id, site=source.site,
                     channel_id=source.conversation_channel_id,
                 ))
-            command = parse_assistant_command(source.content)
             if command is not None and (not command.bare or (saved is not None and saved.menu)):
                 assistant_turn = True
             elif saved is not None and saved.selected:
@@ -2448,6 +2452,14 @@ class ChatLibrarySelectionReceipt(BaseModel):
     status: Literal["selected"]
 
 
+class ChatLibrarySelectionClearedReceipt(BaseModel):
+    """No course is chosen for the conversation any more (idempotent)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["cleared"]
+
+
 @library_selection_router.put(
     "/v1/chats/{chat_id}/library-selection",
     response_model=ChatLibrarySelectionReceipt,
@@ -2482,14 +2494,7 @@ async def set_chat_library_selection(
     failure here as "no course chosen" and still opens the DM.
     """
 
-    access = await resolve_chat_access(request, chat_id, state_changing=True)
-    if (
-        access.owner_kind != "raven"
-        or not isinstance(access.owner, StudentAccessContext)
-        or not isinstance(access.site, str)
-        or not access.channel_id
-    ):
-        raise HTTPException(status_code=404, detail="not_found")
+    access = await _signed_raven_chat_access(request, chat_id)
     course_key = await resolve_lms_course_preselection(
         request, owner_user_id=access.owner.user_id, lms_course=payload.lms_course,
     )
@@ -2504,8 +2509,57 @@ async def set_chat_library_selection(
     return ChatLibrarySelectionReceipt(status="selected")
 
 
+async def _signed_raven_chat_access(request: Request, chat_id: UUID) -> Any:
+    access = await resolve_chat_access(request, chat_id, state_changing=True)
+    if (
+        access.owner_kind != "raven"
+        or not isinstance(access.owner, StudentAccessContext)
+        or not isinstance(access.site, str)
+        or not access.channel_id
+    ):
+        raise HTTPException(status_code=404, detail="not_found")
+    return access
+
+
+@library_selection_router.delete(
+    "/v1/chats/{chat_id}/library-selection",
+    response_model=ChatLibrarySelectionClearedReceipt,
+    tags=["chat-activity"],
+    operation_id="clear_chat_library_selection",
+    summary="Forget the LMS course an assistant chat was opened with",
+    responses={
+        401: {"model": ApiErrorResponse, "description": "The Raven bridge authority is missing or invalid."},
+        404: {"model": ApiErrorResponse, "description": "The chat is outside the signed owner and channel."},
+        422: {"model": ApiErrorResponse, "description": "The request is invalid."},
+        503: {"model": ApiErrorResponse, "description": "The chat runtime is not configured."},
+    },
+    openapi_extra={"security": [{"RavenServiceSignature": []}]},
+    dependencies=[Depends(document_chat_access_headers)],
+)
+async def clear_chat_library_selection(chat_id: UUID, request: Request) -> ChatLibrarySelectionClearedReceipt:
+    """Empty the conversation's chosen courses (M13 T16).
+
+    The bridge calls this when the student opens the assistant from an LMS
+    page that is not a course they may pick (no course, a malformed name, no
+    enrolment, or a course the API refused), so the DM stops seeding new AI
+    threads with a course the student has left.  Only the choice is emptied:
+    the menu snapshot and the material binding are kept.  It reads no
+    library and needs no body; nothing is written when nothing is chosen.
+    """
+
+    access = await _signed_raven_chat_access(request, chat_id)
+    try:
+        await anyio.to_thread.run_sync(partial(
+            clear_preselected_native_course, access.session_factory,
+            owner_user_id=access.owner.user_id, site=access.site, channel_id=access.channel_id,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid_library_selection") from exc
+    return ChatLibrarySelectionClearedReceipt(status="cleared")
+
+
 def install_library_selection_routes(app: Any) -> None:
-    """Mount the LMS-button selection route (the shared app only: it needs the library)."""
+    """Mount the LMS-button selection routes (the shared app only: it needs the library)."""
 
     app.include_router(library_selection_router)
 

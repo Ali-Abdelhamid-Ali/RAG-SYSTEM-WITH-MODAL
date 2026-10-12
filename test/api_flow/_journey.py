@@ -1120,6 +1120,90 @@ def chat_library_selection(ctx: JourneyContext) -> None:
     assert json.loads(state)["selected"] == [lms_ref] and json.loads(state)["menu"] == []
 
 
+def _dm_selection(ctx: JourneyContext, channel: str) -> list[str]:
+    from sqlalchemy import text
+
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        stored = session.execute(text(
+            "SELECT rag_library_course_selection FROM user_memory_facts WHERE record_type = 'conversation_state' "
+            "AND raven_channel_id = :channel AND user_id = :owner"
+        ), {"channel": channel, "owner": h.STUDENT_A}).scalar_one_or_none()
+    return [] if stored is None else json.loads(stored)["selected"]
+
+
+def _thread_question(ctx: JourneyContext, *, dm: str, thread: str, content: str) -> tuple[str, str | None]:
+    """Send ``content`` in ``dm``: it opens ``thread``.  Returns the job and its selection."""
+
+    from sqlalchemy import text
+
+    ctx.bridge.add_thread(thread, owner=h.STUDENT_A, parent=dm)
+    message = ctx.bridge.post(thread, content)
+    payload = job_body(ctx, owner=h.STUDENT_A, channel=thread, message_id=message.message_id,
+                       question=content, selection=False)
+    accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=thread), 202)
+    ctx.api.settle()
+    assert accepted["job_id"] in {item["job_id"] for item in ctx.bridge.deliveries}, "never delivered"
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        selection = session.execute(text("SELECT rag_library_selection_json FROM rag_chat_jobs WHERE id = :id"),
+                                    {"id": accepted["job_id"]}).scalar_one()
+    return accepted["job_id"], selection
+
+
+DM_A_LMS_CLEAR = "dm-api-flow-a-lms-clear"
+
+
+@step("DELETE", "/v1/chats/{chat_id}/library-selection")
+def chat_library_selection_clear(ctx: JourneyContext) -> None:
+    """M13 T16 review: the DM's LMS-button course can be forgotten.
+
+    The bridge sends this when the assistant is opened from a page that is
+    not a course the student may pick.  ``/الغاء`` typed in the DM (the root
+    of a new AI thread) also clears the DM's choice.  Either way the next
+    thread the student opens is not scoped to the course they left.
+    """
+
+    from sqlalchemy import text
+
+    from scr.stores.library.contracts import canonical_lms_course_ref
+
+    if DM_A_LMS_CLEAR not in ctx.bridge.channels:
+        ctx.bridge.add_channel(DM_A_LMS_CLEAR, owner=h.STUDENT_A)
+    path = chat_path(ctx, DM_A_LMS_CLEAR, "/library-selection")
+    refused(ctx, ctx.api.call("DELETE", path), 401)
+    refused(ctx, meta(ctx, "DELETE", path, channel=CHANNEL_A), 404)
+    # Nothing chosen yet: idempotent, and no library is needed to clear.
+    for _ in range(2):
+        assert ok(meta(ctx, "DELETE", path, channel=DM_A_LMS_CLEAR)) == {"status": "cleared"}
+    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
+    if not ctx.library:
+        return
+    lms_ref = canonical_lms_course_ref(LMS_COURSE_A)
+    with ctx.api.app.state.raven_chat_session_factory() as session, session.begin():
+        session.execute(text(
+            "UPDATE rag_library_nodes SET lms_course_ref = :lms WHERE kind = 'course' AND course_ref = :course"
+        ), {"lms": lms_ref, "course": h.COURSE_REF})
+    put = {"lms_course": LMS_COURSE_A}
+
+    # 1. The button chose the course; ``/الغاء`` typed in the DM clears it there too.
+    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS_CLEAR, json_body=put)) == {"status": "selected"}
+    _, inherited = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-1", content=QUESTION_A_LMS)
+    assert inherited is not None, "the first thread did not start from the chosen course"
+    _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-2", content="/الغاء")
+    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
+    _, after_cancel = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-3",
+                                       content=QUESTION_A_LMS)
+    assert after_cancel is None, "a thread after /الغاء in the DM still inherited the cancelled course"
+
+    # 2. Chosen again, then the assistant opened from a page that is no course.
+    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS_CLEAR, json_body=put)) == {"status": "selected"}
+    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == [lms_ref]
+    assert ok(meta(ctx, "DELETE", path, channel=DM_A_LMS_CLEAR)) == {"status": "cleared"}
+    assert _dm_selection(ctx, DM_A_LMS_CLEAR) == []
+    _, after_clear = _thread_question(ctx, dm=DM_A_LMS_CLEAR, thread="thread-api-flow-clear-4",
+                                      content=QUESTION_A_LMS)
+    assert after_clear is None, "a thread after the DM was cleared still inherited the course"
+
+
 # ---------------------------------------------------------------------------
 # 6 . Administrator authorities -- removed in M8.2 (2026-10-12)
 # ---------------------------------------------------------------------------

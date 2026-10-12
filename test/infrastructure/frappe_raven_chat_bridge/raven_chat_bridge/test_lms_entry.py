@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -148,7 +149,32 @@ def test_a_hostile_lms_path_cannot_close_the_script(monkeypatch: pytest.MonkeyPa
     assert '"/x\\u003c/script\\u003e\\u003cscript\\u003ealert(\\"\\u0026\\")"' in html
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def _require_node() -> str:
+    """``node``, or a skip -- a failure when ``RAVEN_REQUIRE_NODE_TESTS=1``.
+
+    The script tests are the only ones that run the injected JavaScript;
+    the rest only look for substrings.  CI sets the variable (like
+    ``NON_RAG_MARIADB_REQUIRED``) so they can never be skipped unnoticed.
+    """
+
+    node = shutil.which("node")
+    if node is None:
+        if os.environ.get("RAVEN_REQUIRE_NODE_TESTS") == "1":
+            pytest.fail("node is not installed but RAVEN_REQUIRE_NODE_TESTS=1 requires the script tests to run")
+        pytest.skip("node is not installed (set RAVEN_REQUIRE_NODE_TESTS=1 to make this a failure)")
+    return node
+
+
+def test_a_missing_node_fails_when_the_script_tests_are_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+    monkeypatch.setenv("RAVEN_REQUIRE_NODE_TESTS", "1")
+    with pytest.raises(pytest.fail.Exception):
+        _require_node()
+    monkeypatch.delenv("RAVEN_REQUIRE_NODE_TESTS")
+    with pytest.raises(pytest.skip.Exception):
+        _require_node()
+
+
 @pytest.mark.parametrize(
     ("pathname", "sent"),
     [
@@ -167,6 +193,7 @@ def test_the_click_posts_the_current_course_page_name(
 ) -> None:
     """Runs the injected script itself (node, a stub DOM, no network)."""
 
+    node = _require_node()
     module = _lms_entry(
         monkeypatch, user="student@example.invalid", config={"raven_chat_bridge_enabled": True}, student=True
     )
@@ -183,7 +210,7 @@ def test_the_click_posts_the_current_course_page_name(
         + "\nhandler().then(() => process.stdout.write(JSON.stringify(sent)));\n",
         encoding="utf-8",
     )
-    result = subprocess.run(["node", str(harness)], capture_output=True, text=True, timeout=30, check=True)
+    result = subprocess.run([node, str(harness)], capture_output=True, text=True, timeout=30, check=True)
 
     assert json.loads(result.stdout) == [
         "/api/method/raven_chat_bridge.lms_entry.open_assistant", sent, "/raven/dm-channel/dm-1",
@@ -205,9 +232,15 @@ def _assistant(
     monkeypatch: pytest.MonkeyPatch,
     *,
     enrolled: list[str] | Exception = ("anatomy-101",),
-    api: Exception | None = None,
+    api=None,
+    clear: Exception | None = None,
 ):
+    """``api`` is the PUT's failure: an exception, or ``status`` for the
+    module's own ``RavenChatServiceRejected(status)`` (an int)."""
+
     module = _lms_entry(monkeypatch, user=STUDENT, config={"raven_chat_bridge_enabled": True}, student=True)
+    if isinstance(api, int):
+        api = module.RavenChatServiceRejected(api)
     calls: dict[str, list] = {"opened": [], "enrolment": [], "api": [], "logged": []}
 
     def ensure_assistant() -> dict[str, str]:
@@ -222,9 +255,10 @@ def _assistant(
 
     def chat_json(method: str, **kwargs) -> dict:
         calls["api"].append((method, kwargs))
-        if api is not None:
-            raise api
-        return {"status": "selected"}
+        failure = api if method == "put" else clear
+        if failure is not None:
+            raise failure
+        return {"status": "selected" if method == "put" else "cleared"}
 
     module.frappe.log_error = lambda **kwargs: calls["logged"].append(kwargs)
     monkeypatch.setattr(module, "ensure_assistant", ensure_assistant)
@@ -233,13 +267,28 @@ def _assistant(
     return module, calls
 
 
-def test_without_a_course_the_dm_opens_as_before_and_the_api_is_not_called(monkeypatch: pytest.MonkeyPatch) -> None:
+#: The signed DELETE that makes the DM forget an earlier course: for the
+#: session's student and the DM ``ensure_assistant`` returned, short timeout.
+CLEARED = ("delete", {
+    "user": STUDENT, "channel_id": "dm-student-1", "suffix": "/library-selection", "timeout": (2, 3),
+})
+SELECTED = ("put", {
+    "user": STUDENT, "channel_id": "dm-student-1",
+    "suffix": "/library-selection", "payload": {"lms_course": "anatomy-101"}, "timeout": (2, 3),
+})
+
+
+def test_without_a_course_the_dm_opens_and_forgets_an_earlier_course(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: the DM's course was never cleared, so every new thread inherited it."""
+
     module, calls = _assistant(monkeypatch)
 
     for course in (None, ""):
-        assert module.open_assistant(course=course) == OPENED
+        assert module.open_assistant(course=course) == {**OPENED, "library_selection": "cleared"}
     assert calls["opened"] == [STUDENT, STUDENT]
-    assert calls["enrolment"] == [] and calls["api"] == []
+    assert calls["enrolment"] == []
+    assert calls["api"] == [CLEARED, CLEARED]
+    assert calls["logged"] == []
 
 
 def test_an_enrolled_course_is_chosen_for_the_dm_just_opened(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,10 +300,16 @@ def test_an_enrolled_course_is_chosen_for_the_dm_just_opened(monkeypatch: pytest
     assert calls["enrolment"] == [(STUDENT, 512)]
     # The signed chat-metadata PUT, for the session's student and the DM
     # ``ensure_assistant`` returned -- never a browser-supplied owner or channel.
-    assert calls["api"] == [("put", {
-        "user": STUDENT, "channel_id": "dm-student-1",
-        "suffix": "/library-selection", "payload": {"lms_course": "anatomy-101"},
-    })]
+    assert calls["api"] == [SELECTED]
+
+
+def test_the_course_calls_use_a_short_timeout_not_the_acceptance_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review fix: the calls run inside the click and must not hold the Frappe worker."""
+
+    module, _calls = _assistant(monkeypatch)
+
+    assert module.PRESELECTION_TIMEOUT == (2, 3)
+    assert sum(module.PRESELECTION_TIMEOUT) < 10
 
 
 def test_a_course_the_student_is_not_enrolled_in_is_never_sent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,16 +318,34 @@ def test_a_course_the_student_is_not_enrolled_in_is_never_sent(monkeypatch: pyte
     result = module.open_assistant(course="anatomy-101")
 
     assert result == {**OPENED, "library_selection": "not_enrolled"}
-    assert calls["api"] == []
+    # The course itself is never sent; only the DM's earlier choice is cleared.
+    assert calls["api"] == [CLEARED]
 
 
-@pytest.mark.parametrize("failure", ["enrolment", "api"])
+@pytest.mark.parametrize("status", [403, 409])
+def test_a_course_the_api_does_not_offer_yet_is_not_an_error(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    """Review fix: an enrolled course not yet imported or indexed filled the Error Log."""
+
+    module, calls = _assistant(monkeypatch, api=status)
+
+    result = module.open_assistant(course="anatomy-101")
+
+    assert result == {**OPENED, "library_selection": "not_selectable"}
+    assert calls["logged"] == []
+    assert calls["api"] == [SELECTED, CLEARED]
+
+
+@pytest.mark.parametrize("failure", ["enrolment", "rejected", "unreachable"])
 def test_a_failed_preselection_still_opens_the_dm(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
-    boom = ValueError("Raven chat service rejected the request")
+    api = {
+        "enrolment": None,
+        "rejected": 500,
+        "unreachable": ValueError("Raven chat service is unavailable"),
+    }[failure]
     module, calls = _assistant(
         monkeypatch,
-        enrolled=boom if failure == "enrolment" else ["anatomy-101"],
-        api=boom if failure == "api" else None,
+        enrolled=ValueError("LMS unavailable") if failure == "enrolment" else ["anatomy-101"],
+        api=api,
     )
 
     result = module.open_assistant(course="anatomy-101")
@@ -280,16 +353,47 @@ def test_a_failed_preselection_still_opens_the_dm(monkeypatch: pytest.MonkeyPatc
     assert result == {**OPENED, "library_selection": "unavailable"}
     assert len(calls["logged"]) == 1, "the failure is logged for the operator"
     assert "anatomy" not in str(calls["logged"]) and STUDENT not in str(calls["logged"])
-    assert len(calls["api"]) == (0 if failure == "enrolment" else 1)
+    # The earlier course is cleared while the API answers; an unreachable API
+    # is not asked a second time inside the student's click.
+    assert calls["api"] == {
+        "enrolment": [CLEARED], "rejected": [SELECTED, CLEARED], "unreachable": [SELECTED],
+    }[failure]
 
 
-@pytest.mark.parametrize("course", [" anatomy", "anatomy ", "a" * 141, "ana\ntomy", "ana\x85tomy", 101, ["anatomy"]])
-def test_a_malformed_course_is_refused_before_the_dm_is_touched(monkeypatch: pytest.MonkeyPatch, course) -> None:
+def test_a_failed_clear_still_opens_the_dm(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, calls = _assistant(monkeypatch, clear=ValueError("Raven chat service is unavailable"))
+
+    assert module.open_assistant(course=None) == {**OPENED, "library_selection": "cleared"}
+    assert calls["opened"] == [STUDENT]
+    assert [entry["title"] for entry in calls["logged"]] == ["Raven assistant course preselection clear failed"]
+
+
+@pytest.mark.parametrize(
+    "course",
+    [" anatomy", "anatomy ", "a" * 141, "ana\ntomy", "ana\ttomy", "ana\x85tomy", "ana\x7ftomy",
+     "ana\u200btomy", "ana\u202etomy", "\ufeffanatomy", 101, ["anatomy"]],
+)
+def test_a_malformed_course_opens_the_dm_with_no_course(monkeypatch: pytest.MonkeyPatch, course) -> None:
+    """Review fix: a malformed name from the address used to stop the DM from opening."""
+
     module, calls = _assistant(monkeypatch)
 
-    with pytest.raises(module.frappe.ValidationError):
-        module.open_assistant(course=course)
-    assert calls["opened"] == [] and calls["enrolment"] == [] and calls["api"] == []
+    assert module.open_assistant(course=course) == {**OPENED, "library_selection": "invalid"}
+    assert calls["opened"] == [STUDENT]
+    # Never looked up, never sent; the DM's earlier choice is cleared.
+    assert calls["enrolment"] == [] and calls["api"] == [CLEARED]
+    assert calls["logged"] == []
+
+
+def test_the_bridge_course_name_rule_is_the_lms_contract_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The API refuses (422) exactly the names the bridge treats as malformed."""
+
+    from scr.integrations import lms_contract
+
+    module = _lms_entry(monkeypatch, user=STUDENT, config={"raven_chat_bridge_enabled": True}, student=True)
+    lms_read = sys.modules["raven_chat_bridge.lms_read"]
+    assert lms_read._TEXT_PATTERN == lms_contract._TEXT_PATTERN
+    assert module.MAX_LMS_COURSE_NAME_LENGTH == lms_read.MAX_LMS_NAME_LENGTH == lms_contract.MAX_LMS_NAME_LENGTH
 
 
 def test_a_refused_assistant_is_not_turned_into_a_course_choice(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -326,3 +430,45 @@ def test_open_assistant_is_a_post_only_whitelisted_method(monkeypatch: pytest.Mo
     importlib.import_module("raven_chat_bridge.lms_entry")
 
     assert {"name": "open_assistant", "methods": ["POST"]} in whitelisted
+
+
+def test_the_signed_client_honours_a_short_timeout_and_reports_the_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``events._service_json``: the course calls never wait the acceptance budget."""
+
+    module = _lms_entry(monkeypatch, user=STUDENT, config={"raven_chat_bridge_enabled": True}, student=True)
+    events = sys.modules["raven_chat_bridge.events"]
+    sent: list[dict] = []
+
+    class _Response:
+        def __init__(self, status: int) -> None:
+            self.status_code = status
+
+        def json(self) -> dict:
+            return {"status": "cleared"}
+
+    statuses = iter([200, 409])
+
+    def delete(url: str, **kwargs):
+        sent.append({"url": url, **kwargs})
+        return _Response(next(statuses))
+
+    monkeypatch.setattr(events, "_service_url", lambda: "https://rag-chat.example.invalid")
+    monkeypatch.setattr(events, "_outbound_headers", lambda **_kwargs: {"X-Signed": "test"})
+    monkeypatch.setattr(events, "_raven_site", lambda: "lms.example.invalid")
+    monkeypatch.setattr(events.requests, "delete", delete, raising=False)
+    monkeypatch.setattr(events, "_acceptance_timeout", lambda: pytest.fail("the acceptance budget was used"))
+
+    assert module._canonical_chat_json(
+        "delete", user=STUDENT, channel_id="dm-student-1", suffix="/library-selection",
+        timeout=module.PRESELECTION_TIMEOUT,
+    ) == {"status": "cleared"}
+    assert sent[0]["timeout"] == (2, 3)
+    assert sent[0]["url"].endswith("/library-selection")
+    with pytest.raises(events.RavenChatServiceRejected) as raised:
+        module._canonical_chat_json(
+            "delete", user=STUDENT, channel_id="dm-student-1", suffix="/library-selection",
+            timeout=module.PRESELECTION_TIMEOUT,
+        )
+    assert raised.value.status_code == 409
+    # Still the ValidationError every other caller handles.
+    assert isinstance(raised.value, events.frappe.ValidationError)
