@@ -161,6 +161,31 @@ def test_a_tolerant_pdf_with_too_little_readable_text_needs_review(tmp_path, no_
     ]
 
 
+def test_a_short_file_whose_every_page_is_readable_is_kept(tmp_path) -> None:
+    """T17: a clean two-slide deck under 100 letters is read in full, not sent to review."""
+
+    slides = ["Heart sounds\nS1 marks the start of systole.", "Splitting\nSplitting of S2 widens on inspiration."]
+    loaded = load_pptx_documents_tolerant(_write(tmp_path, "short.pptx", pptx_bytes(slides)))
+
+    letters = sum(character.isalpha() for document in loaded.documents for character in document.page_content)
+    assert letters < extraction.MIN_FILE_READABLE_LETTERS
+    assert [document.metadata["slide"] for document in loaded.documents] == [0, 1] and loaded.skipped == ()
+
+
+def test_a_short_readable_remainder_of_a_partly_unreadable_file_still_needs_review(tmp_path, no_ocr) -> None:
+    """The letter floor still refuses a mostly unreadable file whose readable rest is short."""
+
+    source = _write(tmp_path, "scan.pdf", pdf_bytes(["Lecture 4: anterior uveitis", None, None, None]))
+
+    with pytest.raises(DocumentExtractionRejected) as raised:
+        load_pdf_documents_tolerant(source)
+
+    assert raised.value.code == "extraction_needs_review"
+    assert [(item.page, item.reason) for item in raised.value.skipped_pages] == [
+        (1, "no_text"), (2, "no_text"), (3, "no_text"),
+    ]
+
+
 def test_the_strict_pdf_loader_an_upload_uses_is_unchanged(tmp_path, no_ocr) -> None:
     """An upload never skips a page: the blank page still requires OCR, garbage is still kept."""
 

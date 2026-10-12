@@ -1440,9 +1440,14 @@ def page_readability_issue(text: str) -> str | None:
 def _tolerant_result(documents: list[Document], skipped: dict[int, str], page_count: int) -> TolerantExtraction:
     pages = tuple(SkippedPage(page=index, reason=reason) for index, reason in sorted(skipped.items()))
     letters = sum(1 for document in documents for character in document.page_content if character.isalpha())
+    # The letter floor guards a file that is *mostly* unreadable (a scan with
+    # a typed title page).  A file every page of which passed the page check is
+    # read in full however short it is: a two-slide deck of 90 letters was
+    # refused as needs_review on the real bench (T17) while a 7-letter lesson
+    # body was indexed.  ``MIN_READABLE_PAGE_LETTERS`` still bounds each page.
     if (
         not documents
-        or letters < MIN_FILE_READABLE_LETTERS
+        or (skipped and letters < MIN_FILE_READABLE_LETTERS)
         or len(documents) / page_count < MIN_FILE_READABLE_PAGE_FRACTION
     ):
         error = DocumentExtractionRejected("LMS file has too little readable text", code=LMS_NEEDS_REVIEW_CODE)
