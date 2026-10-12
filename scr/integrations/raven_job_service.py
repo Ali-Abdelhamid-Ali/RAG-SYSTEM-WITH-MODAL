@@ -234,6 +234,9 @@ def _structured_answer_instruction(*, allow_visual_observation: bool = False, ha
         "Return exactly one JSON object and no surrounding prose. It must have only kind, text, and citations. "
         f"kind is {kinds}. text is the user-visible response. "
         f"citations is a unique array of provided source labels; {citation_rule}. "
+        # M13 F2: only a declared label the text also marks inline is shown
+        # (M5.8), so a model told only to fill ``citations`` shows none.
+        "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown. "
         f"{general_knowledge_rule}"
         "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
     )

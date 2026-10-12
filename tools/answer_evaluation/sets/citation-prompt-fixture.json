@@ -1,0 +1,68 @@
+{
+  "schema": "citation-prompt-fixture/1",
+  "id": "m13-lms-fixture-citations",
+  "basis": "Synthetic content of the M13 LMS fixture (infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_fixture.py, courses c1 and c2), arranged as the top-3 sources the T17 run retrieved. No student text. Rendered offline by python -m tools.answer_evaluation.prompt_preview; it never reaches a model.",
+  "questions": [
+    {
+      "id": "f2-01",
+      "language": "ar",
+      "expect": "cite",
+      "text": "ما هو عامل الخطر الرئيسي القابل للتعديل في الجلوكوما، وكيف يتم قياسه؟",
+      "sources": [
+        {"book": "rag-lms-fixture-glaucoma-lecture.pdf", "file": "rag-lms-fixture-glaucoma-lecture.pdf", "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "document", "pages": [1], "text": "Synthetic lecture: Glaucoma basics (fixture data).\nGlaucoma is a group of optic neuropathies.\nRaised intraocular pressure is the main modifiable risk factor."},
+        {"book": "rag-lms-fixture-glaucoma-lecture.pdf", "file": "rag-lms-fixture-glaucoma-lecture.pdf", "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "document", "pages": [2], "text": "Page 2: Examination.\nTonometry measures the intraocular pressure.\nPerimetry maps the visual field loss."},
+        {"book": "الدرس الأول: أساسيات الجلوكوما", "file": null, "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "notes", "pages": [], "text": "الجلوكوما\n\nالجلوكوما مجموعة من أمراض العصب البصري يرتبط أغلبها بارتفاع ضغط العين (نص تجريبي تركيبي).\n\n- قياس ضغط العين\n- فحص مجال الرؤية\n- فحص رأس العصب البصري\n\nملف المحاضرة"}
+      ]
+    },
+    {
+      "id": "f2-02",
+      "language": "en",
+      "expect": "cite",
+      "text": "What is the main modifiable risk factor for glaucoma, and how is it measured?",
+      "sources": [
+        {"book": "rag-lms-fixture-glaucoma-lecture.pdf", "file": "rag-lms-fixture-glaucoma-lecture.pdf", "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "document", "pages": [1], "text": "Synthetic lecture: Glaucoma basics (fixture data).\nGlaucoma is a group of optic neuropathies.\nRaised intraocular pressure is the main modifiable risk factor."},
+        {"book": "rag-lms-fixture-glaucoma-lecture.pdf", "file": "rag-lms-fixture-glaucoma-lecture.pdf", "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "document", "pages": [2], "text": "Page 2: Examination.\nTonometry measures the intraocular pressure.\nPerimetry maps the visual field loss."},
+        {"book": "الدرس الثالث: قياس ضغط العين", "file": "rag-lms-fixture-tonometry-slides.pptx", "lesson": "الدرس الثالث: قياس ضغط العين", "component": "slides", "pages": [1], "text": "قياس ضغط العين\nشريحة تجريبية: التونومتر يقيس الضغط داخل العين."}
+      ]
+    },
+    {
+      "id": "f2-03",
+      "language": "ar",
+      "expect": "cite",
+      "text": "بأي جهاز يقاس ضغط العين، وما هو المعدل الطبيعي له؟",
+      "sources": [
+        {"book": "الدرس الثالث: قياس ضغط العين", "file": "rag-lms-fixture-tonometry-slides.pptx", "lesson": "الدرس الثالث: قياس ضغط العين", "component": "slides", "pages": [1, 2], "text": "قياس ضغط العين\nشريحة تجريبية: التونومتر يقيس الضغط داخل العين.\nالمعدل الطبيعي\nمن 10 إلى 21 ملم زئبق (بيانات تركيبية)."},
+        {"book": "الدرس الثالث: قياس ضغط العين", "file": null, "lesson": "الدرس الثالث: قياس ضغط العين", "component": "notes", "pages": [], "text": "قياس ضغط العين\nيقاس ضغط العين بجهاز التونومتر (نص تجريبي).\n- تونومتر جولدمان\n- تونومتر النفخ الهوائي"}
+      ]
+    },
+    {
+      "id": "f2-04",
+      "language": "en",
+      "expect": "cite",
+      "text": "When does physiological splitting of S2 widen?",
+      "sources": [
+        {"book": "Lesson 1: Normal heart sounds", "file": "rag-lms-fixture-heart-sounds.pptx", "lesson": "Lesson 1: Normal heart sounds", "component": "slides", "pages": [1, 2], "text": "Heart sounds\nS1 marks the start of systole (fixture).\nSplitting\nPhysiological splitting of S2 widens on inspiration."},
+        {"book": "Lesson 1: Normal heart sounds", "file": null, "lesson": "Lesson 1: Normal heart sounds", "component": "notes", "pages": [], "text": "Normal heart sounds\n\nS1 is the closure of the mitral and tricuspid valves; S2 is the closure of the aortic and pulmonary valves (synthetic fixture text).\n\nSlides"}
+      ]
+    },
+    {
+      "id": "f2-05",
+      "language": "en",
+      "expect": "cite",
+      "text": "How is diabetic retinopathy graded?",
+      "sources": [
+        {"book": "Lesson 5: Diabetic retinopathy", "file": null, "lesson": "Lesson 5: Diabetic retinopathy", "component": "notes", "pages": [], "text": "Diabetic retinopathy\n\nDiabetic retinopathy is graded as non-proliferative or proliferative (synthetic fixture text)."}
+      ]
+    },
+    {
+      "id": "f2-06",
+      "language": "ar",
+      "expect": "outside",
+      "text": "ما هو العلاج الإسعافي لنوبة الربو الحادة؟",
+      "sources": [
+        {"book": "rag-lms-fixture-glaucoma-lecture.pdf", "file": "rag-lms-fixture-glaucoma-lecture.pdf", "lesson": "الدرس الأول: أساسيات الجلوكوما", "component": "document", "pages": [1], "text": "Synthetic lecture: Glaucoma basics (fixture data).\nGlaucoma is a group of optic neuropathies.\nRaised intraocular pressure is the main modifiable risk factor."},
+        {"book": "الدرس الثالث: قياس ضغط العين", "file": null, "lesson": "الدرس الثالث: قياس ضغط العين", "component": "notes", "pages": [], "text": "قياس ضغط العين\nيقاس ضغط العين بجهاز التونومتر (نص تجريبي).\n- تونومتر جولدمان\n- تونومتر النفخ الهوائي"}
+      ]
+    }
+  ]
+}

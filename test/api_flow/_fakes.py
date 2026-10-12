@@ -491,7 +491,9 @@ def rerank_score(query: str, document: str) -> float:
 # Model gateway
 # ---------------------------------------------------------------------------
 
-_SOURCE_LABEL = re.compile(r'label\\?"\s*:\s*\\?"(S[1-9][0-9]*)')
+# Prompt v7 (M13 F2) opens each source block with a plain ``[S1] book ...``
+# line; a multimodal message arrives JSON-dumped, so its newline is ``\n``.
+_SOURCE_LABEL = re.compile(r'<source_data_json>(?:\n|\\n)\[(S[1-9][0-9]*)\]')
 
 
 def source_labels(messages: list[dict[str, Any]]) -> list[str]:
@@ -624,6 +626,10 @@ class FakeGateway:
             if message.get("role") == "user":
                 content = message.get("content")
                 question = content if isinstance(content, str) else json.dumps(content)
+                # Echo the question itself, never the current-question line:
+                # prompt v7 (M13 F2) ends that line with "e.g. [S1]", which
+                # an echo would turn into a citation the script did not ask for.
+                question = re.split(r"CURRENT QUESTION \([^\n]*\):(?:\n|\\n)", question)[-1]
                 break
         structured = isinstance(payload.get("response_format"), dict)
         labels = sorted(set(source_labels(messages)), key=lambda label: int(label[1:]))

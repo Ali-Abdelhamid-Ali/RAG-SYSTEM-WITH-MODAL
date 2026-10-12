@@ -394,7 +394,7 @@ def _imports(path: Path) -> set[str]:
 def test_the_evaluator_imports_no_network_or_process_module() -> None:
     files = sorted(PACKAGE.glob("*.py"))
     assert {path.name for path in files} == {"__init__.py", "__main__.py", "evalset.py", "export.py", "metrics.py",
-                                             "runs.py"}
+                                             "prompt_preview.py", "runs.py"}
     guard_importers = set()
     for path in files:
         imported = _imports(path)

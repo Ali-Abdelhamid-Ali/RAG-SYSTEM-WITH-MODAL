@@ -189,7 +189,9 @@ def test_visual_observation_decision_rejects_forged_context(override: dict) -> N
 
 # M13 T19: v6 changes only the source header; every v5 rule holds under it,
 # and v5 rows stored before it keep validating.
-_OUTSIDE_SOURCES_VERSIONS = ("raven-native-library-answer-v5", "raven-native-library-answer-v6")
+_OUTSIDE_SOURCES_VERSIONS = (
+    "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7",
+)
 _OUTSIDE_SOURCES_BASE = dict(
     outcome="outside_sources", finish_reason="stop", citation_status="missing",
     valid_citation_count=0, unknown_citation_count=0, source_count=2,
@@ -288,7 +290,7 @@ def test_the_current_prompt_version_is_one_the_decision_accepts() -> None:
     from scr.DB.schemas.native_library import _OUTSIDE_SOURCES_PROMPT_VERSIONS, _PROMPT_VERSIONS
     from scr.stores.library.retrieval_context import SOURCE_GROUNDED_PROMPT_VERSION
 
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v6"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v7"
     assert SOURCE_GROUNDED_PROMPT_VERSION in _PROMPT_VERSIONS
     assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset(_OUTSIDE_SOURCES_VERSIONS)
     assert _OUTSIDE_SOURCES_PROMPT_VERSIONS <= _PROMPT_VERSIONS

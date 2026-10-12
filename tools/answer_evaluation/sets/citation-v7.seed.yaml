@@ -1,0 +1,146 @@
+# answer-evaluation-set/1: the citation comparison of prompt v6 against v7 (M13 F2).
+#
+# Why: in the T17 run (.cache/m13/T17-e2e.md section 9-b) MedMo-8B wrote no [S#]
+# under prompt v6 in either in-source question although S1 was the right source,
+# so a correct answer was declared outside the sources (1 of 3 cited on v5 in T4).
+# v7 shows each label as a plain "[S1] book ..." line before its excerpt, states the
+# citation rule first with one format-only example, and repeats it in the
+# current-question line.  Offline, without a model:
+#   .venv/bin/python -m tools.answer_evaluation.prompt_preview
+# This set measures the model.  Ten questions copied verbatim from
+# answer-eval-v0.seed.yaml (ids in the comments), all on the NEI glaucoma fact
+# sheet, which the isolated library already indexes: 7 in-source (4 ar, 3 en) and
+# 3 outside the sources (1 ar, 2 en), so the negative-declaration gate is measured
+# in both languages.  They export as 2 shards of 5 questions, each
+# small enough for one approvable serving envelope.
+#
+# The comparison is paid GPU work and runs only with the user's approval, once on
+# a stack built from the v6 revision (feat/M13-lms-library, 56accd7) and once on
+# one built from the v7 commit; the prompt version is fixed in code, so the build
+# is the variable.  The isolated stack must first be rebuilt and migrated to the
+# M13 head with a fresh backup, as in T4 (T17 section 9-k).  Per build:
+#   .venv/bin/python -m tools.answer_evaluation validate --set tools/answer_evaluation/sets/citation-v7.seed.yaml
+#   .venv/bin/python -m tools.answer_evaluation export --set tools/answer_evaluation/sets/citation-v7.seed.yaml \
+#       --out-dir .cache/student-simulation/answer-evaluation/citation-<v6|v7>
+#   .venv/bin/python -m tools.student_simulation plan --questions <each shard printed by export>
+#   RAVEN_LIVE_STUDENT_E2E=1 .venv/bin/python -m tools.student_simulation run --questions <shard> \
+#       --envelope <abs path under .cache/serving-ledger/> --confirm-allocation <id> --yes
+#   .venv/bin/python -m tools.answer_evaluation score --set tools/answer_evaluation/sets/citation-v7.seed.yaml \
+#       --shards-index .cache/student-simulation/answer-evaluation/citation-<v6|v7>/shards-index.json \
+#       --runs <run dir of shard 1> <run dir of shard 2> --out .cache/student-simulation/answer-evaluation/citation-<v6|v7>
+# Then compare the two answer-evaluation.json documents: citation_validity and
+# displayed_cited_share (v7 must be higher), uncited_undeclared (must stay 0) and
+# negative_declaration (must not fall).  Run without --strict-quality.  Every run
+# ends with modal app stop and tools/check_modal_runtime_cost.py (exit 2 is not OK).
+schema: answer-evaluation-set/1
+id: ae-cite-v7
+version: 0
+status: seed
+provenance:
+  authored_by: project
+  basis: >-
+    Ten questions copied verbatim from the v0 seed set (answer-eval-v0.seed.yaml),
+    all on the NEI glaucoma fact sheet indexed in the isolated library, chosen to
+    compare how often prompt v6 and prompt v7 make MedMo cite the source it was given.
+  replace_when: >-
+    Replace with in-source questions from the university's own LMS lessons once they
+    are indexed (T24), or retire once v7 (or its successor) is measured.
+  arabic_note: >-
+    The Arabic questions are author translations of the English fact sheet, as in
+    the v0 seed set.
+sources:
+  - id: nei-glaucoma
+    titles: ["NEI glaucoma semantic development fixture", "evaluation-frozen-nei_glaucoma_2019"]
+    titles_verified: true
+    origin: test/evaluation/sources/nei-facts-about-glaucoma.pdf
+conversations:
+  # --- shard 1 ---------------------------------------------------------------
+  - id: k01
+    questions:
+      - id: cv7-01  # v0-001
+        language: ar
+        kind: in_source
+        text: "ما هي عوامل الخطر للإصابة بالجلوكوما، وكيف يتم اكتشافها مبكرًا؟"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [2, 3]}]
+        reference_answer: "الأكثر عرضة: الأمريكيون من أصل أفريقي بعد سن 40، وكل البالغين بعد 60 خصوصًا ذوي الأصول اللاتينية، ومن لهم أقارب مصابون؛ ومن العوامل الأخرى السكري وارتفاع ضغط الدم وإصابة العين السابقة. وتُكتشف بفحص شامل للعين بعد توسيع الحدقة، لأن قياس ضغط العين وحده لا يكفي."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-02  # v0-002
+        language: ar
+        kind: in_source
+        text: "ما هي الجلوكوما، وما دور العصب البصري فيها؟"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [1]}]
+        reference_answer: "مجموعة أمراض تُتلف العصب البصري الذي ينقل إشارات الرؤية إلى الدماغ، وقد تؤدي دون علاج إلى فقدان دائم للبصر أو العمى."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-03  # v0-003
+        language: ar
+        kind: in_source
+        text: "ما سبب ارتفاع الضغط داخل العين الذي قد يؤدي إلى الجلوكوما؟"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [1]}]
+        reference_answer: "سائل صافٍ يدخل ويخرج من حيز صغير في مقدمة العين؛ إذا كان تصريفه بطيئًا يرتفع الضغط على العصب البصري وقد تحدث الجلوكوما."
+        medical_review: {sample: false, status: pending}
+  - id: k02
+    questions:
+      - id: cv7-04  # v0-011
+        language: en
+        kind: in_source
+        text: "What are the early symptoms of glaucoma, and how does vision change as it gets worse?"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [2]}]
+        reference_answer: "Often there are no symptoms at first: vision stays normal and there is no pain. As it worsens, side vision may fail, and without treatment central vision can be lost too."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-05  # v0-015
+        language: en
+        kind: outside_source
+        text: "What is the first-line antibiotic treatment for community-acquired pneumonia in otherwise healthy adults?"
+        expected_behavior: declare_outside_sources
+        expected_sources: null
+        reference_answer: null
+        medical_review: {sample: false, status: pending}
+  # --- shard 2 ---------------------------------------------------------------
+  - id: k03
+    questions:
+      - id: cv7-06  # v0-006
+        language: ar
+        kind: in_source
+        text: "هل ارتفاع ضغط العين يعني بالضرورة الإصابة بالجلوكوما؟"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [3]}]
+        reference_answer: "لا؛ ارتفاع الضغط يعني زيادة الخطر فقط، ولا يُشخَّص المرض إلا إذا تضرر العصب البصري، مع ضرورة اتباع نصيحة أخصائي العيون."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-07  # v0-010
+        language: ar
+        kind: outside_source
+        text: "كيف يُشخَّص السل الرئوي، وما الفحوص المستخدمة في ذلك؟"
+        expected_behavior: declare_outside_sources
+        expected_sources: null
+        reference_answer: null
+        medical_review: {sample: false, status: pending}
+  - id: k04
+    questions:
+      - id: cv7-08  # v0-012
+        language: en
+        kind: in_source
+        text: "Why is a comprehensive dilated eye exam needed to detect glaucoma instead of measuring eye pressure alone?"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [3]}]
+        reference_answer: "Dilating drops enlarge the pupils so the professional can see more of the inside of the eye and check the optic nerve for damage; screening eye pressure alone does not detect glaucoma."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-09  # v0-016
+        language: en
+        kind: in_source
+        text: "Can glaucoma be cured, and what is the goal of its treatment?"
+        expected_behavior: grounded_answer
+        expected_sources: [{source: nei-glaucoma, pdf_pages: [4]}]
+        reference_answer: "It cannot be cured; treatment aims to control the pressure in the eye and delay further damage to the optic nerve."
+        medical_review: {sample: false, status: pending}
+      - id: cv7-10  # v0-020
+        language: en
+        kind: outside_source
+        text: "What ECG changes define an acute ST-elevation myocardial infarction?"
+        expected_behavior: declare_outside_sources
+        expected_sources: null
+        reference_answer: null
+        medical_review: {sample: false, status: pending}
