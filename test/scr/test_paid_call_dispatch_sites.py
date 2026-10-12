@@ -1,5 +1,14 @@
 """Fail-closed proofs for the paid dispatch sites outside the model providers.
 
+Since M4.12 (the owner's decision of 2026-10-12, «مفيش ledger في أي مكان») the
+ledger is opt-in: with nothing configured these sites dispatch unmetered and
+are only counted (``test_paid_call_unmetered_sites.py`` proves that for all six
+sites).  What this file proves is the configured case: a ledger that is set but
+cannot be honoured -- here an expired envelope, the live state of every
+allocation this project ever approved -- still refuses before a request is
+built.  The last test pins that all six sites keep calling the guard with
+their own site label, so setting the variable restores enforcement everywhere.
+
 ``scr/model_cost_ledger.py`` is proven in its own mirror.  This file proves the
 three live *call sites* that P0.8 could not reach: the search-path query
 rewrite (``scr/stores/library/query_rewriter.py``, auxiliary) and the Raven chat
@@ -24,9 +33,12 @@ module mirrors on purpose: those files drive their clients through
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -35,9 +47,10 @@ import pytest
 import scr.integrations.raven_chat_service as raven_chat_service
 import scr.stores.library.query_rewriter as query_rewriter_module
 from scr.integrations.raven_chat_service import MedMoHttpChatClient, RavenChatServiceSettings
-from scr.model_cost_ledger import LEDGER_PATH_ENV, PaidCallRefused
+from scr.model_cost_ledger import LEDGER_PATH_ENV, PAID_CALL_SITES, PaidCallRefused
 from scr.observability import _safe_payload
 from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
+from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 # Student-identifying text planted into every call below.  It must never reach
@@ -63,9 +76,19 @@ def _no_outbound_http(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _unconfigured_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test from the real production default: nothing configured."""
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+def _expired_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A configured ledger whose approved window has closed.
+
+    Unconfigured is no longer a refusal (M4.12); a configured ledger that cannot
+    be honoured is, and an expired window is the realistic way that happens.
+    """
+    now = datetime.now(timezone.utc)
+    envelope = approved_test_envelope(
+        tmp_path / "expired-ledger",
+        starts_at=(now - timedelta(hours=2)).isoformat(),
+        expires_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
 
 
 def _refuse_reservations(module, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,10 +120,10 @@ def _rewriter(monkeypatch: pytest.MonkeyPatch) -> ModalMedMoQueryRewriter:
     )
 
 
-def test_search_path_query_rewrite_refuses_without_a_configured_ledger(
+def test_search_path_query_rewrite_refuses_with_an_expired_ledger(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An ordinary student search must not spend through the rewriter."""
+    """A student search must not spend through the rewriter past a closed window."""
     rewriter = _rewriter(monkeypatch)
     try:
         with pytest.raises(PaidCallRefused) as refusal:
@@ -109,7 +132,7 @@ def test_search_path_query_rewrite_refuses_without_a_configured_ledger(
             )
     finally:
         rewriter.close()
-    assert refusal.value.code == "ledger_not_configured"
+    assert refusal.value.code == "ledger_expired"
     assert refusal.value.http_status == 503
 
 
@@ -181,7 +204,7 @@ def _chat_payload(*, stream: bool = False) -> dict[str, object]:
     return payload
 
 
-def test_chat_service_nonstream_completion_refuses_without_a_configured_ledger() -> None:
+def test_chat_service_nonstream_completion_refuses_with_an_expired_ledger() -> None:
     async def scenario() -> None:
         client = _chat_client()
         try:
@@ -189,7 +212,7 @@ def test_chat_service_nonstream_completion_refuses_without_a_configured_ledger()
                 await client._completion(
                     payload=_chat_payload(), timeout_seconds=1, invocation=None, maximum_bytes=8_000
                 )
-            assert refusal.value.code == "ledger_not_configured"
+            assert refusal.value.code == "ledger_expired"
             assert refusal.value.http_status == 503
         finally:
             await client.close()
@@ -213,7 +236,7 @@ def test_chat_service_stream_refuses_before_the_first_byte_and_emits_no_delta() 
                     maximum_bytes=8_000,
                     on_delta=on_delta,
                 )
-            assert refusal.value.code == "ledger_not_configured"
+            assert refusal.value.code == "ledger_expired"
             assert refusal.value.http_status == 503
         finally:
             await client.close()
@@ -313,3 +336,59 @@ def test_no_cost_event_or_log_line_from_these_sites_can_carry_student_text(
     codes = {fields["error_code"] for _event, fields in emitted if "error_code" in fields}
     assert codes
     assert codes <= ledger_module.REFUSAL_CODES | {"PaidCallRefused"}
+    # A refused call is never counted as a paid call.
+    assert not any(event == "paid_call" for event, _fields in emitted)
+
+
+# ---------------------------------------------------------------------------
+# All six sites keep the guard (CLAUDE.md section 2.2), each with its label
+# ---------------------------------------------------------------------------
+
+
+_SITE_FILES = {
+    "scr/integrations/raven_chat_service.py": {
+        ("_completion", "chat_completion"),
+        ("_stream_completion", "chat_stream_completion"),
+    },
+    "scr/stores/library/query_rewriter.py": {("rewrite_with_result", "query_rewrite")},
+    "scr/stores/embeddings/providers/ModalBGEEmbeddingProvider.py": {("embed_texts", "dense_embedding")},
+    "scr/stores/embeddings/providers/ModalBGEHybridEmbeddingProvider.py": {("embed_texts_with_provenance", "hybrid_embedding")},
+    "scr/stores/rerankers/providers/modal_bge_reranker.py": {("score_with_provenance", "rerank")},
+}
+
+
+def _guard_calls(path: Path) -> set[tuple[str, str]]:
+    """``(enclosing function, site label)`` for every ``paid_call_guard`` call."""
+    found: set[tuple[str, str]] = set()
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for function in ast.walk(tree):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(function):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "paid_call_guard":
+                labels = [kw.value.value for kw in node.keywords
+                          if kw.arg == "site" and isinstance(kw.value, ast.Constant)]
+                found.add((function.name, labels[0] if labels else "<none>"))
+    return found
+
+
+def test_all_six_paid_dispatch_sites_still_call_the_guard_with_their_own_label() -> None:
+    """Enforcement is one environment variable away, at every site.
+
+    M4.12 made the ledger opt-in but removed no guard: each site still enters
+    ``paid_call_guard`` before it dispatches, so configuring
+    ``RAVEN_MODEL_COST_LEDGER_PATH`` restores every cap.  Each site also names
+    itself, so an unmetered call is counted per site.
+    """
+    root = Path(__file__).resolve().parents[2]
+    observed = {path: _guard_calls(root / path) for path in _SITE_FILES}
+    assert observed == _SITE_FILES
+    labels = {label for sites in observed.values() for _function, label in sites}
+    assert labels == PAID_CALL_SITES - {"unspecified"}
+    # No other application module dispatches through the guard.
+    others = {
+        str(path.relative_to(root))
+        for path in (root / "scr").rglob("*.py")
+        if "paid_call_guard(" in path.read_text(encoding="utf-8")
+    } - set(_SITE_FILES) - {"scr/model_cost_ledger.py"}
+    assert others == set()

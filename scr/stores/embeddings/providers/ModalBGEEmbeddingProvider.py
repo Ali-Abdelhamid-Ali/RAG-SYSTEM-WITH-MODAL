@@ -295,11 +295,13 @@ class ModalBGEEmbeddingProvider(EmbeddingInterface):
             return []
         self._validate_gateway()
         self.assert_within_batch_ceilings(texts)
-        # Reserve before the paid dispatch and settle after it. With no ledger
-        # configured, or an exhausted or expired one, this refuses with a typed
-        # ``PaidCallRefused`` and no request is ever built or sent. One batch is
-        # one gateway call, which is the unit the envelope prices.
-        with paid_call_guard("embedding"):
+        # Reserve before the paid dispatch and settle after it. With a
+        # configured ledger that is exhausted, expired or invalid, this refuses
+        # with a typed ``PaidCallRefused`` and no request is ever built or
+        # sent; with no ledger configured (M4.12) the call runs unmetered and
+        # is only counted. One batch is one gateway call, which is the unit
+        # the envelope prices.
+        with paid_call_guard("embedding", site="dense_embedding"):
             return self._embed_texts_within_budget(texts)
 
     def _embed_texts_within_budget(self, texts: list[str]) -> list[list[float]]:

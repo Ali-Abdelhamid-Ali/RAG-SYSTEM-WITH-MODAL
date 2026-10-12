@@ -985,7 +985,7 @@ class MedMoHttpChatClient:
             # Title and summary completions are priced under ``auxiliary``
             # (first-question fixes, 2026-10-11); the answer stays ``answer``.
             try:
-                with paid_call_guard(ledger_category):
+                with paid_call_guard(ledger_category, site="chat_completion"):
                     try:
                         response = await self._http.post(
                             target,
@@ -1221,7 +1221,7 @@ class MedMoHttpChatClient:
             # ``with`` block once.  A stream is one gateway call, which is the
             # unit the envelope prices — tokens are not metered here.
             try:
-                with paid_call_guard("answer"):
+                with paid_call_guard("answer", site="chat_stream_completion"):
                     try:
                         async with asyncio.timeout(timeout_seconds):
                             async with self._http.stream(

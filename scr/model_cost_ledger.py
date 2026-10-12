@@ -25,11 +25,40 @@ Before this module existed there was no cost guard anywhere in the application:
 a single file upload, one ``/v1/nlp/search`` call (a route since removed), or one
 completed Raven job issued paid Modal calls with nothing in front of them.
 
-Invariants carried over from ``evaluation_budget.py``
-----------------------------------------------------
-1. **Fail closed.**  No configured ledger, an unreadable or malformed envelope,
-   an inactive or expired window, or an exhausted cap all *refuse*.  There is no
-   environment variable, flag or argument that turns enforcement off.
+The ledger is opt-in (M4.12, the owner's decision of 2026-10-12)
+-----------------------------------------------------------------
+The project owner decided on 2026-10-12 to take the budget out of the code.
+Asked which budget he meant, he chose, verbatim, «مفيش ledger في أي مكان»
+("no ledger anywhere"): the ledger is lifted even from production, so there is
+no cap in code at all and cost is controlled by the Modal bill alone.  This
+reverses the earlier rule that an unconfigured guard refuses.
+
+* **Unconfigured** (``RAVEN_MODEL_COST_LEDGER_PATH`` unset or blank, and no
+  explicit ``path``): the guard reserves nothing and the paid call proceeds
+  *unmetered*.  It still emits one ``paid_call`` event per call, with
+  ``ledger_mode="unmetered"``, the closed ``paid_category`` and ``paid_site``
+  labels and the unit ``count``, and ``scr/operational_metrics.py`` counts it
+  in ``rag_paid_calls_total{category,site,ledger_mode}``, so the calls can be
+  priced afterwards.  Nothing enforces a cap: the only money guard left is the
+  Modal workspace budget and ``tools/check_modal_runtime_cost.py``.
+* **Configured**: every invariant below holds exactly as before.  An unsafe
+  path, a missing, unreadable or malformed envelope, an inactive or expired
+  window, or an exhausted cap refuses with ``PaidCallRefused``.  Setting the
+  variable is the one switch back to enforcement; nothing turns enforcement
+  off for a configured ledger.
+
+To undo the decision, make ``reserve_paid_call`` raise
+``PaidCallRefused("ledger_not_configured")`` again when no path is configured
+(``configured_ledger_path`` still does exactly that, for callers that need an
+envelope).
+
+Invariants carried over from ``evaluation_budget.py`` (configured ledger)
+-------------------------------------------------------------------------
+1. **Fail closed once configured.**  A configured but unsafe path, an
+   unreadable or malformed envelope, an inactive or expired window, or an
+   exhausted cap all *refuse*.  There is no environment variable, flag or
+   argument that turns enforcement off for a configured ledger.  An
+   unconfigured ledger does not refuse (M4.12, above).
 2. **A reservation is never refunded.**  Cost is committed at reserve time,
    before the call is issued, because a crash may have happened *after* the
    provider billed.  Reconciliation can only raise a committed amount, never
@@ -57,8 +86,9 @@ Invariants carried over from ``evaluation_budget.py``
 Student data
 ------------
 No cost event in this module can carry student-identifying text, structurally:
-every public entry point accepts only a category drawn from a closed set and
-small integers.  There is no parameter through which query text, a file name or
+every public entry point accepts only a category drawn from a closed set, a
+call-site label drawn from the closed ``PAID_CALL_SITES`` set (anything else is
+recorded as ``unspecified``) and small integers.  There is no parameter through which query text, a file name or
 a user identifier could enter, reservation identifiers are generated here from
 ``uuid4``, and ledger rows have a closed key set of constrained scalars.  Metric
 emission goes exclusively through ``scr.observability.log_metric``, which
@@ -85,6 +115,7 @@ __all__ = [
     "LEDGER_PATH_ENV",
     "LEDGER_SCOPE",
     "PAID_CATEGORIES",
+    "PAID_CALL_SITES",
     "PAID_CATEGORY_CEILINGS",
     "MAX_LEDGER_MICRO_USD",
     "MAX_LEDGER_WINDOW_SECONDS",
@@ -93,6 +124,7 @@ __all__ = [
     "Reservation",
     "LedgerState",
     "configured_ledger_path",
+    "configured_ledger_path_or_none",
     "reserve_paid_call",
     "reconcile_paid_call",
     "paid_call_guard",
@@ -107,6 +139,20 @@ LEDGER_PATH_ENV = "RAVEN_MODEL_COST_LEDGER_PATH"
 LEDGER_SCOPE = "raven-serving-paid-models-v1"
 
 PAID_CATEGORIES = ("answer", "auxiliary", "embedding", "rerank")
+
+# The closed set of call-site labels a ``paid_call`` event may carry: one per
+# ``paid_call_guard`` site (CLAUDE.md section 2.2), plus ``unspecified`` for a
+# caller that names none.  A label is never derived from caller input.
+PAID_CALL_SITE_UNSPECIFIED = "unspecified"
+PAID_CALL_SITES = frozenset({
+    "chat_completion",         # raven_chat_service.MedMoHttpChatClient._completion
+    "chat_stream_completion",  # raven_chat_service.MedMoHttpChatClient._stream_completion
+    "query_rewrite",           # scr/stores/library/query_rewriter.py
+    "dense_embedding",         # ModalBGEEmbeddingProvider
+    "hybrid_embedding",        # ModalBGEHybridEmbeddingProvider
+    "rerank",                  # modal_bge_reranker
+    PAID_CALL_SITE_UNSPECIFIED,
+})
 
 # Hard ceilings an approved envelope may not exceed. These are deliberately
 # modest: the paid account is near exhaustion, and a ceiling is cheaper to
@@ -185,13 +231,19 @@ class PaidCallRefused(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class Reservation:
-    """Proof that budget was committed before a paid call was issued."""
+    """Proof that budget was committed before a paid call was issued.
+
+    ``metered`` is ``False`` for a call that proceeded with no ledger
+    configured (M4.12): nothing was committed, ``committed_micro_usd`` is 0,
+    ``ledger_path`` is empty and reconciliation touches no file.
+    """
 
     reservation_id: str
     category: str
     units: int
     committed_micro_usd: int
     ledger_path: str
+    metered: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,21 +340,35 @@ def _utc(value: object, *, code: str) -> datetime:
 # ---------------------------------------------------------------------------
 
 
-def configured_ledger_path() -> Path:
-    """Return the configured envelope path, or refuse.
+def configured_ledger_path_or_none() -> Path | None:
+    """Return the configured envelope path, or ``None`` when none is configured.
 
-    With nothing configured this raises.  There is deliberately no permissive
-    branch: a guard that fails open would create false confidence, which is
-    worse than no guard at all.
+    ``None`` (the variable unset or blank) is the opt-in default of M4.12: the
+    paid call proceeds unmetered.  A *configured* path is still validated and
+    refuses when it is relative, missing, a symlink or not a regular file.
     """
     value = os.environ.get(LEDGER_PATH_ENV, "").strip()
     if not value:
-        raise PaidCallRefused("ledger_not_configured")
+        return None
     path = Path(value)
     if not path.is_absolute():
         raise PaidCallRefused("ledger_path_unsafe")
     if path.is_symlink() or not path.is_file():
         raise PaidCallRefused("ledger_path_unsafe")
+    return path
+
+
+def configured_ledger_path() -> Path:
+    """Return the configured envelope path, or refuse when there is none.
+
+    For callers that need an envelope to exist: the operator snapshot
+    (``ledger_state``) and the student-simulation probes.  The paid-call guard
+    does not use it: since M4.12 an unconfigured guard lets the call through
+    unmetered (``configured_ledger_path_or_none``).
+    """
+    path = configured_ledger_path_or_none()
+    if path is None:
+        raise PaidCallRefused("ledger_not_configured")
     return path
 
 
@@ -439,29 +505,70 @@ def _committed(rows: list) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _site_label(site: object) -> str:
+    """Map a caller's site name onto the closed label set; never echo it."""
+    if isinstance(site, str) and site in PAID_CALL_SITES:
+        return site
+    return PAID_CALL_SITE_UNSPECIFIED
+
+
+def _log_paid_call(category: str, *, site: str, units: int, metered: bool) -> None:
+    """One text-free cost event for every paid call the guard lets through."""
+    log_metric(
+        "paid_call",
+        paid_category=category,
+        paid_site=site,
+        ledger_mode="metered" if metered else "unmetered",
+        provider="gateway",
+        count=units,
+    )
+
+
 def reserve_paid_call(
     category: str,
     *,
     units: int = 1,
     path: Path | None = None,
     now: datetime | None = None,
+    site: str | None = None,
 ) -> Reservation:
     """Commit budget for one paid call *before* it is issued, or refuse.
 
-    The commitment is durable the moment this returns.  It is never refunded,
-    because a crash after this point may have happened after the provider
-    billed; see ``reconcile_paid_call``.
+    With no ledger configured and no ``path`` given (M4.12) nothing is
+    committed: the call proceeds unmetered and one ``paid_call`` event records
+    it.  With a ledger, the commitment is durable the moment this returns.  It
+    is never refunded, because a crash after this point may have happened after
+    the provider billed; see ``reconcile_paid_call``.
 
-    Accepts only a category from ``PAID_CATEGORIES`` and a small unit count, so
-    no prompt, file name or user identifier can enter the ledger through it.
+    Accepts only a category from ``PAID_CATEGORIES``, a site label (mapped onto
+    ``PAID_CALL_SITES``) and a small unit count, so no prompt, file name or
+    user identifier can enter the ledger or a cost event through it.
     """
     if not isinstance(category, str) or category not in PAID_CATEGORIES:
         raise PaidCallRefused("ledger_category_unknown")
     if type(units) is not int or not 1 <= units <= MAX_RESERVATION_UNITS:
         raise PaidCallRefused("ledger_category_unknown", category=category)
     stage = _CATEGORY_STAGES[category]
+    label = _site_label(site)
     try:
-        envelope_path = Path(path) if path is not None else configured_ledger_path()
+        envelope_path = Path(path) if path is not None else configured_ledger_path_or_none()
+    except PaidCallRefused as refusal:
+        log_metric("stage_failure", stage=stage, provider="gateway", outcome="failure", error_code=refusal.code)
+        raise
+    if envelope_path is None:
+        # M4.12: no ledger is configured, so nothing is reserved and nothing
+        # caps this call.  It is still counted, by category and site.
+        _log_paid_call(category, site=label, units=units, metered=False)
+        log_metric("stage_begin", stage=stage, provider="gateway", count=units)
+        return Reservation(
+            reservation_id=uuid4().hex,
+            category=category,
+            units=units,
+            committed_micro_usd=0,
+            ledger_path="",
+            metered=False,
+        )
+    try:
         with _locked(_state_path(envelope_path)):
             moment = now or datetime.now(timezone.utc)
             envelope, digest = approved_envelope(envelope_path, now=moment)
@@ -493,6 +600,7 @@ def reserve_paid_call(
     except PaidCallRefused as refusal:
         log_metric("stage_failure", stage=stage, provider="gateway", outcome="failure", error_code=refusal.code)
         raise
+    _log_paid_call(category, site=label, units=units, metered=True)
     log_metric("stage_begin", stage=stage, provider="gateway", count=units)
     return Reservation(
         reservation_id=identifier,
@@ -520,6 +628,9 @@ def reconcile_paid_call(
     Returns ``False`` without raising when the state file cannot be updated: the
     spend was already committed at reserve time, so a failed settlement is an
     operational signal, not a reason to destroy the caller's result.
+
+    An unmetered reservation (no ledger configured, M4.12) has no row to
+    settle: it records the stage outcome and returns ``True``.
     """
     if not isinstance(reservation, Reservation):
         raise TypeError("reconciliation requires a Reservation")
@@ -530,6 +641,9 @@ def reconcile_paid_call(
     ):
         raise ValueError("actual cost must be a bounded non-negative integer of micro USD")
     stage = _CATEGORY_STAGES[reservation.category]
+    if not reservation.metered:
+        log_metric("stage_end", stage=stage, provider="gateway", outcome=outcome, count=reservation.units)
+        return True
     envelope_path = Path(reservation.ledger_path)
     try:
         with _locked(_state_path(envelope_path)):
@@ -576,13 +690,16 @@ def paid_call_guard(
     *,
     units: int = 1,
     path: Path | None = None,
+    site: str | None = None,
 ) -> Iterator[Reservation]:
     """Reserve before the paid call and settle after it, success or failure.
 
     Any exception inside the body — including a cancellation — settles the
     reservation as a failure and propagates.  The commitment stands either way.
+    With no ledger configured (M4.12) the body runs unmetered and the call is
+    only counted.  ``site`` names the dispatch site from ``PAID_CALL_SITES``.
     """
-    reservation = reserve_paid_call(category, units=units, path=path)
+    reservation = reserve_paid_call(category, units=units, path=path, site=site)
     try:
         yield reservation
     except BaseException:

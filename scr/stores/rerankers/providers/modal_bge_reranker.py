@@ -115,10 +115,12 @@ class ModalBGEReranker(RerankerInterface):
         if not documents:
             return RerankerScoreResult((), None)
         self._validate_gateway()
-        # Reserve before the paid dispatch and settle after it. With no ledger
-        # configured, or an exhausted or expired one, this refuses with a typed
-        # ``PaidCallRefused`` and no request is ever built or sent.
-        with paid_call_guard("rerank"):
+        # Reserve before the paid dispatch and settle after it. With a
+        # configured ledger that is exhausted, expired or invalid, this refuses
+        # with a typed ``PaidCallRefused`` and no request is ever built or
+        # sent; with no ledger configured (M4.12) the call runs unmetered and
+        # is only counted.
+        with paid_call_guard("rerank", site="rerank"):
             return self._score_within_budget(query, documents)
 
     def _score_within_budget(self, query: str, documents: list[str]) -> RerankerScoreResult:

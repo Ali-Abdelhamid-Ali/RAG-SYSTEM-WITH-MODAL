@@ -4,8 +4,10 @@ api-flow-marker: p15-conftest-v1
 
 Deliberately *not* here: an autouse paid-call ledger.  A test that needs a
 throwaway allocation asks ``start_api(..., ledger=True)``, which writes one
-with ``approved_test_envelope`` under that test's ``tmp_path``.  Tests that
-prove fail-closed behaviour start the API with ``ledger=False``.
+with ``approved_test_envelope`` under that test's ``tmp_path``.  Since M4.12
+(2026-10-12) the ledger is opt-in: ``ledger=False`` configures none, so paid
+calls reach the fake gateway unmetered.  Tests that prove the fail-closed
+behaviour of a configured ledger start the API with ``ledger="expired"``.
 
 The one autouse fixture is the network guard: every test in this directory
 runs with real-socket ``httpx`` transports answered by in-process fakes or
@@ -127,7 +129,7 @@ def start_api(monkeypatch, tmp_path, api_flow_world, request):
     def start(
         label: str,
         *,
-        ledger: bool = True,
+        ledger: bool | str = True,
         workers: bool = False,
         stream: bool = True,
         seed: bool = True,
@@ -162,13 +164,23 @@ def start_api(monkeypatch, tmp_path, api_flow_world, request):
             stack.callback(restore)
         runtime = _harness.RUNTIMES[label]
         ledger_path = None
+        if ledger not in (True, False, "expired"):
+            raise ValueError("ledger must be True, False or 'expired'")
         if ledger:
+            from datetime import datetime, timedelta, timezone
+
             from test.scr.test_model_cost_ledger import approved_test_envelope
 
+            window = {}
+            if ledger == "expired":
+                now = datetime.now(timezone.utc)
+                window = {"starts_at": (now - timedelta(hours=2)).isoformat(),
+                          "expires_at": (now - timedelta(minutes=1)).isoformat()}
             ledger_path = approved_test_envelope(
                 tmp_path / "paid-call-ledger",
                 limits={"answer": 40, "auxiliary": 40, "embedding": 200, "rerank": 80},
                 rates={"answer": 1, "auxiliary": 1, "embedding": 1, "rerank": 1},
+                **window,
             )
         api = stack.enter_context(
             _harness.running_api(
