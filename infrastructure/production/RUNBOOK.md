@@ -194,7 +194,7 @@ docker image inspect --format '{{.Id}}' "$(grep '^RAG_APP_IMAGE=' /opt/rag-assis
 dc --profile init up --no-deps keys-init originals-init      # لازم يطبع keys-init-ok ويخرج 0
 dc up -d mariadb-rag redis auth-replay qdrant
 dc ps                                                        # الأربعة healthy
-dc --profile init up qdrant-init                             # collections وindexes، create-if-absent
+dc up qdrant-init                                            # collections وpayload indexes، create-if-absent؛ لازم يخرج 0
 ```
 
 ### 2.6 الـmigration (أول مرة وكل release فيه revision جديدة)
@@ -237,7 +237,7 @@ library_gate_ready() {
     grep -q 'require_library_deployment_environment()' "$s/raven_job_service.py" ||
     { echo 'الـrelease ده أقدم من بوابة production للمكتبة (RUNBOOK §0): وقّف' >&2; return 1; }
 }
-library_gate_ready && dc up -d   # بيشغّل الـlong-running بس؛ الـone-shots في profiles ومش بيقوموا هنا
+library_gate_ready && dc up -d   # الـlong-running + qdrant-init (الـapi والـdispatcher والـworker بيستنّوه يخلص بـ0)؛ باقي الـone-shots في profiles
 dc ps                   # كله healthy (الـdispatcher والـworker: liveness للـprocess بس)
 curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"   # من السيرفر
 ```
@@ -342,7 +342,9 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 1. §1.1 + backup كامل (§5).
 2. checkout للـtag الجديد في `releases/<new-tag>`، وتحديث `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` للـtag الجديد.
 3. `ln -sfn` لـ`current`، و`dc build api gateway`، وتسجيل الـimage IDs.
-4. لو فيه revision جديدة: §2.6.
+4. لو فيه revision جديدة: §2.6، **قبل** `up -d`. الـreadiness بيقبل revision واحدة بس (الـhead، دلوقتي
+   `20261017_library_lms_content`)، فالـ`api` من غير migration بيفضل not-ready. الـ`qdrant-init` بيضيف الـindexes
+   الجديدة لوحده مع `up -d`.
 5. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 6. **الـimages القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن).
 
@@ -498,7 +500,13 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
 - **الـservices:** `api` (`RAG_RUN_MODE=api`، TLS على 8443 جوه الـcontainer، والوحيد اللي ليه port: `RAG_API_PORT` على `RAG_API_BIND_IP`)، و`dispatcher` (`job-dispatcher`)،
   و`library-worker` (`library-worker`)، و`gateway` (`GATEWAY_ENVIRONMENT=production`، TLS داخلي)، و`mariadb-rag`،
   و`redis` (locks وstreams)، و`auth-replay` (Redis بـAOF و`noeviction`)، و`qdrant` (بـAPI key). والـone-shots:
-  `keys-init` و`originals-init` و`qdrant-init` (profile `init`)، و`migrate` (profile `migrate`).
+  `keys-init` و`originals-init` (profile `init`)، و`migrate` (profile `migrate`)، و`qdrant-init` من غير profile:
+  بيشتغل مع كل `dc up -d` (create-if-absent، من غير delete)، والـ`api` والـ`dispatcher` والـ`library-worker`
+  مش بيقوموا غير لما يخلص بنجاح، لأن `verify_ready` بيرفض لحد ما كل الـpayload indexes تبقى موجودة
+  (`lesson_ref` و`component` من `20261017`). الـ`migrate` عمره ما بيبقى dependency (لازم backup قبله، §2.6).
+- **سياسة البحث:** نفس قيم `library.hybrid.policy.activate.compose.yml` حرفيًا: hybrid، والـrerank على أحسن 20،
+  و3 بس بيوصلوا للموديل، وكل واحد منهم معاه الـchunk اللي قبله واللي بعده (`RERANK_CANDIDATES=20`،
+  `RERANK_KEEP=3`، `NEIGHBOR_SEEDS=3`). `RAVEN_LIBRARY_NEIGHBORS_ENABLED` اتلغى ومش متضبط (لو `true` الـprocess بيرفض يقوم).
 - **الشبكات:** `backend` (`internal: true`، كل الـdata stores هنا بس)، و`egress` (الـgateway لـModal، والـapi
   والـdispatcher والـworker للـbench وLangSmith).
 - **الحماية:** `no-new-privileges`، و`cap_drop: ALL` في كل container (MariaDB والـone-shots بياخدوا الـcaps

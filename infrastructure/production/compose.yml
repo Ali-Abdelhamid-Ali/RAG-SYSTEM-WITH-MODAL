@@ -9,7 +9,9 @@
 #   auth.compose.yml / auth.activate.compose.yml -> auth-replay, keys-init, signed service auth
 #   library.compose.yml                      -> qdrant
 #   library.activate.compose.yml             -> originals-init, qdrant-init, the library settings
-#   library.hybrid.policy.activate.compose.yml -> the hybrid query policy (literals, as there)
+#                                               (the app services wait for qdrant-init, as there)
+#   library.hybrid.policy.activate.compose.yml -> the hybrid query policy and the 20/3/3
+#                                               retrieval cycle (literals, as there)
 #
 # What is deliberately different from the isolated stack:
 #   * environment `production`, signed service auth, no plain-HTTP allowance;
@@ -124,7 +126,13 @@ x-app-environment: &app-environment
   RAVEN_LIBRARY_RERANK_ENABLED: "true"
   RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
   RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
-  RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+  # The retrieval cycle (M13 T18): rerank the best 20 hybrid candidates, keep
+  # 3, and merge the chunk before and after each of those 3 into its label.
+  # The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate refuses startup when true
+  # (raven_job_service.py), so it is not set, exactly as in the overlay.
+  RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
+  RAVEN_LIBRARY_RERANK_KEEP: "3"
+  RAVEN_LIBRARY_NEIGHBOR_SEEDS: "3"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
   RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
 
@@ -194,6 +202,7 @@ services:
       redis: {condition: service_healthy}
       auth-replay: {condition: service_healthy}
       qdrant: {condition: service_healthy}
+      qdrant-init: {condition: service_completed_successfully}
       gateway: {condition: service_healthy}
     networks: [backend, egress]
 
@@ -228,6 +237,7 @@ services:
       redis: {condition: service_healthy}
       auth-replay: {condition: service_healthy}
       qdrant: {condition: service_healthy}
+      qdrant-init: {condition: service_completed_successfully}
       gateway: {condition: service_healthy}
     networks: [backend, egress]
 
@@ -263,6 +273,7 @@ services:
     depends_on:
       mariadb-rag: {condition: service_healthy}
       qdrant: {condition: service_healthy}
+      qdrant-init: {condition: service_completed_successfully}
       auth-replay: {condition: service_healthy}
       gateway: {condition: service_healthy}
     networks: [backend, egress]
@@ -449,7 +460,7 @@ services:
       start_period: 15s
     networks: [backend]
 
-  # ---- one-shot steps: explicit profiles, never started by a plain `up` -----
+  # ---- one-shot steps: explicit profiles (qdrant-init excepted, see there) ----
 
   # Copies the file secrets into volumes owned by UID 10001 (the application
   # user), as auth.activate.compose.yml does, and builds the CA bundle.  Run
@@ -527,9 +538,14 @@ services:
 
   # Create-if-absent collections and payload indexes; no delete path
   # (library.activate.compose.yml).  Opens no database or model connection.
+  # Deliberately NOT in a profile: the API's read-only verify_ready refuses
+  # until every collection and payload index exists (lesson_ref and component
+  # since 20261017), so api, dispatcher and library-worker wait for it to
+  # complete, as the isolated stack does.  A dependency on a profiled service
+  # makes `up -d` an invalid project, so this step runs on every `up -d`; it
+  # is idempotent and only adds what is absent.
   qdrant-init:
     <<: [*app-image, *hardening]
-    profiles: ["init"]
     command: ["python", "-m", "scr.stores.library.worker", "--provision-qdrant"]
     environment:
       RAG_RUN_MODE: library-worker

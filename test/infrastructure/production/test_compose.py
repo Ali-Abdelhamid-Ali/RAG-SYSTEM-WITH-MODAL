@@ -72,7 +72,12 @@ LONG_RUNNING = {
     "auth-replay": "256m",
     "qdrant": "4g",
 }
-ONE_SHOTS = {"keys-init": "init", "originals-init": "init", "qdrant-init": "init", "migrate": "migrate"}
+ONE_SHOTS = {"keys-init": "init", "originals-init": "init", "migrate": "migrate"}
+# One-shot steps a plain `up -d` runs because long-running services wait for
+# them (library.activate.compose.yml's boot order).  No profile: a dependency
+# on a profiled service makes the whole project invalid for `up -d`.
+STARTUP_STEPS = {"qdrant-init"}
+_ISOLATED = _ROOT / "infrastructure" / "raven_isolated"
 DATA_STORES = {"mariadb-rag", "redis", "auth-replay", "qdrant"}
 APPLICATION = {"api", "dispatcher", "library-worker"}
 READ_ONLY = {"api", "dispatcher", "gateway"}
@@ -119,7 +124,7 @@ def _render(value: str, values: dict[str, str]) -> str:
 
 
 def test_the_service_set_is_exactly_the_reviewed_one() -> None:
-    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS)
+    assert set(_SERVICES) == set(LONG_RUNNING) | set(ONE_SHOTS) | STARTUP_STEPS
     assert _COMPOSE["name"] == "rag-assistant"
 
 
@@ -203,6 +208,113 @@ def test_one_shots_are_explicit_profiles_and_never_restart(service: str) -> None
 def test_no_long_running_service_depends_on_a_profiled_one_shot() -> None:
     for name in LONG_RUNNING:
         assert not set(_SERVICES[name].get("depends_on") or {}) & set(ONE_SHOTS), name
+
+
+def test_every_dependency_of_an_unprofiled_service_is_unprofiled() -> None:
+    """`docker compose up -d` refuses a project in which an enabled service
+    depends on one its profile disables ("depends on undefined service")."""
+
+    checked = 0
+    for name, definition in _SERVICES.items():
+        if definition.get("profiles"):
+            continue
+        for dependency in definition.get("depends_on") or {}:
+            assert not _SERVICES[dependency].get("profiles"), (name, dependency)
+            checked += 1
+    assert checked >= 15
+
+
+@pytest.mark.parametrize("service", sorted(STARTUP_STEPS))
+def test_startup_steps_run_once_per_up_and_never_restart(service: str) -> None:
+    definition = _SERVICES[service]
+    assert "profiles" not in definition
+    assert definition["restart"] == "no"
+    assert "healthcheck" not in definition
+
+
+@pytest.mark.parametrize("service", sorted(APPLICATION))
+def test_the_application_starts_only_after_qdrant_init_completed(service: str) -> None:
+    """verify_ready is read-only and refuses until every collection and payload
+    index (lesson_ref and component since 20261017) exists, so the services
+    that read or write the library wait for the provisioning step, exactly as
+    library.activate.compose.yml makes the isolated ones wait."""
+
+    depends_on = _SERVICES[service]["depends_on"]
+    assert depends_on["qdrant-init"] == {"condition": "service_completed_successfully"}
+    assert depends_on["qdrant"] == {"condition": "service_healthy"}
+    isolated = yaml.safe_load((_ISOLATED / "library.activate.compose.yml").read_text(encoding="utf-8"))
+    counterpart = {
+        "api": "raven-isolated-api",
+        "dispatcher": "rag-chat-native-dispatcher",
+        "library-worker": "raven-library-worker",
+    }[service]
+    assert isolated["services"][counterpart]["depends_on"]["raven-library-qdrant-init"] == {
+        "condition": "service_completed_successfully"
+    }
+
+
+def test_qdrant_init_provisions_the_hybrid_collections_after_qdrant_is_healthy() -> None:
+    definition = _SERVICES["qdrant-init"]
+    assert definition["command"] == ["python", "-m", "scr.stores.library.worker", "--provision-qdrant"]
+    assert definition["depends_on"] == {"qdrant": {"condition": "service_healthy"}}
+    environment = _environment("qdrant-init")
+    assert environment["RAVEN_LIBRARY_HYBRID_ENABLED"] == "true"
+    assert environment["RAVEN_LIBRARY_QDRANT_URL"] == _environment("api")["RAVEN_LIBRARY_QDRANT_URL"]
+
+
+def test_migrate_stays_explicit_and_nothing_waits_for_it() -> None:
+    """The API never runs DDL at startup; a migration needs a backup first
+    (RUNBOOK.md §2.6), so it is never a dependency of `up -d`."""
+
+    assert _SERVICES["migrate"]["profiles"] == ["migrate"]
+    for name, definition in _SERVICES.items():
+        assert "migrate" not in (definition.get("depends_on") or {}), name
+
+
+_POLICY_OVERLAY = yaml.safe_load(
+    (_ISOLATED / "library.hybrid.policy.activate.compose.yml").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_query_policy_is_the_isolated_overlays_literally(service: str) -> None:
+    policy = {
+        str(key): str(value)
+        for key, value in _POLICY_OVERLAY["services"]["raven-isolated-api"]["environment"].items()
+    }
+    assert policy["RAVEN_LIBRARY_RERANK_CANDIDATES"] == "20"
+    assert policy["RAVEN_LIBRARY_RERANK_KEEP"] == "3"
+    assert policy["RAVEN_LIBRARY_NEIGHBOR_SEEDS"] == "3"
+    environment = _environment(service)
+    for name, value in policy.items():
+        assert environment.get(name) == value, name
+    # Every RAVEN_LIBRARY_ query-policy name production sets is one the overlay
+    # sets too, so a retired or extra switch cannot linger here.
+    policy_names = {
+        name
+        for name in environment
+        if name.startswith(("RAVEN_LIBRARY_RERANK", "RAVEN_LIBRARY_NEIGHBOR", "RAVEN_LIBRARY_DIVERSITY",
+                            "RAVEN_LIBRARY_QUERY_REWRITE", "RAVEN_LIBRARY_DENSE_CALIBRATION"))
+    }
+    assert policy_names == {name for name in policy if name != "RAVEN_LIBRARY_HYBRID_ENABLED"}
+    assert "RAVEN_LIBRARY_NEIGHBORS_ENABLED" not in environment
+    assert "RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256" not in environment
+
+
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_runtime_reads_this_environment_as_the_20_3_3_cycle(
+    service: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Through the composition-time reader, which also refuses the retired
+    neighbour gate -- so the probe must refuse once that gate is switched on."""
+
+    for name, value in _environment(service).items():
+        monkeypatch.setenv(name, value)
+    policy = raven_job_service._library_post_processing_policy()
+    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds) == (20, 3, 3)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "true")
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired"):
+        raven_job_service._library_post_processing_policy()
 
 
 @pytest.mark.parametrize("service", sorted(_SERVICES))
