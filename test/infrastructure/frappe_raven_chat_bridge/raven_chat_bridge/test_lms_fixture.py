@@ -386,6 +386,57 @@ def test_install_creates_the_published_upcoming_and_draft_courses(fake):
     assert fake.db.commits == 1
 
 
+class _StaleCheckingFrappe(_Frappe):
+    """Frappe's optimistic lock: a document read before someone else wrote it cannot be saved.
+
+    On a real bench (LMS 2.63) inserting a ``Course Chapter`` writes its
+    ``LMS Course`` (the chapter references), so a course read before its
+    chapters were created raised ``TimestampMismatchError`` on save (T17).
+    """
+
+    TimestampMismatchError = type("TimestampMismatchError", (Exception,), {})
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.versions: dict[tuple[str, str], int] = defaultdict(int)
+
+    def get_doc(self, *args):
+        doc = super().get_doc(*args)
+        if len(args) == 2:
+            doc._loaded_version = self.versions[(args[0], args[1])]
+        return doc
+
+    def _insert(self, doc):
+        super()._insert(doc)
+        doc._loaded_version = 0
+        if doc.doctype == "Course Chapter":
+            self.versions[("LMS Course", doc.course)] += 1
+
+    def check_save(self, doc):
+        if getattr(doc, "_loaded_version", 0) != self.versions[(doc.doctype, doc.name)]:
+            raise self.TimestampMismatchError(f"{doc.name} ({doc.doctype}) has been modified after you have opened it")
+        self.versions[(doc.doctype, doc.name)] += 1
+        doc._loaded_version = self.versions[(doc.doctype, doc.name)]
+
+
+def test_a_course_is_read_again_after_its_chapters_are_created(monkeypatch):
+    api = _StaleCheckingFrappe()
+    monkeypatch.setattr(lms_fixture, "frappe", api)
+    original_save = _Doc.save
+
+    def save(self, *, ignore_permissions):
+        api.check_save(self)
+        return original_save(self, ignore_permissions=ignore_permissions)
+
+    monkeypatch.setattr(_Doc, "save", save)
+    summary = lms_fixture.install_lms_fixture()
+
+    for course in summary["courses"]:
+        doc = api.store["LMS Course"][course["name"]]
+        assert [row.chapter for row in doc.chapters] == [chapter["name"] for chapter in course["chapters"]]
+    assert lms_fixture.install_lms_fixture() == summary
+
+
 def test_published_courses_have_ordered_chapters_and_lessons(fake):
     summary = lms_fixture.install_lms_fixture()
 

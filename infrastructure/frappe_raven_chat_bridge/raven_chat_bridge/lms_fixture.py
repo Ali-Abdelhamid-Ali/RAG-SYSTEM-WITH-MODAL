@@ -483,13 +483,17 @@ def _ensure_course(api: Any, spec: CourseSpec, *, has_content: bool) -> dict:
     course = api.get_doc("LMS Course", name)
     if getattr(course, "tags", None) != FIXTURE_TAG:
         raise LmsFixtureError(f"refusing a non-fixture LMS Course: {name}")
+    chapters = [_ensure_chapter(api, name, chapter, has_content=has_content) for chapter in spec.chapters]
+    # Inserting a chapter or lesson makes the LMS write this course itself (its
+    # chapter references), so the copy read above is stale: saving it raised
+    # TimestampMismatchError on a real bench (T17).  Read it again before editing.
+    course = api.get_doc("LMS Course", name)
     changed = False
     for field, value in wanted.items():
         current = course.get(field)
         if (current != value) if field == "status" else (_int(current) != value):
             course.set(field, value)
             changed = True
-    chapters = [_ensure_chapter(api, name, chapter, has_content=has_content) for chapter in spec.chapters]
     changed |= _ensure_references(course, "chapters", "chapter", [chapter["name"] for chapter in chapters])
     if changed:
         course.save(ignore_permissions=True)
