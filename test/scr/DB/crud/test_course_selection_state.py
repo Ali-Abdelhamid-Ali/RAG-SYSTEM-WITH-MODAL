@@ -15,7 +15,13 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from scr.DB.crud.jobs import ASSISTANT_TURN_ANSWER_REASON, JobLeaseLost, RagChatJobRepository
+from scr.DB.crud.jobs import (
+    ASSISTANT_TURN_ANSWER_REASON,
+    ASSISTANT_TURN_IMAGE_REASON,
+    JobConflict,
+    JobLeaseLost,
+    RagChatJobRepository,
+)
 from scr.DB.crud.memory import ChatMemoryRepository
 from scr.DB.models import RagChatJob, UserMemoryFact
 from scr.DB.schemas.course_selection import CourseMenuEntry, CourseSelectionState
@@ -182,3 +188,57 @@ def test_the_reply_and_the_choice_are_stored_together_and_get_no_follow_up(migra
         assert RagChatJobRepository(session).assistant_turn_message_ids(
             access=ACCESS, site=SITE, channel_id=channel,
         ) == frozenset({question_id, "reply-command-1"})
+
+
+@pytest.mark.non_rag_mariadb
+def test_acceptance_stores_its_assistant_turn_decision_on_the_job(migrated_native_schema) -> None:
+    """Review fix: the dispatcher reads the decision; it never re-derives it.
+
+    A marked job reaches the worker with its marker, is refused by both model
+    persistence paths, and is excluded from later prompts even before its
+    fixed reply exists.  An ordinary job carries no marker.
+    """
+
+    channel, other, third = (f"thread-{uuid4().hex}" for _ in range(3))
+    with Session(migrated_native_schema) as session, session.begin():
+        jobs = RagChatJobRepository(session)
+        # One job per conversation: claims are serialized per conversation.
+        plain = _accept(jobs, channel=other, question="ordinary question")
+        assert plain.answer_reason is None
+        question = _accept(jobs, channel=third, question="question whose courses could not be scoped",
+                           assistant_turn=True)
+        assert question.answer_reason == ASSISTANT_TURN_ANSWER_REASON
+        image = _accept(jobs, channel=channel, question="what is in this picture?", assistant_turn=True,
+                        image_needs_course=True)
+        assert image.answer_reason == ASSISTANT_TURN_IMAGE_REASON
+        with pytest.raises(ValueError, match="requires an assistant turn"):
+            _accept(jobs, channel=channel, question="image only", image_needs_course=True)
+        # Excluded from later prompts even before the fixed reply exists.
+        assert jobs.assistant_turn_message_ids(access=ACCESS, site=SITE, channel_id=channel) == frozenset(
+            {image.question_message_id}
+        )
+        assert jobs.assistant_turn_message_ids(access=ACCESS, site=SITE, channel_id=other) == frozenset()
+        claims = {}
+        for _ in range(3):
+            claim = jobs.claim_next_generation(lease_seconds=30, native_only=True)
+            assert claim is not None
+            claims[claim.id] = claim
+        assert claims[plain.id].answer_reason is None
+        assert claims[question.id].answer_reason == ASSISTANT_TURN_ANSWER_REASON
+        assert claims[image.id].answer_reason == ASSISTANT_TURN_IMAGE_REASON
+        no_context = NativeAnswerDecision(
+            outcome="clarification", finish_reason=None, citation_status="not_applicable",
+            valid_citation_count=0, unknown_citation_count=0, source_count=0, threshold_status="not_applicable",
+            post_processing_status="not_applicable", query_status="not_applicable",
+            fallback_status="clarification", prompt_version="raven-native-answer-v1",
+        )
+        with pytest.raises(JobConflict, match="never answered by the model"):
+            jobs.persist_native_no_context_answer_if_fenced(
+                job_id=image.id, lease_fence=claims[image.id].lease_fence, access=ACCESS,
+                content="an answer", answer_decision=no_context,
+            )
+        jobs.persist_native_assistant_answer_if_fenced(
+            job_id=image.id, lease_fence=claims[image.id].lease_fence, access=ACCESS,
+            content="choose a course first", answer_decision=_decision(), course_selection=None,
+        )
+        assert image.answer_reason == ASSISTANT_TURN_ANSWER_REASON and image.state == "answered"

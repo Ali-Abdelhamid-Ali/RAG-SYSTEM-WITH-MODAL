@@ -96,10 +96,12 @@ class RavenJobRequest(BaseModel):
         return validate_raven_identifier(value, info.field_name)
 
     @model_validator(mode="after")
-    def _image_requires_an_explicit_library_scope(self) -> "RavenJobRequest":
+    def _image_attachment_id_is_a_plain_identifier(self) -> "RavenJobRequest":
+        # M13 T15: an image may arrive without a bridge-sent selection (the
+        # no-patch bridge sends none).  The API rebuilds the scope from the
+        # courses the conversation chose, or answers with a fixed "choose a
+        # course first" reply; an image is never answered outside a scope.
         if self.image_attachment_id is not None:
-            if self.library_selection is None:
-                raise ValueError("an image attachment requires an explicit library selection")
             if any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in self.image_attachment_id):
                 raise ValueError("image_attachment_id is invalid")
         return self

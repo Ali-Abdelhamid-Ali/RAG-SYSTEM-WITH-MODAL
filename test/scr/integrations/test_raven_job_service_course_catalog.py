@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from scr.DB.crud.jobs import ASSISTANT_TURN_ANSWER_REASON, ASSISTANT_TURN_IMAGE_REASON
 from scr.DB.schemas.course_selection import CourseMenuEntry, CourseSelectionState
 from scr.integrations import raven_job_service as jobs
 from scr.integrations.library_access import LibraryIdentityDenied, LibraryIdentityUnavailable
@@ -100,8 +101,9 @@ class _Store:
 
 
 class _Catalog:
-    def __init__(self) -> None:
+    def __init__(self, *, withdrawn: bool = True) -> None:
         self.calls: list[str] = []
+        self.withdrawn = withdrawn
 
     def selectable_courses(self, *, owner_user_id):
         self.calls.append("selectable")
@@ -109,17 +111,22 @@ class _Catalog:
 
     def plan_course_selection(self, *, owner_user_id, course_keys):
         self.calls.append("plan")
+        if not self.withdrawn:
+            # Everything still resolves: the dispatcher's own view of the
+            # catalogue disagrees with what acceptance saw.
+            return WholeCourseSelectionPlan(OFFERED, (), (object(),), False)
         return WholeCourseSelectionPlan((), tuple(course_keys), (), False)
 
 
-def _turn(content: str, *, state: CourseSelectionState, selection_json: str | None = None, catalog=None):
+def _turn(content: str, *, state: CourseSelectionState, selection_json: str | None = None, catalog=None,
+          marker: str | None = None):
     catalog = catalog if catalog is not None else _Catalog()
     handler = jobs.NativeRavenJobGenerationHandler(
         session_factory=None, chat_service=None, history_provider=None,
         native_store_factory=lambda: _Store(state), course_catalog=catalog,
     )
     job = SimpleNamespace(site="site.test", channel_id="dm-1", owner_user_id=STUDENT,
-                          rag_library_selection_json=selection_json)
+                          rag_library_selection_json=selection_json, answer_reason=marker)
     turn = asyncio.run(handler._assistant_turn(job=job, access=None, source=SimpleNamespace(content=content)))
     return turn, catalog
 
@@ -143,18 +150,96 @@ def test_which_messages_the_dispatcher_answers_itself() -> None:
                  selection_json="{}")[0] is None
 
 
+CHOSEN = CourseSelectionState(menu=MENU.menu, selected=(ANATOMY,))
+
+
 def test_a_question_whose_chosen_course_was_withdrawn_gets_the_notice() -> None:
-    chosen = CourseSelectionState(menu=MENU.menu, selected=(ANATOMY,))
-    notice, catalog = _turn("What is the heart?", state=chosen)
+    notice, catalog = _turn("What is the heart?", state=CHOSEN, marker=ASSISTANT_TURN_ANSWER_REASON)
     assert catalog.calls == ["plan"]
     assert "«Anatomy»" in notice.text and notice.state.selected == () and notice.clear_library_binding is True
 
 
-def test_without_a_library_the_commands_say_so() -> None:
+def test_a_marked_question_is_never_answered_as_plain_chat() -> None:
+    """Review fix: acceptance's decision is stored, not re-derived.
+
+    The API accepted the question as an assistant turn (its library runtime
+    could not scope the choice), while the worker's catalogue says every
+    chosen course is fine.  The worker must still answer with a fixed line --
+    returning ``None`` would answer from no course without saying so.
+    """
+
+    turn, catalog = _turn("What is the heart?", state=CHOSEN, marker=ASSISTANT_TURN_ANSWER_REASON,
+                          catalog=_Catalog(withdrawn=False))
+    assert turn is not None and turn.text == jobs.SELECTION_UNRESOLVED and turn.state is None
+    assert catalog.calls == ["plan"]
+    # The choice was cleared after acceptance: still a fixed line, not an answer.
+    cleared, catalog = _turn("What is the heart?", state=MENU, marker=ASSISTANT_TURN_ANSWER_REASON)
+    assert cleared is not None and catalog.calls == []
+    # No catalogue in this worker: says so instead of answering.
     handler = jobs.NativeRavenJobGenerationHandler(
-        session_factory=None, chat_service=None, history_provider=None,
-        native_store_factory=lambda: _Store(MENU),
+        session_factory=None, chat_service=None, history_provider=None, native_store_factory=lambda: _Store(CHOSEN),
     )
-    job = SimpleNamespace(site="site.test", channel_id="dm-1", owner_user_id=STUDENT, rag_library_selection_json=None)
-    turn = asyncio.run(handler._assistant_turn(job=job, access=None, source=SimpleNamespace(content="/مواد")))
-    assert turn.text == jobs.LIBRARY_UNAVAILABLE and turn.state is None
+    job = SimpleNamespace(site="site.test", channel_id="dm-1", owner_user_id=STUDENT,
+                          rag_library_selection_json=None, answer_reason=ASSISTANT_TURN_ANSWER_REASON)
+    turn = asyncio.run(handler._assistant_turn(job=job, access=None, source=SimpleNamespace(content="Why?")))
+    assert turn.text == jobs.LIBRARY_UNAVAILABLE
+
+
+def test_an_unmarked_question_keeps_the_scope_it_was_accepted_with() -> None:
+    """The race: a course chosen only after this question was accepted."""
+
+    turn, catalog = _turn("What is the heart?", state=CHOSEN)
+    assert turn is None and catalog.calls == []
+
+
+def test_an_image_sent_before_any_course_is_chosen_is_told_to_choose_one() -> None:
+    turn, catalog = _turn("What is this?", state=MENU, marker=ASSISTANT_TURN_IMAGE_REASON)
+    assert turn.text == jobs.IMAGE_NEEDS_COURSE and turn.state is None and catalog.calls == []
+    # Chosen meanwhile: the image is still not read outside the scope it was
+    # accepted with; the student is asked to send it again.
+    again, _ = _turn("What is this?", state=CHOSEN, marker=ASSISTANT_TURN_IMAGE_REASON,
+                     catalog=_Catalog(withdrawn=False))
+    assert again.text == jobs.SELECTION_UNRESOLVED
+    # A command sent with an image is still a command.
+    assert "1. Anatomy" in _turn("/مواد", state=MENU, marker=ASSISTANT_TURN_IMAGE_REASON)[0].text
+
+
+class _StopAfterTheColdGate(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("marker", "waits"), [
+    (None, True), ("model", True), (ASSISTANT_TURN_ANSWER_REASON, False), (ASSISTANT_TURN_IMAGE_REASON, False),
+])
+def test_a_marked_job_skips_the_cold_model_wait(monkeypatch, marker, waits) -> None:
+    """Review fix: a fixed reply needs no GPU, so it never waits for one."""
+
+    from uuid import uuid4
+
+    monkeypatch.delenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", raising=False)
+    dispatcher = jobs.RavenJobDispatcher(
+        session_factory=lambda: None, chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(), settings=jobs.RavenJobRuntimeSettings(),
+        native_worker_store_factory=lambda: SimpleNamespace(), native_generation_handler=lambda _job: None,
+        native_only=True,
+    )
+    deferred: list[object] = []
+
+    async def repo_call(method: str, **kwargs):
+        return False
+
+    async def defer(job):
+        deferred.append(job)
+        return False
+
+    async def enter_owner(owner):
+        raise _StopAfterTheColdGate
+
+    dispatcher._repo_call = repo_call  # type: ignore[method-assign]
+    dispatcher._defer_for_cold_model = defer  # type: ignore[method-assign]
+    dispatcher._enter_owner = enter_owner  # type: ignore[method-assign]
+    job = SimpleNamespace(id=uuid4(), kind="answer", lease_fence=1, owner_user_id=STUDENT,
+                          rag_library_selection_json=None, answer_reason=marker)
+    with pytest.raises(_StopAfterTheColdGate):
+        asyncio.run(dispatcher._run_claimed_generation_in_span(job))
+    assert (deferred == [job]) is waits

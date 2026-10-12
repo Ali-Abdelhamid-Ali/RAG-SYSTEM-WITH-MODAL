@@ -58,7 +58,9 @@ from scr.shared.env_flags import (
 )
 # Same slice (``answering``): the student's course commands (M13 T15).
 from scr.integrations.assistant_commands import (
+    IMAGE_NEEDS_COURSE,
     LIBRARY_UNAVAILABLE,
+    SELECTION_UNRESOLVED,
     AssistantTurn,
     execute_assistant_command,
     parse_assistant_command,
@@ -130,6 +132,8 @@ from scr.stores.library.answer_contract import (
     structured_answer_json_schema,
 )
 from scr.DB.crud.jobs import (
+    ASSISTANT_TURN_IMAGE_REASON,
+    ASSISTANT_TURN_REASONS,
     PreDispatchRescheduleResult,
     RagChatJobNativeStore,
     RagChatJobRepository,
@@ -511,6 +515,7 @@ class RavenJobService:
         *,
         library_selection: "NativeLibrarySelection | None" = None,
         assistant_turn: bool = False,
+        image_needs_course: bool = False,
     ) -> RavenJobAccepted:
         """Accept only a source already proven by the native Raven adapter.
 
@@ -518,7 +523,9 @@ class RavenJobService:
         ledger store is present. It must never silently recreate the legacy
         Chat/Message projection from a native source.  ``assistant_turn``
         (M13 T15) accepts a message the dispatcher answers itself, with no
-        selection and no change to the conversation's material binding.
+        selection and no change to the conversation's material binding;
+        ``image_needs_course`` marks one whose image arrived before any course
+        was chosen.  The acceptor stores the decision on the job.
         """
 
         if not isinstance(source, VerifiedRavenSource):
@@ -532,7 +539,11 @@ class RavenJobService:
             raise RavenJobServiceError("native_library_selection_invalid")
         # Passed only when set, so an acceptor without the keyword keeps
         # accepting every ordinary message unchanged.
-        turn_arguments = {"assistant_turn": True} if assistant_turn else {}
+        if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
+            raise RavenJobServiceError("native_library_selection_invalid")
+        turn_arguments: dict[str, bool] = {"assistant_turn": True} if assistant_turn else {}
+        if image_needs_course:
+            turn_arguments["image_needs_course"] = True
         if self._native_acceptor_factory is None:
             raise RavenJobServiceError("native_source_not_enabled")
         job_id = deterministic_job_id(
@@ -2036,52 +2047,61 @@ class NativeRavenJobGenerationHandler:
     ) -> AssistantTurn | None:
         """The fixed reply this message gets instead of an answer, if any (M13 T15).
 
+        Acceptance decides, and stores the decision on the job as its
+        ``answer_reason`` marker (``ASSISTANT_TURN_REASONS``).  A marked job is
+        *always* answered here with a fixed reply, never by the model: the
+        dispatcher runs in another process with another environment, so it
+        never re-derives "is the choice fine after all?" into a plain answer.
+
         * A course command (``/مواد``, ``/مادة 2``, ``/مادتي``, ``/الغاء``) is
-          always answered here.  Bare numbers count as ``/مادة`` only when the
-          job carries no bridge selection and the conversation has a menu.
-        * A question accepted with no selection although the conversation
-          chose courses means acceptance could not honour the choice (a
-          course was withdrawn, or the choice outgrew one selection).  The
-          student is told what changed instead of getting an answer from
-          fewer -- or no -- courses without being told.
-        * Anything else returns ``None`` and is answered as before.
+          answered here.  Bare numbers count as ``/مادة`` only when the job
+          carries no bridge selection and the conversation has a menu.
+        * A marked question: the image needed a course and none is chosen,
+          a chosen course was withdrawn, the choice outgrew one selection, or
+          the choice could not be scoped at all.  The student is told which.
+        * An unmarked question returns ``None`` and keeps the scope it was
+          accepted with -- including plain chat when the course was chosen
+          only after this question was accepted.
         """
 
+        marked = getattr(job, "answer_reason", None) in ASSISTANT_TURN_REASONS
         selection_json = getattr(job, "rag_library_selection_json", None)
         command = parse_assistant_command(source.content)
-        if selection_json is not None and (command is None or command.bare):
+        if not marked and (command is None or (selection_json is not None and command.bare)):
             return None
         load = getattr(self._native_store_factory(), "load_course_selection", None)
         if not callable(load):
-            return None
+            return AssistantTurn(LIBRARY_UNAVAILABLE) if marked else None
         state = await anyio.to_thread.run_sync(
             partial(load, access=access, site=job.site, channel_id=job.channel_id)
         )
-        if command is None:
-            if not state.selected:
-                return None
+        if command is not None and (marked or not command.bare or state.menu):
             if self._course_catalog is None:
                 return AssistantTurn(LIBRARY_UNAVAILABLE)
-            plan = await anyio.to_thread.run_sync(partial(
-                self._course_catalog.plan_course_selection,
-                owner_user_id=job.owner_user_id, course_keys=state.selected,
-            ))
-            if not plan.dropped_refs and not plan.over_limit:
-                # The choice was made after this question was accepted; the
-                # question keeps the (plain) scope it was accepted with.
-                return None
+            offered = await anyio.to_thread.run_sync(
+                partial(self._course_catalog.selectable_courses, owner_user_id=job.owner_user_id)
+            )
+            return execute_assistant_command(command, state, offered)
+        if not marked:
+            return None
+        if not state.selected:
+            if getattr(job, "answer_reason", None) == ASSISTANT_TURN_IMAGE_REASON:
+                return AssistantTurn(IMAGE_NEEDS_COURSE)
+            # The choice was cleared after this question was accepted: the
+            # question was meant for courses, so it is not answered without.
+            return unavailable_selection_turn(state, dropped_refs=(), over_limit=False)
+        if self._course_catalog is None:
+            return AssistantTurn(LIBRARY_UNAVAILABLE)
+        plan = await anyio.to_thread.run_sync(partial(
+            self._course_catalog.plan_course_selection,
+            owner_user_id=job.owner_user_id, course_keys=state.selected,
+        ))
+        if plan.dropped_refs or plan.over_limit:
             return unavailable_selection_turn(
                 state, dropped_refs=plan.dropped_refs, over_limit=plan.over_limit,
                 offered_titles={course.ref: course.title for course in plan.kept},
             )
-        if command.bare and not state.menu:
-            return None
-        if self._course_catalog is None:
-            return AssistantTurn(LIBRARY_UNAVAILABLE)
-        offered = await anyio.to_thread.run_sync(
-            partial(self._course_catalog.selectable_courses, owner_user_id=job.owner_user_id)
-        )
-        return execute_assistant_command(command, state, offered)
+        return AssistantTurn(SELECTION_UNRESOLVED)
 
     async def _persist_assistant_turn(
         self, *, job: Any, access: StudentAccessContext, lease: Any, turn: AssistantTurn
@@ -2925,7 +2945,9 @@ class RavenJobDispatcher:
             _stage_timing(job.id, "claim", claim_started, outcome="pre_dispatch_retry_exhausted")
             self._schedule_job_preview(job, "failed", state="failed")
             return
-        if await self._defer_for_cold_model(job):
+        # M13 T15: an assistant turn (marked at acceptance) never calls a
+        # model, so it never waits for a cold one.  The wait itself is B4's.
+        if getattr(job, "answer_reason", None) not in ASSISTANT_TURN_REASONS and await self._defer_for_cold_model(job):
             _stage_timing(job.id, "claim", claim_started, outcome="deferred")
             return
         if not await self._enter_owner(job.owner_user_id):

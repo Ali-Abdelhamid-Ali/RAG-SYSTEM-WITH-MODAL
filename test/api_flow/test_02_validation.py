@@ -107,7 +107,10 @@ def _job(**overrides) -> dict:
         pytest.param(_job(owner_user_id="o" * 141), id="owner-over-140"),
         pytest.param(_job(library_selection={"course_ref": "not-a-course-ref"}), id="bad-course-ref"),
         pytest.param(_job(library_selection={"course_ref": h.COURSE_REF, "chapter_refs": ["c"] * 51}), id="51-chapters"),
-        pytest.param(_job(image_attachment_id="img-1"), id="image-without-selection"),
+        # An image without a selection is no longer a 422 (M13 T15): the API
+        # scopes it from the chosen courses or answers "choose a course
+        # first" (test_70_course_commands.py).  A malformed id still is.
+        pytest.param(_job(image_attachment_id="img\x00-1"), id="image-id-with-a-control-character"),
     ],
 )
 def test_job_acceptance_refuses_invalid_questions_with_422_not_500(start_api, payload):

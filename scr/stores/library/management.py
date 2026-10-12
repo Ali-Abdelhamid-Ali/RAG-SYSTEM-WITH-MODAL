@@ -561,6 +561,21 @@ class LibraryManagementService:
             raise LibraryAccessDenied("moderator approval is required")
 
 
+def _retrievable_public_resource_filters() -> tuple:
+    """A public resource a student's search can return: published, in a
+    chapter, with an active version whose index was verified for its text."""
+
+    return (
+        RagLibraryResource.scope == "public",
+        RagLibraryResource.publication_state == "published",
+        RagLibraryResource.chapter_ref.is_not(None),
+        RagLibraryVersion.resource_id == RagLibraryResource.id,
+        RagLibraryVersion.state == "active",
+        RagLibraryVersion.index_verified_at.is_not(None),
+        RagLibraryVersion.indexed_text_digest == RagLibraryVersion.text_digest,
+    )
+
+
 def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[SelectableCourse, ...]:
     allowed = tuple(sorted(actor.allowed_course_refs))
     if not allowed:
@@ -568,16 +583,7 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
     with_content = set(session.scalars(
         select(RagLibraryResource.course_ref)
         .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
-        .where(
-            RagLibraryResource.course_ref.in_(allowed),
-            RagLibraryResource.scope == "public",
-            RagLibraryResource.publication_state == "published",
-            RagLibraryResource.chapter_ref.is_not(None),
-            RagLibraryVersion.resource_id == RagLibraryResource.id,
-            RagLibraryVersion.state == "active",
-            RagLibraryVersion.index_verified_at.is_not(None),
-            RagLibraryVersion.indexed_text_digest == RagLibraryVersion.text_digest,
-        )
+        .where(RagLibraryResource.course_ref.in_(allowed), *_retrievable_public_resource_filters())
         .distinct()
     ))
     if not with_content:
@@ -601,26 +607,49 @@ def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[Selec
         # The LMS course's own node names the line; otherwise the first member.
         named = next((node for node in members if node.course_ref == key), members[0])
         refs = tuple(sorted({node.course_ref for node in members}))
+        chapter_count = sum(chapter_counts.get(ref, 0) for ref in refs)
+        if len(refs) > WHOLE_COURSE_MAX_COURSE_REFS or chapter_count > WHOLE_COURSE_MAX_CHAPTERS:
+            # Even chosen alone it would exceed one selection's bounds, so it
+            # could never be picked: it is not offered at all.
+            continue
         courses.append(SelectableCourse(
             ref=key,
             title=(named.display_title or named.title),
             course_refs=refs,
-            chapter_count=sum(chapter_counts.get(ref, 0) for ref in refs),
+            chapter_count=chapter_count,
         ))
     return tuple(sorted(courses, key=lambda course: (course.title.casefold(), course.ref)))
 
 
 def _course_chapter_aliases(session: Session, *, course_refs: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
-    """Every chapter alias of each course, sorted (the selection's own order)."""
+    """The chapter aliases of each course that hold retrievable content, sorted.
+
+    Only a chapter with at least one public resource a search can return
+    (``_retrievable_public_resource_filters``, the same test that makes a
+    course selectable) is counted or selected: an empty chapter adds nothing
+    to an answer, and counting it would push a large LMS course past the
+    fifty-chapter bound of one selection.
+    """
 
     if not course_refs:
         return {}
-    aliases: dict[str, list[str]] = {}
+    aliases: dict[str, set[str]] = {}
     for course_ref, alias in session.execute(
         select(RagLibraryNode.course_ref, RagLibraryNode.local_alias)
-        .where(RagLibraryNode.kind == "chapter", RagLibraryNode.course_ref.in_(course_refs))
+        .join(
+            RagLibraryResource,
+            (RagLibraryResource.chapter_ref == RagLibraryNode.local_alias)
+            & (RagLibraryResource.course_ref == RagLibraryNode.course_ref),
+        )
+        .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+        .where(
+            RagLibraryNode.kind == "chapter",
+            RagLibraryNode.course_ref.in_(course_refs),
+            *_retrievable_public_resource_filters(),
+        )
+        .distinct()
     ):
-        aliases.setdefault(course_ref, []).append(alias)
+        aliases.setdefault(course_ref, set()).add(alias)
     return {ref: tuple(sorted(values)) for ref, values in aliases.items()}
 
 

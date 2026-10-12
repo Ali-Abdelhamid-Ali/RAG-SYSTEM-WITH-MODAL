@@ -230,3 +230,136 @@ def test_numbers_are_a_question_until_a_list_was_shown_and_bad_numbers_are_expla
     assert "9" in _command(ctx, "/مادة ٩")["reply"]
     assert _command(ctx, "/مادة")["reply"] == commands._USAGE
     assert _command(ctx, "/مادتي")["reply"] == commands._SHOW_NONE
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: images, and a choice acceptance could not scope
+# ---------------------------------------------------------------------------
+
+
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (200, 30, 30)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _install_images(ctx: j.JourneyContext) -> dict[str, dict]:
+    """Teach the fake bridge the two image reader methods (bytes stay server-side)."""
+
+    import base64
+    from hashlib import sha256
+
+    from ._fakes import json_response
+
+    images: dict[str, dict] = {}
+    bridge = ctx.bridge
+
+    def attachment(payload):
+        channel = bridge._owned_channel(payload)
+        item = images.get(payload.get("attachment_id"))
+        if channel is None or item is None or item["message_id"] != payload.get("question_message_id"):
+            return None, None
+        content = item["content"]
+        return {
+            "attachment_id": payload["attachment_id"], "source_message_id": item["message_id"],
+            "source_revision": 0, "server_handle": f"/private/files/{payload['attachment_id']}.png",
+            "media_type": "image/png", "byte_size": len(content), "sha256": sha256(content).hexdigest(),
+        }, content
+
+    def resolve(payload):
+        evidence, _ = attachment(payload)
+        if evidence is None:
+            return json_response(404, {"exc_type": "DoesNotExistError"})
+        return json_response(200, {"message": {"attachment": evidence}})
+
+    def read(payload):
+        evidence, content = attachment(payload)
+        if evidence is None:
+            return json_response(404, {"exc_type": "DoesNotExistError"})
+        return json_response(200, {"message": {
+            "attachment": evidence, "content_base64": base64.b64encode(content).decode("ascii"),
+        }})
+
+    bridge._m_native_reader_resolve_native_image_reference = resolve
+    bridge._m_native_reader_read_native_image = read
+    return images
+
+
+def _send_image(ctx: j.JourneyContext, images: dict, content: str, *, owner: str = h.STUDENT_A,
+                channel: str = j.CHANNEL_A) -> dict:
+    """An image message as the no-patch bridge hands it over: an id, no selection."""
+
+    message = ctx.bridge.post(channel, content)
+    attachment_id = f"img-{message.message_id}"
+    images[attachment_id] = {"message_id": message.message_id, "content": _png()}
+    payload = j.job_body(ctx, owner=owner, channel=channel, message_id=message.message_id, question=content,
+                         selection=False)
+    payload["image_attachment_id"] = attachment_id
+    accepted = j.ok(j.jobs(ctx, "/v1/raven/jobs", payload, owner=owner, channel=channel), 202)
+    ctx.api.settle()
+    delivered = {item["job_id"]: item for item in ctx.bridge.deliveries}
+    assert accepted["job_id"] in delivered, "the reply was never delivered to Raven"
+    return {"message_id": message.message_id, "job_id": accepted["job_id"], "reply": delivered[accepted["job_id"]]["reply"],
+            "attachment_id": attachment_id}
+
+
+def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(db, start_api) -> None:
+    ctx = _world(start_api)
+    images = _install_images(ctx)
+
+    # No course chosen: not a 422, not silently dropped -- a fixed reply.
+    before = _calls(ctx)
+    unscoped = _send_image(ctx, images, "What does this diagram show?")
+    assert unscoped["reply"] == commands.IMAGE_NEEDS_COURSE
+    assert _calls(ctx) == before, "an image with no chosen course must not reach the model"
+    row = _job(ctx, unscoped["job_id"])
+    assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
+
+    # After /مادة the image is part of the rebuilt selection.
+    _command(ctx, "/مواد")
+    _command(ctx, "/مادة 1")
+    before = _calls(ctx)
+    scoped = _send_image(ctx, images, "Explain this image of heart failure.")
+    row = _job(ctx, scoped["job_id"])
+    assert row["answer_reason"] != "assistant_command"
+    selection = json.loads(row["rag_library_selection_json"])
+    assert _selected_course_refs(row) == {h.COURSE_REF}
+    assert [image["attachment_id"] for image in selection["images"]] == [scoped["attachment_id"]]
+    assert _calls(ctx)[0] > before[0], "the scoped image question never reached the model"
+    # The fixed reply to the first image is not conversation content.
+    prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
+    assert commands.IMAGE_NEEDS_COURSE not in prompt
+
+
+def test_a_choice_the_api_cannot_scope_gets_a_fixed_reply_not_a_plain_answer(db, start_api) -> None:
+    """The API and the worker run apart: the API's view must not turn into a plain answer.
+
+    Here the API has no library runtime while the worker's catalogue says the
+    chosen course is fine.  The question was accepted as an assistant turn,
+    and the worker answers it with a fixed line -- no model, no retrieval.
+    """
+
+    ctx = _world(start_api)
+    _command(ctx, "/مواد")
+    _command(ctx, "/مادة 1")
+    runtime = ctx.api.app.state.rag_library_runtime
+    assert runtime is not None
+    ctx.api.app.state.rag_library_runtime = None
+    try:
+        before = _calls(ctx)
+        refused = _send(ctx, "What relieves congestion in heart failure?")
+    finally:
+        ctx.api.app.state.rag_library_runtime = runtime
+    assert refused["reply"] == commands.SELECTION_UNRESOLVED
+    assert _calls(ctx) == before, "an unscoped question with a chosen course reached the model"
+    row = _job(ctx, refused["job_id"])
+    assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
+    # The choice itself is untouched; once the API can scope it again, it does.
+    asked = _send(ctx, "What relieves congestion in heart failure?")
+    assert _selected_course_refs(_job(ctx, asked["job_id"])) == {h.COURSE_REF}
+    prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
+    assert commands.SELECTION_UNRESOLVED not in prompt

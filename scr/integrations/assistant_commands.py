@@ -170,6 +170,16 @@ _DROPPED = "المادة «{title}» مبقتش ضمن موادك المتاحة
 _DROPPED_ALL = "دلوقتي مفيش مادة مختارة، فهجاوبك من غير مادة محددة."
 _RESEND = "ابعت سؤالك تاني."
 _SELECTION_TOO_LARGE = "المواد المختارة كبيرة على سؤال واحد. اختار مواد أقل بـ /مادة، وبعدين ابعت سؤالك تاني."
+#: An image sent before any course was chosen: images are read only inside a
+#: chosen course, so the student is told instead of the image being dropped.
+IMAGE_NEEDS_COURSE = "عشان أقرا الصورة لازم تختار مادة الأول: ابعت /مواد واختار رقم المادة، وبعدين ابعت الصورة تاني."
+#: A question whose chosen courses were not withdrawn and are within bounds,
+#: but which acceptance still could not scope (for example the library was
+#: briefly unavailable to the API).  Never answered from no course instead.
+SELECTION_UNRESOLVED = (
+    "مقدرتش أجهّز المواد اللي اخترتها للرسالة دي. ابعتها تاني بعد شوية، "
+    "ولو المشكلة فضلت ابعت /مواد واختار من جديد."
+)
 
 
 def _bullets(titles: Sequence[str]) -> str:

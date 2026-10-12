@@ -2084,6 +2084,7 @@ async def mounted_raven_job(
             raise HTTPException(status_code=409, detail="native_source_conflict")
         library_selection = None
         assistant_turn = False
+        image_needs_course = False
 
         async def selected_images() -> tuple:
             if payload.image_attachment_id is None:
@@ -2113,8 +2114,13 @@ async def mounted_raven_job(
             # by the dispatcher itself (no selection, binding untouched).  A
             # question takes the conversation's chosen courses, authorized
             # here by the same validator; when that choice cannot be honoured
-            # as it stands, the dispatcher tells the student what changed.
-            # A conversation that chose nothing stays plain chat, as before.
+            # as it stands, the job is accepted as an assistant turn (the
+            # decision is stored on it) and the dispatcher tells the student
+            # what changed -- never a plain-chat answer instead.  An image is
+            # read only inside a chosen course; sent with none chosen, it gets
+            # the fixed "choose a course first" reply instead of being dropped.
+            # A text question in a conversation that chose nothing stays plain
+            # chat, as before.
             session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
             saved = None
             if session_factory is not None:
@@ -2132,6 +2138,9 @@ async def mounted_raven_job(
                     course_keys=saved.selected, images=await selected_images(),
                 )
                 assistant_turn = library_selection is None
+            elif payload.image_attachment_id is not None:
+                assistant_turn = True
+                image_needs_course = True
         else:
             images = await selected_images()
             selection_request = payload.library_selection
@@ -2153,7 +2162,9 @@ async def mounted_raven_job(
                     private_resource_ids=selection_request.private_resource_ids,
                     images=images,
                 )
-        if assistant_turn:
+        if image_needs_course:
+            accepted = await lifecycle.accept_verified_source(source, assistant_turn=True, image_needs_course=True)
+        elif assistant_turn:
             accepted = await lifecycle.accept_verified_source(source, assistant_turn=True)
         else:
             accepted = await lifecycle.accept_verified_source(
