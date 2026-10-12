@@ -40,6 +40,7 @@ from .qdrant import (
     library_search_params,
     library_sparse_vector_params,
     require_known_collection,
+    validate_lms_payload_fields,
 )
 
 HYBRID_UNIVERSITY_COLLECTION = "university_materials_hybrid_v1"
@@ -50,12 +51,16 @@ HYBRID_INDEX_PROFILE = "hybrid-v1"
 MAX_HYBRID_UPSERT_POINTS = 16
 
 _HYBRID_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
+    # ``lesson_ref`` and ``component``: payload version 2 (M13); public only,
+    # like the dense store's (see ``qdrant._COLLECTION_INDEXES``).
     HYBRID_UNIVERSITY_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
         "course_ref": PayloadSchemaType.KEYWORD,
         "chapter_ref": PayloadSchemaType.KEYWORD,
         "index_profile": PayloadSchemaType.KEYWORD,
         "extraction_manifest_digest": PayloadSchemaType.KEYWORD,
+        "lesson_ref": PayloadSchemaType.KEYWORD,
+        "component": PayloadSchemaType.KEYWORD,
     },
     HYBRID_STUDENT_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
@@ -490,6 +495,7 @@ class LibraryHybridQdrantStore:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or sha256(text.encode("utf-8")).hexdigest() != payload.get("text_digest"):
             raise HybridQdrantError("hybrid payload text provenance is invalid")
+        validate_lms_payload_fields(payload, error_type=HybridQdrantError)
 
     @staticmethod
     def _require_collection(name: str) -> None:

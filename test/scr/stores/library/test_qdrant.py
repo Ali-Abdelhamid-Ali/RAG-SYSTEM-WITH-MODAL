@@ -123,9 +123,12 @@ def test_provision_creates_only_new_versioned_collections_and_required_indexes()
     assert set(client.collections) == {UNIVERSITY_COLLECTION, STUDENT_COLLECTION}
     assert client.collections[UNIVERSITY_COLLECTION]["vectors"].size == VECTOR_SIZE
     assert client.collections[UNIVERSITY_COLLECTION]["vectors"].distance == Distance.COSINE
+    # ``lesson_ref`` and ``component`` (payload version 2, M13): LMS content
+    # is public, so only the university collection indexes them.
     assert {field for collection, field, _ in client.created_indexes if collection == UNIVERSITY_COLLECTION} == {
         "version_id", "course_ref", "chapter_ref",
         "resource_id", "extraction_manifest_digest", "chunk_index",
+        "lesson_ref", "component",
     }
     assert {field for collection, field, _ in client.created_indexes if collection == STUDENT_COLLECTION} == {
         "version_id", "owner_user_id", "course_ref", "chapter_ref",

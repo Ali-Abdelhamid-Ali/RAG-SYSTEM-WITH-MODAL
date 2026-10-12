@@ -14,9 +14,16 @@ import pytest
 
 from scr.library_errors import LibraryConflict as LeafConflict
 from scr.stores.library.contracts import (
+    ACADEMIC_NODE_KINDS,
+    LIBRARY_JOB_KINDS,
+    LMS_RESOURCE_COMPONENTS,
+    LMS_SYNC_JOB_KIND,
+    VERSION_JOB_KINDS,
     LibraryActor,
     LibraryConflict,
     canonical_course_ref,
+    canonical_lms_course_ref,
+    is_lms_source_key,
     validate_relative_original_path,
 )
 
@@ -105,3 +112,46 @@ def test_relative_original_path_refuses_host_paths_and_traversal(value, message:
 
 def test_the_failure_type_is_the_platform_leaf_class() -> None:
     assert LibraryConflict is LeafConflict
+
+
+# --- M13 (T8): LMS keys and vocabularies -------------------------------------
+
+
+def test_the_lms_course_key_is_one_opaque_key_per_lms_course() -> None:
+    key = canonical_lms_course_ref("Ophthalmology 101")
+    assert key == "lms-course/" + sha256(quote("Ophthalmology 101", safe="").encode("utf-8")).hexdigest()
+    assert canonical_lms_course_ref("Ophthalmology 101") == key
+    assert canonical_lms_course_ref("Ophthalmology 102") != key
+    # Its own prefix: it can never equal a programme-scoped course key.
+    assert not key.startswith("course/") and len(key) <= 255
+
+
+@pytest.mark.parametrize("invalid", ["", "   ", "a" * 256, "bad\nname", None, 7])
+def test_the_lms_course_key_refuses_a_blank_control_oversized_or_non_string_name(invalid) -> None:
+    with pytest.raises(LibraryConflict, match="LMS course reference"):
+        canonical_lms_course_ref(invalid)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [
+    "Course Lesson:abc123:body", "Course Lesson:درس 1:body", "File:f1a2b3", "File:Lecture 1.pdf",
+])
+def test_an_lms_source_key_names_a_lesson_body_or_a_file(value: str) -> None:
+    assert is_lms_source_key(value) is True
+
+
+@pytest.mark.parametrize("value", [
+    None, "", "File:", "Course Lesson::body", "Course Lesson:x", "Course Lesson:x:notes", "Lesson:x:body",
+    "File:x ", "File: x", "File:a\nb", "File:a\x7fb", "File:" + "a" * 251, 5,
+])
+def test_anything_else_is_not_an_lms_source_key(value) -> None:
+    assert is_lms_source_key(value) is False
+
+
+def test_the_lms_vocabularies_are_closed() -> None:
+    assert ACADEMIC_NODE_KINDS == {"program", "year", "semester", "course", "chapter", "lesson"}
+    assert LMS_RESOURCE_COMPONENTS == {"notes", "slides", "document", "video_transcript"}
+    assert VERSION_JOB_KINDS == {"index", "reindex", "cleanup"}
+    assert LMS_SYNC_JOB_KIND == "lms_sync"
+    assert LIBRARY_JOB_KINDS == VERSION_JOB_KINDS | {LMS_SYNC_JOB_KIND}
+    # Every component fits ``rag_library_resources.component`` (VARCHAR(24)).
+    assert max(len(value) for value in LMS_RESOURCE_COMPONENTS) <= 24

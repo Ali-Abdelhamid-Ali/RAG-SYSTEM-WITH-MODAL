@@ -43,7 +43,7 @@ def test_native_readiness_contract_mentions_source_revision_correlation_and_curr
     # The worker persists terminal decision metadata for every native answer,
     # so readiness fails closed until that project-owned column is available.
     assert '"answer_decision_json"' in source
-    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261016_drop_trace_tables"' in source
+    assert '_REQUIRED_NATIVE_SCHEMA_REVISION = "20261017_library_lms_content"' in source
     assert '"rag_library_pages_json", "rag_library_source_spans_json", "cited"' in source
 
 

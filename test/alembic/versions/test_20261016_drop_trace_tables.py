@@ -33,6 +33,8 @@ REVISION = ROOT / "alembic" / "versions" / "20261016_drop_trace_tables.py"
 SOURCE = REVISION.read_text(encoding="utf-8")
 PREVIOUS = "20261015_retrieval_cited"
 HEAD = "20261016_drop_trace_tables"
+# ``20261017_library_lms_content`` (M13) follows it; the migrated fixture is there.
+SCHEMA_HEAD = "20261017_library_lms_content"
 TRACE_TABLES = {"model_runs", "chat_events", "training_examples", "rag_library_audit"}
 
 
@@ -142,7 +144,7 @@ def test_both_directions_render_offline(monkeypatch) -> None:
 @pytest.mark.non_rag_mariadb
 def test_the_head_has_no_trace_table_column_key_or_trigger(migrated_native_schema) -> None:
     state = _state(migrated_native_schema)
-    assert state["version"] == HEAD
+    assert state["version"] == SCHEMA_HEAD
     assert TRACE_TABLES.isdisjoint(state["tables"])
     assert "model_run_id" not in state["retrieval_columns"]
     assert "ix_retrieval_results_run_rank" not in state["retrieval_indexes"]

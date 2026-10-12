@@ -90,6 +90,14 @@ STUDENT_COLLECTION = "student_materials"
 # existing payload index would require ``provision`` to issue a destructive
 # ``delete_payload_index`` on every worker startup — but it is listed in the
 # P13 audit as the one index that buys nothing.
+#
+# ``lesson_ref`` and ``component`` (payload version 2, M13) are indexed on the
+# university collection only: LMS content is public, and a private upload
+# never carries either.  ``provision`` adds them to an existing collection
+# (it creates only what is absent), so the one-shot
+# ``raven-library-qdrant-init`` must run before an API whose ``verify_ready``
+# requires them.  No filter uses them yet; they exist so the lesson/component
+# filters that follow (T15/T20) are index-driven from their first query.
 _COLLECTION_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
     UNIVERSITY_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
@@ -98,6 +106,8 @@ _COLLECTION_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
         "resource_id": PayloadSchemaType.KEYWORD,
         "extraction_manifest_digest": PayloadSchemaType.KEYWORD,
         "chunk_index": PayloadSchemaType.INTEGER,
+        "lesson_ref": PayloadSchemaType.KEYWORD,
+        "component": PayloadSchemaType.KEYWORD,
     },
     STUDENT_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
@@ -361,6 +371,31 @@ def close_library_qdrant_client(client: object) -> None:
         close()
 
 
+# Payload-version-2 LMS fields: each is absent (version 1), ``None``, or a
+# bounded non-blank string.  The titles are display text only.
+_LMS_PAYLOAD_LIMITS: dict[str, int] = {
+    "lesson_ref": 255,
+    "component": 24,
+    "resource_title": 512,
+    "lesson_title": 512,
+    "course_title": 512,
+}
+
+
+def validate_lms_payload_fields(
+    payload: Mapping[str, object],
+    *,
+    error_type: type[LibraryQdrantError] | None = None,
+) -> None:
+    """Refuse a malformed LMS field; a version-1 point simply lacks them."""
+
+    error = error_type or LibraryQdrantError
+    for name, limit in _LMS_PAYLOAD_LIMITS.items():
+        value = payload.get(name)
+        if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > limit):
+            raise error(f"library payload {name} is invalid")
+
+
 def require_known_collection(
     collection_name: str,
     *,
@@ -518,6 +553,7 @@ class LibraryQdrantStore:
             payload = dict(point.payload)
             version_id = self._payload_uuid(payload, "version_id")
             text_digest = self._payload_digest(payload, "text_digest")
+            validate_lms_payload_fields(payload)
             # Force a JSON-safe, canonical payload before it crosses the
             # vector boundary.  Readback compares all provenance fields,
             # including the text and scope—not merely identity hashes.

@@ -53,8 +53,9 @@ _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
 # Each older head lacks the column, so the required head is the only one
 # accepted.  ``20261016_drop_trace_tables`` (M8.2) dropped
 # ``retrieval_results.model_run_id`` and the trace tables; the head the code
-# is written for is now that one.
-_EVALUATION_SCHEMA_HEAD = "20261016_drop_trace_tables"
+# is written for is now that one.  ``20261017_library_lms_content`` (M13)
+# adds the LMS library columns the ORM now loads with every node/resource.
+_EVALUATION_SCHEMA_HEAD = "20261017_library_lms_content"
 _EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"

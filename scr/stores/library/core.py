@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 import json
 from uuid import UUID, uuid4
@@ -21,7 +21,8 @@ from .contracts import (
     LibraryConflict, LibraryCorrelation, LibraryNotFound, ResourceDraft, SearchLease, VersionDraft,
     SourceVersionDraft, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
-    validate_relative_original_path,
+    validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
+    is_lms_source_key,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -29,7 +30,8 @@ from .chunk_provenance import read_chunk_semantic_metadata
 
 _VALID_SCOPE = frozenset({"private", "public"})
 _VALID_RETENTION = frozenset({"private", "academic_ephemeral"})
-_VALID_JOB_KIND = frozenset({"index", "reindex", "cleanup"})
+# ``lms_sync`` (``contracts.LIBRARY_JOB_KINDS``) is not a version job.
+_VALID_JOB_KIND = VERSION_JOB_KINDS
 _VALID_INDEX_PROFILE = frozenset({"dense-v1", "hybrid-v1"})
 _CLEANUP_INFLIGHT_GRACE_SECONDS = 30
 _RETRY_BASE_SECONDS = 5
@@ -38,6 +40,17 @@ _RETRY_MAX_SECONDS = 300
 # source lease includes the bounded cleanup margin, so core must accept the
 # reviewed 720-second maximum rather than rejecting the backend policy.
 _SEARCH_LEASE_MAX_SECONDS = 720
+
+
+def _naive_utc(value: datetime | None) -> datetime | None:
+    """Store an LMS timestamp as the naive UTC value every library column holds.
+
+    An aware value is converted; a naive one already means UTC (Frappe's
+    ``modified`` is converted by the reader before it reaches this core).
+    """
+    if value is None or value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,14 +77,25 @@ class LibraryRepository:
             raise LibraryConflict("source context is invalid")
         self._require_text(node.local_alias, "local_alias", 255)
         self._require_text(node.title, "title", 512)
-        if node.kind not in {"program", "year", "semester", "course", "chapter"}:
+        if node.kind not in ACADEMIC_NODE_KINDS:
             raise LibraryConflict("academic node kind is invalid")
+        self._validate_lms_node_facts(node)
         parent_id = None
+        parent = None
         if node.parent_alias is not None:
             parent = self._session.scalar(select(RagLibraryNode).where(RagLibraryNode.local_alias == node.parent_alias).with_for_update())
             if parent is None:
                 raise LibraryNotFound("academic parent alias is unavailable")
             parent_id = parent.id
+        if node.kind == "lesson":
+            # A lesson is an LMS ``Course Lesson``: always directly below a
+            # chapter of the same course, and of the same LMS Course.
+            if parent is None or parent.kind != "chapter":
+                raise LibraryConflict("a lesson must be placed under a chapter")
+            if not node.course_ref or node.course_ref != parent.course_ref:
+                raise LibraryConflict("a lesson must belong to its chapter's course")
+            if parent.lms_course_ref is not None and node.lms_course_ref != parent.lms_course_ref:
+                raise LibraryConflict("a lesson must belong to its chapter's LMS course")
         existing = self._session.scalar(
             select(RagLibraryNode).where(
                 RagLibraryNode.source_system == node.source_system,
@@ -84,6 +108,16 @@ class LibraryRepository:
                 node.local_alias, node.kind, node.title, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
             ):
                 raise LibraryConflict("academic source identity is immutable")
+            # ``lms_course_ref`` is identity too: it may be bound once to a
+            # node imported before it existed, and never changed afterwards.
+            if existing.lms_course_ref is not None and existing.lms_course_ref != node.lms_course_ref:
+                raise LibraryConflict("academic source identity is immutable")
+            # Order and change-detection facts follow the LMS; refreshing them
+            # changes nothing a student, a grant or a resource is bound to.
+            refreshed = (node.lms_course_ref, node.sort_order, _naive_utc(node.source_modified), node.source_digest)
+            if (existing.lms_course_ref, existing.sort_order, existing.source_modified, existing.source_digest) != refreshed:
+                existing.lms_course_ref, existing.sort_order, existing.source_modified, existing.source_digest = refreshed
+                self._session.flush()
             return existing
         alias = self._session.scalar(select(RagLibraryNode.id).where(RagLibraryNode.local_alias == node.local_alias))
         if alias is not None:
@@ -91,7 +125,8 @@ class LibraryRepository:
         created = RagLibraryNode(
             source_system=node.source_system, source_id=node.source_id, source_context=node.source_context, local_alias=node.local_alias,
             kind=node.kind, title=node.title, parent_id=parent_id, course_ref=node.course_ref, course_source_id=node.course_source_id,
-            study_level=node.study_level, semester_ref=node.semester_ref,
+            study_level=node.study_level, semester_ref=node.semester_ref, sort_order=node.sort_order,
+            source_modified=_naive_utc(node.source_modified), source_digest=node.source_digest, lms_course_ref=node.lms_course_ref,
         )
         self._session.add(created)
         self._session.flush()
@@ -100,6 +135,19 @@ class LibraryRepository:
 
     def create_resource(self, *, actor: LibraryActor, draft: ResourceDraft) -> RagLibraryResource:
         self._validate_draft(actor, draft)
+        if draft.lms_source_key is not None:
+            # One LMS field is one resource for ever: a re-sync returns it so
+            # the caller stages a new version of it.  Its placement is its
+            # identity; a title or digest change is a new version's business.
+            mirrored = self._session.scalar(select(RagLibraryResource).where(
+                RagLibraryResource.lms_source_key == draft.lms_source_key,
+            ).with_for_update())
+            if mirrored is not None:
+                if (mirrored.lms_source_key, mirrored.scope, mirrored.course_ref, mirrored.chapter_ref, mirrored.lesson_ref, mirrored.component) != (
+                    draft.lms_source_key, draft.scope, draft.course_ref, draft.chapter_ref, draft.lesson_ref, draft.component,
+                ):
+                    raise LibraryConflict("LMS source key is already bound to a different placement")
+                return mirrored
         if draft.idempotency_key is not None:
             existing = self._session.scalar(select(RagLibraryResource).where(
                 RagLibraryResource.created_by_user_id == actor.owner_user_id,
@@ -119,6 +167,11 @@ class LibraryRepository:
             idempotency_key=draft.idempotency_key,
             request_digest=draft.request_digest,
             publication_state="private" if draft.scope == "private" else "draft",
+            component=draft.component,
+            lesson_ref=draft.lesson_ref,
+            lms_source_key=draft.lms_source_key,
+            source_digest=draft.source_digest,
+            source_modified=_naive_utc(draft.source_modified),
             created_by_user_id=actor.owner_user_id,
         )
         self._session.add(resource)
@@ -655,6 +708,37 @@ class LibraryRepository:
             raise LibraryAccessDenied("course access is not verified")
         if draft.scope == "public":
             self._require_moderator(actor)
+        lms_fields = (draft.component, draft.lesson_ref, draft.lms_source_key, draft.source_digest, draft.source_modified)
+        if any(value is not None for value in lms_fields):
+            # LMS content is university material: public scope only, and a
+            # mirrored LMS field always names its component and source key.
+            if draft.scope != "public":
+                raise LibraryConflict("LMS content must be a public resource")
+            if draft.component not in LMS_RESOURCE_COMPONENTS:
+                raise LibraryConflict("LMS resource component is invalid")
+            if not is_lms_source_key(draft.lms_source_key):
+                raise LibraryConflict("LMS source key is invalid")
+            if draft.lesson_ref is not None:
+                self._require_text(draft.lesson_ref, "lesson reference", 255)
+            if draft.source_digest is not None:
+                self._validate_digest(draft.source_digest, "LMS source digest")
+            if draft.source_modified is not None and not isinstance(draft.source_modified, datetime):
+                raise LibraryConflict("LMS source timestamp is invalid")
+
+    @classmethod
+    def _validate_lms_node_facts(cls, node: AcademicNodeInput) -> None:
+        if node.sort_order is not None and (
+            not isinstance(node.sort_order, int) or isinstance(node.sort_order, bool) or not 0 <= node.sort_order <= 1_000_000
+        ):
+            raise LibraryConflict("academic node order is invalid")
+        if node.source_modified is not None and not isinstance(node.source_modified, datetime):
+            raise LibraryConflict("academic node source timestamp is invalid")
+        if node.source_digest is not None:
+            cls._validate_digest(node.source_digest, "academic node source digest")
+        if node.lms_course_ref is not None:
+            cls._require_text(node.lms_course_ref, "LMS course reference", 255)
+            if node.kind not in {"course", "chapter", "lesson"}:
+                raise LibraryConflict("only a course, chapter or lesson carries an LMS course")
 
     @classmethod
     def _validate_idempotency(cls, *, idempotency_key: str | None, request_digest: str | None) -> None:
@@ -755,7 +839,32 @@ class LibraryRepository:
             source_kind=version.source_kind, source_url=version.source_url,
             extracted_text=version.extracted_text, text_digest=version.text_digest,
             extraction_manifest=version.extraction_manifest, index_profile=version.index_profile,
+            lesson_ref=resource.lesson_ref, component=resource.component, resource_title=resource.title,
+            lesson_title=self._lesson_title(resource.lesson_ref), course_title=self._course_title(resource.course_ref),
         )
+
+    def _lesson_title(self, lesson_ref: str | None) -> str | None:
+        """Display title of the lesson a resource is placed under, if any."""
+        if lesson_ref is None:
+            return None
+        node = self._session.scalar(select(RagLibraryNode).where(
+            RagLibraryNode.local_alias == lesson_ref, RagLibraryNode.kind == "lesson",
+        ))
+        return None if node is None else (node.display_title or node.title)
+
+    def _course_title(self, course_ref: str) -> str | None:
+        """Display title of a resource's course, by programme or LMS key.
+
+        A programme-scoped ``course_ref`` names one course node; an LMS key
+        (``lms-course/...``) may be carried by one course node per programme
+        that lists the course, all with the LMS title, so the first by id is
+        as good as any.  Display only: never an authorization input.
+        """
+        node = self._session.scalar(select(RagLibraryNode).where(
+            RagLibraryNode.kind == "course",
+            or_(RagLibraryNode.course_ref == course_ref, RagLibraryNode.lms_course_ref == course_ref),
+        ).order_by(RagLibraryNode.id).limit(1))
+        return None if node is None else (node.display_title or node.title)
 
     def get_claimed_cleanup_context(self, *, job_id: UUID, lease_fence: int) -> ClaimedCleanupContext:
         job = self._job_fenced(job_id, lease_fence)
