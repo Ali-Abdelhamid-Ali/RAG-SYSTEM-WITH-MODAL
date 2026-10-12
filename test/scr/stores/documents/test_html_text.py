@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ast
-import json
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -116,50 +115,28 @@ def test_markdown_with_embedded_html_strips_both_syntaxes():
     ]
 
 
-def test_editorjs_blocks_come_out_in_order():
-    content = json.dumps({
-        "time": 1,
-        "blocks": [
-            {"type": "header", "data": {"text": "الملتحمة", "level": 2}},
-            {"type": "paragraph", "data": {"text": "التهاب <b>الملتحمة</b> شائع."}},
-            {"type": "list", "data": {"style": "ordered", "items": [
-                "بكتيري",
-                {"content": "فيروسي", "items": [{"content": "غدي", "items": []}]},
-            ]}},
-            {"type": "quote", "data": {"text": "اغسل يديك", "caption": "الإرشادات"}},
-            {"type": "table", "data": {"content": [["العرض", "السبب"], ["إفراز", "بكتيري"]]}},
-            {"type": "delimiter", "data": {}},
-            {"type": "unknown-plugin", "data": {"text": "ignored"}},
-            {"type": "paragraph", "data": {"text": "<script>alert(1)</script>نهاية"}},
-        ],
-    }, ensure_ascii=False)
+def test_editorjs_text_is_the_bridges_plain_text_and_is_not_parsed_again():
+    """``editorjs_text`` is the text the bridge extracted (lms-read-v1), not EditorJS JSON."""
 
-    assert lesson_body_to_text(content, "editorjs_text").text.splitlines() == [
+    body = "الملتحمة\n\nالتهاب الملتحمة شائع.\n\n- بكتيري\n  - غدي\n\nIOP<21 and a<b & c\u200b\n\n\n\nنهاية"
+
+    assert lesson_body_to_text(body, "editorjs_text").text.splitlines() == [
         "الملتحمة",
         "",
         "التهاب الملتحمة شائع.",
         "",
-        "1. بكتيري",
-        "2. فيروسي",
-        "1. غدي",
+        "- بكتيري",
+        "- غدي",
         "",
-        "اغسل يديك",
-        "",
-        "الإرشادات",
-        "",
-        "العرض | السبب",
-        "إفراز | بكتيري",
+        "IOP<21 and a<b & c",
         "",
         "نهاية",
     ]
 
 
-@pytest.mark.parametrize("content", ["{not json", "42", '{"blocks": "x"}'])
-def test_invalid_editorjs_is_refused_with_a_closed_code(content):
-    with pytest.raises(LessonBodyRejected) as raised:
-        lesson_body_to_text(content, "editorjs_text")
-    assert raised.value.code == "lesson_body_invalid_editorjs"
-    assert content not in str(raised.value)
+@pytest.mark.parametrize("body", ["{not json", "42", '{"blocks": "x"}'])
+def test_editorjs_text_that_looks_like_json_is_still_text(body):
+    assert lesson_body_to_text(body, "editorjs_text").text == body
 
 
 @pytest.mark.parametrize("body_format", ["html", "markdown"])
@@ -186,9 +163,9 @@ def test_an_empty_body_is_not_staged(body, body_format):
     assert build_lesson_notes_file(body, body_format) is None
 
 
-def test_empty_editorjs_content_is_not_staged():
+def test_empty_editorjs_text_is_not_staged():
     assert build_lesson_notes_file("", "editorjs_text") is None
-    assert build_lesson_notes_file('{"blocks": []}', "editorjs_text") is None
+    assert build_lesson_notes_file(" \n\u200b\n", "editorjs_text") is None
 
 
 def test_a_short_body_is_still_staged():
@@ -264,7 +241,7 @@ def test_the_notes_file_is_what_library_api_accepts_for_a_txt_original():
     assert notes.content.decode("utf-8") == "Retina\n\nRods & cones"
     assert b"\x00" not in notes.content
     assert build_lesson_notes_file("x", "markdown").source_media_type == "text/markdown"
-    assert build_lesson_notes_file('{"blocks":[{"type":"paragraph","data":{"text":"x"}}]}', "editorjs_text").source_media_type == "application/json"
+    assert build_lesson_notes_file("x", "editorjs_text").source_media_type == "text/plain"
 
 
 def test_invisible_controls_long_urls_and_nul_are_removed_but_zwnj_and_short_urls_stay():
@@ -382,22 +359,6 @@ def test_empty_list_items_write_no_lone_marker():
     body = "<ul><li></li><li>kept</li><li> <img src='/x.png'> </li></ul><ol><li></li><li>two</li></ol>"
 
     assert lesson_body_to_text(body, "html").text.splitlines() == ["- kept", "", "2. two"]
-
-
-def test_editorjs_numeric_cells_and_text_items_are_kept_and_empty_items_dropped():
-    content = json.dumps({"blocks": [
-        {"type": "table", "data": {"content": [[1, "x"], ["a", 2.5], ["", ""], [True, "y"]]}},
-        {"type": "list", "data": {"items": [{"text": "t1"}, "", {"content": ""}, "z"]}},
-    ]})
-
-    assert lesson_body_to_text(content, "editorjs_text").text.splitlines() == [
-        "1 | x",
-        "a | 2.5",
-        "y",
-        "",
-        "- t1",
-        "- z",
-    ]
 
 
 def test_the_invisible_characters_are_written_as_escapes_in_the_source():

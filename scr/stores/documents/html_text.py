@@ -2,7 +2,10 @@
 
 M13, plan item T9 (``LMS_LIBRARY_PLAN.md`` 2.3).  ``Course Lesson.body`` in
 LMS 2.63 is markdown that may carry inline HTML, and ``Course Lesson.content``
-is EditorJS JSON.  This module is the one place either becomes text; the
+is EditorJS JSON, which the bridge itself reduces to plain text
+(``body_format="editorjs_text"``, the ``lms-read-v1`` contract, so the digest
+does not move when the LMS re-serialises ``content``).  This module is the one
+place a body becomes indexable text; the
 result is staged as ``notes.txt`` and goes through the existing ``.txt``
 loader, so no new loader or parser reaches the worker.
 
@@ -46,7 +49,6 @@ its only imports are the standard library and ``bs4``.
 from __future__ import annotations
 
 import html
-import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -83,13 +85,13 @@ LESSON_NOTES_CONTENT_TYPE = "text/plain"
 LESSON_SOURCE_MEDIA_TYPES: dict[str, str] = {
     "markdown": "text/markdown",
     "html": "text/html",
-    "editorjs_text": "application/json",
+    # The bridge's plain text extracted from the EditorJS ``content`` field.
+    "editorjs_text": "text/plain",
 }
 
 #: A bare URL longer than this is dropped from the text; a short one
 #: (``who.int/eye``) can carry meaning and stays.
 MAX_KEPT_URL_CHARS = 48
-_MAX_EDITORJS_DEPTH = 16
 
 
 class LessonBodyRejected(ValueError):
@@ -103,7 +105,6 @@ class LessonBodyRejected(ValueError):
         "lesson_body_too_large",
         "lesson_body_not_text",
         "lesson_body_format_unsupported",
-        "lesson_body_invalid_editorjs",
     })
 
     def __init__(self, message: str, *, code: str) -> None:
@@ -132,7 +133,7 @@ class LessonNotesFile:
     filename: str
     content: bytes
     content_type: str
-    #: ``text/markdown``, ``text/html`` or ``application/json`` (EditorJS),
+    #: ``text/markdown``, ``text/html`` or ``text/plain`` (EditorJS text),
     #: for provenance only; the staged original is always UTF-8 ``text/plain``.
     source_media_type: str
     lesson_text: LessonText
@@ -154,7 +155,10 @@ def lesson_body_to_text(body: str, body_format: LessonBodyFormat) -> LessonText:
 
     body = body.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
     if body_format == "editorjs_text":
-        text = _html_to_text(_editorjs_to_html(body), keep_source_newlines=False)
+        # Already plain text (the bridge strips the inline HTML and unescapes
+        # entities), so it is never parsed again: "IOP<21" stays as written.
+        # Parsing it as EditorJS JSON refused every such lesson on a real bench (T17).
+        text = body
     elif body_format == "html":
         text = _html_to_text(body, keep_source_newlines=False)
     else:
@@ -517,96 +521,6 @@ def _inline_markdown(line: str) -> str:
         return values[index] if index < len(values) else ""
 
     return _PLACEHOLDER.sub(restore, line)
-
-
-# --------------------------------------------------------------------------
-# EditorJS
-
-
-def _editorjs_to_html(body: str) -> str:
-    """Render the known EditorJS blocks, in order, as HTML for the walker.
-
-    Block text in EditorJS is already inline HTML (``<b>``, ``<a>`` ...), so
-    it is passed through; ``code`` is escaped.  Unknown block types are
-    skipped, never guessed at.
-    """
-
-    if not body.strip():
-        return ""
-    try:
-        document = json.loads(body)
-    except (ValueError, RecursionError) as error:
-        raise LessonBodyRejected("lesson EditorJS content is invalid", code="lesson_body_invalid_editorjs") from error
-    if isinstance(document, list):
-        blocks = document
-    elif isinstance(document, dict):
-        blocks = document.get("blocks", [])
-    else:
-        raise LessonBodyRejected("lesson EditorJS content is invalid", code="lesson_body_invalid_editorjs")
-    if not isinstance(blocks, list):
-        raise LessonBodyRejected("lesson EditorJS content is invalid", code="lesson_body_invalid_editorjs")
-    parts: list[str] = []
-    for block in blocks:
-        if not isinstance(block, dict) or not isinstance(block.get("data"), dict):
-            continue
-        kind, data = block.get("type"), block["data"]
-        if kind == "paragraph":
-            parts.append(f"<p>{_s(data.get('text'))}</p>")
-        elif kind == "header":
-            level = data.get("level")
-            level = level if isinstance(level, int) and 1 <= level <= 6 else 2
-            parts.append(f"<h{level}>{_s(data.get('text'))}</h{level}>")
-        elif kind in {"list", "nestedList", "nestedlist"}:
-            parts.append(_editorjs_list(data.get("items"), data.get("style"), depth=0))
-        elif kind == "checklist":
-            items = data.get("items") if isinstance(data.get("items"), list) else []
-            parts.append("<ul>" + "".join(
-                f"<li>{_s(item.get('text'))}</li>" for item in items if isinstance(item, dict)
-            ) + "</ul>")
-        elif kind == "quote":
-            parts.append(f"<blockquote><p>{_s(data.get('text'))}</p><p>{_s(data.get('caption'))}</p></blockquote>")
-        elif kind == "table":
-            rows = data.get("content") if isinstance(data.get("content"), list) else []
-            parts.append("<table>" + "".join(
-                "<tr>" + "".join(f"<td>{_cell(cell)}</td>" for cell in row) + "</tr>"
-                for row in rows if isinstance(row, list)
-            ) + "</table>")
-        elif kind == "code":
-            parts.append(f"<pre>{html.escape(_s(data.get('code')))}</pre>")
-        elif kind == "warning":
-            parts.append(f"<p>{_s(data.get('title'))}</p><p>{_s(data.get('message'))}</p>")
-        elif kind in {"image", "embed", "attaches", "upload"}:
-            parts.append(f"<p>{_s(data.get('caption'))}</p>")
-        elif kind == "raw":
-            parts.append(f"<div>{_s(data.get('html'))}</div>")
-    return "".join(parts)
-
-
-def _editorjs_list(items: object, style: object, *, depth: int) -> str:
-    if not isinstance(items, list) or depth > _MAX_EDITORJS_DEPTH:
-        return ""
-    tag = "ol" if style == "ordered" else "ul"
-    rendered: list[str] = []
-    for item in items:
-        if isinstance(item, str):
-            rendered.append(f"<li>{item}</li>")
-        elif isinstance(item, dict):
-            nested = _editorjs_list(item.get("items"), style, depth=depth + 1)
-            text = item.get("content") if isinstance(item.get("content"), str) else item.get("text")
-            rendered.append(f"<li>{_s(text)}{nested}</li>")
-    return f"<{tag}>{''.join(rendered)}</{tag}>"
-
-
-def _s(value: object) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def _cell(value: object) -> str:
-    """A table cell: its inline HTML, or a number written as text."""
-
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return html.escape(str(value), quote=False)
-    return _s(value)
 
 
 # --------------------------------------------------------------------------

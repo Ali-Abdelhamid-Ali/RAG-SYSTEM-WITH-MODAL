@@ -584,6 +584,26 @@ def test_lesson_content_is_the_student_body_and_the_student_attachments(lms, sit
     }
 
 
+def test_the_apis_lesson_text_reads_the_bridges_editorjs_text_as_it_is(lms, site) -> None:
+    """The contract end to end: what the bridge sends is what the worker stages (T17).
+
+    The API once parsed ``editorjs_text`` as EditorJS JSON, so every lesson
+    written in the LMS editor was refused (``lesson_body_invalid_editorjs``)
+    and never indexed.
+    """
+
+    from scr.stores.documents.html_text import build_lesson_notes_file
+
+    _university(site)
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
+    notes = build_lesson_notes_file(content["body_html"], content["body_format"])
+
+    assert notes is not None and notes.source_media_type == "text/plain"
+    # The same lines, only trimmed (normalisation drops a nested list's indent).
+    assert notes.lesson_text.text.splitlines() == [line.strip() for line in content["body_html"].splitlines()]
+    assert "It articulates & bears weight." in notes.lesson_text.text
+
+
 def test_the_legacy_markdown_body_is_used_when_editorjs_has_no_text(lms, site) -> None:
     _university(site)
     tibia = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
