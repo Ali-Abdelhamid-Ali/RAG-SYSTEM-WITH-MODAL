@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
 from scr.stores.library.contracts import (
     AcademicNodeInput,
+    LMS_SYNC_APPROVER,
     LibraryActor,
     LibraryConflict,
     ResourceDraft,
@@ -36,6 +37,8 @@ pytestmark = pytest.mark.non_rag_mariadb
 
 MODERATOR = LibraryActor("moderator", frozenset({"moderator"}), frozenset())
 STUDENT = LibraryActor("student", frozenset(), frozenset({"course/oph"}))
+# Only the LMS sync stages a version of an LMS resource (M13 T12, ق-D).
+SYNC = LibraryActor(LMS_SYNC_APPROVER, frozenset({"moderator"}), frozenset())
 LMS_COURSE = canonical_lms_course_ref("OPH-101")
 
 
@@ -313,7 +316,7 @@ def test_a_version_job_queue_refuses_the_lms_sync_kind(session) -> None:
     _tree(repository, lessons=True)
     resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
     version = repository.stage_source_version(
-        actor=MODERATOR, resource_id=resource.id,
+        actor=SYNC, resource_id=resource.id,
         draft=SourceVersionDraft("public/oph/l1/notes.txt", _digest("body"), "notes.txt", "text/plain"),
     )
     with pytest.raises(LibraryConflict, match="job policy"):
@@ -326,7 +329,7 @@ def test_a_claimed_lms_index_job_carries_its_placement_and_display_titles(sessio
     repository.import_academic_node(actor=MODERATOR, node=_node("lesson", "oph/ch1/l1", parent="oph/ch1", title="Cornea"))
     resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
     version = repository.stage_source_version(
-        actor=MODERATOR, resource_id=resource.id,
+        actor=SYNC, resource_id=resource.id,
         draft=SourceVersionDraft("public/oph/l1/notes.txt", _digest("body"), "notes.txt", "text/plain"),
         index_profile="hybrid-v1",
     )
@@ -335,8 +338,20 @@ def test_a_claimed_lms_index_job_carries_its_placement_and_display_titles(sessio
     assert claim is not None and claim.id == job.id
     context = repository.get_claimed_index_context(job_id=job.id, lease_fence=claim.lease_fence)
     assert (context.lesson_ref, context.component) == ("oph/ch1/l1", "notes")
+    assert context.extraction_policy == "lms_tolerant"
     # The course title is found through the LMS course key the resource is bound to.
     assert (context.resource_title, context.lesson_title, context.course_title) == ("Lecture 1 notes", "Cornea", "Ophthalmology")
+
+
+def test_only_the_lms_sync_stages_a_version_of_an_lms_resource(session) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
+    with pytest.raises(LibraryConflict, match="LMS sync only"):
+        repository.stage_source_version(
+            actor=MODERATOR, resource_id=resource.id,
+            draft=SourceVersionDraft("public/oph/l1/notes.txt", _digest("body"), "notes.txt", "text/plain"),
+        )
 
 
 def test_a_claimed_upload_index_job_has_no_lms_placement(session) -> None:

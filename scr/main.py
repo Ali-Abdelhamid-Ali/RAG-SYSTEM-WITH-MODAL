@@ -37,6 +37,7 @@ from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
 from scr.integrations.lms_sync_api import install_lms_sync_routes
+from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
@@ -771,6 +772,15 @@ async def _lifespan(app: FastAPI):
             )
         resources = initialize_raven_chat_service(app)
         library_runtime = initialize_isolated_library_runtime(app)
+        # M13 T12: the LMS change-notice requester the notify route (T13,
+        # ``scr/integrations/lms_sync_api.py``) reads from
+        # ``app.state.lms_sync_requester``.  Installed after the library
+        # runtime because it needs it: ``None`` while the runtime is not
+        # mounted or ``RAVEN_LMS_SYNC_ENABLED`` is not ``true``, so the route
+        # answers 503 ``lms_sync_unavailable``.  ``request`` opens a
+        # synchronous database transaction (a debounced ``lms_sync`` job), so
+        # the route calls it through ``run_in_threadpool``, never on the loop.
+        install_lms_sync_requester(app)
         if library_runtime is not None:
             library_settings = getattr(app.state, "raven_service_auth_settings", None)
             library_readiness = _initialize_library_search_pipeline(library_settings)
@@ -931,9 +941,10 @@ def create_app() -> FastAPI:
     # M13 T13: the bridge's LMS change notice.  Mounted here, like every
     # route, and not from the lifespan; it is in both runtimes because the
     # signed middleware gates its path in both.  The handler answers 503
-    # ``lms_sync_unavailable`` until the library runtime's sync requester is
-    # on ``app.state.lms_sync_requester`` (T12 wires it), so a runtime without
-    # the library accepts nothing.
+    # ``lms_sync_unavailable`` unless the lifespan put the library runtime's
+    # sync requester on ``app.state.lms_sync_requester``
+    # (``install_lms_sync_requester``, T12), so a runtime without the library
+    # or with the sync disabled accepts nothing.
     install_lms_sync_routes(app)
     # The interactive reference follows the documentation policy rather than
     # registering itself.  The installer returns early when ``openapi_url`` is

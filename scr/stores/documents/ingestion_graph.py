@@ -29,6 +29,12 @@ class IngestionState(TypedDict, total=False):
     normalized_documents: list[Document]
     chunks: list[Document]
     started_at: float
+    # M13 T12 (decision ق-K): ``lms_tolerant`` only for LMS content.  The
+    # tolerant load records the pages it left out (``{"page", "reason"}``,
+    # never text) and the file's page count.
+    extraction_policy: str
+    skipped_pages: list[dict[str, object]]
+    source_page_count: int
 
 
 def _normalize_documents(documents: list[Document], *, source: str, kind: str) -> list[Document]:
@@ -97,6 +103,21 @@ def build_document_ingestion_graph(
     def load_documents(state: IngestionState) -> dict[str, Any]:
         enforce_timeout(state)
         kind = InputKind(state["input_kind"])
+        policy = state.get("extraction_policy", "strict")
+        if policy == "lms_tolerant":
+            loaded = router.load_tolerant(kind=kind, source=state["source"])
+            enforce_timeout(state)
+            # A paginated file comes back as the router's ``TolerantExtraction``
+            # (documents + skipped pages); any other kind as a plain list.
+            if not isinstance(loaded, list):
+                return {
+                    "documents": loaded.documents,
+                    "skipped_pages": [{"page": item.page, "reason": item.reason} for item in loaded.skipped],
+                    "source_page_count": loaded.page_count,
+                }
+            return {"documents": loaded, "skipped_pages": []}
+        if policy != "strict":
+            raise ValueError("document extraction policy is invalid")
         documents = router.load(kind=kind, source=state["source"])
         if kind is InputKind.PDF and len(documents) > MAX_PDF_PAGES:
             raise ValueError("PDF exceeds MAX_PDF_PAGES")

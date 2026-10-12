@@ -38,7 +38,7 @@ def test_library_activation_enables_api_worker_and_native_dispatcher_without_new
 
 def test_library_worker_is_profiled_and_uses_bounded_cold_start_settings() -> None:
     assert 'profiles: ["library"]' in BASE
-    assert 'scr.stores.library.worker' in BASE
+    assert 'command: ["python", "-m", "scr.integrations.lms_sync_app"]' in BASE
     assert "RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS" in BASE
     assert "RAVEN_LIBRARY_JOB_LEASE_SECONDS" in BASE
     assert "raven-isolated-library-originals:/var/lib/raven-library/originals" in BASE

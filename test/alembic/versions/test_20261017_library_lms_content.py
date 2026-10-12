@@ -29,8 +29,9 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261017_library_lms_content.py"
 PREVIOUS = "20261016_drop_trace_tables"
 HEAD = "20261017_library_lms_content"
-# ``20261018_course_selection`` (M13 T15) follows it; the migrated fixture is there.
-SCHEMA_HEAD = "20261018_course_selection"
+# ``20261018_course_selection`` (M13 T15) and ``20261019_library_lms_sync_job``
+# (M13 T12) follow it; the migrated fixture is there.
+SCHEMA_HEAD = "20261019_library_lms_sync_job"
 
 NODE_COLUMNS = {
     "sort_order": "INTEGER",
@@ -325,6 +326,11 @@ def test_the_downgrade_refuses_while_lms_data_exists_and_changes_nothing(migrate
     from alembic import command
 
     engine = migrated_native_schema
+    # Step back over ``20261019_library_lms_sync_job`` and
+    # ``20261018_course_selection`` first, so the refusal under test is this
+    # revision's alone.  The rows are planted at this revision: from
+    # ``20261019`` on, an ``lms_sync`` row may not name a resource version.
+    command.downgrade(_config(), HEAD)
     _insert_users(engine)
     if plant == "lesson_node":
         _insert_node(engine, kind="lesson")
@@ -340,9 +346,6 @@ def test_the_downgrade_refuses_while_lms_data_exists_and_changes_nothing(migrate
         _insert_resource(engine, source_digest="b" * 64)
     else:
         _insert_lms_sync_job(engine)
-    # Step back over ``20261018_course_selection`` first, so the refusal under
-    # test is this revision's alone.
-    command.downgrade(_config(), HEAD)
     at_head = _comparable(_state(engine))
     assert at_head["version"] == HEAD
 

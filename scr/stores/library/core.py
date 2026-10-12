@@ -24,6 +24,7 @@ from .contracts import (
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
     validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
     is_lms_source_key, is_lms_course_ref, LMS_SOURCE_SYSTEM, ACADEMIC_SNAPSHOT_SOURCE_SYSTEM,
+    LMS_SYNC_APPROVER, LMS_SYNC_JOB_KIND, LmsSyncTargets,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -41,6 +42,43 @@ _RETRY_MAX_SECONDS = 300
 # source lease includes the bounded cleanup margin, so core must accept the
 # reviewed 720-second maximum rather than rejecting the backend policy.
 _SEARCH_LEASE_MAX_SECONDS = 720
+# M13 T12: the LMS sync job runs one at a time.  Its rows share ``job_key``'s
+# UNIQUE index through two fixed slots: at most one ``pending`` sync (notices
+# merge into it) and at most one ``processing`` sync.  A finished row moves to
+# a per-row key, so its history never blocks a slot.
+_LMS_SYNC_PENDING_KEY = sha256(b"lms_sync:pending").hexdigest()
+_LMS_SYNC_RUNNING_KEY = sha256(b"lms_sync:running").hexdigest()
+_LMS_SYNC_MAX_ATTEMPTS = 5
+#: Finished sync rows older than this are pruned by the periodic scheduler.
+_LMS_SYNC_HISTORY_DAYS = 30
+_LMS_SYNC_MAX_DELAY_SECONDS = 3_600
+
+
+def _lms_sync_done_key(job_id: UUID) -> str:
+    return sha256(f"lms_sync:done:{job_id}".encode("utf-8")).hexdigest()
+
+
+def _merged_lms_sync_targets(first: str | None, second: str | None) -> str | None:
+    """The union of two stored sync scopes; ``None`` (everything) absorbs any scope."""
+
+    left, right = LmsSyncTargets.from_json(first), LmsSyncTargets.from_json(second)
+    if left is None or right is None:
+        return None
+    merged = left.merged(right)
+    return None if merged is None else merged.to_json()
+
+
+def _original_streak(versions: list[RagLibraryVersion]) -> int:
+    """Consecutive versions, newest first, that share the newest version's original digest."""
+    ordered = sorted(versions, key=lambda version: version.version_number, reverse=True)
+    if not ordered or ordered[0].original_digest is None:
+        return 0
+    streak = 0
+    for version in ordered:
+        if version.original_digest != ordered[0].original_digest:
+            break
+        streak += 1
+    return streak
 
 
 def _naive_utc(value: datetime | None) -> datetime | None:
@@ -52,6 +90,36 @@ def _naive_utc(value: datetime | None) -> datetime | None:
     if value is None or value.tzinfo is None:
         return value
     return value.astimezone(UTC).replace(tzinfo=None)
+
+
+@dataclass(frozen=True, slots=True)
+class LmsResourceState:
+    """What the LMS sync needs to know about one LMS-mirrored resource.
+
+    ``latest_*`` describe the highest version number and its newest
+    index/reindex job, so the sync can tell "already staged" from "staged and
+    failed for a reason worth retrying".
+    """
+
+    resource_id: UUID
+    lms_source_key: str
+    course_ref: str
+    chapter_ref: str | None
+    lesson_ref: str | None
+    component: str | None
+    title: str
+    publication_state: str
+    source_digest: str | None
+    active_version_id: UUID | None
+    active_index_profile: str | None
+    latest_version_id: UUID | None
+    latest_version_state: str | None
+    latest_job_state: str | None
+    latest_job_failure_code: str | None
+    #: How many versions in a row, ending with the latest, hold the latest
+    #: version's original bytes (``original_digest``): the sync's bound on
+    #: re-staging an unchanged source after a retryable failure.
+    latest_original_streak: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,10 +369,118 @@ class LibraryRepository:
         self._audit(actor, resource_id=resource.id, action="resource_created")
         return resource
 
+    def release_withdrawn_lms_source_key(self, *, actor: LibraryActor, lms_source_key: str) -> bool:
+        """Free an LMS source key held by a fully deleted resource (M13 T12).
+
+        A withdrawn LMS field leaves a tombstone that keeps ``lms_source_key``
+        UNIQUE (``create_resource`` refuses it).  When the LMS lists the same
+        field again -- a lesson body that was emptied and then rewritten, a
+        course that was unpublished and published again -- the sync releases
+        the key from the tombstone, whose content is already gone, and
+        creates a fresh resource.  A resource still ``deletion_pending`` keeps
+        its key until its cleanup finishes; ``False`` then, and the next sync
+        tries again.
+        """
+        self._require_moderator(actor)
+        if not is_lms_source_key(lms_source_key):
+            raise LibraryConflict("LMS source key is invalid")
+        resource = self._session.scalar(select(RagLibraryResource).where(
+            RagLibraryResource.lms_source_key == lms_source_key,
+        ).with_for_update())
+        if resource is None:
+            return True
+        if resource.publication_state != "deleted":
+            return False
+        resource.lms_source_key = None
+        self._session.flush()
+        self._audit(actor, resource_id=resource.id, action="lms_source_key_released")
+        return True
+
+    def refresh_lms_resource(
+        self, *, actor: LibraryActor, resource_id: UUID, title: str, source_digest: str, source_modified: datetime | None,
+    ) -> RagLibraryResource:
+        """Record the LMS facts a newly staged version of an LMS resource came from.
+
+        The display title follows the LMS (a renamed attachment or lesson);
+        the placement and the source key never change here.
+        """
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        if resource.lms_source_key is None:
+            raise LibraryConflict("resource is not an LMS resource")
+        self._require_text(title, "title", 512)
+        self._validate_digest(source_digest, "LMS source digest")
+        if source_modified is not None and not isinstance(source_modified, datetime):
+            raise LibraryConflict("LMS source timestamp is invalid")
+        resource.title = title
+        resource.source_digest = source_digest
+        if source_modified is not None:  # ``None``: a title-only refresh keeps it
+            resource.source_modified = _naive_utc(source_modified)
+        self._session.flush()
+        return resource
+
+    def list_lms_resources(self, *, actor: LibraryActor) -> tuple[LmsResourceState, ...]:
+        """Every LMS-mirrored resource that is not a tombstone, with its latest version and job."""
+        self._require_moderator(actor)
+        resources = list(self._session.scalars(
+            select(RagLibraryResource).where(
+                RagLibraryResource.lms_source_key.is_not(None),
+                RagLibraryResource.publication_state != "deleted",
+            ).order_by(RagLibraryResource.created_at, RagLibraryResource.id)
+        ))
+        if not resources:
+            return ()
+        ids = [resource.id for resource in resources]
+        latest: dict[UUID, RagLibraryVersion] = {}
+        by_resource: dict[UUID, list[RagLibraryVersion]] = {}
+        profiles: dict[UUID, str] = {}
+        active_ids = {resource.active_version_id for resource in resources if resource.active_version_id is not None}
+        for start in range(0, len(ids), 500):
+            for version in self._session.scalars(select(RagLibraryVersion).where(
+                RagLibraryVersion.resource_id.in_(ids[start:start + 500]),
+            )):
+                if version.id in active_ids:
+                    profiles[version.id] = version.index_profile
+                by_resource.setdefault(version.resource_id, []).append(version)
+                current = latest.get(version.resource_id)
+                if current is None or version.version_number > current.version_number:
+                    latest[version.resource_id] = version
+        latest_ids = [version.id for version in latest.values()]
+        jobs: dict[UUID, RagLibraryJob] = {}
+        for start in range(0, len(latest_ids), 500):
+            for job in self._session.scalars(select(RagLibraryJob).where(
+                RagLibraryJob.version_id.in_(latest_ids[start:start + 500]),
+                RagLibraryJob.kind.in_(("index", "reindex")),
+            ).order_by(RagLibraryJob.created_at, RagLibraryJob.id)):
+                jobs[job.version_id] = job  # the newest wins
+        states = []
+        for resource in resources:
+            version = latest.get(resource.id)
+            job = jobs.get(version.id) if version is not None else None
+            states.append(LmsResourceState(
+                resource_id=resource.id, lms_source_key=resource.lms_source_key or "",
+                course_ref=resource.course_ref, chapter_ref=resource.chapter_ref, lesson_ref=resource.lesson_ref,
+                component=resource.component, title=resource.title, publication_state=resource.publication_state,
+                source_digest=resource.source_digest, active_version_id=resource.active_version_id,
+                active_index_profile=profiles.get(resource.active_version_id) if resource.active_version_id else None,
+                latest_version_id=None if version is None else version.id,
+                latest_version_state=None if version is None else version.state,
+                latest_job_state=None if job is None else job.state,
+                latest_job_failure_code=None if job is None else job.failure_code,
+                latest_original_streak=_original_streak(by_resource.get(resource.id, [])),
+            ))
+        return tuple(states)
+
     def stage_source_version(self, *, actor: LibraryActor, resource_id: UUID, draft: SourceVersionDraft, version_id: UUID | None = None, idempotency_key: str | None = None, request_digest: str | None = None, index_profile: str = "dense-v1") -> RagLibraryVersion:
         """Persist an immutable source reference without extracting it in HTTP."""
         resource = self._resource_locked(resource_id)
         self._require_resource_writer(actor, resource)
+        if resource.lms_source_key is not None and actor.owner_user_id != LMS_SYNC_APPROVER:
+            # M13 T12 (decision ق-D): an LMS-mirrored resource's content comes
+            # from the LMS only.  Its versions are extracted tolerantly and
+            # published by the verified index alone, so a hand-uploaded
+            # replacement must never become one of them.
+            raise LibraryConflict("LMS resource content is replaced by the LMS sync only")
         self._require_index_profile(index_profile)
         self._validate_idempotency(idempotency_key=idempotency_key, request_digest=request_digest)
         if idempotency_key is not None:
@@ -487,7 +663,16 @@ class LibraryRepository:
         )
         return job
 
-    def claim_next_job(self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None) -> ClaimedLibraryJob | None:
+    def claim_next_job(
+        self, *, lease_seconds: int, allowed_job_ids: frozenset[UUID] | None = None, include_lms_sync: bool = False,
+    ) -> ClaimedLibraryJob | None:
+        """Claim the next due job under a fresh fence.
+
+        ``include_lms_sync`` (M13 T12): only a worker that was given an LMS
+        sync service claims ``lms_sync`` jobs, and only one of them runs at a
+        time (the ``running`` slot of ``job_key``).  A worker without it never
+        sees them, so it cannot fail one it cannot run.
+        """
         if not 1 <= lease_seconds <= 3_600:
             raise LibraryConflict("library lease duration is invalid")
         if allowed_job_ids is not None:
@@ -495,9 +680,12 @@ class LibraryRepository:
                 raise LibraryConflict("library job allowlist is invalid")
             if not allowed_job_ids:
                 return None
-        scope = () if allowed_job_ids is None else (
-            RagLibraryJob.id.in_(allowed_job_ids), RagLibraryJob.kind.in_(("index", "reindex")),
-        )
+        if allowed_job_ids is not None:
+            scope = (RagLibraryJob.id.in_(allowed_job_ids), RagLibraryJob.kind.in_(("index", "reindex")))
+        elif not include_lms_sync:
+            scope = (RagLibraryJob.kind != LMS_SYNC_JOB_KIND,)
+        else:
+            scope = ()
         now = utc_now()
         expired = self._session.scalar(
             select(RagLibraryJob).where(
@@ -506,34 +694,169 @@ class LibraryRepository:
             ).order_by(RagLibraryJob.lease_expires_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
         )
         if expired is not None:
-            expired.lease_expires_at = None
-            if expired.attempts >= expired.max_attempts:
-                expired.state, expired.failure_code = "failed", "lease_budget_exhausted"
+            if expired.kind == LMS_SYNC_JOB_KIND:
+                exhausted = expired.attempts >= expired.max_attempts
+                self._requeue_lms_sync(
+                    expired, failure_code="lease_budget_exhausted" if exhausted else expired.failure_code,
+                    exhausted=exhausted, available_at=now,
+                )
             else:
-                expired.state, expired.available_at = "pending", now
+                expired.lease_expires_at = None
+                if expired.attempts >= expired.max_attempts:
+                    expired.state, expired.failure_code = "failed", "lease_budget_exhausted"
+                else:
+                    expired.state, expired.available_at = "pending", now
             self._session.flush()
+        candidates = scope
+        if include_lms_sync and allowed_job_ids is None and self._session.scalar(
+            select(RagLibraryJob.id).where(
+                RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state == "processing",
+            ).limit(1)
+        ) is not None:
+            # One sync at a time: a pending sync waits for the running one.
+            candidates = (*scope, RagLibraryJob.kind != LMS_SYNC_JOB_KIND)
         job = self._session.scalar(
             select(RagLibraryJob).where(
-                RagLibraryJob.state == "pending", RagLibraryJob.available_at <= now, *scope,
+                RagLibraryJob.state == "pending", RagLibraryJob.available_at <= now, *candidates,
             ).order_by(RagLibraryJob.available_at, RagLibraryJob.created_at, RagLibraryJob.id).with_for_update(skip_locked=True).limit(1)
         )
         if job is None:
             return None
         if job.attempts >= job.max_attempts:
             job.state, job.failure_code = "failed", "attempt_budget_exhausted"
+            if job.kind == LMS_SYNC_JOB_KIND:
+                job.job_key = _lms_sync_done_key(job.id)
             return None
+        if job.kind == LMS_SYNC_JOB_KIND:
+            # The running slot is the backstop for the check above: a second
+            # claimer that raced past it loses on the UNIQUE key and claims
+            # nothing (its savepoint is rolled back, its transaction stays
+            # usable).
+            targets = LmsSyncTargets.from_json(job.lms_sync_targets)
+            try:
+                with self._session.begin_nested():
+                    job.job_key = _LMS_SYNC_RUNNING_KEY
+                    self._session.flush()
+            except IntegrityError:
+                return None
+        else:
+            targets = None
         job.state = "processing"
         job.attempts += 1
         job.lease_fence += 1
         job.lease_expires_at = now + timedelta(seconds=lease_seconds)
         self._session.flush()
-        return ClaimedLibraryJob(job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts, job.request_id, job.trace_id, job.traceparent)
+        return ClaimedLibraryJob(
+            job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts,
+            job.request_id, job.trace_id, job.traceparent, targets,
+        )
+
+    def request_lms_sync(self, *, targets: LmsSyncTargets | None, delay_seconds: int) -> RagLibraryJob:
+        """Queue one LMS sync, or merge into the one already waiting (M13 T12).
+
+        ``targets`` ``None`` means the whole catalogue.  At most one sync is
+        pending: a request that finds it merges its scope into it and keeps
+        its ``available_at``, so every notice inside one debounce window
+        becomes one job (``delay_seconds`` is that window for the first
+        notice).  A sync already running is left alone; the pending one runs
+        after it.  Server-side only: the notify route and the periodic
+        scheduler call it, never a browser value.
+        """
+        if isinstance(delay_seconds, bool) or not isinstance(delay_seconds, int) or not 0 <= delay_seconds <= _LMS_SYNC_MAX_DELAY_SECONDS:
+            raise LibraryConflict("LMS sync delay is invalid")
+        if targets is not None and not isinstance(targets, LmsSyncTargets):
+            raise LibraryConflict("LMS sync targets are invalid")
+        encoded = None if targets is None else targets.to_json()
+        pending = self._pending_lms_sync()
+        if pending is None:
+            job = RagLibraryJob(
+                job_key=_LMS_SYNC_PENDING_KEY, resource_id=None, version_id=None, kind=LMS_SYNC_JOB_KIND,
+                max_attempts=_LMS_SYNC_MAX_ATTEMPTS, available_at=utc_now() + timedelta(seconds=delay_seconds),
+                lms_sync_targets=encoded,
+            )
+            try:
+                with self._session.begin_nested():
+                    self._session.add(job)
+                    self._session.flush()
+            except IntegrityError:
+                pending = self._pending_lms_sync()
+                if pending is None:
+                    raise LibraryConflict("LMS sync was queued concurrently") from None
+            else:
+                queue_library_audit(self._session, actor_user_id=LMS_SYNC_APPROVER, action="job_lms_sync_queued")
+                return job
+        pending.lms_sync_targets = _merged_lms_sync_targets(pending.lms_sync_targets, encoded)
+        self._session.flush()
+        return pending
+
+    def ensure_periodic_lms_sync(self, *, interval_seconds: int) -> bool:
+        """Queue a full LMS reconciliation when the last one is older than the interval.
+
+        Reordering lessons or deleting a chapter in the LMS writes no document
+        event (R1), so a periodic full sync is what eventually catches it.
+        Nothing is queued while any sync is pending or running.  Also prunes
+        finished sync rows older than ``_LMS_SYNC_HISTORY_DAYS``.  Returns
+        whether a sync was queued.
+        """
+        if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, int) or not 60 <= interval_seconds <= 7 * 86_400:
+            raise LibraryConflict("LMS sync interval is invalid")
+        now = utc_now()
+        busy = self._session.scalar(select(RagLibraryJob.id).where(
+            RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state.in_(("pending", "processing")),
+        ).limit(1))
+        if busy is not None:
+            return False
+        last_full = self._session.scalar(select(func.max(RagLibraryJob.created_at)).where(
+            RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.lms_sync_targets.is_(None),
+        ))
+        if last_full is not None and last_full > now - timedelta(seconds=interval_seconds):
+            return False
+        self._session.execute(delete(RagLibraryJob).where(
+            RagLibraryJob.kind == LMS_SYNC_JOB_KIND,
+            RagLibraryJob.state.in_(("completed", "failed", "cancelled")),
+            RagLibraryJob.created_at < now - timedelta(days=_LMS_SYNC_HISTORY_DAYS),
+        ))
+        self.request_lms_sync(targets=None, delay_seconds=0)
+        return True
+
+    def _pending_lms_sync(self) -> RagLibraryJob | None:
+        return self._session.scalar(select(RagLibraryJob).where(
+            RagLibraryJob.job_key == _LMS_SYNC_PENDING_KEY,
+        ).with_for_update())
+
+    def _requeue_lms_sync(self, job: RagLibraryJob, *, failure_code: str | None, exhausted: bool, available_at: datetime) -> None:
+        """Move a sync out of the running slot: back to pending, merged, or finished.
+
+        A retry must not take a second pending slot: when another sync is
+        already waiting, this one's scope is merged into it and this row ends
+        ``cancelled`` (``lms_sync_merged``).
+        """
+        job.lease_expires_at = None
+        job.failure_code = failure_code
+        if exhausted:
+            job.state = "failed"
+            job.job_key = _lms_sync_done_key(job.id)
+            return
+        pending = self._pending_lms_sync()
+        if pending is not None and pending.id != job.id:
+            pending.lms_sync_targets = _merged_lms_sync_targets(pending.lms_sync_targets, job.lms_sync_targets)
+            pending.available_at = min(pending.available_at, available_at)
+            job.state, job.failure_code = "cancelled", "lms_sync_merged"
+            job.job_key = _lms_sync_done_key(job.id)
+            return
+        job.state, job.available_at = "pending", available_at
+        job.job_key = _LMS_SYNC_PENDING_KEY
 
     def complete_job(
         self, *, job_id: UUID, lease_fence: int, indexed_text_digest: str | None = None, index_profile: str | None = None
     ) -> RagLibraryJob:
         job = self._job_fenced(job_id, lease_fence)
         stale_version: RagLibraryVersion | None = None
+        if job.kind == LMS_SYNC_JOB_KIND:
+            job.state, job.completed_at, job.lease_expires_at, job.failure_code = "completed", utc_now(), None, None
+            job.job_key = _lms_sync_done_key(job.id)
+            self._session.flush()
+            return job
         if job.kind in {"index", "reindex"}:
             if indexed_text_digest is None:
                 raise LibraryConflict("index completion requires a verified text digest")
@@ -543,7 +866,17 @@ class LibraryRepository:
             if version.state == "staged":
                 version.state = "ready"
             resource = self._resource_locked(job.resource_id)
-            if resource.scope == "private":
+            # A private upload switches as soon as its index is verified.  So
+            # does an LMS-mirrored public resource (decision ق-D, M13 T12):
+            # the LMS is the source of truth, and the verified index is the
+            # gate.  Any other public version waits for a moderator.
+            lms_owned = (
+                resource.scope == "public" and resource.lms_source_key is not None
+                and resource.publication_state not in {"deletion_pending", "deleted"}
+                and version.created_by_user_id == LMS_SYNC_APPROVER
+                and not self._lms_unpublished_by_moderator(resource)
+            )
+            if resource.scope == "private" or lms_owned:
                 superseded = None
                 newer_active = False
                 if resource.active_version_id is not None and resource.active_version_id != version.id:
@@ -563,13 +896,25 @@ class LibraryRepository:
                 else:
                     version.state = "active"
                     resource.active_version_id = version.id
-                    resource.publication_state = "private"
+                    if lms_owned:
+                        version.approved_by_user_id, version.approved_at = LMS_SYNC_APPROVER, utc_now()
+                        resource.publication_state = "published"
+                        queue_library_audit(
+                            self._session, actor_user_id=LMS_SYNC_APPROVER, action="version_activated",
+                            resource_id=resource.id, version_id=version.id,
+                        )
+                    else:
+                        resource.publication_state = "private"
                 if superseded is not None:
                     # M13 T10: the same rule as ``activate_version``.  The
                     # fenced worker has no actor, so the audit event names
-                    # the resource owner whose upload caused the switch.
+                    # the resource owner whose upload caused the switch (or
+                    # the LMS sync, for an LMS resource).
                     self._session.flush()
-                    self._queue_version_cleanup(resource, superseded, audit_user_id=resource.owner_user_id)
+                    self._queue_version_cleanup(
+                        resource, superseded,
+                        audit_user_id=LMS_SYNC_APPROVER if lms_owned else resource.owner_user_id,
+                    )
         elif job.kind == "cleanup":
             now = utc_now()
             version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
@@ -596,7 +941,9 @@ class LibraryRepository:
             # Queued only after this job is completed, so the cleanup fence
             # does not cancel the very job that is finishing here.
             stale_resource = self._resource_locked(job.resource_id)
-            self._queue_version_cleanup(stale_resource, stale_version, audit_user_id=stale_resource.owner_user_id)
+            self._queue_version_cleanup(
+                stale_resource, stale_version, audit_user_id=stale_resource.owner_user_id or LMS_SYNC_APPROVER,
+            )
         return job
 
     def verify_claimed_index(
@@ -613,6 +960,14 @@ class LibraryRepository:
     def fail_job(self, *, job_id: UUID, lease_fence: int, failure_code: str, retryable: bool) -> RagLibraryJob:
         job = self._job_fenced(job_id, lease_fence)
         self._require_text(failure_code, "failure code", 64)
+        if job.kind == LMS_SYNC_JOB_KIND:
+            retry = retryable and job.attempts < job.max_attempts
+            delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** max(0, job.attempts - 1)))
+            self._requeue_lms_sync(
+                job, failure_code=failure_code, exhausted=not retry, available_at=utc_now() + timedelta(seconds=delay),
+            )
+            self._session.flush()
+            return job
         if retryable and job.attempts < job.max_attempts:
             delay = min(_RETRY_MAX_SECONDS, _RETRY_BASE_SECONDS * (2 ** max(0, job.attempts - 1)))
             job.state, job.available_at, job.lease_expires_at = "pending", utc_now() + timedelta(seconds=delay), None
@@ -1078,7 +1433,25 @@ class LibraryRepository:
             lesson_ref=resource.lesson_ref, component=resource.component,
             resource_title=resource.title if resource.scope == "public" else None,
             lesson_title=self._lesson_title(resource.lesson_ref), course_title=self._course_title(resource.course_ref),
+            # Decision ق-K: only LMS-mirrored content is extracted tolerantly.
+            extraction_policy=(
+                "lms_tolerant"
+                if resource.lms_source_key is not None and version.created_by_user_id == LMS_SYNC_APPROVER
+                else "strict"
+            ),
         )
+
+    def _lms_unpublished_by_moderator(self, resource: RagLibraryResource) -> bool:
+        """A draft LMS resource that was published before was unpublished by a moderator.
+
+        That decision outlives LMS edits: a new LMS version of it waits for a
+        moderator (it stays ``ready``) instead of re-publishing by itself.
+        """
+        if resource.publication_state != "draft" or resource.active_version_id is not None:
+            return False
+        return self._session.scalar(select(RagLibraryVersion.id).where(
+            RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.approved_at.is_not(None),
+        ).limit(1)) is not None
 
     def _lesson_title(self, lesson_ref: str | None) -> str | None:
         """Display title of the lesson a resource is placed under, if any."""
@@ -1377,7 +1750,10 @@ class LibraryRepository:
         job = self._job_fenced(job_id, lease_fence)
         job.lease_expires_at = utc_now() + timedelta(seconds=lease_seconds)
         self._session.flush()
-        return ClaimedLibraryJob(job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts, job.request_id, job.trace_id, job.traceparent)
+        return ClaimedLibraryJob(
+            job.id, job.resource_id, job.version_id, job.kind, job.lease_fence, job.attempts,
+            job.request_id, job.trace_id, job.traceparent, LmsSyncTargets.from_json(job.lms_sync_targets),
+        )
 
     def get_version_preview(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, limit: int = 4_000) -> LibraryVersionPreview:
         if not 1 <= limit <= 16_000:

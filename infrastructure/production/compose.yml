@@ -243,7 +243,10 @@ services:
 
   library-worker:
     <<: [*app-image, *hardening]
-    command: ["python", "-m", "scr.stores.library.worker"]
+    # M13 T12: the LMS-capable run mode of scr.stores.library.worker; it is
+    # the same worker unless RAVEN_LMS_SYNC_ENABLED=true in the shared env
+    # file (the API reads the same variable for the notify route).
+    command: ["python", "-m", "scr.integrations.lms_sync_app"]
     environment:
       <<: *app-environment
       RAG_RUN_MODE: library-worker
@@ -265,7 +268,7 @@ services:
     stop_grace_period: 60s
     # No HTTP endpoint; PID 1 liveness only (see dispatcher).
     healthcheck:
-      test: ["CMD", "python", "-c", "import pathlib, sys; sys.exit(0 if b'scr.stores.library.worker' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
+      test: ["CMD", "python", "-c", "import pathlib, sys; sys.exit(0 if b'scr.integrations.lms_sync_app' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
       interval: 30s
       timeout: 5s
       retries: 3

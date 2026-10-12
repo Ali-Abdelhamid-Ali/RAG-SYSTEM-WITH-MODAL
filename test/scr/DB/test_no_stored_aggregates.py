@@ -149,6 +149,8 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "time": ("available_at", "created_at", "completed_at"),
         "state": ("kind", "state", "failure_code"),
         "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at"),
+        # M13 T12: an ``lms_sync`` job's scope -- LMS document names to re-read.
+        "content": ("lms_sync_targets",),
     },
     "rag_library_search_leases": {
         "key": ("id",),

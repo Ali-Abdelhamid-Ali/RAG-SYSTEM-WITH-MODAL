@@ -12,9 +12,11 @@ import re
 import selectors
 import signal
 import shutil
+import struct
 import subprocess
 import tempfile
 import unicodedata
+import zlib
 from collections import Counter
 from dataclasses import dataclass
 from math import isfinite
@@ -58,6 +60,9 @@ class DocumentExtractionRejected(ValueError):
         "extraction_resource_limit",
         "extraction_timeout",
         "extraction_quality_uncertain",
+        # M13 T12 (decision ق-K): an LMS file whose readable text, after its
+        # unreadable pages were left out, is below the file threshold.
+        "extraction_needs_review",
     })
 
     def __init__(self, message: str, *, code: str = "extraction_rejected") -> None:
@@ -65,6 +70,10 @@ class DocumentExtractionRejected(ValueError):
         # Worker status is user-visible. Preserve a finite classification, not
         # a parser exception, path, command, or source content.
         self.code = code if code in self._SAFE_CODES else "extraction_rejected"
+        #: Pages a tolerant (LMS) extraction left out before it gave up:
+        #: ``(page index, reason)`` pairs from ``LMS_PAGE_SKIP_REASONS``.
+        #: Never text.  Empty for every strict extraction.
+        self.skipped_pages: tuple["SkippedPage", ...] = ()
 
 
 def _require_regular_bounded_file(path: Path) -> None:
@@ -382,8 +391,13 @@ def load_docx_documents(source: str) -> list[Document]:
     return [Document(page_content=text, metadata={"source": source, "extraction_policy": "docx-ordered-tables-v2"})]
 
 
-def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0) -> None:
-    """Collect supported text shapes; reject visual-only slide content."""
+def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0, tolerant: bool = False) -> None:
+    """Collect supported text shapes; reject visual-only slide content.
+
+    ``tolerant`` (LMS content only, decision ق-J/ق-K) ignores a picture or
+    other visual shape instead of refusing the whole presentation: images are
+    not indexed yet, and the slide's own text still is.
+    """
 
     if depth > MAX_PPTX_GROUP_DEPTH:
         raise DocumentExtractionRejected("PPTX shape nesting is unsafe", code="extraction_resource_limit")
@@ -405,9 +419,11 @@ def _shape_text(shape, parts: list[str], *, nodes: list[int], depth: int = 0) ->
     nested = getattr(shape, "shapes", None)
     if nested is not None:
         for child in nested:
-            _shape_text(child, parts, nodes=nodes, depth=depth + 1)
+            _shape_text(child, parts, nodes=nodes, depth=depth + 1, tolerant=tolerant)
         return
     if not getattr(shape, "has_table", False) and not getattr(shape, "has_text_frame", False):
+        if tolerant:
+            return
         raise DocumentExtractionRejected("PPTX contains unsupported non-text slide content", code="extraction_unsupported_content")
 
 
@@ -585,25 +601,46 @@ def _check_arabic_pdf_quality(path: Path, texts: list[str], *, deadline: float) 
     correction. Raw alternatives stay in memory only; originals use the normal
     staged source retention. Applies to newly extracted text PDFs, not indexes.
     """
+    if _arabic_pdf_quality_failures(path, texts, deadline=deadline, stop_at_first=True):
+        raise _quality_uncertain()
+
+
+def _arabic_pdf_quality_failures(path: Path, texts: list[str], *, deadline: float, stop_at_first: bool) -> list[int]:
+    """Indexes of the sensitive pages the cross-parser gate cannot confirm.
+
+    The strict gate stops at the first one and refuses the file; the LMS
+    tolerant extraction (decision ق-K) collects every one and leaves those
+    pages out.  Any comparison that cannot run (no ``pdftotext``, a deadline,
+    an output cap, undecodable output) counts as a failure for its page.
+    """
     sensitive = [(index, text) for index, text in enumerate(texts)
                  if _ARABIC_LETTER.search(text) and (_NUMERIC_LEXEME.search(text) or _NEGATION_LEXEME.search(text))]
     if not sensitive:
-        return
+        return []
     executable = shutil.which("pdftotext")
     if executable is None:
-        raise _quality_uncertain()
+        return [sensitive[0][0]] if stop_at_first else [index for index, _ in sensitive]
+    failures: list[int] = []
     remaining_bytes = PDF_QUALITY_MAX_OUTPUT_BYTES
     for index, text in sensitive:
-        raw = _bounded_pdf_comparison([executable, "-enc", "UTF-8", "-f", str(index + 1), "-l", str(index + 1), str(path.resolve()), "-"],
-                                      deadline=deadline, max_bytes=remaining_bytes)
-        remaining_bytes -= len(raw)
         try:
+            raw = _bounded_pdf_comparison([executable, "-enc", "UTF-8", "-f", str(index + 1), "-l", str(index + 1), str(path.resolve()), "-"],
+                                          deadline=deadline, max_bytes=remaining_bytes)
+            remaining_bytes -= len(raw)
             compared = raw.decode("utf-8", errors="strict")
-        except UnicodeDecodeError as error:
-            raise _quality_uncertain() from error
-        if (_NUMERIC_LEXEME.findall(text) != _NUMERIC_LEXEME.findall(compared)
-                or _NEGATION_LEXEME.findall(text) != _NEGATION_LEXEME.findall(compared)):
-            raise _quality_uncertain()
+            agrees = (_NUMERIC_LEXEME.findall(text) == _NUMERIC_LEXEME.findall(compared)
+                      and _NEGATION_LEXEME.findall(text) == _NEGATION_LEXEME.findall(compared))
+        except UnicodeDecodeError:
+            agrees = False
+        except DocumentExtractionRejected as error:
+            if error.code != "extraction_quality_uncertain":
+                raise
+            agrees = False
+        if not agrees:
+            failures.append(index)
+            if stop_at_first:
+                break
+    return failures
 
 
 def _decorative_pdf_full_page_fill(page: object, reader: object) -> bool:
@@ -1306,3 +1343,225 @@ def load_pdf_documents(source: str) -> list[Document]:
             raise DocumentExtractionRejected("PDF did not contain indexable text on every page", code="extraction_invalid_document")
         documents.append(Document(page_content=text, metadata={"source": str(path), "page": page_index}))
     return documents
+
+
+# --- M13 T12: tolerant extraction for LMS content (decisions ق-J, ق-K) -------
+#
+# The LMS sync runs every lesson file through the same loaders as an upload
+# (decision ق-I), but an LMS file is not refused for one bad page.  A page
+# whose text is missing (an image-only slide or scan: there is no OCR for LMS
+# content, ق-J), uncertain (the Arabic cross-parser gate above), or unreadable
+# (the checks in ``page_readability_issue``) is left out of the index and its
+# reason recorded; the file is refused, as ``extraction_needs_review``, only
+# when too little readable text is left.  Uploads never reach this code:
+# ``ClaimedIndexContext.extraction_policy`` is ``lms_tolerant`` only for a
+# resource that carries an ``lms_source_key``.
+#
+# The thresholds are deliberately lenient (medical slides are dense with
+# numbers, units and abbreviations) and are to be tuned on the real lecture
+# files and the Arabic fixtures (T17/T24).
+
+#: Why a page of an LMS file was left out.  A closed vocabulary: traces and
+#: the extraction manifest carry these, never the page text.
+LMS_PAGE_SKIP_REASONS = frozenset({
+    "no_text", "quality_uncertain", "unreadable_page", "replacement_character", "too_short",
+    "low_letter_ratio", "mojibake", "presentation_forms", "low_word_ratio",
+})
+MIN_READABLE_PAGE_LETTERS = 15
+MIN_PAGE_LETTER_RATIO = 0.35
+MIN_PAGE_WORD_RATIO = 0.3
+MAX_PRESENTATION_FORM_RATIO = 0.1
+MIN_MOJIBAKE_PAIRS = 3
+MIN_FILE_READABLE_LETTERS = 100
+MIN_FILE_READABLE_PAGE_FRACTION = 0.1
+LMS_NEEDS_REVIEW_CODE = "extraction_needs_review"
+
+_PRESENTATION_FORM = re.compile("[\ufb50-\ufdff\ufe70-\ufefe]")
+# UTF-8 read as Latin-1/CP1252: a lead byte shown as one of these letters,
+# followed by a continuation byte shown as a C1 control or Latin-1 symbol.
+_MOJIBAKE_PAIR = re.compile("[\u00c2\u00c3\u00d8\u00d9\u00da\u00db][\u0080-\u00bf]")
+
+
+@dataclass(frozen=True, slots=True)
+class SkippedPage:
+    """One page (0-based) an LMS extraction left out, and why."""
+
+    page: int
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class TolerantExtraction:
+    """The readable pages of one LMS file and the pages left out."""
+
+    documents: list[Document]
+    skipped: tuple[SkippedPage, ...]
+    page_count: int
+
+
+def _is_word(token: str) -> bool:
+    letters = sum(1 for character in token if character.isalpha())
+    return letters >= 2 and letters / len(token) >= 0.6
+
+
+def page_readability_issue(text: str) -> str | None:
+    """The reason a page's extracted text is not acceptable, or ``None``.
+
+    Checks, in order: no U+FFFD replacement character; at least
+    ``MIN_READABLE_PAGE_LETTERS`` letters; letters are at least
+    ``MIN_PAGE_LETTER_RATIO`` of the visible characters; no run of UTF-8
+    mojibake; Arabic presentation forms (a sign of an extractor that copied
+    glyphs, not letters) are at most ``MAX_PRESENTATION_FORM_RATIO`` of the
+    Arabic letters; and at least ``MIN_PAGE_WORD_RATIO`` of the tokens are
+    words (two or more letters, mostly letters).  Pure and deterministic.
+    """
+
+    if "\ufffd" in text:
+        return "replacement_character"
+    letters = sum(1 for character in text if character.isalpha())
+    if letters < MIN_READABLE_PAGE_LETTERS:
+        return "too_short"
+    visible = sum(1 for character in text if not character.isspace())
+    if letters / visible < MIN_PAGE_LETTER_RATIO:
+        return "low_letter_ratio"
+    if len(_MOJIBAKE_PAIR.findall(text)) >= MIN_MOJIBAKE_PAIRS:
+        return "mojibake"
+    presentation = len(_PRESENTATION_FORM.findall(text))
+    if presentation:
+        arabic = len(_ARABIC_LETTER.findall(text))
+        if presentation / (arabic + presentation) > MAX_PRESENTATION_FORM_RATIO:
+            return "presentation_forms"
+    tokens = text.split()
+    if sum(1 for token in tokens if _is_word(token)) / len(tokens) < MIN_PAGE_WORD_RATIO:
+        return "low_word_ratio"
+    return None
+
+
+def _tolerant_result(documents: list[Document], skipped: dict[int, str], page_count: int) -> TolerantExtraction:
+    pages = tuple(SkippedPage(page=index, reason=reason) for index, reason in sorted(skipped.items()))
+    letters = sum(1 for document in documents for character in document.page_content if character.isalpha())
+    if (
+        not documents
+        or letters < MIN_FILE_READABLE_LETTERS
+        or len(documents) / page_count < MIN_FILE_READABLE_PAGE_FRACTION
+    ):
+        error = DocumentExtractionRejected("LMS file has too little readable text", code=LMS_NEEDS_REVIEW_CODE)
+        error.skipped_pages = pages
+        raise error
+    return TolerantExtraction(documents=documents, skipped=pages, page_count=page_count)
+
+
+def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
+    """``load_pdf_documents`` for LMS content: leave out pages, never OCR.
+
+    The same reader, logical-order repair, Arabic cross-parser gate and
+    resource limits as the strict loader.  A page the gate cannot confirm, a
+    page with no text layer (no OCR, decision ق-J), a page the parser cannot
+    read, and a page ``page_readability_issue`` refuses are each left out with
+    their reason.  The resource limits still refuse the whole file: a parser
+    limit (``LimitReachedError``, a decompression bomb), ``RecursionError``
+    and ``MemoryError`` on any page are ``extraction_resource_limit`` for the
+    file, and a missing capability (``DocumentExtractionUnavailable``) is
+    never mistaken for an unreadable page.  Only the known per-page parse
+    errors (``PyPdfError`` and the plain value/lookup/decode errors pypdf
+    raises on a malformed page) leave a page out; anything else fails the
+    file as it would in the strict loader.
+    """
+
+    quality_deadline = monotonic() + PDF_QUALITY_TIMEOUT_SECONDS
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    try:
+        from pypdf import PdfReader
+        from pypdf.errors import LimitReachedError, PyPdfError
+
+        reader = PdfReader(str(path))
+        page_count = len(reader.pages)
+    except Exception as error:
+        raise DocumentExtractionRejected("PDF could not be read safely", code="extraction_invalid_document") from error
+    if not page_count or page_count > MAX_PDF_PAGES:
+        raise DocumentExtractionRejected("PDF exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    page_parse_errors = (
+        PyPdfError, KeyError, IndexError, ValueError, TypeError, AttributeError, ZeroDivisionError,
+        struct.error, zlib.error,
+    )
+    extracted: list[str] = []
+    skipped: dict[int, str] = {}
+    total = 0
+    for index in range(page_count):
+        try:
+            text = (reader.pages[index].extract_text() or "").strip()
+            if text and _pdf_has_rtl(text):
+                text = _pdf_rtl_page_text(reader.pages[index], reader, extracted_by_pypdf=text)
+        except DocumentExtractionRejected as error:
+            if error.code != "extraction_quality_uncertain":
+                raise
+            skipped[index], text = "quality_uncertain", ""
+        except DocumentExtractionUnavailable:
+            raise
+        except (LimitReachedError, RecursionError, MemoryError) as error:
+            # Before the per-page catch below: ``LimitReachedError`` is a
+            # ``PyPdfError``.  A hostile file is refused whole, never parsed on.
+            raise DocumentExtractionRejected(
+                "PDF page exceeds a parser resource limit", code="extraction_resource_limit",
+            ) from error
+        except page_parse_errors:
+            skipped[index], text = "unreadable_page", ""
+        if text:
+            total += len(text)
+            if total > MAX_EXTRACTED_CHARACTERS:
+                raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+        extracted.append(text)
+    for index in _arabic_pdf_quality_failures(path, extracted, deadline=quality_deadline, stop_at_first=False):
+        skipped.setdefault(index, "quality_uncertain")
+    documents: list[Document] = []
+    for index, text in enumerate(extracted):
+        if index in skipped:
+            continue
+        reason = "no_text" if not text else page_readability_issue(text)
+        if reason is not None:
+            skipped[index] = reason
+            continue
+        documents.append(Document(page_content=text, metadata={"source": str(path), "page": index}))
+    return _tolerant_result(documents, skipped, page_count)
+
+
+def load_pptx_documents_tolerant(source: str) -> TolerantExtraction:
+    """``load_pptx_documents`` for LMS content: pictures are ignored, bad slides left out."""
+
+    path = Path(source)
+    _require_regular_bounded_file(path)
+    _validate_office_archive(path=path, document_kind="PPTX", required_member="ppt/presentation.xml")
+    try:
+        from pptx import Presentation
+    except ImportError as error:  # pragma: no cover - exercised via import boundary in minimal images
+        raise DocumentExtractionUnavailable("PPTX support requires python-pptx") from error
+    try:
+        presentation = Presentation(str(path))
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise DocumentExtractionRejected("PPTX could not be parsed safely", code="extraction_invalid_document") from error
+    page_count = len(presentation.slides)
+    if not page_count or page_count > MAX_PDF_PAGES:
+        if not page_count:
+            raise DocumentExtractionRejected("PPTX did not contain indexable text", code="extraction_invalid_document")
+        raise DocumentExtractionRejected("PPTX exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    documents: list[Document] = []
+    skipped: dict[int, str] = {}
+    characters = 0
+    for slide_index, slide in enumerate(presentation.slides):
+        parts: list[str] = []
+        nodes = [0]
+        for shape in slide.shapes:
+            _shape_text(shape, parts, nodes=nodes, tolerant=True)
+        text = "\n".join(parts).strip("\r\n ")
+        reason = "no_text" if not text else page_readability_issue(text)
+        if reason is not None:
+            skipped[slide_index] = reason
+            continue
+        characters += len(text)
+        if characters > MAX_EXTRACTED_CHARACTERS:
+            raise DocumentExtractionRejected("Extracted document exceeds MAX_EXTRACTED_CHARACTERS", code="extraction_resource_limit")
+        documents.append(Document(
+            page_content=text, metadata={"source": str(path), "page": slide_index, "slide": slide_index},
+        ))
+    return _tolerant_result(documents, skipped, page_count)

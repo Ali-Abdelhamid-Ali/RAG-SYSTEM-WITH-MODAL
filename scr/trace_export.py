@@ -75,6 +75,8 @@ from uuid import UUID
 
 from scr.operational_metrics import add_safe_event_observer, remove_safe_event_observer
 from scr.trace_redaction import (
+    LMS_PAGE_SKIP_REASONS,
+    LMS_SYNC_FAILURE_CODES,
     RawSpan,
     RawTrace,
     RedactedTrace,
@@ -940,6 +942,26 @@ class IngestionTraceRecord:
     chunk_count: int | None = None
     chunks: tuple[IngestionChunkFact, ...] = ()
     stages: tuple[StageTimingFact, ...] = ()
+    #: M13 T12: the pages a tolerant (LMS) extraction left out, as
+    #: ``(0-based page, reason)``; never text.  Empty for an upload.
+    skipped_pages: tuple[tuple[int, str], ...] = ()
+    source_page_count: int | None = None
+
+
+def _skipped_page_attributes(record: "IngestionTraceRecord") -> dict[str, object]:
+    if not record.skipped_pages and record.source_page_count is None:
+        return {}
+    attributes: dict[str, object] = {
+        "source_page_count": record.source_page_count,
+        "skipped_page_count": len(record.skipped_pages),
+        # 1-based, as a student reads a page number.
+        "skipped_pages": tuple(page + 1 for page, _ in record.skipped_pages),
+    }
+    for reason in LMS_PAGE_SKIP_REASONS:
+        count = sum(1 for _, item in record.skipped_pages if item == reason)
+        if count:
+            attributes[f"skipped_{reason}"] = count
+    return attributes
 
 
 def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
@@ -980,6 +1002,7 @@ def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
                 "attempts": record.attempts,
                 "chunk_count": chunk_total,
                 "extracted_characters": record.extracted_characters,
+                **_skipped_page_attributes(record),
             },
         )
     ]
@@ -1027,12 +1050,78 @@ def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
     return RawTrace(trace_id=trace_id, spans=tuple(spans))
 
 
+@dataclass(frozen=True)
+class LmsSyncTraceRecord:
+    """One LMS sync job attempt (M13 T12): what it read and did, as counts only.
+
+    No lesson title, body, file name or student field: the sync's summary is
+    numbers and closed codes, whatever the trace mode.
+    """
+
+    job_id: UUID
+    attempts: int | None = None
+    traceparent: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    outcome: str = "completed"
+    failure_code: str | None = None
+    full: bool | None = None
+    catalogue_courses: int | None = None
+    catalogue_chapters: int | None = None
+    catalogue_lessons: int | None = None
+    lessons_read: int | None = None
+    staged: int | None = None
+    unchanged: int | None = None
+    reindexed: int | None = None
+    withdrawn: int | None = None
+    failed: int | None = None
+    failure_codes: tuple[tuple[str, int], ...] = ()
+
+
+def build_lms_sync_trace(record: LmsSyncTraceRecord) -> RawTrace:
+    """One ``lms_sync_job`` span carrying the run's counts."""
+
+    attempt = record.attempts if isinstance(record.attempts, int) else 0
+    linked = trace_id_from_traceparent(record.traceparent)
+    trace_id = linked or hashlib.sha256(f"m13-lms-sync-trace-v1\x1f{record.job_id}".encode("utf-8")).hexdigest()[:32]
+    attributes: dict[str, object] = {
+        "job_id": record.job_id,
+        "attempts": record.attempts,
+        "ingestion_outcome": record.outcome,
+        "ingestion_failure_code": record.failure_code,
+        "lms_sync_full": record.full,
+        "lms_catalogue_courses": record.catalogue_courses,
+        "lms_catalogue_chapters": record.catalogue_chapters,
+        "lms_catalogue_lessons": record.catalogue_lessons,
+        "lms_lessons_read": record.lessons_read,
+        "lms_staged": record.staged,
+        "lms_unchanged": record.unchanged,
+        "lms_reindexed": record.reindexed,
+        "lms_withdrawn": record.withdrawn,
+        "lms_failed": record.failed,
+    }
+    for code, count in record.failure_codes:
+        if code in LMS_SYNC_FAILURE_CODES:
+            attributes[f"lms_failure_{code}"] = count
+    return RawTrace(trace_id=trace_id, spans=(RawSpan(
+        name="lms_sync_job",
+        span_id=_span_id(record.job_id, "lms_sync", attempt),
+        parent_span_id=None,
+        start=record.started_at,
+        end=record.completed_at,
+        attributes={key: value for key, value in attributes.items() if value is not None},
+    ),))
+
+
 class NullIngestionTraceSink:
     """Ingestion tracing is disabled: nothing is collected, queued or built."""
 
     enabled = False
 
     def submit_ingestion(self, record: IngestionTraceRecord) -> bool:
+        return False
+
+    def submit_lms_sync(self, record: LmsSyncTraceRecord) -> bool:
         return False
 
     def close(self) -> None:
@@ -1066,7 +1155,7 @@ class BoundedIngestionTraceSink:
         self._redactor = redactor
         self._capacity = capacity
         self._poll_seconds = poll_seconds
-        self._queue: Queue[IngestionTraceRecord] = Queue(maxsize=capacity)
+        self._queue: Queue[IngestionTraceRecord | LmsSyncTraceRecord] = Queue(maxsize=capacity)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.counters = TraceSinkCounters()
@@ -1078,11 +1167,25 @@ class BoundedIngestionTraceSink:
     def pending(self) -> int:
         return self._queue.qsize()
 
+    def submit_lms_sync(self, record: LmsSyncTraceRecord) -> bool:
+        """Queue one finished LMS sync attempt (M13 T12).  Never raises."""
+
+        if not isinstance(record, LmsSyncTraceRecord):
+            self.counters.dropped_invalid += 1
+            return False
+        return self._submit(record)
+
     def submit_ingestion(self, record: IngestionTraceRecord) -> bool:
         """Queue one finished attempt.  ``False`` means it was dropped.  Never raises."""
 
+        if not isinstance(record, IngestionTraceRecord):
+            self.counters.dropped_invalid += 1
+            return False
+        return self._submit(record)
+
+    def _submit(self, record: IngestionTraceRecord | LmsSyncTraceRecord) -> bool:
         try:
-            if not isinstance(record, IngestionTraceRecord):
+            if not isinstance(record, (IngestionTraceRecord, LmsSyncTraceRecord)):
                 self.counters.dropped_invalid += 1
                 return False
             self._queue.put_nowait(record)
@@ -1106,7 +1209,8 @@ class BoundedIngestionTraceSink:
                 break
             processed += 1
             try:
-                redacted = self._redactor.redact_trace(build_ingestion_trace(record))
+                built = build_lms_sync_trace(record) if isinstance(record, LmsSyncTraceRecord) else build_ingestion_trace(record)
+                redacted = self._redactor.redact_trace(built)
                 if redacted is None:
                     self.counters.failed += 1
                     continue
@@ -1177,6 +1281,7 @@ __all__ = [
     "JobTraceLoader",
     "JobTraceRecord",
     "JobTraceSink",
+    "LmsSyncTraceRecord",
     "MAX_INGESTION_CHUNK_SPANS",
     "ModelRunFact",
     "NULL_INGESTION_TRACE_SINK",
@@ -1190,6 +1295,7 @@ __all__ = [
     "TraceSinkCounters",
     "build_ingestion_trace",
     "build_job_trace",
+    "build_lms_sync_trace",
     "ingestion_trace_sink_from_environment",
     "job_trace_sink_from_environment",
     "job_trace_sink_from_settings",

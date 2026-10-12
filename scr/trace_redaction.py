@@ -189,7 +189,26 @@ _INGESTION_FAILURE_CODES = frozenset({
     "library_contract", "paid_budget_unavailable", "qdrant_unavailable", "worker_failure",
     "extraction_rejected", "extraction_invalid_document", "extraction_unsupported_content",
     "extraction_resource_limit", "extraction_timeout", "extraction_quality_uncertain",
+    # M13 T12: an LMS file with too little readable text, and the LMS sync
+    # job's own failure codes (``scr/stores/library/lms_sync.py``).
+    "extraction_needs_review", "lms_reader_unavailable", "lms_reader_rejected", "lms_catalogue_rejected",
+    "lms_lesson_rejected", "lms_file_rejected", "lms_catalogue_suspicious",
 })
+# M13 T12: why a page of an LMS file was left out
+# (``scr.stores.documents.extraction.LMS_PAGE_SKIP_REASONS``; pinned equal by
+# ``test/scr/test_trace_redaction.py``).  Each is a count key ``skipped_<reason>``.
+LMS_PAGE_SKIP_REASONS = (
+    "no_text", "quality_uncertain", "unreadable_page", "replacement_character", "too_short",
+    "low_letter_ratio", "mojibake", "presentation_forms", "low_word_ratio",
+)
+# M13 T12: per-item failure codes of one LMS sync run
+# (``scr.stores.library.lms_sync.LMS_SYNC_FAILURE_CODES``; pinned equal).
+# Each is a count key ``lms_failure_<code>``.
+LMS_SYNC_FAILURE_CODES = (
+    "lesson_body_rejected", "lms_lesson_rejected", "lms_lesson_mismatch", "lms_file_rejected",
+    "lms_file_invalid", "lms_invalid_source_key", "lms_source_conflict", "lms_withdrawal_pending",
+    "lms_index_retry_exhausted",
+)
 _TEXT_ORIGINS = frozenset({"extraction_manifest", "unavailable"})
 _TRACE_FAILURE_KINDS = frozenset({
     # The logging policy's ``failure_kind`` set ...
@@ -216,9 +235,11 @@ SPAN_NAMES: frozenset[str] = frozenset({
     "retrieval", "embedding", "qdrant_search", "rerank", "neighbor_lookup", "prompt_build", "delivery",
     # library ingestion job (M8.1)
     "ingestion_job", "extraction", "chunking", "chunk", "embeddings", "qdrant_upsert", "publish",
+    # LMS sync job (M13 T12): one span, counts only
+    "lms_sync_job",
 })
 #: The only names a trace root may carry.
-ROOT_SPAN_NAMES: frozenset[str] = frozenset({"job", "ingestion_job"})
+ROOT_SPAN_NAMES: frozenset[str] = frozenset({"job", "ingestion_job", "lms_sync_job"})
 
 # Kinds.  ``obs`` delegates to ``scr.observability.safe_field_value`` alone;
 # ``obs+uuid`` and ``obs+hex16`` must pass the logging policy AND the narrower
@@ -317,6 +338,22 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     # and a trace key may only narrow, never widen, a logging key.
     "job_failure_kind": "enum:failure_kind",
     "run_failure_kind": "enum:failure_kind",
+    # -- M13 T12: tolerant LMS extraction and the LMS sync (counts and flags only) --
+    "source_page_count": "int",
+    "skipped_page_count": "int",
+    "skipped_pages": "int_tuple",
+    **{f"skipped_{reason}": "int" for reason in LMS_PAGE_SKIP_REASONS},
+    "lms_sync_full": "bool",
+    "lms_catalogue_courses": "int",
+    "lms_catalogue_chapters": "int",
+    "lms_catalogue_lessons": "int",
+    "lms_lessons_read": "int",
+    "lms_staged": "int",
+    "lms_unchanged": "int",
+    "lms_reindexed": "int",
+    "lms_withdrawn": "int",
+    "lms_failed": "int",
+    **{f"lms_failure_{code}": "int" for code in LMS_SYNC_FAILURE_CODES},
     **{key: "pseudonym" for key in _PSEUDONYM_OUTPUT},
 })
 
