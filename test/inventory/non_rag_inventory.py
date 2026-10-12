@@ -44,6 +44,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
     "scr/integrations/lms_contract.py": "lms_read_contract",
+    # M13: the signed API client of the bridge's LMS read methods (T6/T7).
+    "scr/integrations/lms_reader.py": "lms_bridge_reader",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     "scr/integrations/streaming/": "stream_transport",
@@ -142,6 +144,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/evaluation_entrypoint.py": "evaluation_runner",
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
     "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
+    # M13: the library's read port onto the LMS, satisfied by lms_reader.py.
+    "scr/stores/library/lms_ports.py": "library_contract",
     "scr/stores/library/management.py": "library_core",
     "scr/stores/library/medmo_prompt_tokenizer.py": "prompt_budget_governance",
     "scr/stores/library/neighbors.py": "library_retrieval",
@@ -2574,6 +2578,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/frappe_native_reader.py": "raven",
     # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
     "scr/integrations/lms_contract.py": "raven",
+    # M13: the signed LMS bridge client; imports only raven and platform.
+    "scr/integrations/lms_reader.py": "raven",
     "scr/integrations/raven_multimodal.py": "raven",
     "scr/integrations/raven_native_history.py": "raven",
     "scr/integrations/raven_native_source.py": "raven",
@@ -2611,6 +2617,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/qdrant.py": "library",
     "scr/stores/library/semantic_ingestion.py": "library",
     "scr/stores/library/source_spans.py": "library",
+    "scr/stores/library/lms_ports.py": "library",
     "scr/stores/library/storage.py": "library",
     "scr/stores/library/worker.py": "library",
 
