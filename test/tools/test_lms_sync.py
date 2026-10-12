@@ -24,6 +24,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import scr.stores.documents.extraction as extraction
+import tools.lms_sync.__main__ as cli
 from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob
 from scr.integrations.lms_contract import LmsCatalogPage
@@ -47,7 +48,6 @@ from test.scr.stores.library.test_lms_sync import (
     _MemoryHybridStore,
     pdf_bytes,
 )
-import tools.lms_sync.__main__ as cli
 from tools.lms_sync.__main__ import EXIT_FAILED, EXIT_OK, EXIT_QUEUED_UNRECORDED, EXIT_REFUSED, main
 from tools.lms_sync.operations import (
     MEASURED_CHARS_PER_CHUNK,
