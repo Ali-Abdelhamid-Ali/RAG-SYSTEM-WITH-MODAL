@@ -70,6 +70,36 @@ LMS_SYNC_APPROVER = "lms-sync"
 # an unreadable page instead of refusing the whole file; it is chosen by the
 # core for an LMS-mirrored resource only, never by a caller.
 ExtractionPolicy = Literal["strict", "lms_tolerant"]
+# The version of the ``lms_tolerant`` extraction policy: the loaders' page
+# and file thresholds (``scr/stores/documents/extraction.py``) and what they
+# accept.  Bump it whenever a change there could turn a refusal into an
+# acceptance: every LMS version records it (its extraction manifest on
+# success, a refusal record on an extraction refusal), and the next sync
+# stages again every LMS resource whose latest attempt was refused under an
+# older version, even though its LMS content did not change (M13 F3).
+#
+#   1  the T12 policy (no record: every refusal made before F3 counts as 1)
+#   2  the 100-letter file floor applies only when pages were left out
+#      (T17, ``bc01409``)
+LMS_EXTRACTION_POLICY_VERSION = 2
+# The ``failure_code`` of an extraction refusal: the closed
+# ``DocumentExtractionRejected`` codes (pinned equal by a test).  Only these
+# are retried after a policy change; a fetch, embedding or contract failure
+# has its own retry rule in the sync.
+LMS_EXTRACTION_FAILURE_CODES: FrozenSet[str] = frozenset({
+    "extraction_rejected",
+    "extraction_invalid_document",
+    "extraction_unsupported_content",
+    "extraction_resource_limit",
+    "extraction_timeout",
+    "extraction_quality_uncertain",
+    "extraction_needs_review",
+})
+# ``format`` of the record the core keeps on an LMS version whose extraction
+# was refused (``rag_library_versions.extraction_manifest``).  It holds no
+# text and no chunk: only the policy, its version, the failure code and an
+# operator's retry request.  It is never a retained extraction snapshot.
+LMS_EXTRACTION_REFUSAL_FORMAT = "library-extraction-refusal-v1"
 
 
 @dataclass(frozen=True, slots=True)

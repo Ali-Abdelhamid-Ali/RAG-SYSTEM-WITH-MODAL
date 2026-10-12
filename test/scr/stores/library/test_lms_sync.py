@@ -847,3 +847,369 @@ def test_a_catalogue_that_would_withdraw_most_of_the_library_is_refused_unless_c
 
     report = env.service.run_full_sync(confirm_mass_withdrawal=True)
     assert report.withdrawn == count
+
+
+# --------------------------------------------------------------------------
+# M13 F3: an extraction refusal is retried after an extraction policy change
+# --------------------------------------------------------------------------
+
+import inspect  # noqa: E402
+
+import scr.stores.library.core as library_core  # noqa: E402
+import scr.stores.library.lms_sync as lms_sync_module  # noqa: E402
+import scr.stores.library.pipeline as library_pipeline  # noqa: E402
+from scr.stores.documents.extraction import DocumentExtractionRejected  # noqa: E402
+from scr.stores.library.contracts import (  # noqa: E402
+    LMS_EXTRACTION_FAILURE_CODES,
+    LMS_EXTRACTION_POLICY_VERSION,
+    LMS_EXTRACTION_REFUSAL_FORMAT,
+    LibraryAccessDenied,
+)
+
+# Two short pages, every one readable, under 100 letters in all: below the
+# file floor, which policy 2 (T17, ``bc01409``) applies only when a page was
+# left out.  The T17 bench files were exactly this shape.
+SHORT_CLEAN = pdf_bytes(["Optic nerve fibres cross at the chiasm.", "Raised pressure damages the nerve."])
+
+
+def test_the_extraction_failure_codes_are_the_extraction_refusal_codes() -> None:
+    assert LMS_EXTRACTION_FAILURE_CODES == DocumentExtractionRejected._SAFE_CODES
+
+
+def test_the_extraction_policy_version_is_bumped_with_its_thresholds() -> None:
+    """Changing a tolerant threshold without bumping ``LMS_EXTRACTION_POLICY_VERSION`` fails here.
+
+    The version is what makes the next sync retry what an older policy
+    refused; a threshold change it does not record would never reach the
+    resources already refused.  Update the expected pair together.
+    """
+
+    thresholds = (
+        extraction.MIN_READABLE_PAGE_LETTERS, extraction.MIN_PAGE_LETTER_RATIO, extraction.MIN_PAGE_WORD_RATIO,
+        extraction.MAX_PRESENTATION_FORM_RATIO, extraction.MIN_MOJIBAKE_PAIRS, extraction.MIN_FILE_READABLE_LETTERS,
+        extraction.MIN_FILE_READABLE_PAGE_FRACTION, tuple(sorted(extraction.LMS_PAGE_SKIP_REASONS)),
+    )
+    assert (LMS_EXTRACTION_POLICY_VERSION, thresholds) == (2, (
+        15, 0.35, 0.3, 0.1, 3, 100, 0.1,
+        ("low_letter_ratio", "low_word_ratio", "mojibake", "no_text", "presentation_forms", "quality_uncertain",
+         "replacement_character", "too_short", "unreadable_page"),
+    ))
+    # Policy 2 itself: a short file with no page left out is read in full.
+    assert "skipped and letters < MIN_FILE_READABLE_LETTERS" in inspect.getsource(extraction._tolerant_result)
+
+
+def _refusal(env, version_id) -> dict | None:
+    with env.factory.begin() as session:
+        manifest = session.get(RagLibraryVersion, version_id).extraction_manifest
+    return None if manifest is None else json.loads(manifest)
+
+
+def _use_policy(monkeypatch, version: int) -> None:
+    for module in (library_core, lms_sync_module, library_pipeline):
+        monkeypatch.setattr(module, "LMS_EXTRACTION_POLICY_VERSION", version)
+
+
+def test_a_file_refused_by_an_older_policy_is_retried_by_the_next_sync_and_indexed(env, monkeypatch) -> None:
+    """The T17 case: three short, fully readable files stayed ``needs_review`` after the floor was fixed."""
+
+    # Policy 1 as it behaved on the bench: the file floor applied to every file.
+    original_result = extraction._tolerant_result
+
+    def policy_1(documents, skipped, page_count):
+        letters = sum(1 for document in documents for character in document.page_content if character.isalpha())
+        if documents and letters < extraction.MIN_FILE_READABLE_LETTERS:
+            raise DocumentExtractionRejected("LMS file has too little readable text", code="extraction_needs_review")
+        return original_result(documents, skipped, page_count)
+
+    _use_policy(monkeypatch, 1)
+    monkeypatch.setattr(extraction, "_tolerant_result", policy_1)
+    env.lms.files["F-2"] = _File("Short deck.pdf", PDF, SHORT_CLEAN)
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    deck = _resources(env)["File:F-2"]
+    (refused,) = _versions(env, deck.id)
+    assert deck.publication_state == "draft"
+    assert _refusal(env, refused.id) == {
+        "format": LMS_EXTRACTION_REFUSAL_FORMAT, "extraction_policy": "lms_tolerant",
+        "extraction_policy_version": 1, "failure_code": "extraction_needs_review",
+    }
+    # Under the same policy the refusal waits for the LMS content to change.
+    report = env.service.run_full_sync()
+    assert report.staged == 0 and len(_versions(env, deck.id)) == 1
+
+    # The fix ships (policy 2): the next sync stages it again, unchanged in the LMS.
+    _use_policy(monkeypatch, 2)
+    monkeypatch.setattr(extraction, "_tolerant_result", original_result)
+    _queue(env)
+    _drain(env)
+    deck = _resources(env)["File:F-2"]
+    versions = _versions(env, deck.id)
+    assert len(versions) == 2 and versions[0].state == "deleted"
+    assert deck.publication_state == "published" and deck.active_version_id == versions[1].id
+    manifest = json.loads(versions[1].extraction_manifest)
+    assert manifest["extraction_policy_version"] == 2 and manifest["skipped_pages"] == []
+    assert env.service.run_full_sync().staged == 0
+
+
+def test_a_refusal_under_the_current_policy_is_not_retried(env) -> None:
+    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    scan = _resources(env)["File:F-2"]
+    (version,) = _versions(env, scan.id)
+    record = _refusal(env, version.id)
+    assert record["format"] == LMS_EXTRACTION_REFUSAL_FORMAT
+    assert record["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+    for _ in range(2):
+        report = env.service.run_full_sync()
+        assert report.staged == 0 and report.unchanged >= 1
+    assert len(_versions(env, scan.id)) == 1
+
+
+def test_a_refusal_recorded_before_the_policy_version_is_retried_once(env) -> None:
+    """A ``needs_review`` from before F3 has no record: it counts as policy 1, retried once."""
+
+    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    scan = _resources(env)["File:F-2"]
+    (version,) = _versions(env, scan.id)
+    with env.factory.begin() as session:
+        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
+
+    assert env.service.run_full_sync().staged == 1
+    _drain(env)
+    versions = _versions(env, scan.id)
+    assert len(versions) == 2
+    assert _refusal(env, versions[1].id)["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+    # Refused again under the current policy: no loop.
+    assert env.service.run_full_sync().staged == 0
+    assert len(_versions(env, scan.id)) == 2
+
+
+def test_an_operator_retry_restages_a_refusal_once_under_the_same_policy(env) -> None:
+    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    scan = _resources(env)["File:F-2"]
+    with env.factory.begin() as session:
+        assert LibraryRepository(session).request_lms_extraction_retry(actor=lms_sync_actor()) == 1
+    (version,) = _versions(env, scan.id)
+    assert _refusal(env, version.id)["retry_requested"] is True
+
+    assert env.service.run_full_sync().staged == 1
+    _drain(env)
+    versions = _versions(env, scan.id)
+    assert len(versions) == 2 and "retry_requested" not in _refusal(env, versions[1].id)
+    assert env.service.run_full_sync().staged == 0
+
+
+def test_only_the_sync_s_own_versions_get_a_refusal_record_and_a_retry_request(env) -> None:
+    # A healthy LMS resource has nothing to retry; only a moderator may ask.
+    _queue(env)
+    _drain(env)
+    with env.factory.begin() as session:
+        repository = LibraryRepository(session)
+        assert repository.request_lms_extraction_retry(actor=lms_sync_actor()) == 0
+        with pytest.raises(LibraryAccessDenied):
+            repository.request_lms_extraction_retry(actor=LibraryActor("student", frozenset(), frozenset({COURSE_REF})))
+    # A version the sync did not create is strict: its refusal is not recorded.
+    env.lms.files["F-1"] = _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD_2, GOOD]), modified=MODIFIED + timedelta(days=2))
+    assert env.service.run_full_sync().staged == 1
+    slides = _resources(env)["File:F-1"]
+    latest = _versions(env, slides.id)[-1]
+    with env.factory.begin() as session:
+        session.execute(
+            text("UPDATE rag_library_versions SET created_by_user_id = :who WHERE id = :id"),
+            {"who": MODERATOR.owner_user_id, "id": latest.id},
+        )
+        repository = LibraryRepository(session)
+        job = session.scalars(select(RagLibraryJob).where(RagLibraryJob.version_id == latest.id)).one()
+        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job.id}))
+        repository.fail_job(
+            job_id=claim.id, lease_fence=claim.lease_fence, failure_code="extraction_needs_review", retryable=False,
+        )
+    assert _refusal(env, latest.id) is None
+
+
+# --------------------------------------------------------------------------
+# M13 F3 review: the refusal record is not a manifest, and every retry is bounded
+# --------------------------------------------------------------------------
+
+
+def _refused_scan(env):
+    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    scan = _resources(env)["File:F-2"]
+    (version,) = _versions(env, scan.id)
+    assert _refusal(env, version.id)["format"] == LMS_EXTRACTION_REFUSAL_FORMAT
+    return scan, version
+
+
+def _request_retry(env) -> int:
+    with env.factory.begin() as session:
+        return LibraryRepository(session).request_lms_extraction_retry(actor=lms_sync_actor())
+
+
+def _file_reads(env, name: str) -> int:
+    return sum(1 for read in env.lms.reads if read == ("file", name))
+
+
+def test_the_preview_of_a_refused_lms_version_has_no_chunk_and_is_not_a_conflict(env) -> None:
+    """A refusal record shares ``extraction_manifest`` but is no manifest: the preview stays 200, empty."""
+
+    scan, version = _refused_scan(env)
+
+    def preview():
+        with env.factory.begin() as session:
+            return LibraryRepository(session).get_version_preview(
+                actor=lms_sync_actor(), resource_id=scan.id, version_id=version.id,
+            )
+
+    before = preview()
+    assert (before.chunks, before.truncated, before.chunking, before.chunking_fingerprint) == ((), False, None, None)
+    assert before.preview_text == "" and before.text_digest is None
+    assert _request_retry(env) == 1
+    after = preview()
+    assert (after.chunks, after.chunking) == ((), None)
+    # The reader still refuses a manifest that is neither a retained one nor a refusal record.
+    with pytest.raises(LibraryConflict, match="preview chunk manifest is invalid"):
+        LibraryRepository._preview_chunks(
+            extraction_manifest=json.dumps({"format": "library-extraction-refusal-v0"}), extracted_text=None, limit=10,
+        )
+    assert library_core._retained_extraction_manifest(_refusal_text(env, version.id)) is None
+
+
+def _refusal_text(env, version_id) -> str | None:
+    with env.factory.begin() as session:
+        return session.get(RagLibraryVersion, version_id).extraction_manifest
+
+
+def test_an_extraction_history_does_not_use_up_the_transient_restage_bound(env) -> None:
+    """Refused, retried and refused again, then a transient failure: the next sync still restages."""
+
+    scan, _ = _refused_scan(env)
+    assert _request_retry(env) == 1
+    assert env.service.run_full_sync().staged == 1
+    _drain(env)
+    assert _request_retry(env) == 1
+    assert env.service.run_full_sync().staged == 1
+    third = _versions(env, scan.id)[-1]
+    with env.factory.begin() as session:
+        session.execute(
+            text(
+                "UPDATE rag_library_jobs SET state = 'failed', failure_code = 'embedding_unavailable', "
+                "lease_expires_at = NULL WHERE version_id = :version AND kind = 'index'"
+            ),
+            {"version": third.id},
+        )
+    assert len(_versions(env, scan.id)) == LMS_SYNC_MAX_RESTAGES  # three versions of the same bytes
+    with env.factory.begin() as session:
+        state = next(
+            row for row in LibraryRepository(session).list_lms_resources(actor=lms_sync_actor())
+            if row.resource_id == scan.id
+        )
+    assert state.latest_original_streak == 1 and state.latest_extraction_refusal_streak == 0
+    report = env.service.run_full_sync()
+    assert report.staged == 1 and "lms_index_retry_exhausted" not in dict(report.failure_codes)
+
+
+def test_a_due_retry_whose_fetch_fails_is_spent_and_not_fetched_again(env) -> None:
+    scan, version = _refused_scan(env)
+    assert _request_retry(env) == 1
+    original_read = env.lms.file_bytes
+
+    def refuse(file, size, *, digest=None):
+        if file == "F-2":
+            env.lms.reads.append(("file", file))
+            raise RuntimeError("the bridge refused the file")
+        return original_read(file, size, digest=digest)
+
+    env.lms.file_bytes = refuse
+    reads = _file_reads(env, "F-2")
+    report = env.service.run_full_sync()
+    assert report.staged == 0 and dict(report.failure_codes).get("lms_file_rejected") == 1
+    assert _file_reads(env, "F-2") == reads + 1
+    record = _refusal(env, version.id)
+    assert "retry_requested" not in record
+    assert record["retry_spent_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+    for _ in range(2):
+        report = env.service.run_full_sync()
+        assert report.staged == 0 and "lms_file_rejected" not in dict(report.failure_codes)
+    assert _file_reads(env, "F-2") == reads + 1 and len(_versions(env, scan.id)) == 1
+
+    # An operator asks again once the LMS serves the file: it is fetched and staged.
+    env.lms.file_bytes = original_read
+    assert _request_retry(env) == 1
+    assert _refusal(env, version.id)["retry_spent_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+    assert env.service.run_full_sync().staged == 1
+
+
+def test_a_policy_retry_whose_fetch_fails_is_spent_until_the_policy_changes(env, monkeypatch) -> None:
+    scan, version = _refused_scan(env)
+    with env.factory.begin() as session:
+        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
+    original_read = env.lms.file_bytes
+
+    def refuse(file, size, *, digest=None):
+        if file == "F-2":
+            env.lms.reads.append(("file", file))
+            raise RuntimeError("the bridge refused the file")
+        return original_read(file, size, digest=digest)
+
+    env.lms.file_bytes = refuse
+    reads = _file_reads(env, "F-2")
+    env.service.run_full_sync()
+    env.service.run_full_sync()
+    assert _file_reads(env, "F-2") == reads + 1
+    assert _refusal(env, version.id) == {
+        "format": LMS_EXTRACTION_REFUSAL_FORMAT, "extraction_policy": "lms_tolerant",
+        "failure_code": "extraction_needs_review", "retry_spent_policy_version": LMS_EXTRACTION_POLICY_VERSION,
+    }
+    # A newer policy makes it due again.
+    _use_policy(monkeypatch, LMS_EXTRACTION_POLICY_VERSION + 1)
+    env.service.run_full_sync()
+    assert _file_reads(env, "F-2") == reads + 2
+
+
+def test_a_refusal_whose_record_was_not_kept_is_not_restaged_on_every_sync(env) -> None:
+    """No record twice in a row on the same bytes: the second is a retry, not a pre-F3 refusal."""
+
+    scan, version = _refused_scan(env)
+    with env.factory.begin() as session:
+        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
+    assert env.service.run_full_sync().staged == 1
+    _drain(env)
+    second = _versions(env, scan.id)[-1]
+    with env.factory.begin() as session:
+        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": second.id})
+    for _ in range(2):
+        report = env.service.run_full_sync()
+        assert report.staged == 0
+    assert len(_versions(env, scan.id)) == 2
+
+
+def test_the_retry_rule_on_its_own() -> None:
+    def state(**overrides):
+        values = dict(
+            latest_job_state="failed", latest_job_failure_code="extraction_needs_review",
+            latest_extraction_retry_requested=False, latest_extraction_retry_spent=False,
+            latest_extraction_policy_version=None, latest_extraction_refusal_streak=1,
+        )
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    due = lms_sync_module._extraction_retry_due
+    assert due(state()) is True
+    assert due(state(latest_extraction_refusal_streak=2)) is False
+    assert due(state(latest_extraction_policy_version=LMS_EXTRACTION_POLICY_VERSION - 1)) is True
+    assert due(state(latest_extraction_policy_version=LMS_EXTRACTION_POLICY_VERSION)) is False
+    assert due(state(latest_extraction_retry_spent=True)) is False
+    assert due(state(latest_extraction_retry_spent=True, latest_extraction_retry_requested=True)) is True
+    assert due(state(latest_job_failure_code="embedding_unavailable")) is False

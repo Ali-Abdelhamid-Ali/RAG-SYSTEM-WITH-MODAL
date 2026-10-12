@@ -19,17 +19,17 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from qdrant_client import QdrantClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 import scr.stores.documents.extraction as extraction
 import tools.lms_sync.__main__ as cli
 from scr.DB.models.base import utc_now
-from scr.DB.models.rag_library import RagLibraryJob
+from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.integrations.lms_contract import LmsCatalogPage
 from scr.stores.documents.extraction import DocumentExtractionUnavailable
-from scr.stores.library.contracts import LmsSyncTargets
+from scr.stores.library.contracts import LMS_EXTRACTION_POLICY_VERSION, LmsSyncTargets
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.lms_sync import LmsSyncService
 from scr.stores.library.pipeline import LibraryIndexPipeline
@@ -569,3 +569,78 @@ def test_a_refused_update_is_not_reported_with_the_older_serving_versions_pages(
     assert serving["number"] == 1 and serving["manifest"] is True
     assert serving["accepted_pages"] == [1, 3]
     assert serving["skipped_pages"] == [{"page_number": 2, "reason": "no_text"}]
+
+
+# --------------------------------------------------------------------------
+# M13 F3: run --retry-needs-review
+# --------------------------------------------------------------------------
+
+
+def test_retry_needs_review_without_yes_refuses_and_marks_nothing(tmp_path: Path, monkeypatch) -> None:
+    def must_not_queue(*args, **kwargs):
+        raise AssertionError("nothing may be queued or marked without --yes")
+
+    monkeypatch.setattr(cli, "request_full_sync", must_not_queue)
+    code, out, err = _cli(["run", "--retry-needs-review"], root=tmp_path, environ={"RAVEN_LMS_SYNC_ENABLED": "true"})
+    assert code == EXIT_REFUSED and out == ""
+    assert "--yes" in err and "GPU" in err and "needs_review" in err and "ولا اتعلّم أي مورد" in err
+    assert not (tmp_path / ".cache").exists()
+
+
+def test_retry_needs_review_with_yes_asks_for_the_retry(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    def queued(sessions, **kwargs):
+        calls.append(kwargs)
+        return {"format": "lms-sync-run-v1", "job": {"id": "j-1", "state": "pending"}, "extraction_retry_requested": 3}
+
+    monkeypatch.setattr(cli, "request_full_sync", queued)
+    code, out, err = _cli(["run", "--retry-needs-review", "--yes"], root=tmp_path, sessions=object(),
+                          environ={"RAVEN_LMS_SYNC_ENABLED": "true"})
+    assert code == EXIT_OK, err
+    assert calls == [{"retry_extraction_refusals": True}]
+    assert "needs_review" in err and ": 3" in out
+    # A plain run never asks for it.
+    calls.clear()
+    assert _cli(["run", "--yes"], root=tmp_path, sessions=object(), environ={"RAVEN_LMS_SYNC_ENABLED": "true"})[0] == EXIT_OK
+    assert calls == [{}]
+
+
+def test_run_retry_needs_review_restages_a_refused_file_once(stack) -> None:
+    stack.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    stack.lms.lessons["l2"].files = ["F-2"]
+    assert _cli(["run", "--yes"], root=stack.root, sessions=stack.factory,
+                environ={"RAVEN_LMS_SYNC_ENABLED": "true"})[0] == EXIT_OK
+    _drain(stack.worker)
+    # A plain run under the same policy does not touch it again.
+    assert _cli(["run", "--yes"], root=stack.root, sessions=stack.factory,
+                environ={"RAVEN_LMS_SYNC_ENABLED": "true"})[0] == EXIT_OK
+    _drain(stack.worker)
+    with stack.factory.begin() as session:
+        assert session.scalar(select(func.count()).select_from(RagLibraryVersion)
+                              .join(RagLibraryResource, RagLibraryResource.id == RagLibraryVersion.resource_id)
+                              .where(RagLibraryResource.lms_source_key == "File:F-2")) == 1
+
+    code, out, err = _cli(["run", "--retry-needs-review", "--yes"], root=stack.root, sessions=stack.factory,
+                          environ={"RAVEN_LMS_SYNC_ENABLED": "true"})
+    assert code == EXIT_OK, err
+    receipt = json.loads(sorted((stack.root / ".cache" / "lms-sync").glob("run-*.json"))[-1].read_text())
+    assert receipt["extraction_retry_requested"] == 1
+    _drain(stack.worker)
+    with stack.factory.begin() as session:
+        assert session.scalar(select(func.count()).select_from(RagLibraryVersion)
+                              .join(RagLibraryResource, RagLibraryResource.id == RagLibraryVersion.resource_id)
+                              .where(RagLibraryResource.lms_source_key == "File:F-2")) == 2
+
+    code, out, err = _cli(["report"], root=stack.root, sessions=stack.factory)
+    assert code == EXIT_OK, err
+    directory = stack.root / ".cache" / "lms-sync"
+    report = json.loads(next(path for path in directory.glob("report-*.json") if "samples" not in path.name).read_text())
+    scan = next(item for item in report["resources"] if item["title"] == "Scan.pdf")
+    # Refused again under the current policy: still needs_review, said with its policy version.
+    assert scan["category"] == "needs_review" and scan["version"]["number"] == 2
+    assert scan["manifest"] == "not_recorded" and scan["manifest_reason"] == "extraction_refused"
+    assert scan["extraction_policy_version"] == scan["current_extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
+    assert "extraction_retry_requested" not in scan and "skipped_pages" not in scan
+    readable = next(item for item in report["resources"] if item["title"] == "Optic nerve.pdf")
+    assert readable["manifest"] is True and readable["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION

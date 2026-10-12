@@ -9,6 +9,8 @@ hand it a fake reader or a scratch database:
   never reaches the model gateway.  The chunk and embedding-time figures are
   **estimates** (see ``PlanAssumptions``), not measurements.
 * ``request_full_sync(session_factory)`` -- queues one full ``lms_sync`` job
+  (with ``retry_extraction_refusals``, first marks every extraction-refused
+  LMS resource for one retry)
   through ``LibraryRepository.request_lms_sync`` (the call the notify route's
   requester makes) and, in the same transaction, makes it due now: a pending
   notice-debounced job it merges into is brought forward too.  It returns the
@@ -21,8 +23,9 @@ hand it a fake reader or a scratch database:
   component, accepted and skipped pages with their closed reasons (from the
   latest version's extraction manifest), plus at most ``SAMPLE_CHUNKS`` chunk
   texts returned **separately**, for the 0600 sample file only.  A refused
-  extraction (``extraction_needs_review``) stores no manifest -- the worker
-  hands its skipped pages to the trace only -- so the report says
+  extraction (``extraction_needs_review``) stores no page manifest -- the worker
+  hands its skipped pages to the trace only, and the core keeps only a
+  refusal record with the extraction policy version (M13 F3) -- so the report says
   ``"manifest": "not_recorded"`` for it rather than show an older version's
   pages as the latest attempt; the serving version, when it is an older one,
   is reported separately under ``serving_version``.
@@ -55,7 +58,11 @@ from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryVersion
 from scr.helper import RAG_CHUNK_OVERLAP_TOKENS, RAG_CHUNK_TOKENS
 from scr.stores.documents.html_text import LessonBodyRejected, build_lesson_notes_file
-from scr.stores.library.contracts import LMS_SYNC_JOB_KIND
+from scr.stores.library.contracts import (
+    LMS_EXTRACTION_POLICY_VERSION,
+    LMS_EXTRACTION_REFUSAL_FORMAT,
+    LMS_SYNC_JOB_KIND,
+)
 from scr.stores.library.core import LibraryRepository, LmsResourceState
 from scr.stores.library.lms_sync import lms_sync_actor
 
@@ -329,7 +336,9 @@ def plan_summary_ar(plan: Mapping[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def request_full_sync(session_factory: Callable[[], Session]) -> dict[str, Any]:
+def request_full_sync(
+    session_factory: Callable[[], Session], *, retry_extraction_refusals: bool = False,
+) -> dict[str, Any]:
     """Queue one full sync due now and return the facts of the job it wrote.
 
     One transaction: ``request_lms_sync`` either creates the pending job
@@ -339,11 +348,23 @@ def request_full_sync(session_factory: Callable[[], Session]) -> dict[str, Any]:
     delay the run the operator asked for.  The facts are taken from that
     same transaction, so a worker claiming the job right after the commit
     cannot make the receipt lose it.
+
+    ``retry_extraction_refusals`` (``run --retry-needs-review``, M13 F3)
+    first marks, in the same transaction, every LMS resource whose latest
+    attempt was refused by extraction (``needs_review`` and the other
+    extraction refusals) for one retry
+    (``LibraryRepository.request_lms_extraction_retry``), so the sync this
+    queues stages each of them again even though its LMS content and the
+    extraction policy are unchanged.  The receipt says how many were marked.
     """
 
     session = session_factory()
     try:
-        job = LibraryRepository(session).request_lms_sync(targets=None, delay_seconds=0)
+        repository = LibraryRepository(session)
+        marked = (
+            repository.request_lms_extraction_retry(actor=lms_sync_actor()) if retry_extraction_refusals else None
+        )
+        job = repository.request_lms_sync(targets=None, delay_seconds=0)
         now = utc_now()
         if job.available_at is None or job.available_at > now:
             job.available_at = now
@@ -355,7 +376,10 @@ def request_full_sync(session_factory: Callable[[], Session]) -> dict[str, Any]:
         raise
     finally:
         session.close()
-    return {"format": "lms-sync-run-v1", "job": facts}
+    receipt: dict[str, Any] = {"format": "lms-sync-run-v1", "job": facts}
+    if marked is not None:
+        receipt["extraction_retry_requested"] = marked
+    return receipt
 
 
 # ---------------------------------------------------------------------------
@@ -492,6 +516,10 @@ def _manifest_facts(manifest_text: str | None) -> tuple[dict[str, Any], list[dic
         return {"manifest": "invalid"}, []
     if not isinstance(manifest, dict):
         return {"manifest": "invalid"}, []
+    if manifest.get("format") == LMS_EXTRACTION_REFUSAL_FORMAT:
+        # The core's record of an extraction refusal (M13 F3): no pages, no
+        # chunks -- only the policy version that refused it.
+        return {"manifest": False, **_policy_facts(manifest)}, []
     chunks = manifest.get("chunks") if isinstance(manifest.get("chunks"), list) else []
     skipped = [
         {"page_number": item["page"] + 1, "reason": item["reason"]}
@@ -512,6 +540,7 @@ def _manifest_facts(manifest_text: str | None) -> tuple[dict[str, Any], list[dic
     return {
         "manifest": True,
         "extraction_policy": manifest.get("extraction_policy", "strict"),
+        **_policy_facts(manifest),
         "source_page_count": page_count,
         "accepted_page_count": len(accepted),
         "accepted_pages": accepted,
@@ -520,6 +549,21 @@ def _manifest_facts(manifest_text: str | None) -> tuple[dict[str, Any], list[dic
         "skipped_reasons": dict(sorted(Counter(item["reason"] for item in skipped).items())),
         "chunk_count": len(chunks),
     }, [record for record in chunks if isinstance(record, dict)]
+
+
+def _policy_facts(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """The extraction policy version a manifest or refusal record names, and a retry request."""
+
+    if manifest.get("extraction_policy") != "lms_tolerant":
+        return {}
+    version = manifest.get("extraction_policy_version")
+    facts: dict[str, Any] = {
+        "extraction_policy_version": version if isinstance(version, int) and not isinstance(version, bool) else None,
+        "current_extraction_policy_version": LMS_EXTRACTION_POLICY_VERSION,
+    }
+    if manifest.get("retry_requested") is True:
+        facts["extraction_retry_requested"] = True
+    return facts
 
 
 def _sample(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -593,7 +637,8 @@ def collect_report(session_factory: Callable[[], Session]) -> tuple[dict[str, An
                 chosen = ordered[0]
             facts, chunks = _manifest_facts(None if chosen is None else chosen.extraction_manifest)
             if chosen is not None and facts["manifest"] is False:
-                facts = {"manifest": "not_recorded", "manifest_reason": _unrecorded_reason(state)}
+                policy = {key: value for key, value in facts.items() if key != "manifest"}
+                facts = {"manifest": "not_recorded", "manifest_reason": _unrecorded_reason(state), **policy}
             serving = None
             if chosen is not None and state.active_version_id is not None and state.active_version_id != chosen.id:
                 active = next((version for version in ordered if version.id == state.active_version_id), None)
