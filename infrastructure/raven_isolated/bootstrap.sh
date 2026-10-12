@@ -334,7 +334,11 @@ fi
 # manifest owns only bridge Python code; it never copies runtime config,
 # keyrings, site data, or any Raven source.  The staged WSGI body guard is
 # deliberately excluded both here and in the initial archive until a separate
-# ingress decision wires it in.
+# ingress decision wires it in.  Every other Python file of the bridge
+# package is listed: native_reader.py and lms_entry.py import lms_read at
+# module level and hooks.py names lms_sync_notify and identity_retirement by
+# dotted path, so one missing file is an ImportError in a bench process
+# (test_bootstrap.py pins this list to the package by set equality).
 bridge_source_root=/workspace/raven-chat-bridge
 bridge_runtime_root=apps/raven_chat_bridge
 bridge_python_files=(
@@ -342,7 +346,11 @@ bridge_python_files=(
   raven_chat_bridge/__init__.py
   raven_chat_bridge/events.py
   raven_chat_bridge/hooks.py
+  raven_chat_bridge/identity_retirement.py
   raven_chat_bridge/lms_entry.py
+  raven_chat_bridge/lms_fixture.py
+  raven_chat_bridge/lms_read.py
+  raven_chat_bridge/lms_sync_notify.py
   raven_chat_bridge/library_actions.py
   raven_chat_bridge/library_fixture.py
   raven_chat_bridge/library_selection.py

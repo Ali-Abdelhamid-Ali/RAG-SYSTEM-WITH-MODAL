@@ -226,3 +226,31 @@ def test_service_auth_source_copy_excludes_regenerated_packaging_artifacts(tmp_p
         text=True,
     )
     assert missing.returncode != 0
+
+
+def test_bridge_source_manifest_is_every_bridge_python_file_but_the_staged_guard() -> None:
+    """The restart refresh copies only the listed files into the bench volume.
+
+    A bridge module missing from the list stays absent (or stale) on the bench
+    while hooks.py and its importers already name it, so the bench processes
+    fail with ImportError after a restart (lms_read, lms_sync_notify,
+    identity_retirement and lms_fixture were missing until 2026-10-12).  Set
+    equality, so a new module or a stale entry both fail here.
+    """
+
+    bridge_root = ROOT / "infrastructure/frappe_raven_chat_bridge"
+    package = sorted(
+        path.relative_to(bridge_root).as_posix()
+        for path in (bridge_root / "raven_chat_bridge").rglob("*.py")
+        if "__pycache__" not in path.parts
+    )
+    assert "raven_chat_bridge/lms_read.py" in package  # anti-vacuity
+    manifest_block = BOOTSTRAP.split("bridge_python_files=(", 1)[1].split(")", 1)[0]
+    manifest = [line.strip() for line in manifest_block.splitlines() if line.strip()]
+    assert len(manifest) == len(set(manifest))
+    # The only documented exclusion: the staged WSGI body guard (see the
+    # comment above the manifest and the initial archive's --exclude).
+    excluded = {"raven_chat_bridge/wsgi_s2s_guard.py"}
+    assert set(manifest) == (set(package) - excluded) | {"setup.py"}
+    for name in manifest:
+        assert (bridge_root / name).is_file(), name
