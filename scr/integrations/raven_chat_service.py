@@ -53,12 +53,14 @@ from scr.integrations.raven_job_contract import (
 from scr.integrations.raven_job_service import (
     RavenJobQueueFull,
     RavenJobServiceError,
+    load_native_course_selection,
 )
+from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
-from scr.integrations.library_api import resolve_native_library_selection
+from scr.integrations.library_api import resolve_native_library_selection, resolve_saved_course_selection
 from scr.integrations.service_auth import (
     require_claims,
     require_service_request,
@@ -2081,27 +2083,66 @@ async def mounted_raven_job(
         ):
             raise HTTPException(status_code=409, detail="native_source_conflict")
         library_selection = None
-        if payload.library_selection is not None:
-            images = ()
-            if payload.image_attachment_id is not None:
-                image_reference = await anyio.to_thread.run_sync(
-                    partial(
-                        lifecycle.resolve_image_reference,
-                        access=access,
-                        channel_id=payload.channel_id,
-                        question_message_id=source.message_id,
-                        question_source_revision=source.source_revision,
-                        attachment_id=payload.image_attachment_id,
-                    )
+        assistant_turn = False
+        image_needs_course = False
+
+        async def selected_images() -> tuple:
+            if payload.image_attachment_id is None:
+                return ()
+            image_reference = await anyio.to_thread.run_sync(
+                partial(
+                    lifecycle.resolve_image_reference,
+                    access=access,
+                    channel_id=payload.channel_id,
+                    question_message_id=source.message_id,
+                    question_source_revision=source.source_revision,
+                    attachment_id=payload.image_attachment_id,
                 )
-                # The bridge reader binds its response to the same source,
-                # but keep this API boundary explicit before freezing it.
-                if (
-                    getattr(image_reference, "source_message_id", None) != source.message_id
-                    or getattr(image_reference, "source_revision", None) != source.source_revision
-                ):
-                    raise HTTPException(status_code=409, detail="native_image_source_conflict")
-                images = (image_reference,)
+            )
+            # The bridge reader binds its response to the same source,
+            # but keep this API boundary explicit before freezing it.
+            if (
+                getattr(image_reference, "source_message_id", None) != source.message_id
+                or getattr(image_reference, "source_revision", None) != source.source_revision
+            ):
+                raise HTTPException(status_code=409, detail="native_image_source_conflict")
+            return (image_reference,)
+
+        if payload.library_selection is None:
+            # M13 T15: the no-patch bridge sends no selection; the student
+            # chose courses with chat commands instead.  A command is answered
+            # by the dispatcher itself (no selection, binding untouched).  A
+            # question takes the conversation's chosen courses, authorized
+            # here by the same validator; when that choice cannot be honoured
+            # as it stands, the job is accepted as an assistant turn (the
+            # decision is stored on it) and the dispatcher tells the student
+            # what changed -- never a plain-chat answer instead.  An image is
+            # read only inside a chosen course; sent with none chosen, it gets
+            # the fixed "choose a course first" reply instead of being dropped.
+            # A text question in a conversation that chose nothing stays plain
+            # chat, as before.
+            session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
+            saved = None
+            if session_factory is not None:
+                saved = await anyio.to_thread.run_sync(partial(
+                    load_native_course_selection, session_factory,
+                    owner_user_id=source.owner_user_id, site=source.site,
+                    channel_id=source.conversation_channel_id,
+                ))
+            command = parse_assistant_command(source.content)
+            if command is not None and (not command.bare or (saved is not None and saved.menu)):
+                assistant_turn = True
+            elif saved is not None and saved.selected:
+                library_selection = await resolve_saved_course_selection(
+                    request, owner_user_id=source.owner_user_id,
+                    course_keys=saved.selected, images=await selected_images(),
+                )
+                assistant_turn = library_selection is None
+            elif payload.image_attachment_id is not None:
+                assistant_turn = True
+                image_needs_course = True
+        else:
+            images = await selected_images()
             selection_request = payload.library_selection
             if selection_request.courses:
                 from scr.DB.schemas.native_library import NativeLibraryCourseSelection
@@ -2121,9 +2162,14 @@ async def mounted_raven_job(
                     private_resource_ids=selection_request.private_resource_ids,
                     images=images,
                 )
-        accepted = await lifecycle.accept_verified_source(
-            source, library_selection=library_selection
-        )
+        if image_needs_course:
+            accepted = await lifecycle.accept_verified_source(source, assistant_turn=True, image_needs_course=True)
+        elif assistant_turn:
+            accepted = await lifecycle.accept_verified_source(source, assistant_turn=True)
+        else:
+            accepted = await lifecycle.accept_verified_source(
+                source, library_selection=library_selection
+            )
         return accepted
     except (RavenNativeSourceDenied, RavenNativeSourceUnavailable) as exc:
         # Raised by the source and image resolvers.  A denied source leaves no

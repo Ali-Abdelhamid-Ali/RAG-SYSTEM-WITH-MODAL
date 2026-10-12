@@ -56,6 +56,16 @@ from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment,
     library_runtime_enabled_from_environment,
 )
+# Same slice (``answering``): the student's course commands (M13 T15).
+from scr.integrations.assistant_commands import (
+    IMAGE_NEEDS_COURSE,
+    LIBRARY_UNAVAILABLE,
+    SELECTION_UNRESOLVED,
+    AssistantTurn,
+    execute_assistant_command,
+    parse_assistant_command,
+    unavailable_selection_turn,
+)
 from scr.integrations.model_telemetry import (
     InputAttachmentSnapshot,
     ModelInvocation,
@@ -96,7 +106,7 @@ from scr.trace_export import (
     running_job_trace_sink,
 )
 from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings
-from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
@@ -122,6 +132,8 @@ from scr.stores.library.answer_contract import (
     structured_answer_json_schema,
 )
 from scr.DB.crud.jobs import (
+    ASSISTANT_TURN_IMAGE_REASON,
+    ASSISTANT_TURN_REASONS,
     PreDispatchRescheduleResult,
     RagChatJobNativeStore,
     RagChatJobRepository,
@@ -146,6 +158,10 @@ NATIVE_LIBRARY_TRANSIENT_RETRY_DELAY_SECONDS = 2.0
 #: dispatcher process: a restart or a second dispatcher can grant at most this
 #: many more, still inside the durable cold-start time budget.
 MAX_COLD_UPSTREAM_DEFERRALS = 2
+
+# M13 T15: a course-command reply is model-free, like a clarification.  Its
+# decision records the plain-chat prompt version: no library prompt was built.
+ASSISTANT_TURN_PROMPT_VERSION = "raven-native-answer-v1"
 # This is deliberately a fixed profile contract.  The deadline is derived
 # from the durable acceptance timestamp, never from a worker claim or retry.
 NATIVE_LIBRARY_END_TO_END_SECONDS = 600.0
@@ -508,12 +524,18 @@ class RavenJobService:
         source: Any,
         *,
         library_selection: "NativeLibrarySelection | None" = None,
+        assistant_turn: bool = False,
+        image_needs_course: bool = False,
     ) -> RavenJobAccepted:
         """Accept only a source already proven by the native Raven adapter.
 
         This is intentionally unavailable until an explicitly injected native
         ledger store is present. It must never silently recreate the legacy
-        Chat/Message projection from a native source.
+        Chat/Message projection from a native source.  ``assistant_turn``
+        (M13 T15) accepts a message the dispatcher answers itself, with no
+        selection and no change to the conversation's material binding;
+        ``image_needs_course`` marks one whose image arrived before any course
+        was chosen.  The acceptor stores the decision on the job.
         """
 
         if not isinstance(source, VerifiedRavenSource):
@@ -523,6 +545,15 @@ class RavenJobService:
         from scr.DB.schemas.native_library import NativeLibrarySelection
         if library_selection is not None and not isinstance(library_selection, NativeLibrarySelection):
             raise RavenJobServiceError("native_library_selection_invalid")
+        if not isinstance(assistant_turn, bool) or (assistant_turn and library_selection is not None):
+            raise RavenJobServiceError("native_library_selection_invalid")
+        # Passed only when set, so an acceptor without the keyword keeps
+        # accepting every ordinary message unchanged.
+        if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
+            raise RavenJobServiceError("native_library_selection_invalid")
+        turn_arguments: dict[str, bool] = {"assistant_turn": True} if assistant_turn else {}
+        if image_needs_course:
+            turn_arguments["image_needs_course"] = True
         if self._native_acceptor_factory is None:
             raise RavenJobServiceError("native_source_not_enabled")
         job_id = deterministic_job_id(
@@ -566,6 +597,7 @@ class RavenJobService:
                 trace_id=acceptance_span.trace_id,
                 traceparent=acceptance_span.traceparent,
                 library_selection=library_selection,
+                **turn_arguments,
             )
 
         # The accepted child span, rather than a caller-provided header, is
@@ -658,6 +690,23 @@ class NativeRavenConversationStateStore:
                     # title stays authoritative outside this state record.
                     enable_default_title=source.source_title is None,
                 )
+
+
+def load_native_course_selection(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str,
+) -> Any:
+    """The courses one conversation chose by chat command (M13 T15).
+
+    Read by acceptance (``POST /v1/raven/jobs``) to rebuild the selection of a
+    question the bridge sent without one.  Returns the empty state for a
+    conversation that chose nothing.
+    """
+
+    return RagChatJobNativeStore(session_factory).load_course_selection(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+    )
 
 
 def _native_history_for_selection_epoch(
@@ -803,9 +852,14 @@ class NativeRavenJobGenerationHandler:
         max_provider_rejections: int = 3,
         max_pre_dispatch_elapsed_seconds: float = 900.0,
         trace_sink: JobTraceSink | None = None,
+        course_catalog: Any | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._chat = chat_service
+        # M13 T15: the student's selectable courses, for the course commands.
+        # ``None`` (no library runtime) answers a command with a fixed
+        # "unavailable" line instead of guessing.
+        self._course_catalog = course_catalog
         # M8.1: the search query is stored nowhere, so the trace sink keeps it
         # in process.  The null sink (tracing disabled) records nothing.
         self._trace_sink: JobTraceSink = trace_sink if trace_sink is not None else NULL_JOB_TRACE_SINK
@@ -960,10 +1014,19 @@ class NativeRavenJobGenerationHandler:
                 expected_digest=job.question_digest,
                 expected_source_revision=getattr(job, "source_revision", 0),
             )
+            # M13 T15: a course command, or a question whose chosen courses
+            # changed, is answered here with a fixed reply -- before memory,
+            # retrieval or any model call -- once the source is re-proven.
+            assistant_turn = await self._assistant_turn(job=job, access=access, source=source)
+            if assistant_turn is not None:
+                await self._persist_assistant_turn(job=job, access=access, lease=lease, turn=assistant_turn)
+                return
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
                 job=job,
-            ) | await self._failure_notice_reply_message_ids(access=access, job=job)
+            ) | await self._failure_notice_reply_message_ids(
+                access=access, job=job,
+            ) | await self._assistant_turn_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # Keep the current source intact and preserve old Raven rows
                 # for history/reload.  Only exclude replies known to belong to
@@ -1985,6 +2048,118 @@ class NativeRavenJobGenerationHandler:
             raise NativeRavenGenerationError("native failure-notice binding is invalid")
         return result
 
+    async def _assistant_turn_message_ids(
+        self, *, access: StudentAccessContext, job: Any
+    ) -> frozenset[str]:
+        """Course commands and their fixed replies; never prompt or summary input.
+
+        M13 T15: ``/مواد`` and its numbered list stay visible in Raven but are
+        not conversation content.  Compatibility fakes without the query omit it.
+        """
+
+        operation = getattr(self._native_store_factory(), "assistant_turn_message_ids", None)
+        if not callable(operation):
+            return frozenset()
+        result = await anyio.to_thread.run_sync(
+            partial(operation, access=access, site=job.site, channel_id=job.channel_id)
+        )
+        if not isinstance(result, frozenset) or not all(isinstance(value, str) for value in result):
+            raise NativeRavenGenerationError("native assistant-turn binding is invalid")
+        return result
+
+    async def _assistant_turn(
+        self, *, job: Any, access: StudentAccessContext, source: Any
+    ) -> AssistantTurn | None:
+        """The fixed reply this message gets instead of an answer, if any (M13 T15).
+
+        Acceptance decides, and stores the decision on the job as its
+        ``answer_reason`` marker (``ASSISTANT_TURN_REASONS``).  A marked job is
+        *always* answered here with a fixed reply, never by the model: the
+        dispatcher runs in another process with another environment, so it
+        never re-derives "is the choice fine after all?" into a plain answer.
+
+        * A course command (``/مواد``, ``/مادة 2``, ``/مادتي``, ``/الغاء``) is
+          answered here.  Bare numbers count as ``/مادة`` only when the job
+          carries no bridge selection and the conversation has a menu.
+        * A marked question: the image needed a course and none is chosen,
+          a chosen course was withdrawn, the choice outgrew one selection, or
+          the choice could not be scoped at all.  The student is told which.
+        * An unmarked question returns ``None`` and keeps the scope it was
+          accepted with -- including plain chat when the course was chosen
+          only after this question was accepted.
+        """
+
+        marked = getattr(job, "answer_reason", None) in ASSISTANT_TURN_REASONS
+        selection_json = getattr(job, "rag_library_selection_json", None)
+        command = parse_assistant_command(source.content)
+        if not marked and (command is None or (selection_json is not None and command.bare)):
+            return None
+        load = getattr(self._native_store_factory(), "load_course_selection", None)
+        if not callable(load):
+            return AssistantTurn(LIBRARY_UNAVAILABLE) if marked else None
+        state = await anyio.to_thread.run_sync(
+            partial(load, access=access, site=job.site, channel_id=job.channel_id)
+        )
+        if command is not None and (marked or not command.bare or state.menu):
+            if self._course_catalog is None:
+                return AssistantTurn(LIBRARY_UNAVAILABLE)
+            offered = await anyio.to_thread.run_sync(
+                partial(self._course_catalog.selectable_courses, owner_user_id=job.owner_user_id)
+            )
+            return execute_assistant_command(command, state, offered)
+        if not marked:
+            return None
+        if not state.selected:
+            if getattr(job, "answer_reason", None) == ASSISTANT_TURN_IMAGE_REASON:
+                return AssistantTurn(IMAGE_NEEDS_COURSE)
+            # The choice was cleared after this question was accepted: the
+            # question was meant for courses, so it is not answered without.
+            return unavailable_selection_turn(state, dropped_refs=(), over_limit=False)
+        if self._course_catalog is None:
+            return AssistantTurn(LIBRARY_UNAVAILABLE)
+        plan = await anyio.to_thread.run_sync(partial(
+            self._course_catalog.plan_course_selection,
+            owner_user_id=job.owner_user_id, course_keys=state.selected,
+        ))
+        if plan.dropped_refs or plan.over_limit:
+            return unavailable_selection_turn(
+                state, dropped_refs=plan.dropped_refs, over_limit=plan.over_limit,
+                offered_titles={course.ref: course.title for course in plan.kept},
+            )
+        return AssistantTurn(SELECTION_UNRESOLVED)
+
+    async def _persist_assistant_turn(
+        self, *, job: Any, access: StudentAccessContext, lease: Any, turn: AssistantTurn
+    ) -> None:
+        """Store the fixed reply and its course choice; no model, no retrieval."""
+
+        await lease.assert_held()
+        stage_started = time.monotonic()
+        answer_decision = _native_answer_decision(
+            outcome="clarification", prompt_version=ASSISTANT_TURN_PROMPT_VERSION, library_context=None,
+            citation_valid_count=0, citation_unknown_count=0, finish_reason=None,
+        )
+        await self._native_call(
+            "persist_native_assistant_answer_if_fenced",
+            job_id=job.id,
+            lease_fence=job.lease_fence,
+            access=access,
+            content=turn.text,
+            answer_decision=answer_decision,
+            course_selection=turn.state,
+            clear_library_binding=turn.clear_library_binding,
+        )
+        _stage_timing(job.id, "native_persist", stage_started, outcome=answer_decision.outcome)
+        self._preview(
+            job,
+            "generation_finished",
+            text=turn.text,
+            state="answered",
+            answer_outcome=answer_decision.outcome,
+            finish_reason=answer_decision.finish_reason,
+            fallback_status=answer_decision.fallback_status,
+        )
+
     async def _native_selection_epoch_message_ids(
         self, *, access: StudentAccessContext, job: Any,
     ) -> frozenset[str] | None:
@@ -2221,7 +2396,9 @@ class NativeRavenJobGenerationHandler:
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
                 job=job,
-            ) | await self._failure_notice_reply_message_ids(access=access, job=job)
+            ) | await self._failure_notice_reply_message_ids(
+                access=access, job=job,
+            ) | await self._assistant_turn_message_ids(access=access, job=job)
             if superseded_reply_ids:
                 # The old reply remains durable Raven history, but is not
                 # evidence for a summary of this edited source revision.
@@ -2798,7 +2975,9 @@ class RavenJobDispatcher:
             _stage_timing(job.id, "claim", claim_started, outcome="pre_dispatch_retry_exhausted")
             self._schedule_job_preview(job, "failed", state="failed")
             return
-        if await self._defer_for_cold_model(job):
+        # M13 T15: an assistant turn (marked at acceptance) never calls a
+        # model, so it never waits for a cold one.  The wait itself is B4's.
+        if getattr(job, "answer_reason", None) not in ASSISTANT_TURN_REASONS and await self._defer_for_cold_model(job):
             _stage_timing(job.id, "claim", claim_started, outcome="deferred")
             return
         if not await self._enter_owner(job.owner_user_id):
@@ -3310,6 +3489,7 @@ def create_native_raven_dispatcher(
     native_memory: Any | None = None,
     trace_sink: JobTraceSink | None = None,
     model_readiness: ModelGatewayReadiness | None = None,
+    course_catalog: Any | None = None,
 ) -> RavenJobDispatcher:
     """Compose the native-only worker from explicit trusted ports.
 
@@ -3336,6 +3516,7 @@ def create_native_raven_dispatcher(
         max_provider_rejections=settings.max_provider_rejections,
         max_pre_dispatch_elapsed_seconds=settings.max_pre_dispatch_elapsed_seconds,
         trace_sink=trace_sink,
+        course_catalog=course_catalog,
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -4095,6 +4276,9 @@ async def run_native_dispatcher_from_environment(
             native_memory=native_memory,
             trace_sink=trace_sink,
             model_readiness=model_readiness,
+            # M13 T15: the composed library actor resolver also lists the
+            # student's selectable courses; absent without a library runtime.
+            course_catalog=getattr(library_context_assembler, "course_catalog", None),
         )
         async with running_job_trace_sink(trace_sink):
             await dispatcher.run_forever()
@@ -4122,9 +4306,51 @@ async def run_native_dispatcher_from_environment(
 class _NativeLibraryActorResolver:
     """Bridge fresh Frappe evidence to the worker's narrow retrieval actor port."""
 
-    def __init__(self, *, identity_resolver: Any, expected_site: str) -> None:
+    def __init__(self, *, identity_resolver: Any, expected_site: str, management: Any | None = None) -> None:
         self._identity_resolver = identity_resolver
         self._expected_site = expected_site
+        # M13 T15: the course menu reads through the same fresh identity.
+        self._management = management
+
+    def _course_actor(self, *, owner_user_id: str) -> Any | None:
+        """Fresh library authority for the course commands, ``None`` when denied."""
+
+        try:
+            actor = self._identity_resolver.resolve(owner_user_id=owner_user_id)
+        except Exception as error:
+            # ``library_access.LibraryIdentityDenied``, matched by name (like
+            # ``JobQueueFull`` above) so this read adds no import edge.  Every
+            # other failure is an identity outage and retries.
+            if any(kind.__name__ == "LibraryIdentityDenied" for kind in type(error).__mro__):
+                return None
+            raise LibraryRetrievalUnavailable("native library identity is unavailable") from error
+        if getattr(actor, "owner_user_id", None) != owner_user_id:
+            return None
+        return actor
+
+    def selectable_courses(self, *, owner_user_id: str) -> tuple[Any, ...]:
+        """The course menu (``LibraryManagementService.list_selectable_courses``).
+
+        A denied identity -- no student role, no enrolment -- offers nothing.
+        """
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            return ()
+        return tuple(self._management.list_selectable_courses(actor=actor))
+
+    def plan_course_selection(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> Any:
+        """Which chosen courses still resolve (``plan_whole_course_selection``)."""
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        actor = self._course_actor(owner_user_id=owner_user_id)
+        if actor is None:
+            # A denied identity keeps none of its chosen courses.
+            actor = LibraryActor(owner_user_id, frozenset(), frozenset())
+        return self._management.plan_whole_course_selection(actor=actor, course_keys=tuple(course_keys))
 
     def resolve_native_actor(
         self, *, owner_user_id: str, site: str, channel_id: str, course_ref: str
@@ -4651,7 +4877,9 @@ def compose_native_library_context(
     return (
         NativeLibraryContextAssembler(
             actor_resolver=_NativeLibraryActorResolver(
-                identity_resolver=RavenLibraryIdentityResolver(session_factory), expected_site=expected_site
+                identity_resolver=RavenLibraryIdentityResolver(session_factory), expected_site=expected_site,
+                # M13 T15: the same resolver lists the student's courses.
+                management=LibraryManagementService(session_factory),
             ),
             retrieval=retrieval,
             policy=retrieval_policy,

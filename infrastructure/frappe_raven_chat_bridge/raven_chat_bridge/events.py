@@ -181,10 +181,9 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
             payload["library_selection"] = selection
         image_attachment_id = _batch_image_attachment_id(source, owner_user_id=user)
         if image_attachment_id is not None:
-            if selection is None:
-                _set_handoff_state(question_id, "failed", source_revision=source_revision)
-                timing.record(stage="s2s_accept", status="image_without_library_selection")
-                return
+            # M13 T15: no selection here is normal in the no-patch MVP -- the
+            # student picks courses with chat commands and the API rebuilds
+            # the selection (with this image) from the conversation's choice.
             payload["image_attachment_id"] = image_attachment_id
         body = json_bytes(payload)
         url = f"{_service_url()}/v1/raven/jobs"

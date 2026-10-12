@@ -52,7 +52,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "record_type", "raven_site", "raven_channel_id", "raven_source_message_id",
         "raven_provenance_key", "display_title", "title_source", "summary",
         "summary_version", "summary_token_count", "summary_watermark_message_id", "state_updated_at",
-        "rag_library_selection_scope_digest",
+        "rag_library_selection_scope_digest", "rag_library_course_selection",
     },
     "rag_chat_jobs": {
         "id", "job_key", "kind", "owner_user_id", "site", "channel_id",
@@ -86,7 +86,12 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # writes the LMS columns of ``rag_library_nodes`` and
 # ``rag_library_resources``, so a schema at ``20261016`` would fail the
 # first library query; the head moves with it.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261017_library_lms_content"
+#
+# M13 T15 (``20261018_course_selection``): acceptance and the
+# dispatcher read and write ``user_memory_facts.rag_library_course_selection``
+# (the courses a student picked by chat command), so ``20261017`` would fail
+# the first conversation-state read; the head moves again.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261018_course_selection"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

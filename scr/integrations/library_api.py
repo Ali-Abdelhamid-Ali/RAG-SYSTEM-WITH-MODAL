@@ -150,6 +150,52 @@ async def resolve_native_library_selection(
         raise library_error_http(error) from error
 
 
+async def resolve_saved_course_selection(
+    request: Request,
+    *,
+    owner_user_id: str,
+    course_keys: tuple[str, ...],
+    images=(),
+):
+    """Rebuild a question's selection from the courses its chat chose (M13 T15).
+
+    The student picked whole courses with chat commands; the conversation
+    stores only their menu keys.  Each key expands to every chapter of every
+    authorized course behind it, and the result is authorized by the same
+    validator a bridge-sent selection passes.  Returns ``None`` -- never a
+    narrower or wider selection -- when the choice cannot be honoured as it
+    stands: the library runtime is absent, the identity is denied, a chosen
+    course is no longer selectable, or the courses exceed one selection's
+    bounds.  The caller then accepts the question as an assistant turn and
+    the dispatcher tells the student what changed.  An identity outage is
+    still the retryable 503.
+    """
+
+    if getattr(request.app.state, "rag_library_runtime", None) is None:
+        return None
+    try:
+        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+    except HTTPException as error:
+        if error.status_code == 403:
+            return None
+        raise
+    service = LibraryManagementService(resolved.runtime.session_factory)
+    try:
+        plan = await run_in_threadpool(
+            service.plan_whole_course_selection, actor=resolved.actor, course_keys=tuple(course_keys),
+        )
+        if plan.dropped_refs or plan.over_limit or not plan.course_selections:
+            return None
+        return await run_in_threadpool(
+            service.validate_native_raven_multi_selection,
+            actor=resolved.actor, course_selections=plan.course_selections, images=images,
+        )
+    except (ValueError, LibraryAccessDenied, LibraryNotFound):
+        return None
+    except Exception as error:
+        raise library_error_http(error) from error
+
+
 def configured_ingestion_index_profile() -> str:
     """Server-owned choice for new versions; never supplied by upload clients."""
     value = os.getenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")

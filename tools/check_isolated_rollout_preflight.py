@@ -17,7 +17,7 @@ from pathlib import Path
 from stat import S_IMODE
 
 
-EXPECTED_REVISION = "20261017_library_lms_content"
+EXPECTED_REVISION = "20261018_course_selection"
 RUNTIME_FILES = (
     ".runtime.env",
     ".api.runtime.env",

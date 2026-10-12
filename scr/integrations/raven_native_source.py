@@ -314,12 +314,28 @@ class RavenNativeJobLifecycle:
         )
 
     async def accept_verified_source(
-        self, source: VerifiedRavenSource, *, library_selection: object | None = None
+        self, source: VerifiedRavenSource, *, library_selection: object | None = None,
+        assistant_turn: bool = False, image_needs_course: bool = False,
     ) -> object:
-        """Persist only a source the caller has already compared to its request."""
+        """Persist only a source the caller has already compared to its request.
+
+        ``assistant_turn`` (M13 T15) marks a message the dispatcher answers
+        itself (a course command, a choice that cannot be honoured, or --
+        ``image_needs_course`` -- an image sent before any course was chosen).
+        It is passed only when set, so a job service without it keeps
+        accepting every other message unchanged.
+        """
         accept = getattr(self._job_service, "accept_verified_raven_source", None)
         if not callable(accept):
             raise RavenNativeSourceError("native durable acceptance is not configured")
+        if image_needs_course and not assistant_turn:
+            raise RavenNativeSourceError("an image without a course is an assistant turn")
+        if assistant_turn:
+            if library_selection is not None:
+                raise RavenNativeSourceError("an assistant turn carries no library selection")
+            if image_needs_course:
+                return await accept(source, assistant_turn=True, image_needs_course=True)
+            return await accept(source, assistant_turn=True)
         if library_selection is None:
             return await accept(source)
         return await accept(source, library_selection=library_selection)

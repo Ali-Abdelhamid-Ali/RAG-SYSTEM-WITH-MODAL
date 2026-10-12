@@ -177,14 +177,22 @@ def test_library_selection_wire_contract_accepts_exclusive_bounded_multicourse_e
             library_selection={"course_ref": first, "courses": [{"course_ref": first}, {"course_ref": second}]})
 
 
-def test_image_attachment_wire_id_requires_an_explicit_library_selection() -> None:
+def test_image_attachment_wire_id_is_accepted_with_or_without_a_library_selection() -> None:
+    """M13 T15: the no-patch bridge sends an image with no selection.
+
+    The API, not the contract, decides its scope: the conversation's chosen
+    courses, or a fixed "choose a course first" reply
+    (``test/api_flow/test_70_course_commands.py``).
+    """
+
     request = {
         "owner_user_id": "student-a", "channel_id": "thread-a", "question_message_id": "source-a",
         "question": "Describe the attached diagram", "source_revision": 2,
         "image_attachment_id": "raven-image-a",
     }
-    with pytest.raises(ValidationError, match="explicit library selection"):
-        RavenJobRequest(**request)
+    assert RavenJobRequest(**request).library_selection is None
+    with pytest.raises(ValidationError, match="image_attachment_id is invalid"):
+        RavenJobRequest(**{**request, "image_attachment_id": "bad\x00image"})
     accepted = RavenJobRequest(
         **request,
         library_selection={"course_ref": "course/" + "a" * 64},

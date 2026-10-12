@@ -19,6 +19,7 @@ from scr.stores.access import StudentAccessContext
 from ..models.base import normalize_utc, utc_now
 from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
+from scr.DB.schemas.course_selection import CourseSelectionState
 from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection, outside_sources_declared
 from ..validation import (
     MAX_TEXT_BYTES,
@@ -30,9 +31,11 @@ from ..validation import (
     validate_text_content,
     validate_uuid,
 )
+from .memory import ChatMemoryRepository
 from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
 from scr.integrations.raven_job_contract import deterministic_generation_job_id
+from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
 
 
 #: How long after a terminal answer failure the dispatcher keeps trying to
@@ -48,6 +51,22 @@ FAILURE_NOTICE_WINDOW_SECONDS = 3_600
 FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS = frozenset(
     {"stale_source", "delivery_source_gone", "native_source_stale", "cancelled"}
 )
+
+
+#: ``rag_chat_jobs.answer_reason`` of a reply the dispatcher writes itself for
+#: a course command or a withdrawn-course notice (M13 T15).  The column is
+#: ``String(64)`` with no CHECK.  ``scr/integrations/assistant_commands.py``
+#: ``ASSISTANT_COMMAND_ANSWER_REASON`` is the same value.
+ASSISTANT_TURN_ANSWER_REASON = "assistant_command"
+#: The same marker, written at *acceptance* when the question carried an image
+#: but the conversation had chosen no course: the dispatcher answers it with a
+#: fixed "choose a course first" line.  It becomes ``assistant_command`` when
+#: that reply is stored.
+ASSISTANT_TURN_IMAGE_REASON = "assistant_command_image"
+#: Every ``answer_reason`` that marks an assistant turn.  Written at acceptance
+#: (before any reply exists), so the dispatcher never re-derives the decision:
+#: a marked job is always answered with a fixed reply, never by the model.
+ASSISTANT_TURN_REASONS = frozenset({ASSISTANT_TURN_ANSWER_REASON, ASSISTANT_TURN_IMAGE_REASON})
 
 
 class JobConflict(ValueError):
@@ -101,6 +120,10 @@ class ClaimedRagChatJob:
     # Present for every claim; the failure-notice path reads it to choose the
     # closed notice wording.  Never shown to a student as such.
     failure_kind: str | None = None
+    # M13 T15: an assistant-turn marker (``ASSISTANT_TURN_REASONS``) written at
+    # acceptance, or a stored answer's reason.  The dispatcher reads it to
+    # answer a marked job with its fixed reply and to skip the cold-model wait.
+    answer_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -300,8 +323,22 @@ class RagChatJobRepository:
         trace_id: str | None = None,
         traceparent: str | None = None,
         library_selection: NativeLibrarySelection | None = None,
+        assistant_turn: bool = False,
+        image_needs_course: bool = False,
     ) -> RagChatJob:
-        """Accept a verified native source without creating Chat or Message rows."""
+        """Accept a verified native source without creating Chat or Message rows.
+
+        ``assistant_turn`` (M13 T15) accepts a message the dispatcher answers
+        itself, with no retrieval and no model: a course command
+        (``/مواد``...), a question whose chosen courses could not be honoured,
+        or (``image_needs_course``) an image sent before any course was
+        chosen.  Such a job carries no selection and leaves the conversation's
+        material binding untouched, so a bound conversation can still receive
+        a command.  The decision is stored on the new job as its
+        ``answer_reason`` marker (``ASSISTANT_TURN_REASONS``); the dispatcher
+        reads it instead of guessing again, so a marked job is never answered
+        by the model.
+        """
 
         validate_access_user_id(access.user_id)
         validate_uuid(job_id, "job_id")
@@ -314,6 +351,12 @@ class RagChatJobRepository:
         )
         if library_selection is not None and not isinstance(library_selection, NativeLibrarySelection):
             raise ValueError("library_selection must be a server-authorized NativeLibrarySelection")
+        if not isinstance(assistant_turn, bool):
+            raise ValueError("assistant_turn must be boolean")
+        if assistant_turn and library_selection is not None:
+            raise ValueError("an assistant turn carries no library selection")
+        if not isinstance(image_needs_course, bool) or (image_needs_course and not assistant_turn):
+            raise ValueError("image_needs_course requires an assistant turn")
         if raven_reply_message_id is not None:
             raven_reply_message_id = validate_job_source_identifier(
                 raven_reply_message_id, "raven_reply_message_id"
@@ -347,10 +390,7 @@ class RagChatJobRepository:
             if raven_reply_message_id is not None and existing_by_id.raven_reply_message_id not in {None, raven_reply_message_id}:
                 raise JobConflict("native reply identifier is already bound to different data")
             return existing_by_id
-        from .memory import ChatMemoryRepository
-        from scr.integrations.raven_native_source import deterministic_native_conversation_state_id
-
-        binding = ChatMemoryRepository(self._session).bind_native_library_selection(
+        binding = None if assistant_turn else ChatMemoryRepository(self._session).bind_native_library_selection(
             access=access,
             state_id=deterministic_native_conversation_state_id(site, channel_id),
             site=site,
@@ -394,6 +434,10 @@ class RagChatJobRepository:
         )
         if raven_reply_message_id is not None and job.raven_reply_message_id not in {None, raven_reply_message_id}:
             raise JobConflict("native reply identifier is already bound to different data")
+        if assistant_turn and job.answer_content is None and job.answer_reason is None:
+            # The acceptance decision, stored with the job it describes.
+            job.answer_reason = ASSISTANT_TURN_IMAGE_REASON if image_needs_course else ASSISTANT_TURN_ANSWER_REASON
+            self._session.flush()
         return job
 
     def persist_native_answer_if_fenced(
@@ -437,6 +481,9 @@ class RagChatJobRepository:
             or job.reply_message_id is not None
         ):
             raise JobLeaseLost("native answer job binding is no longer active")
+        if job.answer_reason in ASSISTANT_TURN_REASONS:
+            # M13 T15: acceptance decided this message gets a fixed reply.
+            raise JobConflict("an assistant turn is never answered by the model")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if job.answer_content is not None and (
             job.answer_content != content
@@ -486,6 +533,8 @@ class RagChatJobRepository:
             or job.reply_message_id is not None
         ):
             raise JobLeaseLost("native answer job binding is no longer active")
+        if job.answer_reason in ASSISTANT_TURN_REASONS:
+            raise JobConflict("an assistant turn is never answered by the model")
         digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
         if job.answer_content is not None and (
             job.answer_content != content
@@ -503,6 +552,117 @@ class RagChatJobRepository:
         job.failure_kind = None
         job.updated_at = utc_now()
         return job
+
+    def persist_native_assistant_answer_if_fenced(
+        self,
+        *,
+        job_id: UUID,
+        lease_fence: int,
+        access: StudentAccessContext,
+        content: str,
+        answer_decision: NativeAnswerDecision,
+        course_selection: CourseSelectionState | None,
+        clear_library_binding: bool = False,
+    ) -> RagChatJob:
+        """Store a fixed assistant reply and the course choice it made, together.
+
+        M13 T15: a course command (``/مواد``, ``/مادة 2``...) or a notice that a
+        chosen course was withdrawn is answered without retrieval or a model,
+        like a clarification: straight from ``processing`` to ``answered``.
+        ``course_selection`` (``None``: unchanged) is written to the
+        conversation state in the *same* transaction, so a stored reply always
+        matches the stored choice and a retried job cannot apply it twice.
+        ``answer_reason`` is ``assistant_command`` (the column has no CHECK);
+        the decision is the model-free ``clarification`` shape.
+        """
+
+        validate_access_user_id(access.user_id)
+        if (
+            not isinstance(answer_decision, NativeAnswerDecision)
+            or answer_decision.outcome != "clarification"
+            or answer_decision.source_count != 0
+        ):
+            raise ValueError("assistant native answer requires a model-free decision")
+        if course_selection is not None and not isinstance(course_selection, CourseSelectionState):
+            raise ValueError("course_selection must be a CourseSelectionState")
+        if not isinstance(clear_library_binding, bool) or (clear_library_binding and course_selection is None):
+            raise ValueError("clear_library_binding requires a course selection")
+        validate_text_content(content)
+        if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
+            raise ValueError("answer exceeds the MariaDB TEXT byte limit")
+        job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="processing", now=utc_now())
+        if (
+            job.kind != "answer"
+            or job.owner_user_id != access.user_id
+            or job.chat_id is not None
+            or job.reply_message_id is not None
+        ):
+            raise JobLeaseLost("native answer job binding is no longer active")
+        digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if job.answer_content is not None and (
+            job.answer_content != content
+            or job.answer_content_digest != digest
+            or job.answer_reason not in {None, *ASSISTANT_TURN_REASONS}
+            or job.answer_decision_json not in {None, answer_decision.canonical_json}
+        ):
+            raise JobConflict("native answer is already bound to different content")
+        if course_selection is not None:
+            ChatMemoryRepository(self._session).set_course_selection(
+                access=access,
+                state_id=deterministic_native_conversation_state_id(job.site, job.channel_id),
+                site=job.site,
+                channel_id=job.channel_id,
+                selection=course_selection,
+                clear_library_binding=clear_library_binding,
+            )
+        job.answer_content = content
+        job.answer_content_digest = digest
+        job.answer_reason = ASSISTANT_TURN_ANSWER_REASON
+        job.answer_decision_json = answer_decision.canonical_json
+        job.state = "answered"
+        job.lease_expires_at = None
+        job.failure_kind = None
+        job.updated_at = utc_now()
+        return job
+
+    def load_course_selection(
+        self, *, access: StudentAccessContext, site: str, channel_id: str,
+    ) -> CourseSelectionState:
+        """The courses this conversation chose by chat command (M13 T15)."""
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        return ChatMemoryRepository(self._session).get_course_selection(access=access, site=site, channel_id=channel_id)
+
+    def assistant_turn_message_ids(
+        self, *, access: StudentAccessContext, site: str, channel_id: str,
+    ) -> frozenset[str]:
+        """Raven messages of assistant turns: the command and its fixed reply.
+
+        They stay visible in Raven but are not conversation content, so no
+        later prompt or summary reads them back (like a failure notice).
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        rows = self._session.execute(
+            select(RagChatJob.question_message_id, RagChatJob.raven_reply_message_id).where(
+                RagChatJob.owner_user_id == access.user_id,
+                RagChatJob.kind == "answer",
+                RagChatJob.site == site,
+                RagChatJob.channel_id == channel_id,
+                RagChatJob.chat_id.is_(None),
+                RagChatJob.answer_reason.in_(tuple(sorted(ASSISTANT_TURN_REASONS))),
+            )
+        )
+        identifiers: set[str] = set()
+        for question_id, reply_id in rows:
+            identifiers.add(question_id)
+            if isinstance(reply_id, str):
+                identifiers.add(reply_id)
+        return frozenset(identifiers)
 
     def load_native_answer_for_delivery(
         self, *, job_id: UUID, lease_fence: int | None = None
@@ -589,13 +749,16 @@ class RagChatJobRepository:
         )
         if job.owner_user_id != validate_access_user_id(access.user_id):
             raise JobLeaseLost("native delivery owner is no longer active")
+        if job.answer_reason in ASSISTANT_TURN_REASONS:
+            # M13 T15: a command reply is not conversation content; it gets
+            # no summary and never titles the conversation.
+            return job
         self.accept_or_coalesce_native_summary(
             access=access, job_id=summary_job_id, site=job.site, channel_id=job.channel_id,
             question_message_id=job.question_message_id, source_revision=job.source_revision, question=job.question,
             request_id=job.request_id, trace_id=job.trace_id, traceparent=job.traceparent,
         )
         if title_job_id is not None:
-            from .memory import ChatMemoryRepository
             state = ChatMemoryRepository(self._session).get_native_conversation_state(
                 access=access, site=job.site, channel_id=job.channel_id
             )
@@ -889,7 +1052,6 @@ class RagChatJobRepository:
             raise JobLeaseLost("native title job is no longer active")
         changed = False
         if title is not None:
-            from .memory import ChatMemoryRepository
             changed = ChatMemoryRepository(self._session).set_native_title_if_not_manual(
                 access=access, site=job.site, channel_id=job.channel_id, title=title, title_source="generated"
             )
@@ -914,7 +1076,6 @@ class RagChatJobRepository:
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=current)
         if job.kind != "summary" or job.chat_id is not None or job.owner_user_id != access.user_id:
             raise JobLeaseLost("native summary job is no longer active")
-        from .memory import ChatMemoryRepository
         updated = ChatMemoryRepository(self._session).compare_and_set_native_summary(
             access=access, site=job.site, channel_id=job.channel_id,
             expected_version=expected_version, expected_watermark_message_id=expected_watermark_message_id,
@@ -1862,6 +2023,7 @@ class RagChatJobRepository:
             accepted_at=normalize_utc(job.accepted_at),
             summary_coalesce_version=int(job.summary_coalesce_version or 0),
             failure_kind=job.failure_kind,
+            answer_reason=job.answer_reason,
         )
 
 
@@ -1899,6 +2061,8 @@ class RagChatJobAcceptanceCoordinator:
         trace_id: str | None = None,
         traceparent: str | None = None,
         library_selection: NativeLibrarySelection | None = None,
+        assistant_turn: bool = False,
+        image_needs_course: bool = False,
     ) -> RagChatJob:
         """Run native acceptance under the same strict advisory quota locks."""
 
@@ -1919,7 +2083,8 @@ class RagChatJobAcceptanceCoordinator:
                         question_digest=question_digest, raven_reply_message_id=raven_reply_message_id,
                         global_queue_limit=global_queue_limit, owner_queue_limit=owner_queue_limit,
                         request_id=request_id, trace_id=trace_id, traceparent=traceparent,
-                        library_selection=library_selection,
+                        library_selection=library_selection, assistant_turn=assistant_turn,
+                        image_needs_course=image_needs_course,
                     )
         finally:
             failed = False
@@ -2029,8 +2194,6 @@ class RagChatJobNativeStore:
                 return RagChatJobRepository(session).complete_native_summary_if_fenced(**kwargs)
 
     def invalidate_native_summary_if_fenced(self, **kwargs) -> bool:
-        from .memory import ChatMemoryRepository
-
         with self._session_factory() as session:
             with session.begin():
                 return ChatMemoryRepository(session).invalidate_native_summary_if_fenced(**kwargs)
@@ -2043,6 +2206,19 @@ class RagChatJobNativeStore:
     def failure_notice_reply_message_ids(self, **kwargs) -> frozenset[str]:
         with self._session_factory() as session:
             return RagChatJobRepository(session).failure_notice_reply_message_ids(**kwargs)
+
+    def persist_native_assistant_answer_if_fenced(self, **kwargs) -> RagChatJob:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).persist_native_assistant_answer_if_fenced(**kwargs)
+
+    def load_course_selection(self, **kwargs) -> CourseSelectionState:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).load_course_selection(**kwargs)
+
+    def assistant_turn_message_ids(self, **kwargs) -> frozenset[str]:
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).assistant_turn_message_ids(**kwargs)
 
 
 class RagChatJobWorkerStore:
@@ -2066,8 +2242,6 @@ class RagChatJobWorkerStore:
                 return RagChatJobRepository(session).cancel_uncertain_answer(**kwargs)
 
     def invalidate_native_summary_if_fenced(self, **kwargs) -> bool:
-        from .memory import ChatMemoryRepository
-
         with self._session_factory() as session:
             with session.begin():
                 return ChatMemoryRepository(session).invalidate_native_summary_if_fenced(**kwargs)

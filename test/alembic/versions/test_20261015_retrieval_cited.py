@@ -31,8 +31,9 @@ PREVIOUS = "20261014_local_identity_boundary"
 HEAD = "20261015_retrieval_cited"
 # The schema head is ``20261016_drop_trace_tables`` since M8.2: it drops the
 # four trace tables and their six triggers, which its downgrade restores.
-# ``20261017_library_lms_content`` (M13) follows it and touches no trigger.
-SCHEMA_HEAD = "20261017_library_lms_content"
+# ``20261017_library_lms_content`` (M13) and ``20261018_course_selection``
+# (M13 T15) follow it and touch no trigger.
+SCHEMA_HEAD = "20261018_course_selection"
 SCHEMA_TRIGGER_COUNT = 12
 SCHEMA_HEAD_TRIGGER_COUNT = 6
 

@@ -441,6 +441,8 @@ def test_native_library_followup_uses_production_store_epoch_with_summary(monkey
     monkeypatch.setattr(RagChatJobRepository, "superseded_native_reply_message_ids", lambda *args, **kwargs: frozenset())
     # This thread has no failed answer, so no failure-notice reply to exclude.
     monkeypatch.setattr(RagChatJobRepository, "failure_notice_reply_message_ids", lambda *args, **kwargs: frozenset())
+    # Nor any course command (M13 T15) to exclude.
+    monkeypatch.setattr(RagChatJobRepository, "assistant_turn_message_ids", lambda *args, **kwargs: frozenset())
     class History:
         def history_through_source(self, **kwargs): return (old_scope, question, reply, followup)
         def resolve_verified_message(self, **kwargs):
