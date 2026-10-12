@@ -2154,7 +2154,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v6",
+        "none", "stop", "raven-native-library-answer-v7",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2233,7 +2233,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v6"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v7"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
     assert "general medical knowledge" in generation["messages"][0].content
@@ -3076,7 +3076,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v6",
+            "none", "raven-native-library-answer-v7",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -6019,3 +6019,21 @@ def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch)
     # The answer body is summarized; its block is not.
     assert "Loop diuretics relieve congestion [S1]." in contents
     assert all(CITED_SOURCES_HEADER not in content and "📕" not in content for content in contents), contents
+
+
+def test_every_structured_contract_asks_for_the_inline_marker_it_displays() -> None:
+    """M13 F2: displayed = declared AND marked inline (M5.8); the schema alone never asks for the marker."""
+    import re
+
+    import scr.integrations.raven_job_service as jobs
+
+    rule = "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown."
+    for kwargs in ({}, {"has_image": True}):
+        assert rule in jobs._structured_answer_instruction(**kwargs), kwargs
+    # The visual-only contract travels with no source and a system message
+    # that forbids citations; an example label there could only be copied
+    # into text and fail the answer terminally (answer_contract.py).
+    visual_only = jobs._structured_answer_instruction(allow_visual_observation=True)
+    assert rule not in visual_only
+    assert re.search(r"\[S[0-9]", visual_only) is None
+    assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())

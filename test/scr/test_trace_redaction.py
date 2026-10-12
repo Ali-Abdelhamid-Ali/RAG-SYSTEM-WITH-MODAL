@@ -516,7 +516,7 @@ def test_outside_sources_and_the_v5_prompt_pass_the_redaction() -> None:
     """M5.3's outcome and prompt version are closed values, kept in both modes."""
     for mode in (IDENTIFIERS_ONLY, FULL):
         # v6 (M13 T19) is the serving version; v5 rows still trace.
-        for version in ("raven-native-library-answer-v5", "raven-native-library-answer-v6"):
+        for version in ("raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7"):
             assert redactor(mode).redact_attributes({
                 "answer_outcome": "outside_sources", "prompt_version": version,
             }) == {"answer_outcome": "outside_sources", "prompt_version": version}

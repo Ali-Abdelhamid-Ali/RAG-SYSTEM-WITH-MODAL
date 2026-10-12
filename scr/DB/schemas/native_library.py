@@ -43,16 +43,18 @@ _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
-    "raven-native-library-answer-v6",
+    "raven-native-library-answer-v6", "raven-native-library-answer-v7",
     "raven-native-image-observation-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
 # instructions tell the model to answer from general knowledge without [S#].
 # v6 (M13 T19) changes only what each source header shows the model (book,
 # lesson, pages) and forbids model-written page numbers; every v5 rule holds.
-# v5 stays here so rows stored before v6 keep validating.
+# v7 (M13 F2) changes only how the label is shown (a plain ``[S1] ...`` line
+# before each excerpt) and how the citation rule is worded; every v5 rule
+# holds.  v5 and v6 stay here so rows stored before v7 keep validating.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
-    "raven-native-library-answer-v5", "raven-native-library-answer-v6",
+    "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7",
 })
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
 _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})
