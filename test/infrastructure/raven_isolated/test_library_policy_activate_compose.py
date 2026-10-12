@@ -47,9 +47,13 @@ def test_the_default_hybrid_policy_is_the_reviewed_one_and_cannot_be_flipped_by_
     import yaml
 
     services = yaml.safe_load(HYBRID)["services"]
-    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher"}
+    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher", "raven-library-worker"}
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
+        assert services[name]["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
+    # The worker indexes uploads and reads only the hybrid switch; it must agree
+    # with the API's hybrid policy or it refuses hybrid index jobs (2d86a23).
+    assert services["raven-library-worker"]["environment"] == {"RAVEN_LIBRARY_HYBRID_ENABLED": "true"}
     for name, service in services.items():
-        assert service["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
         assert "volumes" not in service, name
     # Literals only: a ${...} default could be flipped by a sourced private file.
     assert "${" not in HYBRID
