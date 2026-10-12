@@ -247,11 +247,12 @@ def _assistant(
         calls["opened"].append(module.frappe.session.user)
         return dict(OPENED)
 
-    def enrolment(user: str, *, limit: int) -> list[str]:
+    def enrolment(user: str, *, limit: int) -> tuple[list[str], int]:
+        # The real ``lms_read.enrolled_live_lms_courses`` shape: (names, dropped rows).
         calls["enrolment"].append((user, limit))
         if isinstance(enrolled, Exception):
             raise enrolled
-        return list(enrolled)
+        return list(enrolled), 0
 
     def chat_json(method: str, **kwargs) -> dict:
         calls["api"].append((method, kwargs))

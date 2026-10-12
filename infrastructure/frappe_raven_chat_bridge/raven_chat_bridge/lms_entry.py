@@ -98,7 +98,10 @@ def _preselect_lms_course(user: str, parent_channel_id: str, lms_course: str) ->
     """
 
     try:
-        if lms_course not in enrolled_live_lms_courses(user, limit=_MAX_ENROLMENTS):
+        # ``(names, dropped)`` since B1b: a membership test on the tuple itself
+        # was always false, so every course came back not_enrolled (T17).
+        enrolled, _dropped = enrolled_live_lms_courses(user, limit=_MAX_ENROLMENTS)
+        if lms_course not in enrolled:
             return "not_enrolled"
     except Exception:  # noqa: BLE001 - an unreadable LMS chooses nothing; the DM still opens
         _log_error("Raven assistant LMS course check failed")
