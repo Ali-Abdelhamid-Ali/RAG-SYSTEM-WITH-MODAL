@@ -148,22 +148,26 @@ def classify_readiness_response(status_code: int, payload: object) -> GatewayMod
 
 
 def is_verified_ready(status_code: int, payload: object) -> bool:
-    """Whether a ``/readyz`` answer *proves* every model upstream is serving.
+    """Whether a ``/readyz`` answer is as much proof as the gateway can give.
 
     Stricter than ``classify_readiness_response``'s ``ready``: the gateway
     must have probed (``verified`` is true) and every pool must report its
-    upstream ``ready``.  A 200 built from breaker state alone (``unverified``),
-    a non-JSON 200, or any other shape proves nothing about the upstream.
+    upstream ``ready``.  One exception: ``verified`` false with *every* pool
+    ``unverified`` means the gateway may not probe at all (its evaluation
+    ledger is on), so nothing a caller does can learn more and waiting would
+    only spend the student's budget -- that 200 counts as proof.  A non-JSON
+    200, or a 200 whose shape contradicts itself, proves nothing.
     """
 
-    if status_code != 200 or not isinstance(payload, dict) or payload.get("verified") is not True:
+    if status_code != 200 or not isinstance(payload, dict):
         return False
     pools = payload.get("pools")
-    return (
-        isinstance(pools, dict)
-        and bool(pools)
-        and all(isinstance(pool, dict) and pool.get("upstream") == "ready" for pool in pools.values())
-    )
+    if not isinstance(pools, dict) or not pools or not all(isinstance(pool, dict) for pool in pools.values()):
+        return False
+    upstreams = {pool.get("upstream") for pool in pools.values()}
+    if payload.get("verified") is True:
+        return upstreams == {"ready"}
+    return payload.get("verified") is False and upstreams == {"unverified"}
 
 
 class ModelGatewayReadiness:
@@ -188,10 +192,12 @@ class ModelGatewayReadiness:
 
         ``require_verified`` is for a caller that has already seen this model
         cold (the dispatcher, once an answer has waited): then only a verified
-        ``ready`` (``is_verified_ready``) is ``ready`` and any other 200 is
-        ``unknown``, because an unprobed or shallow 200 once let a first
-        question through while the upstream still refused connections
-        (M13 T4, 2026-10-12).
+        ``ready`` (``is_verified_ready``) is ``ready``, and any other 200 is
+        ``starting`` -- the gateway answered but has not proven the upstream,
+        so a caller that is already waiting keeps waiting, within its own
+        budget (M13 T4, 2026-10-12).  ``unknown`` (no answer, or not a 200 or
+        503 this module understands) and ``unavailable`` (circuit open) keep
+        their meaning: waiting would not help.
         """
 
         try:
@@ -213,7 +219,7 @@ class ModelGatewayReadiness:
             payload = None
         state = classify_readiness_response(response.status_code, payload)
         if require_verified and state == "ready" and not is_verified_ready(response.status_code, payload):
-            state = "unknown"
+            state = "starting"
         LOGGER.info("model_gateway_readiness outcome=%s status=%s", state, response.status_code)
         return state
 

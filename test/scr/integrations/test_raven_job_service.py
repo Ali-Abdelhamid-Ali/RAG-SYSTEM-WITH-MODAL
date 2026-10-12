@@ -4851,9 +4851,18 @@ class _Readiness:
         self.require_verified: list[bool] = []
 
     async def state(self, *, require_verified: bool = False) -> str:
+        """Play ``ModelGatewayReadiness.state``.
+
+        ``ready-unproven`` is a 200 that does not prove the upstream serving
+        (``is_verified_ready`` false): ``ready`` to a plain caller and
+        ``starting`` to one that demands proof, as the real client maps it.
+        """
         self.calls += 1
         self.require_verified.append(require_verified)
-        return self.states.pop(0) if self.states else "ready"
+        state = self.states.pop(0) if self.states else "ready"
+        if state == "ready-unproven":
+            return "starting" if require_verified else "ready"
+        return state
 
 
 def _cold_dispatcher(readiness, *, budget: float = 360.0):
@@ -4968,24 +4977,55 @@ def test_runtime_settings_refuse_a_cold_budget_that_would_eat_the_pre_dispatch_b
 
 
 def test_a_job_that_waited_proceeds_only_on_a_verified_ready() -> None:
-    """After one cold wait, an unknown or unprobed answer is not proof (M13 T4)."""
-    readiness = _Readiness("starting", "unknown", "unavailable", "ready")
+    """After one cold wait, an unproven 200 keeps the job waiting (M13 T4)."""
+    readiness = _Readiness("starting", "ready-unproven", "ready")
     dispatcher, calls, previews = _cold_dispatcher(readiness)
     job = _cold_job()
 
     assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # starting
-    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # unknown: still waiting
-    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # circuit open: still waiting
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # an unproven 200: still waiting
     assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False  # verified ready
     # The first claim asks the ordinary question; every later one demands proof.
-    assert readiness.require_verified == [False, True, True, True]
-    assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start"] * 3
+    assert readiness.require_verified == [False, True, True]
+    assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start"] * 2
     assert all(kwargs["counts_as_provider_rejection"] is False for _, kwargs in calls)
     assert previews == [("snapshot", "starting")]
 
 
+@pytest.mark.parametrize("state", ["unknown", "unavailable"])
+def test_a_job_that_waited_proceeds_at_once_when_waiting_cannot_help(state) -> None:
+    """Gateway unreachable or circuit open after a wait: the old failure path, not 360 s more."""
+    readiness = _Readiness("starting", state)
+    dispatcher, calls, _ = _cold_dispatcher(readiness)
+    job = _cold_job()
+
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False
+    assert readiness.require_verified == [False, True]
+    assert len(calls) == 1
+
+
+def test_a_job_that_waited_on_another_dispatcher_still_demands_proof() -> None:
+    """"Has waited" is the durable failure_kind, not only this process's memory."""
+    readiness = _Readiness("ready-unproven")
+    dispatcher, calls, _ = _cold_dispatcher(readiness)  # a fresh process: nothing in memory
+    job = _cold_job()
+    job.failure_kind = "model_cold_start"
+
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    assert readiness.require_verified == [True]
+    assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start"]
+
+    other = _Readiness("ready-unproven")
+    fresh, fresh_calls, _ = _cold_dispatcher(other)
+    unwaited = _cold_job()
+    unwaited.failure_kind = "library_context_transient"
+    assert asyncio.run(fresh._defer_for_cold_model(unwaited)) is False
+    assert other.require_verified == [False] and fresh_calls == []
+
+
 def test_a_job_that_waited_still_proceeds_once_the_budget_is_spent() -> None:
-    readiness = _Readiness("starting", "unknown")
+    readiness = _Readiness("starting", "ready-unproven")
     dispatcher, calls, _ = _cold_dispatcher(readiness)
     job = _cold_job(waited_seconds=10.0)
     assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
@@ -4993,6 +5033,21 @@ def test_a_job_that_waited_still_proceeds_once_the_budget_is_spent() -> None:
     job.first_pre_dispatch_at = datetime.now(UTC) - timedelta(seconds=361.0)
     assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False
     assert len(calls) == 1
+
+
+def test_cold_upstream_retries_are_capped_and_back_off() -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    dispatcher, calls, _ = _cold_dispatcher(_Readiness())
+    job = _cold_job()
+    results = [asyncio.run(dispatcher.defer_for_cold_upstream(job)) for _ in range(jobs.MAX_COLD_UPSTREAM_DEFERRALS + 2)]
+
+    assert jobs.MAX_COLD_UPSTREAM_DEFERRALS == 2
+    assert results == [True, True, False, False]
+    assert [kwargs["delay_seconds"] for _, kwargs in calls] == [5.0, 10.0]
+    assert all(kwargs["counts_as_provider_rejection"] is False for _, kwargs in calls)
+    # Another job has its own count.
+    assert asyncio.run(dispatcher.defer_for_cold_upstream(_cold_job())) is True
 
 
 def _hybrid_gateway_error(status: int, *, marked: bool = False) -> BaseException:
@@ -5082,11 +5137,21 @@ def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monke
     assert jobs._is_cold_model_upstream_failure(_wrapped(failure(500), suppress=True)) is False
 
 
-def test_only_a_connect_error_among_transport_failures_is_a_cold_upstream() -> None:
+def test_a_transport_failure_seen_by_this_process_is_never_a_cold_upstream() -> None:
+    """The gateway turns an unreachable upstream into a 502; a ConnectError here is not that.
+
+    It means this process could not reach the gateway itself, Qdrant or another
+    service: the bounded transient path, not up to 360 s of cold-start wait.
+    """
     import httpx
     import scr.integrations.raven_job_service as jobs
+    from qdrant_client.http.exceptions import ResponseHandlingException
 
-    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ConnectError("refused"))) is True
+    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ConnectError("refused"))) is False
+    assert jobs._is_cold_model_upstream_failure(
+        _wrapped(ResponseHandlingException(httpx.ConnectError("qdrant refused")))
+    ) is False
+    assert jobs._is_transient_library_transport_failure(_wrapped(httpx.ConnectError("refused"))) is True
     assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ReadTimeout("slow"))) is False
     assert jobs._is_cold_model_upstream_failure(_wrapped(ValueError("bad provenance"))) is False
     # An implicit context (an unrelated error raised while handling another)
@@ -5094,15 +5159,23 @@ def test_only_a_connect_error_among_transport_failures_is_a_cold_upstream() -> N
     from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
     try:
         try:
-            raise httpx.ConnectError("refused")
-        except httpx.ConnectError:
+            raise _hybrid_gateway_error(502)
+        except Exception:
             raise LibraryRetrievalUnavailable("native library selection digest is invalid")
     except LibraryRetrievalUnavailable as error:
         assert jobs._is_cold_model_upstream_failure(error) is False
 
 
-def _cold_upstream_world(monkeypatch, *, failures: int, readiness, waited_seconds: float = 10.0):
-    """One answer job whose first ``failures`` retrievals meet a gateway 502."""
+def _cold_upstream_world(
+    monkeypatch, *, failures: int, readiness, waited_seconds: float = 10.0,
+    error=lambda: _wrapped(_hybrid_gateway_error(502)), at_rerank: bool = False,
+):
+    """One answer job whose first ``failures`` retrievals fail with ``error()``.
+
+    Each ``prepare`` is one paid query embedding; with ``at_rerank`` the
+    failure comes after the embedding, from the rerank, so each failed
+    retrieval cost an embedding *and* a rerank.
+    """
     from datetime import UTC, datetime, timedelta
 
     import scr.integrations.raven_job_service as jobs
@@ -5145,13 +5218,18 @@ def _cold_upstream_world(monkeypatch, *, failures: int, readiness, waited_second
         async def acquire(self, **_kwargs): return Lease()
 
     class Context:
-        # One ``prepare`` is one query embedding: the paid retrieval call.
+        # One ``prepare`` is one query embedding, then one rerank: the paid
+        # retrieval calls.
         embeddings = 0
+        reranks = 0
 
         def prepare(self, **_kwargs):
             self.embeddings += 1
+            if self.embeddings <= failures and not at_rerank:
+                raise error()
+            self.reranks += 1
             if self.embeddings <= failures:
-                raise _wrapped(_hybrid_gateway_error(502))
+                raise error()
             return prepared
 
     generated: list[object] = []
@@ -5196,6 +5274,8 @@ def _cold_upstream_world(monkeypatch, *, failures: int, readiness, waited_second
         if method in {"fail_pre_dispatch_if_budget_exhausted", "fail_native_library_pre_dispatch_if_deadline_exhausted"}:
             return False
         if method == "reschedule_pre_dispatch":
+            # Durable, like the row the next claim reads back.
+            job.failure_kind = kwargs["failure_kind"]
             return PreDispatchRescheduleResult.REQUEUED
         return None
 
@@ -5225,28 +5305,117 @@ def _cold_upstream_world(monkeypatch, *, failures: int, readiness, waited_second
     )
 
 
-def test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_delivers_it_later(monkeypatch) -> None:
-    """M13 T4: the gateway says ready, the upstream refuses twice, the student still gets the answer."""
-    world = _cold_upstream_world(monkeypatch, failures=2, readiness=_Readiness())
-
-    for fence in (1, 2, 3):  # three durable claims
+def _claims(world, count: int) -> None:
+    for fence in range(1, count + 1):  # durable claims, one per requeue
         world.job.lease_fence = fence
         asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
 
+
+def test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_delivers_it_later(monkeypatch) -> None:
+    """M13 T4: the gateway says ready, the upstream refuses twice, the student still gets the answer."""
+    readiness = _Readiness("ready", "ready-unproven", "ready", "ready")
+    world = _cold_upstream_world(monkeypatch, failures=2, readiness=readiness)
+
+    _claims(world, 4)
+
+    # The first claim asks the ordinary question; after the first refusal
+    # every claim demands proof, and the unproven 200 is one more wait.
+    assert readiness.require_verified == [False, True, True, True]
     reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
-    assert [(kwargs["lease_fence"], kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for kwargs in reschedules] == [
-        (1, "model_cold_start", False), (2, "model_cold_start", False),
+    assert [
+        (kwargs["lease_fence"], kwargs["failure_kind"], kwargs["counts_as_provider_rejection"], kwargs["delay_seconds"])
+        for kwargs in reschedules
+    ] == [
+        (1, "model_cold_start", False, 5.0),   # upstream refusal 1
+        (2, "model_cold_start", False, 5.0),   # unproven 200: no retrieval
+        (3, "model_cold_start", False, 10.0),  # upstream refusal 2, backed off
     ]
-    assert all(0 < kwargs["delay_seconds"] <= 5.0 for kwargs in reschedules)
     assert not any(method == "fail_pre_dispatch" for method, _ in world.calls)
     assert [method for method, _ in world.calls].count("mark_generation_started") == 1
-    # No extra paid call: one query embedding per claim (two refused by the
-    # gateway, one served), and exactly one answer generation.
+    # No extra paid call: one query embedding per retrieval (two refused by
+    # the gateway, one served), and exactly one answer generation.
     assert world.context.embeddings == 3
     assert len(world.generated) == 1 and len(world.persisted) == 1
     assert world.previews.count(("snapshot", "starting")) == 1
     assert ("failed", "failed") not in world.previews
     assert world.dispatcher._active_owners == set()
+
+
+@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
+def test_a_gateway_that_keeps_refusing_costs_at_most_the_capped_retries(monkeypatch, status, marked) -> None:
+    """A static 503 (hybrid not configured, allocation refused) or a 502 after the upstream ran.
+
+    Readiness keeps saying verified ready, so only the cap stops the loop:
+    two requeues, then the old terminal failure -- seconds, not the 360 s
+    budget, and three paid embeddings, not one per poll.
+    """
+    import scr.integrations.raven_job_service as jobs
+
+    world = _cold_upstream_world(
+        monkeypatch, failures=100, readiness=_Readiness(),
+        error=lambda: _wrapped(_hybrid_gateway_error(status, marked=marked)),
+    )
+
+    _claims(world, jobs.MAX_COLD_UPSTREAM_DEFERRALS + 1)
+
+    reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
+    assert len(reschedules) == jobs.MAX_COLD_UPSTREAM_DEFERRALS
+    assert sum(kwargs["delay_seconds"] for kwargs in reschedules) == 15.0
+    assert world.calls[-1][0] == "fail_pre_dispatch"
+    assert world.calls[-1][1]["failure_kind"] == "library_context_unavailable"
+    assert world.context.embeddings == 1 + jobs.MAX_COLD_UPSTREAM_DEFERRALS
+    assert world.generated == []
+
+
+def test_a_rerank_refusal_repeats_the_embedding_only_within_the_cap(monkeypatch) -> None:
+    """A rerank 502 requeues the whole retrieval: each retry repeats one embedding and one rerank."""
+    import httpx
+    from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
+
+    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    signing = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="api.internal:8080",
+        keys=(ServiceKey("api-gateway", ServicePurpose.GATEWAY, "raven.localhost", b"g" * 32),),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+
+    def rerank_502() -> BaseException:
+        http = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(502, json={})))
+        try:
+            ModalBGEReranker(http_client=http, service_auth_settings=signing).score("q", ["d"])
+        except Exception as error:  # noqa: BLE001 - the error is the subject
+            return _wrapped(error, suppress=True)
+        finally:
+            http.close()
+        raise AssertionError("the gateway failure did not raise")
+
+    twice = _cold_upstream_world(monkeypatch, failures=2, readiness=_Readiness(), error=rerank_502, at_rerank=True)
+    _claims(twice, 3)
+    assert (twice.context.embeddings, twice.context.reranks, len(twice.generated)) == (3, 3, 1)
+
+    always = _cold_upstream_world(monkeypatch, failures=100, readiness=_Readiness(), error=rerank_502, at_rerank=True)
+    _claims(always, 3)  # the third refusal is past the cap: the job fails
+    assert (always.context.embeddings, always.context.reranks, len(always.generated)) == (3, 3, 0)
+    assert [kwargs["failure_kind"] for method, kwargs in always.calls if method == "fail_pre_dispatch"][0] == (
+        "library_context_unavailable"
+    )
+
+
+def test_a_connect_error_inside_retrieval_keeps_the_transient_path(monkeypatch) -> None:
+    """Gateway or Qdrant unreachable from here: a counted transient retry, never a cold wait."""
+    import httpx
+
+    world = _cold_upstream_world(
+        monkeypatch, failures=1, readiness=_Readiness(), error=lambda: _wrapped(httpx.ConnectError("refused")),
+    )
+    _claims(world, 1)
+
+    reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
+    assert [(kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for kwargs in reschedules] == [
+        ("library_context_transient", True),
+    ]
+    assert ("snapshot", "starting") not in world.previews
 
 
 def test_a_cold_upstream_outside_the_budget_fails_as_before(monkeypatch) -> None:

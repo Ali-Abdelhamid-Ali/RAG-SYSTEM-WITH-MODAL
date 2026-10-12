@@ -244,23 +244,87 @@ def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval
     assert FAILURE_NOTICE_LIBRARY not in [d["reply"] for d in api.world.bridge.deliveries]
 
 
-def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
-    api = start_api("native+library", workers=True, env={"RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "0"})
+def _library_world(start_api, env: dict[str, str]):
+    api = start_api("native+library", workers=True, env=env)
     ctx = j.JourneyContext(api=api, runtime=api.runtime)
     j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
+    return api, ctx
+
+
+def _answer_job(api, message_id: str) -> tuple[str, str | None]:
+    with api.app.state.raven_chat_session_factory() as session:
+        return tuple(session.execute(text(
+            "SELECT state, failure_kind FROM rag_chat_jobs WHERE question_message_id = :m AND kind = 'answer'"
+        ), {"m": message_id}).one())
+
+
+def test_an_upstream_that_keeps_refusing_is_retried_only_up_to_the_cap(db, start_api):
+    """Readiness says verified ready, the gateway keeps answering 502 (or a static 503).
+
+    The job is requeued twice, then fails as before: three paid query
+    embeddings and no answer call, not one embedding per poll for 360 s.
+    """
+
+    api, ctx = _library_world(start_api, {
+        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "60", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+    })
+    gateway = api.world.gateway
+    gateway.embedding_failure_script = [502, 503, 502, 502, 502]
+    start = _units()
+    embeddings_before = len(gateway.embedding_inputs)
+    started = time.monotonic()
+
+    message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
+
+    assert outcome["status"] == "failed", outcome
+    assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
+    assert len(gateway.embedding_inputs) - embeddings_before == 3
+    spent = _delta(_units(), start)
+    assert spent["embedding"] == 3 and spent["answer"] == 0, spent
+    assert time.monotonic() - started < 20
+
+
+def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
+    """The budget ends the wait: readiness stays cold past it, the retrieval is refused again, it fails."""
+
+    api, ctx = _library_world(start_api, {
+        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "2", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+    })
+    gateway = api.world.gateway
+    gateway.embedding_failure_script = [502] * 10
+    # Ready for the first claim, then cold for longer than the 2 s budget.
+    gateway.readiness_script = ["ready"] + ["starting"] * 50
+    readiness_before = gateway.readiness_requests
+    start = _units()
+    embeddings_before = len(gateway.embedding_inputs)
+    started = time.monotonic()
+
+    message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
+
+    assert outcome["status"] == "failed", outcome
+    assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
+    # One refused retrieval before the wait, one after the budget ran out
+    # (only the first, on a machine slow enough to spend the budget inside
+    # it): fewer than the cap allows (3), so only the budget can have ended it.
+    refused = len(gateway.embedding_inputs) - embeddings_before
+    assert 1 <= refused <= 2
+    if refused == 2:  # it waited: at least the first claim, one cold answer, the last claim
+        assert gateway.readiness_requests - readiness_before >= 3
+    assert _delta(_units(), start)["answer"] == 0
+    assert time.monotonic() - started < 20
+
+
+def test_a_cold_upstream_with_the_wait_disabled_fails_at_once(db, start_api):
+    api, ctx = _library_world(start_api, {"RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "0"})
     api.world.gateway.embedding_failure_script = [502]
     start = _units()
 
     message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
 
     assert outcome["status"] == "failed", outcome
-    with api.app.state.raven_chat_session_factory() as session:
-        failure = session.execute(text(
-            "SELECT failure_kind FROM rag_chat_jobs WHERE question_message_id = :m AND kind = 'answer'"
-        ), {"m": message_id}).scalar_one()
-    assert failure == "library_context_unavailable"
+    assert _answer_job(api, message_id) == ("failed", "library_context_unavailable")
     assert _delta(_units(), start)["answer"] == 0
 
 

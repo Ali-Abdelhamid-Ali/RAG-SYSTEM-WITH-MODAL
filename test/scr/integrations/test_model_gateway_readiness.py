@@ -140,6 +140,11 @@ _VERIFIED = {"status": "ready", "verified": True, "pools": {POOL: {"upstream": "
     (200, {**_VERIFIED, "verified": False}, False),
     (200, {**_VERIFIED, "verified": "true"}, False),
     (200, {"status": "ready", "verified": True, "pools": {POOL: {"upstream": "unverified"}}}, False),
+    # The gateway may not probe at all (evaluation ledger on): nothing more
+    # can be learned, so this is as much proof as there is.
+    (200, {"status": "ready", "verified": False, "pools": {POOL: {"upstream": "unverified"}}}, True),
+    (200, {"status": "ready", "verified": False, "pools": {POOL: {"upstream": "unverified"}, "b": {"upstream": "ready"}}}, False),
+    (200, {"status": "ready", "pools": {POOL: {"upstream": "unverified"}}}, False),
     (200, {"status": "ready", "verified": True, "pools": {}}, False),
     (200, {"status": "ready", "verified": True, "pools": {POOL: "ready"}}, False),
     (200, {"status": "ready", "pools": {POOL: {"upstream": "ready"}}}, False),
@@ -152,9 +157,12 @@ def test_only_a_probed_all_ready_answer_is_verified(status, payload, expected) -
 
 @pytest.mark.parametrize(("response", "plain", "strict"), [
     (httpx.Response(200, json=_VERIFIED), "ready", "ready"),
-    (httpx.Response(200, json={**_VERIFIED, "verified": False}), "ready", "unknown"),
-    (httpx.Response(200, content=b"<html>ok</html>"), "ready", "unknown"),
+    (httpx.Response(200, json={**_VERIFIED, "verified": False}), "ready", "starting"),
+    (httpx.Response(200, content=b"<html>ok</html>"), "ready", "starting"),
+    (httpx.Response(200, json={"status": "ready", "verified": False, "pools": {POOL: {"upstream": "unverified", "circuit": "closed"}}}), "ready", "ready"),
     (httpx.Response(503, json=_pools("not_ready")), "starting", "starting"),
+    (httpx.Response(503, json=_pools("not_ready", circuit="open")), "unavailable", "unavailable"),
+    (httpx.Response(500, json={}), "unknown", "unknown"),
 ])
 def test_a_caller_that_saw_the_model_cold_can_demand_a_verified_ready(response, plain, strict) -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -172,6 +180,25 @@ def test_a_caller_that_saw_the_model_cold_can_demand_a_verified_ready(response, 
 
     assert asyncio.run(scenario(False)) == plain
     assert asyncio.run(scenario(True)) == strict
+
+
+def test_an_unreachable_gateway_is_unknown_even_to_a_caller_that_demands_proof() -> None:
+    """The dispatcher proceeds on ``unknown``: a gateway that is down is not a cold model."""
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    async def scenario() -> str:
+        probe = ModelGatewayReadiness(
+            gateway_url="http://gateway.internal:8000",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            return await probe.state(require_verified=True)
+        finally:
+            await probe.close()
+
+    assert asyncio.run(scenario()) == "unknown"
 
 
 def test_cold_start_settings_have_defaults_bounds_and_an_off_switch(monkeypatch) -> None:
