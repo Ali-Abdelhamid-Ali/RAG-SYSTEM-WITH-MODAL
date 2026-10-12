@@ -563,6 +563,10 @@ class FakeGateway:
         # gateway's 503 not_ready shape) before the model is ready.
         self.readiness_requests = 0
         self.readiness_script: list[str] = []
+        # Statuses the next signed embedding requests answer with before the
+        # fake serves vectors again: plays a gateway whose /readyz said ready
+        # while its upstream still refused connections (M13 T4, a 502).
+        self.embedding_failure_script: list[int] = []
 
     def __call__(self, request: httpx.Request, body: bytes) -> FakeResponse:
         if request.method == "GET" and request.url.path == "/readyz":
@@ -580,6 +584,9 @@ class FakeGateway:
         if path == "/v1/embeddings":
             texts = list(payload["input"])
             self.embedding_inputs.append(texts)
+            if self.embedding_failure_script:
+                status = self.embedding_failure_script.pop(0)
+                return json_response(status, {"error": {"message": "Modal model service is unreachable"}})
             return json_response(200, {
                 "data": [{"index": index, "embedding": embed_text(text)} for index, text in enumerate(texts)],
                 "model": "bge-m3",

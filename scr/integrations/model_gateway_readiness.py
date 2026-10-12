@@ -147,6 +147,29 @@ def classify_readiness_response(status_code: int, payload: object) -> GatewayMod
     return "starting" if starting else "unknown"
 
 
+def is_verified_ready(status_code: int, payload: object) -> bool:
+    """Whether a ``/readyz`` answer is as much proof as the gateway can give.
+
+    Stricter than ``classify_readiness_response``'s ``ready``: the gateway
+    must have probed (``verified`` is true) and every pool must report its
+    upstream ``ready``.  One exception: ``verified`` false with *every* pool
+    ``unverified`` means the gateway may not probe at all (its evaluation
+    ledger is on), so nothing a caller does can learn more and waiting would
+    only spend the student's budget -- that 200 counts as proof.  A non-JSON
+    200, or a 200 whose shape contradicts itself, proves nothing.
+    """
+
+    if status_code != 200 or not isinstance(payload, dict):
+        return False
+    pools = payload.get("pools")
+    if not isinstance(pools, dict) or not pools or not all(isinstance(pool, dict) for pool in pools.values()):
+        return False
+    upstreams = {pool.get("upstream") for pool in pools.values()}
+    if payload.get("verified") is True:
+        return upstreams == {"ready"}
+    return payload.get("verified") is False and upstreams == {"unverified"}
+
+
 class ModelGatewayReadiness:
     """Ask the gateway, without credentials or a body, whether the model is up."""
 
@@ -164,7 +187,19 @@ class ModelGatewayReadiness:
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(follow_redirects=False)
 
-    async def state(self) -> GatewayModelState:
+    async def state(self, *, require_verified: bool = False) -> GatewayModelState:
+        """The gateway's verdict on the model upstream.
+
+        ``require_verified`` is for a caller that has already seen this model
+        cold (the dispatcher, once an answer has waited): then only a verified
+        ``ready`` (``is_verified_ready``) is ``ready``, and any other 200 is
+        ``starting`` -- the gateway answered but has not proven the upstream,
+        so a caller that is already waiting keeps waiting, within its own
+        budget (M13 T4, 2026-10-12).  ``unknown`` (no answer, or not a 200 or
+        503 this module understands) and ``unavailable`` (circuit open) keep
+        their meaning: waiting would not help.
+        """
+
         try:
             response = await self._client.get(
                 self._url,
@@ -183,6 +218,8 @@ class ModelGatewayReadiness:
         except ValueError:
             payload = None
         state = classify_readiness_response(response.status_code, payload)
+        if require_verified and state == "ready" and not is_verified_ready(response.status_code, payload):
+            state = "starting"
         LOGGER.info("model_gateway_readiness outcome=%s status=%s", state, response.status_code)
         return state
 

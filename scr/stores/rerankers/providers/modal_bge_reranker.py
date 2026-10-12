@@ -135,7 +135,12 @@ class ModalBGEReranker(RerankerInterface):
             raise RuntimeError("Reranker gateway is unreachable") from error
         try:
             if response.status_code != 200:
-                raise RuntimeError(f"Reranker gateway request failed with status {response.status_code}")
+                failure = RuntimeError(f"Reranker gateway request failed with status {response.status_code}")
+                # The status travels by attribute name, the contract of
+                # ``scr.stores.embeddings.gateway_admission.with_gateway_status``:
+                # the dispatcher waits out a cold model on a 502/503/504.
+                failure.gateway_status_code = response.status_code  # type: ignore[attr-defined]
+                raise failure
             payload = response.json()
             if isinstance(payload, list):
                 data = payload

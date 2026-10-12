@@ -86,3 +86,18 @@ def refusal_before_dispatch(
     if (headers.get(DISPATCH_STATE_HEADER) or "").strip() != NOT_DISPATCHED:
         return None
     return status_code, parse_retry_after_seconds(headers.get("Retry-After"))
+
+
+#: The attribute a gateway client sets on the error it raises for a non-200
+#: gateway answer, carrying that HTTP status.  A caller reads it by name
+#: (``getattr``), so a slice that may not import this module can still tell a
+#: gateway ``502``/``503``/``504`` -- the model upstream unreachable or still
+#: starting -- from a malformed response or a configuration error.
+GATEWAY_STATUS_ATTRIBUTE = "gateway_status_code"
+
+
+def with_gateway_status(error: BaseException, status_code: int) -> BaseException:
+    """Record the gateway's HTTP ``status_code`` on ``error`` and return it."""
+
+    setattr(error, GATEWAY_STATUS_ATTRIBUTE, status_code)
+    return error
