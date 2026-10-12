@@ -32,6 +32,7 @@ from ipaddress import ip_address, ip_network
 from pathlib import Path
 import re
 from types import SimpleNamespace
+import traceback
 
 import pytest
 import yaml
@@ -431,16 +432,29 @@ def test_the_library_gate_accepts_this_production_environment(
 
 
 @pytest.mark.parametrize(
-    ("name", "value"),
+    ("name", "value", "refusal"),
     [
-        ("RAVEN_SERVICE_AUTH_MODE", "development"),
-        ("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "true"),
-        ("RAVEN_SERVICE_AUTH_ENVIRONMENT", "development"),
+        ("RAVEN_SERVICE_AUTH_MODE", "development", "requires RAVEN_SERVICE_AUTH_MODE=signed"),
+        (
+            "RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP",
+            "true",
+            "refuses RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP",
+        ),
+        (
+            "RAVEN_SERVICE_AUTH_ENVIRONMENT",
+            "development",
+            "explicitly isolated or signed production deployment",
+        ),
     ],
 )
 @pytest.mark.parametrize("service", ["api", "dispatcher"])
 def test_the_library_gate_refuses_this_environment_weakened(
-    service: str, name: str, value: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    service: str,
+    name: str,
+    value: str,
+    refusal: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     # The same probe, one value weakened: the gate stops it before the next step,
     # so the production test above passes because of what this file sets.
@@ -450,8 +464,14 @@ def test_the_library_gate_refuses_this_environment_weakened(
         real_setenv(variable, value if variable == name else setting, prepend)
 
     monkeypatch.setattr(monkeypatch, "setenv", setenv)
-    with pytest.raises(RuntimeError):
+    # The exact refusal of require_library_deployment_environment for this
+    # weakened value, so an unrelated RuntimeError (or a ServiceAuth
+    # configuration error, a RuntimeError subclass) cannot pass the test.
+    with pytest.raises(RuntimeError, match=re.escape(refusal)) as refused:
         _probe_the_library_gate(service, monkeypatch, tmp_path)
+    assert type(refused.value) is RuntimeError
+    frames = [frame.name for frame in traceback.extract_tb(refused.value.__traceback__)]
+    assert frames[-1] == "require_library_deployment_environment"
 
 
 def test_the_runbook_preflight_greps_for_the_gate_the_code_has() -> None:
