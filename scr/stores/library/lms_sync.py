@@ -20,7 +20,8 @@ inside the library worker, under the worker's lease fence, one at a time:
    ``document`` for DOCX or TXT), keyed by ``lms_source_key``
    (``Course Lesson:<name>:body`` / ``File:<name>``);
 4. stage a new version only where the LMS ``source_digest`` changed (or the
-   last attempt failed for a reason worth retrying), through the same
+   last attempt failed for a reason worth retrying, or was refused by an
+   older extraction policy, ``LMS_EXTRACTION_POLICY_VERSION``), through the same
    three-phase staging an upload uses: resource, original on disk, version +
    ``index`` job (``hybrid-v1``).  The worker then extracts it with the same
    loaders as an upload (decision ق-I), tolerantly (decision ق-K), and the
@@ -70,6 +71,8 @@ from scr.stores.documents.html_text import (
 )
 
 from .contracts import (
+    LMS_EXTRACTION_FAILURE_CODES,
+    LMS_EXTRACTION_POLICY_VERSION,
     LMS_SYNC_APPROVER,
     LibraryActor,
     LibraryConflict,
@@ -126,7 +129,11 @@ LMS_SYNC_FAILURE_CODES = frozenset({
 # The last attempt of a staged version failed for one of these reasons: the
 # source did not change, but a new attempt may succeed, so the next sync
 # stages it again.  Every other failure (an extraction refusal, a contract
-# violation, ``extraction_needs_review``) waits for the LMS content to change.
+# violation, ``extraction_needs_review``) waits for the LMS content to change,
+# with one exception (M13 F3, ``_extraction_retry_due``): an extraction
+# refusal made under an older ``LMS_EXTRACTION_POLICY_VERSION``, or one an
+# operator asked to retry (``tools/lms_sync run --retry-needs-review``), is
+# staged again once by the next sync.
 # The retry is bounded by ``LMS_SYNC_MAX_RESTAGES``: a "toxic" file whose
 # attempts keep killing the worker (``lease_budget_exhausted``) is not staged
 # again on every periodic sync.
@@ -664,10 +671,16 @@ class LmsSyncService:
             # in its own transaction): its recorded digest proves nothing.
             never_staged = state.latest_version_id is None
             if state.source_digest == item.digest and not never_staged:
-                if not failed_retryably:
+                if _extraction_retry_due(state):
+                    # Refused by an older extraction policy, or an operator
+                    # asked for a retry: staged again once.  Not bounded by
+                    # the restage streak, because each policy version (and
+                    # each operator request) retries at most once.
+                    pass
+                elif not failed_retryably:
                     counters.unchanged += 1
                     return
-                if state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
+                elif state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
                     counters.fail("lms_index_retry_exhausted")
                     return
         try:
@@ -814,6 +827,24 @@ class LmsSyncService:
                 counters.fail("lms_source_conflict")
                 continue
             counters.reindexed += 1
+
+
+def _extraction_retry_due(state: LmsResourceState) -> bool:
+    """The latest attempt was refused by extraction and should be tried again (M13 F3).
+
+    True when the refusal was made under an older extraction policy than
+    ``LMS_EXTRACTION_POLICY_VERSION`` (no recorded version means a refusal
+    made before the version was recorded: policy 1), or when an operator
+    asked for a retry (``LibraryRepository.request_lms_extraction_retry``).
+    A refusal under the current policy with no request waits for the LMS
+    content to change, as before.
+    """
+
+    if state.latest_job_state != "failed" or state.latest_job_failure_code not in LMS_EXTRACTION_FAILURE_CODES:
+        return False
+    if state.latest_extraction_retry_requested:
+        return True
+    return (state.latest_extraction_policy_version or 1) < LMS_EXTRACTION_POLICY_VERSION
 
 
 def _is_live(state: LmsResourceState) -> bool:

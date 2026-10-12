@@ -34,7 +34,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
 )
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as HYBRID_MODEL_REVISION
 
-from .contracts import ClaimedIndexContext, LibraryConflict, VersionDraft
+from .contracts import LMS_EXTRACTION_POLICY_VERSION, ClaimedIndexContext, LibraryConflict, VersionDraft
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
     HYBRID_STUDENT_COLLECTION,
@@ -200,9 +200,11 @@ def extract_staged_file(
     if tolerant:
         # Which pages the tolerant extraction left out, and why (closed
         # reasons, never text): the record ``tools/lms_sync report`` and the
-        # ingestion trace read.  Only an LMS version's manifest carries it.
+        # ingestion trace read.  Only an LMS version's manifest carries it,
+        # with the policy version it was extracted under (M13 F3).
         tolerant_facts = {
             "extraction_policy": "lms_tolerant",
+            "extraction_policy_version": LMS_EXTRACTION_POLICY_VERSION,
             "skipped_pages": _skipped_pages(state.get("skipped_pages")),
             "source_page_count": _page_count(state.get("source_page_count")),
         }

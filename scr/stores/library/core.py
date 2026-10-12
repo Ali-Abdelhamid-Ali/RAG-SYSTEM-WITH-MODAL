@@ -25,6 +25,7 @@ from .contracts import (
     validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
     is_lms_source_key, is_lms_course_ref, LMS_SOURCE_SYSTEM, ACADEMIC_SNAPSHOT_SOURCE_SYSTEM,
     LMS_SYNC_APPROVER, LMS_SYNC_JOB_KIND, LmsSyncTargets,
+    LMS_EXTRACTION_FAILURE_CODES, LMS_EXTRACTION_POLICY_VERSION, LMS_EXTRACTION_REFUSAL_FORMAT,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -81,6 +82,45 @@ def _original_streak(versions: list[RagLibraryVersion]) -> int:
     return streak
 
 
+def _lms_extraction_refusal(manifest_text: str | None) -> tuple[int | None, bool] | None:
+    """``(policy version, retry requested)`` of an LMS refusal record, else ``None``.
+
+    ``None`` for no record (a refusal made before M13 F3), a retained
+    extraction manifest, or anything malformed.  The policy version is
+    ``None`` when the record has none (an operator's retry request on a
+    refusal made before F3).  Never raises.
+    """
+    # A refusal record is a few hundred bytes; a retained manifest (every
+    # chunk's text) is never parsed here.
+    if not manifest_text or len(manifest_text) > 1_024 or LMS_EXTRACTION_REFUSAL_FORMAT not in manifest_text:
+        return None
+    try:
+        record = json.loads(manifest_text)
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or record.get("format") != LMS_EXTRACTION_REFUSAL_FORMAT:
+        return None
+    version = record.get("extraction_policy_version")
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        version = None
+    return version, record.get("retry_requested") is True
+
+
+def _lms_extraction_refusal_json(
+    *, policy_version: int | None, failure_code: str, retry_requested: bool,
+) -> str:
+    record: dict[str, object] = {
+        "format": LMS_EXTRACTION_REFUSAL_FORMAT,
+        "extraction_policy": "lms_tolerant",
+        "failure_code": failure_code,
+    }
+    if policy_version is not None:
+        record["extraction_policy_version"] = policy_version
+    if retry_requested:
+        record["retry_requested"] = True
+    return json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
 def _naive_utc(value: datetime | None) -> datetime | None:
     """Store an LMS timestamp as the naive UTC value every library column holds.
 
@@ -120,6 +160,14 @@ class LmsResourceState:
     #: version's original bytes (``original_digest``): the sync's bound on
     #: re-staging an unchanged source after a retryable failure.
     latest_original_streak: int = 0
+    #: For a latest attempt refused by extraction (``LMS_EXTRACTION_FAILURE_CODES``):
+    #: the ``LMS_EXTRACTION_POLICY_VERSION`` it was refused under, from the
+    #: core's refusal record; ``None`` when there is no record (a refusal made
+    #: before M13 F3, i.e. policy 1) or the attempt was not an extraction refusal.
+    latest_extraction_policy_version: int | None = None
+    #: An operator asked for that refusal to be retried
+    #: (``request_lms_extraction_retry``, ``tools/lms_sync run --retry-needs-review``).
+    latest_extraction_retry_requested: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,6 +505,11 @@ class LibraryRepository:
         for resource in resources:
             version = latest.get(resource.id)
             job = jobs.get(version.id) if version is not None else None
+            refusal = (
+                _lms_extraction_refusal(version.extraction_manifest)
+                if version is not None and job is not None and job.state == "failed"
+                and job.failure_code in LMS_EXTRACTION_FAILURE_CODES else None
+            )
             states.append(LmsResourceState(
                 resource_id=resource.id, lms_source_key=resource.lms_source_key or "",
                 course_ref=resource.course_ref, chapter_ref=resource.chapter_ref, lesson_ref=resource.lesson_ref,
@@ -468,6 +521,8 @@ class LibraryRepository:
                 latest_job_state=None if job is None else job.state,
                 latest_job_failure_code=None if job is None else job.failure_code,
                 latest_original_streak=_original_streak(by_resource.get(resource.id, [])),
+                latest_extraction_policy_version=None if refusal is None else refusal[0],
+                latest_extraction_retry_requested=refusal is not None and refusal[1],
             ))
         return tuple(states)
 
@@ -973,9 +1028,69 @@ class LibraryRepository:
             job.state, job.available_at, job.lease_expires_at = "pending", utc_now() + timedelta(seconds=delay), None
         else:
             job.state, job.lease_expires_at = "failed", None
+            if job.kind in {"index", "reindex"} and failure_code in LMS_EXTRACTION_FAILURE_CODES:
+                self._record_lms_extraction_refusal(job, failure_code=failure_code)
         job.failure_code = failure_code
         self._session.flush()
         return job
+
+    def _record_lms_extraction_refusal(self, job: RagLibraryJob, *, failure_code: str) -> None:
+        """Keep which extraction policy refused an LMS version (M13 F3).
+
+        Only for a version the LMS sync staged and that has no extraction
+        yet: an upload is never extracted tolerantly, and a version with a
+        retained snapshot is not a refusal.  The record holds no text; a
+        refused version is terminal (its index job is never re-run, and
+        ``stage_reindex_version`` needs a text snapshot it does not have), so
+        nothing reads it as a retained manifest.  The next sync compares its
+        policy version with ``LMS_EXTRACTION_POLICY_VERSION``.
+        """
+        if job.version_id is None or job.resource_id is None:
+            return
+        version = self._session.get(RagLibraryVersion, job.version_id)
+        resource = self._session.get(RagLibraryResource, job.resource_id)
+        if (
+            version is None or resource is None or resource.lms_source_key is None
+            or version.created_by_user_id != LMS_SYNC_APPROVER
+            or version.extracted_text is not None or version.extraction_manifest is not None
+        ):
+            return
+        version.extraction_manifest = _lms_extraction_refusal_json(
+            policy_version=LMS_EXTRACTION_POLICY_VERSION, failure_code=failure_code, retry_requested=False,
+        )
+
+    def request_lms_extraction_retry(self, *, actor: LibraryActor) -> int:
+        """Ask the next LMS sync to stage again every LMS resource refused by extraction.
+
+        For the operator's ``tools/lms_sync run --retry-needs-review``: every
+        LMS resource whose latest attempt was refused by extraction
+        (``needs_review`` and the other extraction refusals) gets
+        ``retry_requested`` on its refusal record, so the next sync restages
+        it once even when its content and the extraction policy are
+        unchanged.  Returns how many were marked.  Moderator only.
+        """
+        self._require_moderator(actor)
+        marked = 0
+        for state in self.list_lms_resources(actor=actor):
+            if (
+                state.publication_state in {"deletion_pending", "deleted"} or state.latest_version_id is None
+                or state.latest_job_state != "failed"
+                or state.latest_job_failure_code not in LMS_EXTRACTION_FAILURE_CODES
+            ):
+                continue
+            version = self._session.get(RagLibraryVersion, state.latest_version_id, with_for_update=True)
+            if version is None or version.extracted_text is not None:
+                continue
+            existing = _lms_extraction_refusal(version.extraction_manifest)
+            if version.extraction_manifest is not None and existing is None:
+                continue  # never overwrite anything that is not a refusal record
+            version.extraction_manifest = _lms_extraction_refusal_json(
+                policy_version=None if existing is None else existing[0],
+                failure_code=state.latest_job_failure_code or "extraction_rejected", retry_requested=True,
+            )
+            marked += 1
+        self._session.flush()
+        return marked
 
     def acquire_search_lease(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, holder: str, seconds: int) -> SearchLease:
         if not 1 <= seconds <= _SEARCH_LEASE_MAX_SECONDS:

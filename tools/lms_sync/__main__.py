@@ -8,6 +8,12 @@
   merged into and brought forward).  The library worker that runs it embeds
   every changed resource on Modal, which bills GPU seconds, so it refuses
   without ``--yes``.  The job id is printed before the receipt is written.
+  ``run --retry-needs-review --yes`` first marks every LMS resource whose
+  latest attempt was refused by extraction (``needs_review`` and the other
+  extraction refusals) for one retry, in the same transaction, so that sync
+  stages each of them again although its LMS content did not change (M13
+  F3).  A refusal made under an older extraction policy
+  (``LMS_EXTRACTION_POLICY_VERSION``) is retried by every sync on its own.
 * ``status``  the current and the last finished ``lms_sync`` job, and the LMS
   resources by state (active / needs_review / failed / ...).
 * ``report``  per LMS resource: course, lesson, component, accepted and
@@ -74,6 +80,10 @@ RUN_WARNING_AR = (
     "على Modal، وده بيصرف ثواني GPU بتتحسب في فاتورة Modal. "
     "شغّل plan الأول عشان تشوف التقدير، وبعد ما الـjob يخلص شغّل tools/check_modal_runtime_cost.py."
 )
+RETRY_WARNING_AR = (
+    "تحذير: --retry-needs-review هيعيد استخراج كل مورد LMS حالته needs_review أو اترفض في الاستخراج، "
+    "حتى لو محتواه ما اتغيرش، وكل مورد منهم بيتعمله embedding على Modal لو اتقبل (GPU)."
+)
 
 
 class _UsageError(Exception):
@@ -115,6 +125,10 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--json", action="store_true", help="print the JSON plan only")
     run = commands.add_parser("run", parents=[common], help="queue one full LMS sync (spends GPU through the worker)")
     run.add_argument("--yes", action="store_true", help="confirm the GPU spend")
+    run.add_argument(
+        "--retry-needs-review", action="store_true",
+        help="also stage again every LMS resource refused by extraction (needs_review), once",
+    )
     status = commands.add_parser("status", parents=[common], help="current/last lms_sync job and resources by state")
     status.add_argument("--json", action="store_true", help="print the JSON status only")
     commands.add_parser("report", parents=[common], help="per-resource pages report and a 0600 chunk sample file")
@@ -162,7 +176,9 @@ def main(
 
     if arguments.command == "run" and not arguments.yes:
         print(RUN_WARNING_AR, file=err)
-        print("مرفوض: run محتاج --yes صريح لأنه بيصرف GPU. ما اتحطش أي job.", file=err)
+        if arguments.retry_needs_review:
+            print(RETRY_WARNING_AR, file=err)
+        print("مرفوض: run محتاج --yes صريح لأنه بيصرف GPU. ما اتحطش أي job ولا اتعلّم أي مورد.", file=err)
         return EXIT_REFUSED
     variables = os.environ if environ is None else environ
     requested_directory = arguments.report_dir or variables.get(REPORT_DIRECTORY_VARIABLE) or None
@@ -218,6 +234,8 @@ def main(
 
     if arguments.command == "run":
         print(RUN_WARNING_AR, file=err)
+        if arguments.retry_needs_review:
+            print(RETRY_WARNING_AR, file=err)
         try:
             settings = LmsSyncSettings.from_environment(environ)
         except RuntimeError as error:
@@ -229,7 +247,10 @@ def main(
         # Only the database step is "nothing done" when it fails: once it
         # returns, the job is committed and the worker will run it.
         try:
-            receipt = request_full_sync(make_sessions())
+            if arguments.retry_needs_review:
+                receipt = request_full_sync(make_sessions(), retry_extraction_refusals=True)
+            else:
+                receipt = request_full_sync(make_sessions())
         except (RuntimeError, ValueError) as error:
             print(f"مرفوض: إعدادات قاعدة البيانات ناقصة أو غلط: {error}. ما اتحطش أي job.", file=err)
             return EXIT_REFUSED
@@ -238,6 +259,11 @@ def main(
             return EXIT_FAILED
         job = receipt["job"]
         print(f"اتحط job مزامنة كاملة: {job['id']} ({job['state']}).", file=out)
+        if "extraction_retry_requested" in receipt:
+            print(
+                f"- موارد اتعلّمت لإعادة الاستخراج (needs_review / رفض استخراج): {receipt['extraction_retry_requested']}",
+                file=out,
+            )
         out.flush()
         receipt["requested_at"] = clock().astimezone(UTC).isoformat()
         try:
