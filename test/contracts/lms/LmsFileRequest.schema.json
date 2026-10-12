@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "description": "Body of the signed ``lms_file`` call: one byte range of one listed attachment.\n\n``file`` must be a listed attachment of a lesson whose course is published.\nThe answer is the raw bytes of ``[offset, offset + length)``, clipped at the\nend of the file, as a binary download (module docstring), never JSON.",
+  "properties": {
+    "file": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+      "title": "File",
+      "type": "string"
+    },
+    "length": {
+      "maximum": 8388608,
+      "minimum": 1,
+      "title": "Length",
+      "type": "integer"
+    },
+    "offset": {
+      "exclusiveMaximum": 52428800,
+      "minimum": 0,
+      "title": "Offset",
+      "type": "integer"
+    },
+    "owner_user_id": {
+      "description": "The dedicated LMS sync service principal, signed as the owner claim.",
+      "maxLength": 140,
+      "pattern": "^[a-z0-9][a-z0-9-]{2,62}@service\\.invalid$",
+      "title": "Owner User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "owner_user_id",
+    "file",
+    "offset",
+    "length"
+  ],
+  "title": "LmsFileRequest",
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "owner_user_id equals the signed owner claim and the configured LMS sync principal",
+    "file is a listed attachment of a lesson whose course is published; otherwise the no-body denial",
+    "offset + length is at most MAX_LMS_FILE_BYTES; offset is below the file's size",
+    "the answer is a raw binary download of the range, clipped at the end of the file, never JSON"
+  ]
+}
