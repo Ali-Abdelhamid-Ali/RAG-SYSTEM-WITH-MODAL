@@ -48,6 +48,7 @@ _LMS_REF = canonical_lms_course_ref(_LMS_COURSE)
 _LINKED_LMS_COURSE = "ANAT-LMS"
 _LINKED_LMS_REF = canonical_lms_course_ref(_LINKED_LMS_COURSE)
 _UNIMPORTED_LMS_COURSE = "NOT-IMPORTED-101"
+_UNIMPORTED_EDU_COURSE = "PHYSIO-202"
 
 
 def _signed_settings() -> ServiceAuthSettings:
@@ -209,6 +210,56 @@ def test_an_lms_course_without_a_node_is_ignored_not_denied(engine) -> None:
 def test_only_unimported_lms_courses_and_no_programme_is_denied(engine) -> None:
     with pytest.raises(LibraryIdentityDenied, match="course access"):
         _refs(engine, _Bridge(lms_course_ids=[_UNIMPORTED_LMS_COURSE]))
+
+
+def test_t17_student_b_with_an_unimported_programme_course_sees_the_lms_course(engine) -> None:
+    """F1 (T17 §9-a): student B's programme course has no node; the LMS enrolment still grants.
+
+    Before F1 the unimported programme course denied the whole identity, LMS
+    courses included, so B was told no course was available.
+    """
+
+    bridge = _Bridge(
+        program=_PROGRAM, course_source_ids=[_UNIMPORTED_EDU_COURSE], lms_course_ids=[_LMS_COURSE]
+    )
+
+    assert _refs(engine, bridge) == frozenset({_LMS_REF})
+
+
+def test_an_unimported_programme_course_beside_an_imported_one_is_skipped(engine) -> None:
+    bridge = _Bridge(program=_PROGRAM, course_source_ids=[_EDU_COURSE, _UNIMPORTED_EDU_COURSE])
+
+    assert _refs(engine, bridge) == frozenset({_EDU_REF, _LINKED_LMS_REF})
+
+
+def test_only_unimported_programme_courses_and_no_lms_enrolment_is_still_denied(engine) -> None:
+    with pytest.raises(LibraryIdentityDenied, match="course access"):
+        _refs(engine, _Bridge(program=_PROGRAM, course_source_ids=[_UNIMPORTED_EDU_COURSE]))
+
+
+def test_a_programme_course_imported_under_another_programme_grants_nothing_here(engine) -> None:
+    """Skipping never widens: the node must match the student's own programme."""
+
+    bridge = _Bridge(
+        program="برنامج آخر", course_source_ids=[_EDU_COURSE], lms_course_ids=[_LMS_COURSE]
+    )
+
+    assert _refs(engine, bridge) == frozenset({_LMS_REF})
+
+
+def test_a_broken_programme_course_node_still_fails_closed_beside_an_lms_enrolment(engine) -> None:
+    """A node that breaks the canonical rule is broken, not missing: never skipped."""
+
+    with Session(engine) as session:
+        node = session.query(RagLibraryNode).filter_by(local_alias="t5/edu/anat").one()
+        node.study_level = 3
+        session.commit()
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _refs(
+            engine,
+            _Bridge(program=_PROGRAM, course_source_ids=[_EDU_COURSE], lms_course_ids=[_LMS_COURSE]),
+        )
 
 
 def test_a_programme_course_node_is_never_an_lms_grant(engine) -> None:

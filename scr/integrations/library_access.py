@@ -31,6 +31,15 @@ What replaces it:
   its canonical node here (``kind='course'``, ``source_system='lms'``).  An
   enrolled LMS Course with no node grants nothing and denies nothing.  A
   bridge older than T5 omits the key, which reads as no LMS enrolment.
+* **An unimported programme course is skipped, not fatal (M13, F1).**  A
+  ``Program Enrollment`` course with no node here grants nothing and denies
+  nothing, exactly like an LMS Course with no node: before F1 it denied the
+  whole identity, LMS courses included, which locked out every real student
+  whose programme has a course not yet imported (T17 §9-a).  Only the count
+  of skipped courses is logged, under a fixed message.  A course with
+  *several* nodes, or a node that breaks the canonical rule, is a broken
+  catalogue rather than a missing one and still fails closed, and the union
+  being empty still denies.
 
 Failure policy: deny, never default
 -----------------------------------
@@ -42,9 +51,9 @@ it replaced.  Every unresolved outcome denies:
   there is deliberately no stale-while-error path.
 * An unexpected response shape -> ``LibraryIdentityUnavailable``.  The bridge
   is a dependency whose contract broke, not a student who lacks a grant.
-* Disabled identity, missing role, missing enrolment, unmapped curriculum, or
-  an identity that fails the shape validator -> ``LibraryIdentityDenied``
-  (HTTP 403).
+* Disabled identity, missing role, missing enrolment, ambiguous curriculum,
+  no course granted at all, or an identity that fails the shape validator ->
+  ``LibraryIdentityDenied`` (HTTP 403).
 
 Caching
 -------
@@ -56,13 +65,15 @@ Denials are **not** cached: a freshly enrolled student must not be locked out
 for the TTL, and a cached denial buys nothing -- denial is already the
 default.  Failures are not cached either.  The cache is bounded in entry count
 so one process cannot grow it without limit, and it is keyed by an identity,
-which is exactly the value that must never be logged -- so nothing in this
-module logs.
+which is exactly the value that must never be logged -- so the one log line
+in this module (the count of skipped programme courses) carries a fixed
+message and an integer, never an identity, programme or course.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections import OrderedDict
@@ -98,6 +109,10 @@ from scr.stores.library.contracts import (
     is_lms_course_ref,
 )
 from scr.stores.library.storage import LibraryOriginalStore
+
+# The library API's logger (already a project logger, so the Alembic logging
+# pin needs no new name).  It carries only fixed text and counts.
+logger = logging.getLogger("rag.library.api")
 
 
 class LibraryIdentityUnavailable(DependencyUnavailable):
@@ -467,7 +482,8 @@ class RavenLibraryIdentityResolver:
         """The programme course refs, and the LMS refs those nodes link to.
 
         The linked LMS refs are *candidates*: ``resolve`` grants one only once
-        its canonical LMS course node is found and verified.
+        its canonical LMS course node is found and verified.  An enrolled
+        course with no node is skipped (F1); one with several nodes denies.
         """
 
         enrolled_course_ids = {
@@ -508,16 +524,22 @@ class RavenLibraryIdentityResolver:
                     raise LibraryIdentityUnavailable("library curriculum source is invalid")
                 linked_lms_refs.add(linked)
             matched[source_course_id].append(course_ref)
-        # Open decision (owner's, recorded in the T5 review): a programme
-        # course with no node, or with several, denies the whole identity --
-        # the LMS enrolments included -- exactly as before T5.  The LMS side
-        # ignores an unimported course instead; whether the programme side
-        # should do the same is a change to an existing safety rule, so it is
-        # not made here (pinned by
-        # ``test_an_unmapped_programme_course_still_denies_even_with_an_lms_enrolment``).
-        if any(len(refs) != 1 for refs in matched.values()):
+        # Decision F1 (T17 §9-a, 2026-10-12; it settles the open T5 question):
+        # a programme course with no node grants nothing and denies nothing,
+        # like an LMS Course with no node -- it simply has no library content
+        # yet.  Denying the whole identity for it also withheld the LMS
+        # courses, and every real student has a Program Enrollment.  Nothing
+        # is widened: a ref is granted only from exactly one verified node.  A
+        # course with several nodes is an ambiguous catalogue and still denies
+        # the whole identity; ``resolve`` still denies an empty union.
+        if any(len(refs) > 1 for refs in matched.values()):
             raise LibraryIdentityDenied("library curriculum access is unavailable")
-        return {refs[0] for refs in matched.values()}, linked_lms_refs
+        skipped = sum(1 for refs in matched.values() if not refs)
+        if skipped:
+            # A count under a fixed message: never the owner, the programme or
+            # a course identifier.
+            logger.info("library_identity_unimported_programme_courses_skipped count=%d", skipped)
+        return {refs[0] for refs in matched.values() if refs}, linked_lms_refs
 
     @staticmethod
     def _canonical_lms_course_refs(session: Any, *, wanted: set[str]) -> set[str]:

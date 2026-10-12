@@ -10,6 +10,7 @@ this file: the autouse guard below replaces ``httpx.Client.send`` outright.
 
 from __future__ import annotations
 
+import logging
 from contextlib import nullcontext
 from types import SimpleNamespace
 
@@ -283,11 +284,19 @@ def test_resolver_reports_a_missing_catalogue_schema_as_unavailable() -> None:
         _resolver(_MissingSchemaSession(), _Client(_evidence())).resolve(owner_user_id=_OWNER)
 
 
-@pytest.mark.parametrize("node_refs", [[], [_COURSE_REF, _COURSE_REF]])
+@pytest.mark.parametrize(
+    ("node_refs", "reason"),
+    [
+        # F1: the one enrolled course is skipped, so nothing is left to grant.
+        ([], "course access"),
+        # An ambiguous catalogue is broken, not missing: it denies outright.
+        ([_COURSE_REF, _COURSE_REF], "curriculum"),
+    ],
+)
 def test_resolver_rejects_missing_or_ambiguous_imported_curriculum_for_an_enrolled_course(
-    node_refs: list[str],
+    node_refs: list[str], reason: str
 ) -> None:
-    with pytest.raises(LibraryIdentityDenied):
+    with pytest.raises(LibraryIdentityDenied, match=reason):
         _resolver(_Session(node_refs=node_refs), _Client(_evidence())).resolve(
             owner_user_id=_OWNER
         )
@@ -467,12 +476,84 @@ def test_programme_courses_without_a_programme_are_still_invalid_evidence() -> N
         )
 
 
-def test_an_unmapped_programme_course_still_denies_even_with_an_lms_enrolment() -> None:
-    """The programme path is unchanged: missing curriculum is a denial."""
+def test_an_unmapped_programme_course_is_skipped_and_the_lms_enrolment_still_grants() -> None:
+    """F1 (T17 §9-a) replaces the T5 pin that denied this student outright.
+
+    The old test, ``test_an_unmapped_programme_course_still_denies_even_with_an_lms_enrolment``,
+    recorded the owner's open question.  The answer: a programme course with
+    no node grants nothing and denies nothing, like an LMS Course with no
+    node, so T17's student B sees the LMS course.
+    """
+
+    actor = _resolver(
+        _Session(node_refs=[], lms_nodes=[_lms_node(_LMS_COURSE)]),
+        _Client(_evidence(lms=(_LMS_COURSE,))),
+    ).resolve(owner_user_id=_OWNER)
+
+    assert actor.roles == frozenset()
+    assert actor.allowed_course_refs == frozenset({_LMS_REF})
+
+
+def test_an_unmapped_programme_course_beside_a_mapped_one_grants_only_the_mapped_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The fake catalogue holds a node for ``_COURSE`` only; the other is skipped and counted."""
+
+    unimported = "PHYSIO-202"
+    session = _Session()
+
+    with caplog.at_level(logging.INFO, logger="rag.library.api"):
+        actor = _resolver(session, _Client(_evidence(courses=(_COURSE, unimported)))).resolve(
+            owner_user_id=_OWNER
+        )
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF})
+    # Both enrolled courses were asked for, in one lookup.
+    lookup = next(values for statement, values in session.executed if "course_source_id IN" in statement)
+    assert {lookup["course_0"], lookup["course_1"]} == {_COURSE, unimported}
+    records = [record for record in caplog.records if record.name == "rag.library.api"]
+    assert [record.getMessage() for record in records] == [
+        "library_identity_unimported_programme_courses_skipped count=1"
+    ]
+    # A fixed message and a count: no identity, programme or course travels.
+    for record in records:
+        rendered = f"{record.getMessage()} {record.args!r} {record.__dict__!r}"
+        for secret in (_OWNER, _PROGRAM, _COURSE, unimported):
+            assert secret not in rendered
+
+
+def test_a_fully_mapped_programme_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger="rag.library.api"):
+        _resolver(_Session(), _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+    assert [record for record in caplog.records if record.name == "rag.library.api"] == []
+
+
+def test_only_unmapped_programme_courses_and_no_lms_enrolment_is_still_denied() -> None:
+    with pytest.raises(LibraryIdentityDenied, match="course access"):
+        _resolver(
+            _Session(node_refs=[]), _Client(_evidence(courses=(_COURSE, "PHYSIO-202")))
+        ).resolve(owner_user_id=_OWNER)
+
+
+def test_an_ambiguous_programme_course_still_denies_even_with_a_mapped_course_and_an_lms_enrolment() -> None:
+    """Skipping is for a *missing* node only; several nodes is a broken catalogue."""
 
     with pytest.raises(LibraryIdentityDenied, match="curriculum"):
         _resolver(
-            _Session(node_refs=[], lms_nodes=[_lms_node(_LMS_COURSE)]),
+            _Session(node_refs=[_COURSE_REF, _COURSE_REF], lms_nodes=[_lms_node(_LMS_COURSE)]),
+            _Client(_evidence(courses=(_COURSE, "PHYSIO-202"), lms=(_LMS_COURSE,))),
+        ).resolve(owner_user_id=_OWNER)
+
+
+def test_a_programme_node_that_breaks_the_canonical_rule_still_fails_closed_beside_an_lms_enrolment() -> None:
+    """A wrong ``course_ref`` is never skipped as if it were missing."""
+
+    wrong = canonical_course_ref(_PROGRAM, 3, _SEMESTER, _COURSE)
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _resolver(
+            _Session(node_refs=[wrong], lms_nodes=[_lms_node(_LMS_COURSE)]),
             _Client(_evidence(lms=(_LMS_COURSE,))),
         ).resolve(owner_user_id=_OWNER)
 
