@@ -607,6 +607,8 @@ def ask_question(ctx: JourneyContext) -> None:
         refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"]),
                           owner=h.STUDENT_A, channel=CHANNEL_A), 404)
     requests_before = len(ctx.gateway.chat_requests)
+    rerank_before = len(ctx.gateway.rerank_requests)
+    embed_before = len(ctx.gateway.embedding_inputs)
     response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
     accepted = ok(response, 202)
     exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
@@ -662,6 +664,15 @@ def ask_question(ctx: JourneyContext) -> None:
         if published:
             assert "Diuretics relieve congestion and breathlessness" in prompt, \
                 "the published public guideline in the selected chapter never reached the prompt"
+        # M9.7 (MVP-2.3), on the wire: the reranker scores the student's bare
+        # question, while the search embedding keeps its ``user:`` label.
+        # B's plain-chat job neither embeds nor reranks.
+        reranked = ctx.gateway.rerank_requests[rerank_before:]
+        assert reranked, "the selected-library answer was never reranked"
+        assert {request["query"] for request in reranked} == {QUESTION_A.strip()}, \
+            "the reranker read something other than the bare question"
+        assert any(f"user: {QUESTION_A.strip()}" in texts for texts in ctx.gateway.embedding_inputs[embed_before:]), \
+            "the search embedding no longer carries the labelled query"
 
 
 def _retrieved_resources(ctx: JourneyContext, question_message_id: str) -> set[tuple[str, str]]:

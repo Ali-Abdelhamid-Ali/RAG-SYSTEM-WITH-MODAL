@@ -27,7 +27,7 @@ _RESOURCE = UUID("22222222-2222-2222-2222-222222222222")
 
 
 def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
-    from scr.stores.library.retrieval_context import source_grounded_prompt_contract_evidence
+    from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, source_grounded_prompt_contract_evidence
     from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 
     return {
@@ -35,7 +35,10 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
         "prompt_contract": dict(source_grounded_prompt_contract_evidence()),
         "extraction_quality_policy": pdf_extraction_quality_policy_evidence(),
         "dense_calibration": {"enabled": False},
-        "rerank": ({"enabled": True, "timeout_seconds": 20} if rerank else {"enabled": False}),
+        "rerank": (
+            {"enabled": True, "timeout_seconds": 20, "query_construction": RERANK_QUERY_CONSTRUCTION}
+            if rerank else {"enabled": False}
+        ),
         "hybrid": {"enabled": False},
         "neighbors": {"enabled": False},
         "diversity": {"enabled": False},
@@ -559,7 +562,7 @@ def test_reranker_gate_changes_require_a_new_frozen_receipt(tmp_path, monkeypatc
     import scr.integrations.raven_job_service as jobs
     policy = _runtime_policy(rerank=True)
     policy['reranker_calibration'] = dict(enabled=True, sha256='a'*64,
-        calibration_version='development-v1', min_relevance=0.5, transform='sigmoid-v1', format='reranker-calibration-v2', evidence_sha256='b'*64, development_dataset_sha256='c'*64)
+        calibration_version='development-v1', min_relevance=0.5, transform='sigmoid-v1', format='reranker-calibration-v3', evidence_sha256='b'*64, development_dataset_sha256='c'*64)
     path = tmp_path / 'policy.json'
     path.write_text(json.dumps(policy))
     path.chmod(0o600)
@@ -581,7 +584,7 @@ def test_reranker_gate_changes_require_a_new_frozen_receipt(tmp_path, monkeypatc
 def test_invalid_reranker_gate_policy_is_rejected(change):
     policy = _runtime_policy(rerank=True)
     policy['reranker_calibration'] = dict(enabled=True, sha256='a'*64,
-        calibration_version='development-v1', min_relevance=0.5, transform='sigmoid-v1', format='reranker-calibration-v2', evidence_sha256='b'*64, development_dataset_sha256='c'*64)
+        calibration_version='development-v1', min_relevance=0.5, transform='sigmoid-v1', format='reranker-calibration-v3', evidence_sha256='b'*64, development_dataset_sha256='c'*64)
     policy['reranker_calibration'].update(change)
     with pytest.raises(EvaluationContractError):
         entrypoint._normalize_runtime_policy(policy)
@@ -678,11 +681,14 @@ def test_signed_capture_writer_is_opaque_0600_and_never_overwrites(tmp_path):
         text_sha256="c" * 64, raw_reranker_score=0.25,
     )
     execution = SimpleNamespace(capture_status="captured_pending_export", capture_query_sha256="d" * 64,
+        capture_rerank_query_sha256="e" * 64,
         capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision,
         capture_candidates=(candidate,))
     path = tmp_path / "capture.json"
     payload = entrypoint.write_signed_retrieval_rerank_capture(artifact_path=path, execution=execution)
     assert payload["candidates"][0]["text_sha256"] == "c" * 64
+    assert payload["format"] == "signed-retrieval-rerank-capture-v2"
+    assert payload["query_sha256"] == "d" * 64 and payload["rerank_query_sha256"] == "e" * 64
     assert "Source-backed fact" not in path.read_text()
     assert path.stat().st_mode & 0o777 == 0o600
     prior = path.read_bytes()
@@ -697,6 +703,7 @@ def test_signed_capture_writer_rejects_duplicate_identity_and_huge_score(tmp_pat
     base = dict(resource_id=_RESOURCE, version_id=UUID("33333333-3333-3333-3333-333333333333"), chunk_index=0,
         extraction_manifest_sha256="a" * 64, chunk_policy_sha256="b" * 64, text_sha256="c" * 64)
     execution = SimpleNamespace(capture_status="captured_pending_export", capture_query_sha256="d" * 64,
+        capture_rerank_query_sha256="e" * 64,
         capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision,
         capture_candidates=(
             SimpleNamespace(**base, point_id=UUID("11111111-1111-1111-1111-111111111111"), retrieval_rank=1, raw_reranker_score=0.1),
@@ -711,16 +718,68 @@ def test_signed_capture_writer_round_trips_existing_structural_validator(tmp_pat
     from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION as reranker_revision
     from tools.evaluate_semantic_chunking import load_signed_retrieval_rerank_capture
     query = "user: immutable test query"
+    rerank_query = "immutable test query"
     candidate = SimpleNamespace(point_id=UUID("11111111-1111-1111-1111-111111111111"), resource_id=_RESOURCE,
         version_id=UUID("33333333-3333-3333-3333-333333333333"), chunk_index=0, retrieval_rank=1,
         extraction_manifest_sha256="a" * 64, chunk_policy_sha256="b" * 64, text_sha256="c" * 64, raw_reranker_score=-0.25)
     execution = SimpleNamespace(capture_status="captured_pending_export", capture_query_sha256=sha256(query.encode()).hexdigest(),
+        capture_rerank_query_sha256=sha256(rerank_query.encode()).hexdigest(),
         capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision, capture_candidates=(candidate,))
     path = tmp_path / "capture.json"
     entrypoint.write_signed_retrieval_rerank_capture(artifact_path=path, execution=execution)
-    parsed = load_signed_retrieval_rerank_capture(path, query=query)
+    parsed = load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
     assert parsed.candidates[0].chunk_index == 0
     assert parsed.raw_reranker_scores == ((candidate.point_id, -0.25),)
+    assert parsed.query_sha256 == sha256(query.encode()).hexdigest()
+    assert parsed.rerank_query_sha256 == sha256(rerank_query.encode()).hexdigest()
+    # The search query and the reranker query are separate bindings: the
+    # labelled search text cannot stand in for the bare reranker text.
+    with pytest.raises(ValueError, match="rerank query does not match"):
+        load_signed_retrieval_rerank_capture(path, query=query, rerank_query=query)
+
+
+@pytest.mark.parametrize("rerank_hash", [None, "", "e" * 63, "E" * 64, 7])
+def test_signed_capture_writer_refuses_a_missing_rerank_query_hash(tmp_path, rerank_hash):
+    """M9.7: a capture that does not bind the reranker's own query is not written."""
+    from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as embedding_revision
+    from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION as reranker_revision
+    candidate = SimpleNamespace(point_id=UUID("11111111-1111-1111-1111-111111111111"), resource_id=_RESOURCE,
+        version_id=UUID("33333333-3333-3333-3333-333333333333"), chunk_index=0, retrieval_rank=1,
+        extraction_manifest_sha256="a" * 64, chunk_policy_sha256="b" * 64, text_sha256="c" * 64, raw_reranker_score=0.5)
+    fields = dict(capture_status="captured_pending_export", capture_query_sha256="d" * 64,
+        capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision, capture_candidates=(candidate,))
+    if rerank_hash is not None:
+        fields["capture_rerank_query_sha256"] = rerank_hash
+    path = tmp_path / "capture.json"
+    with pytest.raises(EvaluationContractError, match="retrieval capture provenance is unavailable"):
+        entrypoint.write_signed_retrieval_rerank_capture(artifact_path=path, execution=SimpleNamespace(**fields))
+    assert not path.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("rerank", [
+    {"enabled": True, "timeout_seconds": 20},
+    {"enabled": True, "timeout_seconds": 20, "query_construction": "labelled-search-query-v0"},
+    {"enabled": True, "timeout_seconds": 20, "query_construction": None},
+])
+def test_runtime_policy_refuses_a_rerank_section_without_the_bare_question_construction(rerank):
+    """M9.7: a receipt from before bare-question reranking cannot authorize a run."""
+    policy = _runtime_policy(rerank=True)
+    assert entrypoint._normalize_runtime_policy(policy)["rerank"]["query_construction"] == "bare-question-v1"
+    policy["rerank"] = rerank
+    with pytest.raises(EvaluationContractError, match="reranker query construction does not match"):
+        entrypoint._normalize_runtime_policy(policy)
+
+
+def test_runtime_policy_refuses_a_v2_reranker_calibration_receipt():
+    policy = _runtime_policy(rerank=True)
+    policy["reranker_calibration"] = dict(enabled=True, sha256="a"*64,
+        calibration_version="development-v1", min_relevance=0.5, transform="sigmoid-v1",
+        format="reranker-calibration-v3", evidence_sha256="b"*64, development_dataset_sha256="c"*64)
+    assert entrypoint._normalize_runtime_policy(policy)["reranker_calibration"]["format"] == "reranker-calibration-v3"
+    policy["reranker_calibration"]["format"] = "reranker-calibration-v2"
+    with pytest.raises(EvaluationContractError, match="reranker calibration is invalid"):
+        entrypoint._normalize_runtime_policy(policy)
 
 
 def test_signed_capture_writer_missing_revision_leaves_no_artifact(tmp_path):

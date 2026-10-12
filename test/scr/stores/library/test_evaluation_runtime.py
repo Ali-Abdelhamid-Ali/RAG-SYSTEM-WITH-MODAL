@@ -677,3 +677,57 @@ def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
     assert uncited.generation.prompt_version == "raven-native-library-answer-v5"
     assert uncited.generation.answer == "The cornea refracts light."
     assert not any(text in uncited.generation.answer for text in OUTSIDE_SOURCES_DECLARATIONS.values())
+
+
+@pytest.mark.parametrize("no_context", [False, True], ids=["retrieved", "no_context"])
+def test_retrieve_case_carries_both_capture_query_hashes_to_the_signed_writer(tmp_path, no_context: bool) -> None:
+    """M9.7: ``retrieve_case`` is the only hop from the decision to the writer.
+
+    The writer runs after the paid embedding and rerank calls of a capture
+    round, so a runtime that dropped ``capture_rerank_query_sha256`` (or
+    ``capture_query_sha256``) would refuse only once the money was spent.
+    Both arms are checked: the retrieved one and the ``no_context`` one, which
+    builds its execution separately.
+    """
+    from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as embedding_revision
+    from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION as reranker_revision
+    from scr.stores.library.evaluation_entrypoint import write_signed_retrieval_rerank_capture
+    from scr.stores.library.retrieval_context import (
+        RetrievalCaptureCandidate,
+        build_native_rerank_query,
+        build_native_retrieval_query,
+    )
+    from tools.evaluate_semantic_chunking import load_signed_retrieval_rerank_capture
+
+    follow_up = dict(question="What causes this?", prior_messages=(("user", "Tell me about myopia."),))
+    search_query = build_native_retrieval_query(**follow_up)
+    rerank_query = build_native_rerank_query(**follow_up)
+    assert search_query != rerank_query
+    search_hash = sha256(search_query.encode()).hexdigest()
+    rerank_hash = sha256(rerank_query.encode()).hexdigest()
+    candidate = RetrievalCaptureCandidate(
+        point_id=_POINT, resource_id=_RESOURCE, version_id=_VERSION, chunk_index=0, retrieval_rank=1,
+        extraction_manifest_sha256="a" * 64, chunk_policy_sha256="b" * 64, text_sha256="c" * 64,
+        raw_reranker_score=0.25,
+    )
+    prepared = _prepared(no_context=no_context)
+    prepared = replace(prepared, decision=replace(
+        prepared.decision, capture_status="captured_pending_export", capture_candidates=(candidate,),
+        capture_query_sha256=search_hash, capture_rerank_query_sha256=rerank_hash,
+        capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision,
+    ))
+    runtime, assembler, chat = _runtime(prepared=prepared)
+    case = replace(_case(), prompt=follow_up["question"], conversation_context=follow_up["prior_messages"])
+
+    execution = asyncio.run(runtime.retrieve_case(case))
+
+    assert execution.status == ("no_context" if no_context else "retrieved")
+    assert execution.capture_query_sha256 == search_hash
+    assert execution.capture_rerank_query_sha256 == rerank_hash
+    assert execution.capture_rerank_query_sha256 != execution.capture_query_sha256
+    assert chat.calls == []
+    path = tmp_path / "capture.json"
+    payload = write_signed_retrieval_rerank_capture(artifact_path=path, execution=execution)
+    assert (payload["query_sha256"], payload["rerank_query_sha256"]) == (search_hash, rerank_hash)
+    parsed = load_signed_retrieval_rerank_capture(path, query=search_query, rerank_query=rerank_query)
+    assert parsed.rerank_query_sha256 == rerank_hash

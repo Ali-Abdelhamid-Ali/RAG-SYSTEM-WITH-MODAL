@@ -23,7 +23,7 @@ from scr.stores.documents.chunker import LangChainDocumentChunker
 from scr.stores.documents.semantic_chunker import SemanticDocumentChunker, SemanticChunkPolicy
 from scr.stores.documents.extraction import load_pdf_documents
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
-from scr.stores.library.retrieval_context import build_native_retrieval_query
+from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, build_native_rerank_query, build_native_retrieval_query
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
 from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION as RERANKER_MODEL_REVISION
 
@@ -122,7 +122,32 @@ def evaluation_query(question, *, mode: str) -> str:
     return build_native_retrieval_query(question=prompt, prior_messages=tuple(prior_messages))
 
 
-_SIGNED_CAPTURE_FORMAT = "signed-retrieval-rerank-capture-v1"
+def evaluation_rerank_query(question, *, mode: str) -> str:
+    """Build the text the reranker scores for one frozen question.
+
+    ``historical_raw`` returns exactly ``evaluation_query(historical_raw)``, so
+    historical reranker cache keys are unchanged.  ``runtime_parity`` delegates
+    to the production ``build_native_rerank_query`` (M9.7): the bare question,
+    or the unlabelled follow-up anchor before it -- never the search labels.
+    """
+    if mode not in _QUERY_MODES:
+        raise ValueError("evaluation query mode is invalid")
+    if mode == "historical_raw":
+        return evaluation_query(question, mode="historical_raw")
+    prompt = question.get("prompt")
+    context = question.get("context", [])
+    if not isinstance(prompt, str) or not isinstance(context, list):
+        raise ValueError("frozen evaluation question is invalid")
+    prior_messages = []
+    for message in context:
+        if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"} or not isinstance(message.get("content"), str):
+            raise ValueError("frozen evaluation context is invalid")
+        prior_messages.append((message["role"], message["content"]))
+    return build_native_rerank_query(question=prompt, prior_messages=tuple(prior_messages))
+
+
+_SIGNED_CAPTURE_FORMAT = "signed-retrieval-rerank-capture-v2"
+_LEGACY_SIGNED_CAPTURE_FORMAT = "signed-retrieval-rerank-capture-v1"
 _HEX64 = frozenset("0123456789abcdef")
 
 
@@ -141,6 +166,7 @@ class SignedRetrievalCandidate:
 @dataclass(frozen=True)
 class SignedRetrievalRerankCapture:
     query_sha256: str
+    rerank_query_sha256: str
     embedding_revision: str
     reranker_revision: str
     candidates: tuple[SignedRetrievalCandidate, ...]
@@ -162,7 +188,7 @@ def _capture_uuid(value: object, *, field: str) -> UUID:
         raise ValueError(f"signed capture {field} is invalid") from None
 
 
-def load_signed_retrieval_rerank_capture(path: Path, *, query: str) -> SignedRetrievalRerankCapture:
+def load_signed_retrieval_rerank_capture(path: Path, *, query: str, rerank_query: str) -> SignedRetrievalRerankCapture:
     """Validate one future signed-route capture without treating it as attested.
 
     The capture deliberately contains hashes and opaque IDs only. Structural
@@ -175,8 +201,13 @@ def load_signed_retrieval_rerank_capture(path: Path, *, query: str) -> SignedRet
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError) as error:
         raise ValueError("signed capture is unavailable") from error
+    # v1 scores were taken on the labelled search query; the reranker now
+    # reads the bare question (M9.7), so a v1 capture cannot be replayed.
+    if isinstance(payload, dict) and payload.get("format") == _LEGACY_SIGNED_CAPTURE_FORMAT:
+        raise ValueError("signed capture predates bare-question reranking; re-capture")
     if not isinstance(payload, dict) or set(payload) != {
-        "format", "query_mode", "query_sha256", "embedding_revision", "reranker_revision", "candidates", "reranker_scores",
+        "format", "query_mode", "query_sha256", "rerank_query_sha256", "embedding_revision", "reranker_revision",
+        "candidates", "reranker_scores",
     }:
         raise ValueError("signed capture shape is invalid")
     if payload["format"] != _SIGNED_CAPTURE_FORMAT or payload["query_mode"] != "runtime_parity":
@@ -184,6 +215,9 @@ def load_signed_retrieval_rerank_capture(path: Path, *, query: str) -> SignedRet
     query_digest = _hex_digest(payload["query_sha256"], field="query hash")
     if query_digest != sha256(query.encode("utf-8")).hexdigest():
         raise ValueError("signed capture query does not match runtime construction")
+    rerank_query_digest = _hex_digest(payload["rerank_query_sha256"], field="rerank query hash")
+    if rerank_query_digest != sha256(rerank_query.encode("utf-8")).hexdigest():
+        raise ValueError("signed capture rerank query does not match runtime construction")
     if payload["embedding_revision"] != MODEL_REVISION or payload["reranker_revision"] != RERANKER_MODEL_REVISION:
         raise ValueError("signed capture model revision does not match runtime")
     candidates_raw = payload["candidates"]
@@ -240,7 +274,8 @@ def load_signed_retrieval_rerank_capture(path: Path, *, query: str) -> SignedRet
     if score_ids != point_ids:
         raise ValueError("signed capture reranker IDs do not match selected candidates")
     return SignedRetrievalRerankCapture(
-        query_sha256=query_digest, embedding_revision=payload["embedding_revision"],
+        query_sha256=query_digest, rerank_query_sha256=rerank_query_digest,
+        embedding_revision=payload["embedding_revision"],
         reranker_revision=payload["reranker_revision"], candidates=tuple(candidates), raw_reranker_scores=tuple(scores),
     )
 
@@ -252,6 +287,7 @@ def signed_capture_summary(capture: SignedRetrievalRerankCapture) -> dict[str, o
         "attestation": "structurally_validated_untrusted_capture_metadata",
         "candidate_count": len(capture.candidates),
         "query_sha256": capture.query_sha256,
+        "rerank_query_sha256": capture.rerank_query_sha256,
         "embedding_revision": capture.embedding_revision,
         "reranker_revision": capture.reranker_revision,
     }

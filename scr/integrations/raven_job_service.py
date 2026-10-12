@@ -103,6 +103,7 @@ from scr.stores.library.retrieval_context import (
     LibraryRetrievalUnavailable,
     NativeLibraryContextAssembler,
     QueryRewritePolicy,
+    RERANK_QUERY_CONSTRUCTION,
     RetrievalPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     apply_outside_sources_declaration,
@@ -4206,14 +4207,16 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
              "sha256": os.environ["RAVEN_LIBRARY_RERANK_CALIBRATION_SHA256"],
              "calibration_version": reranker_calibration.version,
              "min_relevance": reranker_calibration.min_relevance,
-             "format": "reranker-calibration-v2",
+             "format": "reranker-calibration-v3",
              "evidence_sha256": reranker_calibration.evidence_sha256,
              "development_dataset_sha256": reranker_calibration.development_dataset_sha256,
              "transform": "sigmoid-v1"}
             if reranker_calibration is not None else {"enabled": False}
         ),
         "rerank": (
-            {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds()}
+            {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds(),
+             # M9.7: raw reranker scores depend on this construction.
+             "query_construction": RERANK_QUERY_CONSTRUCTION}
             if rerank_enabled
             else {"enabled": False}
         ),

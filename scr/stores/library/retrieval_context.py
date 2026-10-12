@@ -72,6 +72,13 @@ _HYBRID_COLLECTIONS = {"public": HYBRID_UNIVERSITY_COLLECTION, "private": HYBRID
 QUERY_SEARCH_PROFILES = (SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL)
 
 _MAX_QUERY_CHARS = 2_000
+#: How the reranker query is built from the student's turn (M9.7, MVP-2.3).
+#: The cross-encoder reads the student's own words: the bare question, the
+#: unlabelled explicit follow-up anchor before it, or a used rewrite -- never
+#: the ``user:`` / ``prior_user_topic:`` role labels of the search query.  Raw
+#: reranker scores depend on this text, so evaluation captures, reranker
+#: calibration artifacts and the runtime policy receipt all bind this value.
+RERANK_QUERY_CONSTRUCTION = "bare-question-v1"
 _MAX_SELECTIONS = 50
 _CITATION = re.compile(r"\[S(\d+)\]")
 # A bracket holding a list of plain labels, e.g. ``[S1, S2]``, ``[S1، S2]`` or
@@ -567,6 +574,13 @@ class NativeLibraryContextAssembler:
             rewriter=query_rewriter if query_rewriter is not None else self._query_rewriter,
             policy=self._query_rewrite_policy,
         )
+        # The search keeps its labelled query; the reranker reads the
+        # student's own words (or the rewrite, only when it was used).
+        rerank_query = build_native_rerank_query(
+            question=question,
+            prior_messages=prior_messages,
+            rewritten_query=query if query_rewrite_status == "rewrite_used" else None,
+        )
         effective_policy = self._policy
         if search_deadline_seconds is not None:
             if (
@@ -595,6 +609,7 @@ class NativeLibraryContextAssembler:
             query=query,
             policy=effective_policy,
             capture_retrieval=capture_retrieval,
+            rerank_query=rerank_query,
         )
         if decision.no_context:
             # The general-knowledge prompt is built only for a text question:
@@ -854,6 +869,10 @@ class RetrievalDecision:
     capture_embedding_revision: str | None = None
     capture_reranker_revision: str | None = None
     capture_status: str | None = None
+    # The exact text the reranker scored (M9.7).  ``capture_query_sha256``
+    # stays the search/embedding query; the two differ whenever the search
+    # query carries role labels.
+    capture_rerank_query_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -923,10 +942,21 @@ class AuthorizedLibraryRetrievalService:
         lease_seconds: int | None = None,
         holder: str | None = None,
         capture_retrieval: bool = False,
+        rerank_query: str | None = None,
     ) -> RetrievalDecision:
+        """``rerank_query`` is the text the reranker scores; ``None`` reranks ``query``.
+
+        The student path (``NativeLibraryContextAssembler.prepare``) always
+        passes it explicitly, so the cross-encoder never reads search labels.
+        """
         policy = policy or RetrievalPolicy()
         if not isinstance(query, str) or not query.strip() or len(query) > _MAX_QUERY_CHARS:
             raise LibraryConflict("library retrieval query is invalid")
+        if rerank_query is not None and (
+            not isinstance(rerank_query, str) or not rerank_query.strip() or len(rerank_query) > _MAX_QUERY_CHARS
+        ):
+            raise LibraryConflict("library rerank query is invalid")
+        rerank_text = (rerank_query if rerank_query is not None else query).strip()
         effective_lease_seconds = policy.lease_seconds if lease_seconds is None else lease_seconds
         if (
             not isinstance(effective_lease_seconds, int)
@@ -1021,7 +1051,7 @@ class AuthorizedLibraryRetrievalService:
                 raise LibraryRetrievalUnavailable("library search execution is invalid")
             processed = (
                 self._post_processor.process(
-                    query=query.strip(), hits=hits, candidates=candidates, owner_user_id=owner,
+                    query=rerank_text, hits=hits, candidates=candidates, owner_user_id=owner,
                     query_vector=query_vector, capture_retrieval=capture_retrieval,
                 )
                 if self._post_processor is not None
@@ -1159,6 +1189,9 @@ class AuthorizedLibraryRetrievalService:
             capture_embedding_revision=embedding_revision if capture_candidates else None,
             capture_reranker_revision=processed.reranker_revision if capture_candidates else None,
             capture_status=capture_status,
+            capture_rerank_query_sha256=(
+                sha256(rerank_text.encode("utf-8")).hexdigest() if capture_candidates else None
+            ),
         )
         log_metric(
             "stage_end", stage="library_retrieval", outcome="success", provider="qdrant",
@@ -1489,6 +1522,49 @@ def build_native_retrieval_query(*, question: str, prior_messages: Sequence[tupl
     if available <= 0:
         return current
     return f"prior_user_topic: {anchor[:available]}\n{current}"
+
+
+def build_native_rerank_query(
+    *,
+    question: str,
+    prior_messages: Sequence[tuple[str, str]],
+    rewritten_query: str | None = None,
+) -> str:
+    """The cross-encoder reads the student's own words, never a role label.
+
+    * A used rewrite is the rerank query as it is the search query.
+    * An explicit follow-up reranks on ``<anchor>\\n<question>``: the same
+      user-turn anchor the search resolves, without its ``prior_user_topic:``
+      label, because a bare "why?" names no topic to score passages against.
+    * Every other question reranks on the bare question.
+
+    Built independently of ``build_native_retrieval_query`` (never by removing
+    its prefixes), so the two constructions cannot silently converge.  The
+    question appears exactly once, and an assistant answer never enters.
+    """
+
+    if rewritten_query is not None:
+        if (
+            not isinstance(rewritten_query, str)
+            or not rewritten_query.strip()
+            or len(rewritten_query) > _MAX_QUERY_CHARS
+            or "\x00" in rewritten_query
+        ):
+            raise LibraryConflict("native rerank query is invalid")
+        return rewritten_query.strip()
+    if not isinstance(question, str) or not question.strip():
+        raise LibraryConflict("native retrieval question is invalid")
+    history = _normalize_prior_messages(prior_messages)
+    question_text = question.strip()
+    if len(question_text) > _MAX_QUERY_CHARS:
+        raise LibraryConflict("native retrieval question is too long")
+    anchor = _native_followup_anchor(question_text, history)
+    if anchor is None:
+        return question_text
+    available = _MAX_QUERY_CHARS - len(question_text) - 1
+    if available <= 0:
+        return question_text
+    return f"{anchor[:available]}\n{question_text}"
 
 
 def select_native_retrieval_query(
