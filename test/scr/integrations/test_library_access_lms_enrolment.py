@@ -166,15 +166,38 @@ def test_programme_and_lms_enrolments_are_a_union(engine) -> None:
     assert _refs(engine, bridge) == frozenset({_EDU_REF, _LINKED_LMS_REF, _LMS_REF})
 
 
-def test_the_same_lms_course_through_programme_and_enrolment_appears_once(engine) -> None:
+def test_a_link_and_an_enrolment_to_the_same_lms_course_grant_its_one_canonical_ref(engine) -> None:
+    """Both sources name the same canonical node; the de-duplicated picker list is T15's."""
+
     bridge = _Bridge(
         program=_PROGRAM, course_source_ids=[_EDU_COURSE], lms_course_ids=[_LINKED_LMS_COURSE]
     )
 
-    refs = _refs(engine, bridge)
+    assert _refs(engine, bridge) == frozenset({_EDU_REF, _LINKED_LMS_REF})
 
-    assert refs == frozenset({_EDU_REF, _LINKED_LMS_REF})
-    assert len(refs) == 2
+
+def test_a_linked_lms_reference_without_its_canonical_node_grants_only_the_programme_course(
+    engine,
+) -> None:
+    """The link on the Education node is a candidate, not a grant (ق-W)."""
+
+    with Session(engine) as session:
+        session.query(RagLibraryNode).filter_by(local_alias="t5/lms/anat").delete()
+        session.commit()
+
+    assert _refs(engine, _Bridge(program=_PROGRAM, course_source_ids=[_EDU_COURSE])) == frozenset(
+        {_EDU_REF}
+    )
+
+
+def test_a_linked_lms_node_that_breaks_the_canonical_rule_fails_closed(engine) -> None:
+    with Session(engine) as session:
+        node = session.query(RagLibraryNode).filter_by(local_alias="t5/lms/anat").one()
+        node.source_id = "SOMETHING-ELSE"
+        session.commit()
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _refs(engine, _Bridge(program=_PROGRAM, course_source_ids=[_EDU_COURSE]))
 
 
 def test_an_lms_course_without_a_node_is_ignored_not_denied(engine) -> None:

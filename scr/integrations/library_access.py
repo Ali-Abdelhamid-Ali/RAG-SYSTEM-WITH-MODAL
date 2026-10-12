@@ -410,16 +410,23 @@ class RavenLibraryIdentityResolver:
                 if not evidence.course_source_ids and not evidence.lms_course_ids:
                     raise LibraryIdentityDenied("library enrollment is unavailable")
                 refs: set[str] = set()
+                linked_lms_refs: set[str] = set()
                 if evidence.course_source_ids:
                     # A programme course only means something inside its
                     # programme, so a missing programme is still invalid
                     # evidence; an LMS-only student needs none.
                     program = _component(evidence.program, "program")
-                    refs |= self._allowed_course_refs(
+                    refs, linked_lms_refs = self._allowed_course_refs(
                         session, program=program, course_source_ids=evidence.course_source_ids
                     )
-                refs |= self._lms_enrolled_course_refs(
-                    session, lms_course_ids=evidence.lms_course_ids
+                # Both LMS sources -- the links on the programme course nodes
+                # and the LMS enrolments -- are granted only through one
+                # lookup of the canonical LMS course nodes (ق-W), so a link
+                # can never grant a ref that has no canonical node, or one
+                # whose node breaks the canonical rule.
+                refs |= self._canonical_lms_course_refs(
+                    session,
+                    wanted=linked_lms_refs | _lms_enrolled_refs(evidence.lms_course_ids),
                 )
                 if not refs:
                     raise LibraryIdentityDenied("library course access is unavailable")
@@ -456,12 +463,18 @@ class RavenLibraryIdentityResolver:
     @staticmethod
     def _allowed_course_refs(
         session: Any, *, program: str, course_source_ids: frozenset[str]
-    ) -> set[str]:
+    ) -> tuple[set[str], set[str]]:
+        """The programme course refs, and the LMS refs those nodes link to.
+
+        The linked LMS refs are *candidates*: ``resolve`` grants one only once
+        its canonical LMS course node is found and verified.
+        """
+
         enrolled_course_ids = {
             _component(value, "course") for value in course_source_ids
         }
         if not enrolled_course_ids:
-            return set()
+            return set(), set()
         names = {f"course_{index}": value for index, value in enumerate(sorted(enrolled_course_ids))}
         placeholders = ", ".join(f":{name}" for name in names)
         rows = _all(
@@ -495,28 +508,33 @@ class RavenLibraryIdentityResolver:
                     raise LibraryIdentityUnavailable("library curriculum source is invalid")
                 linked_lms_refs.add(linked)
             matched[source_course_id].append(course_ref)
+        # Open decision (owner's, recorded in the T5 review): a programme
+        # course with no node, or with several, denies the whole identity --
+        # the LMS enrolments included -- exactly as before T5.  The LMS side
+        # ignores an unimported course instead; whether the programme side
+        # should do the same is a change to an existing safety rule, so it is
+        # not made here (pinned by
+        # ``test_an_unmapped_programme_course_still_denies_even_with_an_lms_enrolment``).
         if any(len(refs) != 1 for refs in matched.values()):
             raise LibraryIdentityDenied("library curriculum access is unavailable")
-        return {refs[0] for refs in matched.values()} | linked_lms_refs
+        return {refs[0] for refs in matched.values()}, linked_lms_refs
 
     @staticmethod
-    def _lms_enrolled_course_refs(session: Any, *, lms_course_ids: frozenset[str]) -> set[str]:
-        """The canonical refs of the enrolled LMS Courses that have a node here.
+    def _canonical_lms_course_refs(session: Any, *, wanted: set[str]) -> set[str]:
+        """The ``wanted`` LMS course refs whose canonical node exists here.
 
-        An enrolment in an LMS Course we have not imported grants nothing and
-        denies nothing: the course simply has no library content yet.  A row
-        that contradicts the canonical rule (ق-W: ``course_ref`` equals
+        ``wanted`` holds the refs of the enrolled LMS Courses and the refs the
+        student's programme course nodes are linked to.  A ref with no node
+        grants nothing and denies nothing: the course simply has no library
+        content yet.  A row that contradicts the canonical rule (ق-W:
+        ``kind='course'``, ``source_system='lms'``, ``course_ref`` equals
         ``lms_course_ref`` equals ``canonical_lms_course_ref(source_id)``) is
         a broken catalogue, not a missing one, and fails closed.
         """
 
-        if not lms_course_ids:
+        if not wanted:
             return set()
-        try:
-            expected = {canonical_lms_course_ref(name): name for name in lms_course_ids}
-        except LibraryConflict as error:
-            raise LibraryIdentityUnavailable("library LMS enrolment source is invalid") from error
-        names = {f"lms_{index}": value for index, value in enumerate(sorted(expected))}
+        names = {f"lms_{index}": value for index, value in enumerate(sorted(wanted))}
         placeholders = ", ".join(f":{name}" for name in names)
         rows = _all(
             session,
@@ -528,10 +546,15 @@ class RavenLibraryIdentityResolver:
         granted: set[str] = set()
         for row in rows:
             lms_ref = row.get("lms_course_ref")
+            source_id = row.get("source_id")
+            try:
+                canonical = canonical_lms_course_ref(source_id) if isinstance(source_id, str) else None
+            except LibraryConflict:
+                canonical = None
             if (
                 not isinstance(lms_ref, str)
-                or lms_ref not in expected
-                or row.get("source_id") != expected[lms_ref]
+                or lms_ref not in wanted
+                or canonical != lms_ref
                 or row.get("course_ref") != lms_ref
             ):
                 raise LibraryIdentityUnavailable("library LMS catalogue source is invalid")
@@ -599,6 +622,15 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
         course_source_ids=courses,
         lms_course_ids=lms_courses,
     )
+
+
+def _lms_enrolled_refs(lms_course_ids: frozenset[str]) -> set[str]:
+    """``canonical_lms_course_ref`` of every enrolled LMS Course name."""
+
+    try:
+        return {canonical_lms_course_ref(name) for name in lms_course_ids}
+    except LibraryConflict as error:
+        raise LibraryIdentityUnavailable("library LMS enrolment source is invalid") from error
 
 
 def _lms_course_ids(value: Any) -> frozenset[str]:

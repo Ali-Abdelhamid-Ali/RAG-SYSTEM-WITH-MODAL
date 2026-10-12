@@ -362,20 +362,62 @@ def test_programme_and_lms_enrolments_are_a_union() -> None:
     assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
 
 
+def _lms_lookups(session: _Session) -> list[dict[str, object]]:
+    return [values for statement, values in session.executed if "source_system" in statement]
+
+
 def test_a_programme_course_grants_the_lms_course_it_is_linked_to() -> None:
-    actor = _resolver(_Session(linked_lms_ref=_LMS_REF), _Client(_evidence())).resolve(
-        owner_user_id=_OWNER
-    )
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
 
     assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
 
 
-def test_the_same_lms_course_through_a_link_and_an_enrolment_is_granted_once() -> None:
+def test_a_linked_lms_reference_without_a_canonical_node_grants_nothing_and_denies_nothing() -> None:
+    """A link is only a candidate: like an enrolment, it needs the canonical node (ق-W)."""
+
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[])
+
+    actor = _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"source_id": _OTHER_LMS_COURSE},
+        {"source_id": None},
+        {"source_id": " "},
+        {"course_ref": _COURSE_REF},
+    ],
+)
+def test_a_linked_lms_node_that_breaks_the_canonical_rule_fails_closed(
+    overrides: dict[str, object],
+) -> None:
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE, **overrides)])
+
+    with pytest.raises(LibraryIdentityUnavailable, match="LMS catalogue"):
+        _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+
+def test_a_link_and_an_enrolment_to_the_same_lms_course_share_one_canonical_lookup() -> None:
+    """Both sources resolve to the one canonical ref, checked once, not per source.
+
+    The returned set cannot show a duplicate (it is a ``frozenset``); what can
+    fail is the lookup: one catalogue read binding the shared ref exactly once.
+    The de-duplicated course *list* the student picks from is T15's.
+    """
+
     session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE)])
 
     actor = _resolver(session, _Client(_evidence(lms=(_LMS_COURSE,)))).resolve(owner_user_id=_OWNER)
 
-    assert sorted(actor.allowed_course_refs) == sorted({_COURSE_REF, _LMS_REF})
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
 
 
 def test_a_programme_only_student_reads_no_lms_catalogue() -> None:
