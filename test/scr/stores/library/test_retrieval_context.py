@@ -2299,7 +2299,8 @@ def test_thirty_hits_rerank_exactly_twenty_and_prompt_three_labels_with_merged_n
     user = prompt.messages[-1][1]
     assert [source.label for source in prompt.sources] == ["S1", "S2", "S3"]
     assert user.count("<source_data_json>") == 3
-    assert "[S4]" not in user and '\\"label\\":\\"S4\\"' not in user
+    # Exactly the three sent labels open a source line; no fourth exists.
+    assert re.findall(r"^\[(S[0-9]+)\]", user, flags=re.MULTILINE) == ["S1", "S2", "S3"]
     for index in (9, 10, 11, 12, 13, 14, 15):
         # The prompt JSON-escapes angle brackets, so count the plain marker.
         assert user.count(f"fact number {index} about") == 1, index
@@ -3193,8 +3194,15 @@ def test_v7_instructions_lead_with_the_citation_rule_and_one_format_only_example
         assert arabic.startswith("عقد الإجابة بالمصادر v7.\n")
         assert english.index("Citation rule:") < english.index("If excerpts do not support")
         assert arabic.index("قاعدة الاستشهاد") < arabic.index("إذا لم تدعم النصوص")
-        assert 'Format example only: "X is defined as Y [S1]. It is measured with Z [S2]."' in english
-        assert "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1]. ويُقاس بـ Z [S2].»" in arabic
+        assert 'Format example only: "X is defined as Y [S1]."' in english
+        assert "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1].»" in arabic
+        # The example names only S1, which every sourced prompt sends: a copied
+        # [S2] would be stripped (free text) or fail the answer (structured)
+        # whenever a single source is sent.
+        for text in (english, arabic):
+            example = text[text.index("Format example only" if text is english else "مثال للشكل فقط"):]
+            example = example[:example.index("\n")]
+            assert re.findall(r"\[(S[0-9]+)\]", example) == ["S1"], example
         # Every v5/v6 rule is still stated in both languages.
         for text in (english, arabic):
             assert "History and memory are context, not pending requests or evidence" in text

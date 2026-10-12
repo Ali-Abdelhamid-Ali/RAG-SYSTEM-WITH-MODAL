@@ -222,7 +222,16 @@ def _structured_answer_instruction(*, allow_visual_observation: bool = False, ha
             "If the provided sources do not support an answer, use kind insufficient_sources with citations [] and "
             "describe only the visible image: no interpretation or diagnosis. "
         )
+    # M13 F2: only a declared label the text also marks inline is shown
+    # (M5.8), so a model told only to fill ``citations`` shows none.
+    inline_marker_rule = (
+        "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown. "
+    )
     if allow_visual_observation:
+        # The visual-only path sends no source, its system message forbids
+        # citations, and the parser fails any inline label that was not sent
+        # terminally, so an example label here could only fail the question.
+        inline_marker_rule = ""
         general_knowledge_rule = ""
         kinds += ", or visual_observation"
         citation_rule = (
@@ -234,9 +243,7 @@ def _structured_answer_instruction(*, allow_visual_observation: bool = False, ha
         "Return exactly one JSON object and no surrounding prose. It must have only kind, text, and citations. "
         f"kind is {kinds}. text is the user-visible response. "
         f"citations is a unique array of provided source labels; {citation_rule}. "
-        # M13 F2: only a declared label the text also marks inline is shown
-        # (M5.8), so a model told only to fill ``citations`` shows none.
-        "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown. "
+        f"{inline_marker_rule}"
         f"{general_knowledge_rule}"
         "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
     )

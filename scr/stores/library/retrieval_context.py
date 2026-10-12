@@ -2868,7 +2868,7 @@ def _instructions(language: str, *, has_image: bool = False) -> str:
             "أجب عن CURRENT QUESTION بلغته، بإجابة مباشرة ومختصرة من المصادر. يبدأ كل مصدر بسطر علامته مثل [S1].\n"
             "قاعدة الاستشهاد: اختم كل جملة تعتمد على مصدر بعلامته بين قوسين مربعين، مثل [S1] أو [S1][S2]. "
             "لا تستخدم إلا العلامات المعروضة في المصادر، ولا تكتب أرقام صفحات أو شرائح.\n"
-            "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1]. ويُقاس بـ Z [S2].»\n"
+            "مثال للشكل فقط: «يُعرَّف X بأنه Y [S1].»\n"
             + unsupported_ar
             + "\nصحّح مفهومًا خاطئًا فقط إذا كانت المصادر تثبت التصحيح. "
             "لطلب مذاكرة غير محدد، اسأل عن الموضوع أو المنهج؛ لا تستبدل هدف الطالب بنصيحة سريرية أو خطة مخترعة. "
@@ -2884,7 +2884,7 @@ def _instructions(language: str, *, has_image: bool = False) -> str:
         "Each source opens with its label line, such as [S1].\n"
         "Citation rule: end every sentence that uses a source with its label in square brackets, such as [S1] or "
         "[S1][S2]. Use only labels shown in the sources; never write page or slide numbers.\n"
-        "Format example only: \"X is defined as Y [S1]. It is measured with Z [S2].\"\n"
+        "Format example only: \"X is defined as Y [S1].\"\n"
         + unsupported_en
         + "\nCorrect a misconception only when the sources establish the correction. "
         "For underspecified study help, ask for the topic or syllabus; never invent a plan or substitute clinical advice. "

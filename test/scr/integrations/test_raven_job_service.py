@@ -6023,8 +6023,17 @@ def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch)
 
 def test_every_structured_contract_asks_for_the_inline_marker_it_displays() -> None:
     """M13 F2: displayed = declared AND marked inline (M5.8); the schema alone never asks for the marker."""
+    import re
+
     import scr.integrations.raven_job_service as jobs
 
     rule = "In text, end each sentence a source supports with its label, such as [S1]; an unmarked label is not shown."
-    for kwargs in ({}, {"has_image": True}, {"allow_visual_observation": True}):
+    for kwargs in ({}, {"has_image": True}):
         assert rule in jobs._structured_answer_instruction(**kwargs), kwargs
+    # The visual-only contract travels with no source and a system message
+    # that forbids citations; an example label there could only be copied
+    # into text and fail the answer terminally (answer_contract.py).
+    visual_only = jobs._structured_answer_instruction(allow_visual_observation=True)
+    assert rule not in visual_only
+    assert re.search(r"\[S[0-9]", visual_only) is None
+    assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())

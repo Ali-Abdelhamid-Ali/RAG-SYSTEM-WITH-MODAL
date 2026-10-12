@@ -130,3 +130,16 @@ def test_the_citation_set_loads_and_exports_two_admissible_shards(tmp_path: Path
     assert len(result.shards) == 2
     for path in result.shard_paths:
         assert plan_refusals(load_question_file(path).file) == []
+
+
+def test_the_preview_says_its_headroom_excludes_the_worker_additions() -> None:
+    """Review fix: the preview renders the source prompt only, so its headroom is an upper bound."""
+    import tools.answer_evaluation.prompt_preview as module
+
+    code, output = _preview()
+    assert code == EXIT_OK
+    assert output.splitlines()[1].endswith(" scope=source_prompt_only headroom=upper_bound")
+    doc = " ".join(module.__doc__.split())
+    assert "without the worker's additional system instructions" in doc
+    assert "upper bound on the real headroom" in doc
+    assert "exact source-grounded prompt the worker would send" not in doc

@@ -496,6 +496,9 @@ def rerank_score(query: str, document: str) -> float:
 _SOURCE_LABEL = re.compile(r'<source_data_json>(?:\n|\\n)\[(S[1-9][0-9]*)\]')
 
 
+_CURRENT_QUESTION_HEADER = re.compile(r"CURRENT QUESTION \([^\n\\]*?\):(?:\n|\\n)")
+
+
 def source_labels(messages: list[dict[str, Any]]) -> list[str]:
     """Labels of the ``source_data_json`` blocks actually sent in a prompt."""
 
@@ -629,7 +632,13 @@ class FakeGateway:
                 # Echo the question itself, never the current-question line:
                 # prompt v7 (M13 F2) ends that line with "e.g. [S1]", which
                 # an echo would turn into a citation the script did not ask for.
-                question = re.split(r"CURRENT QUESTION \([^\n]*\):(?:\n|\\n)", question)[-1]
+                # The header holds no newline and no backslash, so the match
+                # cannot run past it even in a JSON-dumped multimodal message
+                # (one line, newlines as ``\n``); the last header is the
+                # prompt's own, which closes the message.
+                headers = list(_CURRENT_QUESTION_HEADER.finditer(question))
+                if headers:
+                    question = question[headers[-1].end():]
                 break
         structured = isinstance(payload.get("response_format"), dict)
         labels = sorted(set(source_labels(messages)), key=lambda label: int(label[1:]))

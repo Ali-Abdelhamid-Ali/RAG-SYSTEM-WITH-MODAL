@@ -1,7 +1,11 @@
 """``python -m tools.answer_evaluation.prompt_preview`` -- render answer prompts offline (M13 F2).
 
-Builds the exact source-grounded prompt the worker would send for each
-question of a ``citation-prompt-fixture/1`` file (default:
+Builds the source-grounded prompt only -- the system and user messages of
+``build_source_grounded_prompt``, without the worker's additional system
+instructions (the structured-answer contract and the verified-image
+instruction of ``_native_library_additional_instruction``), memory, prior
+messages or image tokens -- for each question of a
+``citation-prompt-fixture/1`` file (default:
 ``tools/answer_evaluation/sets/citation-prompt-fixture.json``, synthetic LMS
 fixture content arranged as the top-3 sources T17 retrieved) and prints, per
 question, how big it is and whether every sent label is visible to the model
@@ -10,15 +14,19 @@ it prints is the current prompt contract, not a copy of it.  No model, network,
 database, environment file or subprocess is used; it costs nothing.
 
 Columns: ``system_bytes``/``user_bytes`` are UTF-8 bytes of the two messages;
-``envelope`` is ``prompt_envelope_tokens`` under the conservative UTF-8 counter
-(bytes of the JSON-rendered envelope plus the template reserve, an upper
-bound on the real MedMo token count); ``headroom`` is what is left of
-``--max-total-tokens`` after the envelope and ``--max-answer-tokens``;
+``envelope`` is ``prompt_envelope_tokens`` of those two messages under the
+conservative UTF-8 counter (an upper bound on their real MedMo token count,
+not on the whole request); ``headroom`` is what is left of
+``--max-total-tokens`` after that envelope and ``--max-answer-tokens``.  It is
+therefore an upper bound on the real headroom: the worker's additional system
+instructions, memory, prior messages and any image take more, so a positive
+figure here does not prove a question fits in production;
 ``visible_labels`` lists the labels that open a line of the user message.
 
 ``--show ID`` also prints that question's rendered messages (fixture text only).
-``--image`` renders the verified-image instruction variant (the image itself is
-not reserved here; ``test_retrieval_context.py`` pins the 4 096 + image budget).
+``--image`` renders the verified-image wording of the source prompt only: neither
+``_NATIVE_IMAGE_INSTRUCTION`` nor the image's tokens are reserved here
+(``test_retrieval_context.py`` pins the 4 096 + image budget).
 
 The paid comparison (v6 against v7 on MedMo) is not run from here: it needs a
 stack built from each revision and an approved GPU run of the evaluation shard
@@ -194,7 +202,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
     parser.add_argument("--max-total-tokens", type=int, default=DEFAULT_MAX_TOTAL_TOKENS)
     parser.add_argument("--max-answer-tokens", type=int, default=DEFAULT_MAX_ANSWER_TOKENS)
-    parser.add_argument("--image", action="store_true", help="render the verified-image instruction variant")
+    parser.add_argument(
+        "--image", action="store_true",
+        help="render the verified-image source prompt (no image instruction or image tokens are reserved)",
+    )
     parser.add_argument("--show", metavar="ID", default=None, help="also print this question's rendered messages")
     return parser
 
@@ -209,7 +220,8 @@ def run(argv: Sequence[str] | None, out: TextIO) -> int:
     evidence = source_grounded_prompt_contract_evidence()
     print(f"prompt_version={evidence['prompt_version']} contract_sha256={evidence['prompt_contract_sha256']}", file=out)
     print(f"fixture={fixture.id} questions={len(fixture.questions)} max_total_tokens={args.max_total_tokens}"
-          f" max_answer_tokens={args.max_answer_tokens} image={str(args.image).lower()}", file=out)
+          f" max_answer_tokens={args.max_answer_tokens} image={str(args.image).lower()}"
+          " scope=source_prompt_only headroom=upper_bound", file=out)
     status = EXIT_OK
     shown = None
     for question in fixture.questions:
