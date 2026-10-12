@@ -7,6 +7,9 @@
 !scr/**
 !alembic/
 !alembic/**
+# M13 T14: the operator tool only, not the rest of tools/.
+!tools/lms_sync/
+!tools/lms_sync/**
 # Defense in depth for any future broad allowlist change.
 **/.env*
 **/*.runtime.env

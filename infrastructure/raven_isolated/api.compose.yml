@@ -222,8 +222,12 @@ services:
       RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
       RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
       RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+      # M13 T14: reports of `python -m tools.lms_sync` (0700, appuser, from
+      # the image), kept on a volume rather than the container layer.
+      RAVEN_LMS_SYNC_REPORT_DIR: /var/lib/raven-lms-sync
     volumes:
       - raven-isolated-library-originals:/var/lib/raven-library/originals
+      - raven-isolated-lms-sync-reports:/var/lib/raven-lms-sync
       - *langsmith-key-volume
     logging: *isolated-service-logging
     restart: "no"
@@ -266,3 +270,5 @@ networks:
 volumes:
   raven-isolated-library-originals:
     name: raven-isolated-library-originals
+  raven-isolated-lms-sync-reports:
+    name: raven-isolated-lms-sync-reports

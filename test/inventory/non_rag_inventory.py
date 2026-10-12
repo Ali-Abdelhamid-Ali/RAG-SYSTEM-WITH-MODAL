@@ -1862,6 +1862,20 @@ AUTHORED_MODULE_TESTS = {
     "infrastructure/frappe_raven_chat_bridge/setup.py": (
         "test/infrastructure/frappe_raven_chat_bridge/test_setup.py::test_bridge_package_metadata_declares_only_runtime_dependencies",
     ),
+    # M13 T14: the operator tool is tested end to end through its command
+    # line in one file (the plan's ``test/tools/test_lms_sync.py``), not per module.
+    "tools/lms_sync/__main__.py": (
+        "test/tools/test_lms_sync.py::test_plan_reads_the_catalogue_and_listings_and_writes_nothing_but_its_report",
+        "test/tools/test_lms_sync.py::test_run_without_yes_refuses_and_touches_nothing",
+        "test/tools/test_lms_sync.py::test_run_yes_queues_one_full_sync_and_status_reports_it",
+        "test/tools/test_lms_sync.py::test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+    ),
+    "tools/lms_sync/operations.py": (
+        "test/tools/test_lms_sync.py::test_plan_reads_the_catalogue_and_listings_and_writes_nothing_but_its_report",
+        "test/tools/test_lms_sync.py::test_the_chunk_estimate_takes_the_larger_of_the_window_and_the_measured_density",
+        "test/tools/test_lms_sync.py::test_a_shared_report_directory_is_refused_and_not_chmodded",
+        "test/tools/test_lms_sync.py::test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+    ),
 }
 
 # Static constructor-call discovery intentionally cannot see ORM defaults,

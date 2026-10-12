@@ -20,6 +20,13 @@ RUN apt-get update \
 COPY --chown=appuser:appuser scr /app/scr
 COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
+# M13 T14: the LMS sync operator tool, run with
+# `docker compose exec <library worker> python -m tools.lms_sync`.  Only this
+# package of tools/ ships (it imports scr/ and itself, nothing else).  /app is
+# root-owned, so its reports go to RAVEN_LMS_SYNC_REPORT_DIR: a 0700 directory
+# owned by appuser that a fresh named volume mounted on it inherits.
+COPY --chown=appuser:appuser tools/lms_sync /app/tools/lms_sync
+RUN install -d -m 0700 -o appuser -g appuser /var/lib/raven-lms-sync
 
 USER 10001
 CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]
