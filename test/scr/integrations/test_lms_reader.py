@@ -231,12 +231,13 @@ def test_a_signature_for_one_method_does_not_verify_at_another() -> None:
     list(_reader(transport).catalog_pages())
     request = captured[0]
     body = request.read()
-    with pytest.raises(ServiceAuthError):
-        asyncio.run(
+
+    def verify(method: str) -> object:
+        # A fresh replay store each time, so a nonce refusal can never be
+        # the reason the negative case fails.
+        return asyncio.run(
             verify_http_request(
-                ServiceAuthRequest(
-                    "POST", "http", SITE, METHOD_PREFIX + "lms_file", "", dict(request.headers), body
-                ),
+                ServiceAuthRequest("POST", "http", SITE, METHOD_PREFIX + method, "", dict(request.headers), body),
                 settings=_receiver(),
                 purpose=ServicePurpose.NATIVE_READ,
                 expected_site=SITE,
@@ -247,6 +248,12 @@ def test_a_signature_for_one_method_does_not_verify_at_another() -> None:
                 now=datetime.now(UTC),
             )
         )
+
+    # Positive control: the hand-built request verifies at the signed target,
+    # so the refusal below is the @target-uri binding, not a construction slip.
+    assert verify("lms_catalog").owner_user_id == PRINCIPAL  # type: ignore[attr-defined]
+    with pytest.raises(ServiceAuthError):
+        verify("lms_file")
 
 
 def test_the_method_urls_sit_beside_the_callback_destination() -> None:
@@ -310,6 +317,178 @@ def test_from_environment_derives_every_url_from_the_callback_and_never_echoes_v
     development = ServiceAuthSettings(mode="development", environment="development", authority=None, keys=(), replay_redis_url=None)
     with pytest.raises(RuntimeError):
         LmsReaderSettings.from_environment(service_auth_settings=development, delivery_settings=_delivery())
+
+
+def test_from_environment_refuses_an_empty_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "   ")
+    monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", PRINCIPAL)
+    with pytest.raises(RuntimeError) as refused:
+        LmsReaderSettings.from_environment(service_auth_settings=_sender(), delivery_settings=_delivery())
+    assert "RAVEN_CHAT_SITE" in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("RAVEN_BRIDGE_CALLBACK_URL", "ftp://secret-host.example/api/method/raven_chat_bridge.events.deliver_job_result"),
+        ("RAVEN_BRIDGE_CALLBACK_TOKEN", "short-secret-token"),
+        ("RAVEN_BRIDGE_CALLBACK_HOST", "secret-host.example/path"),
+    ],
+)
+def test_from_environment_turns_a_bad_bridge_destination_into_a_runtime_error_naming_the_variable(
+    monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    monkeypatch.setenv("RAVEN_CHAT_SITE", SITE)
+    monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", PRINCIPAL)
+    monkeypatch.setenv("RAVEN_BRIDGE_CALLBACK_URL", CALLBACK)
+    monkeypatch.setenv("RAVEN_BRIDGE_CALLBACK_TOKEN", "t" * 32)
+    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(RuntimeError) as refused:
+        LmsReaderSettings.from_environment(service_auth_settings=_sender())
+    assert not isinstance(refused.value, ValueError)
+    assert variable in str(refused.value)
+    assert "secret" not in str(refused.value)
+
+
+# --- signing configuration ----------------------------------------------
+
+
+def _production_sender() -> ServiceAuthSettings:
+    return ServiceAuthSettings(
+        mode="signed",
+        environment="production",
+        authority="api.internal:8080",
+        keys=(KEY,),
+        replay_redis_url="redis://replay:6379/0",
+    )
+
+
+def test_a_signing_configuration_the_signer_refuses_fails_at_construction() -> None:
+    # Plain HTTP outside the isolated stack, and a Host override production
+    # does not allow: both permanent, so they fail when the reader is built.
+    with pytest.raises(ValueError):
+        _settings(service_auth_settings=_production_sender())
+    https = {
+        "catalog_url": lms_method_url(CALLBACK.replace("http://raven-bridge:8000", "https://bridge.example"), "lms_catalog"),
+        "lesson_content_url": lms_method_url(
+            CALLBACK.replace("http://raven-bridge:8000", "https://bridge.example"), "lms_lesson_content"
+        ),
+        "file_url": lms_method_url(CALLBACK.replace("http://raven-bridge:8000", "https://bridge.example"), "lms_file"),
+    }
+    with pytest.raises(ValueError):
+        _settings(service_auth_settings=_production_sender(), bridge_host="other.example", **https)
+    assert _settings(service_auth_settings=_production_sender(), bridge_host=None, **https).site == SITE
+
+
+def test_a_signing_refusal_that_retrying_cannot_fix_is_rejected_as_misconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
+    import scr.integrations.lms_reader as module
+    from scr.shared.service_auth import ServiceAuthConfigurationError
+
+    bridge = Bridge(lambda method, payload: _ok(_lesson()))
+    reader = _reader(bridge)
+
+    def refuse(*args: object, **kwargs: object) -> dict[str, str]:
+        raise ServiceAuthConfigurationError("insecure service transport is not allowed")
+
+    monkeypatch.setattr(module, "sign_service_request", refuse)
+    with pytest.raises(LmsReaderRejected) as refused:
+        reader.lesson_content("lesson-1")
+    assert refused.value.code == "misconfigured"
+    assert bridge.calls == []
+
+
+def test_a_missing_signing_key_is_a_transient_signing_outage_and_sends_nothing() -> None:
+    # The keyring is reloadable (a rotation can fix it), so this is not
+    # ``misconfigured``: construction accepts it and each call is unavailable.
+    other_site_key = ServiceKey("api-reader-b", ServicePurpose.NATIVE_READ, "other.localhost", b"o" * 32)
+    no_key = ServiceAuthSettings(
+        mode="signed",
+        environment="isolated",
+        authority="api.internal:8080",
+        keys=(other_site_key,),
+        replay_redis_url="redis://replay:6379/0",
+        allow_insecure_same_host_http=True,
+    )
+    bridge = Bridge(lambda method, payload: _ok(_lesson()))
+    with pytest.raises(LmsReaderUnavailable) as unavailable:
+        _reader(bridge, service_auth_settings=no_key).lesson_content("lesson-1")
+    assert unavailable.value.code == "signing"
+    assert bridge.calls == []
+
+
+# --- redirects and encodings --------------------------------------------
+
+
+def test_an_injected_client_that_follows_redirects_is_refused() -> None:
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: _ok(_page([], None))), follow_redirects=True)
+    with pytest.raises(ValueError):
+        FrappeLmsReader(_settings(), client=client)
+    client.close()
+
+
+def test_a_redirect_is_never_followed_even_if_the_client_is_switched_to_follow_after_construction() -> None:
+    seen: list[str] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if len(seen) == 1:
+            return httpx.Response(308, headers={"location": "https://elsewhere.example/steal"})
+        return _ok(_page([], None))
+
+    client = httpx.Client(transport=httpx.MockTransport(transport))
+    reader = FrappeLmsReader(_settings(), client=client)
+    client.follow_redirects = True
+    with pytest.raises(LmsReaderRejected) as refused:
+        list(reader.catalog_pages())
+    assert refused.value.code == "unexpected_status"
+    assert seen == [lms_method_url(CALLBACK, "lms_catalog")]
+
+
+def test_every_request_asks_for_an_identity_encoding() -> None:
+    seen: list[str | None] = []
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers.get("accept-encoding"))
+        return _ok(_page([], None))
+
+    list(_reader(transport).catalog_pages())
+    assert seen == ["identity"]
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate", "br", "GZIP"])
+def test_an_encoded_answer_is_refused_before_it_is_expanded(encoding: str) -> None:
+    import gzip
+    import zlib
+
+    # A small compressed body that would expand far past the cap.
+    expanded = b'{"message":' + b" " * (4 * 1024 * 1024) + b"{}}"
+    compressed = zlib.compress(expanded) if encoding == "deflate" else gzip.compress(expanded)
+    assert len(compressed) < 64 * 1024
+
+    def respond(method: str, payload: dict) -> httpx.Response:
+        return httpx.Response(200, content=compressed, headers={"content-encoding": encoding})
+
+    with pytest.raises(LmsReaderRejected) as refused:
+        list(_reader(Bridge(respond), max_json_response_bytes=1024).catalog_pages())
+    assert refused.value.code == "invalid_response"
+
+
+def test_an_encoded_file_range_is_refused() -> None:
+    import gzip
+
+    data = b"0123456789"
+
+    def respond(method: str, payload: dict) -> httpx.Response:
+        return httpx.Response(
+            200,
+            content=gzip.compress(data),
+            headers={"content-type": "application/octet-stream", "content-encoding": "gzip"},
+        )
+
+    with pytest.raises(LmsReaderRejected) as refused:
+        _reader(Bridge(respond)).file_bytes("file-1", len(data))
+    assert refused.value.code == "invalid_response"
 
 
 # --- pagination ---------------------------------------------------------
@@ -459,11 +638,12 @@ def test_a_streamed_json_answer_past_the_cap_is_abandoned_without_a_content_leng
 
 
 def test_a_declared_length_past_the_cap_is_refused_before_the_body_is_read() -> None:
-    bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={"Content-Length": "99999999"}))
+    octet = {"content-type": "application/octet-stream"}
+    bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={**octet, "Content-Length": "99999999"}))
     with pytest.raises(LmsReaderRejected) as refused:
         _reader(bridge).file_bytes("file-1", 10)
     assert refused.value.code == "response_too_large"
-    bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={"Content-Length": "ten"}))
+    bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={**octet, "Content-Length": "ten"}))
     with pytest.raises(LmsReaderRejected) as refused:
         _reader(bridge).file_bytes("file-1", 10)
     assert refused.value.code == "invalid_response"
@@ -558,6 +738,29 @@ def test_a_file_that_is_shorter_than_its_listing_is_refused() -> None:
     assert refused.value.code == "file_size_mismatch"
 
 
+@pytest.mark.parametrize(
+    "content_type",
+    [None, "text/html; charset=utf-8", "text/plain", "application/octet-streamx", "application/pdf"],
+)
+def test_a_file_range_that_is_not_an_octet_stream_is_refused_even_at_the_right_length(content_type: str | None) -> None:
+    page = b"<html>login</html>"
+    headers = {} if content_type is None else {"content-type": content_type}
+    bridge = Bridge(lambda method, payload: httpx.Response(200, content=page, headers=headers))
+    with pytest.raises(LmsReaderRejected) as refused:
+        _reader(bridge).file_bytes("file-1", len(page))
+    assert refused.value.code == "invalid_response"
+
+
+def test_an_octet_stream_with_parameters_is_accepted() -> None:
+    data = b"0123456789"
+    bridge = Bridge(
+        lambda method, payload: httpx.Response(
+            200, content=data, headers={"content-type": "Application/Octet-Stream; name=x"}
+        )
+    )
+    assert _reader(bridge).file_bytes("file-1", len(data)) == data
+
+
 def test_a_json_answer_to_a_file_range_is_refused() -> None:
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=b'{"a":1}'.ljust(10), headers={"content-type": "application/json"}))
     with pytest.raises(LmsReaderRejected) as refused:
@@ -603,7 +806,7 @@ def test_a_trickling_answer_past_the_deadline_is_unavailable(monkeypatch: pytest
     monkeypatch.setattr(module, "monotonic", lambda: next(clock))
 
     def respond(method: str, payload: dict) -> httpx.Response:
-        return httpx.Response(200, content=iter([b"0123", b"4567", b"89"]))
+        return httpx.Response(200, content=iter([b"0123", b"4567", b"89"]), headers={"content-type": "application/octet-stream"})
 
     with pytest.raises(LmsReaderUnavailable) as unavailable:
         _reader(Bridge(respond), request_timeout_seconds=30.0, request_deadline_seconds=60.0).file_bytes("file-1", 10)

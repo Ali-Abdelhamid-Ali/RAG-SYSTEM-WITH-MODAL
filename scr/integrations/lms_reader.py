@@ -22,26 +22,43 @@ What this client guarantees
   is replaced by the method path), and the optional ``RAVEN_BRIDGE_CALLBACK_HOST``
   is the signed ``@authority``.  Both are read through
   ``RavenDeliverySettings``, so the two clients cannot disagree.
+* **No redirects.**  The signature covers the target URI, so every request
+  is sent with ``follow_redirects=False`` whatever client was injected, and an
+  injected client configured to follow redirects is refused at construction.
+  A 3xx is ``unexpected_status``; the signed body and headers never reach a
+  second target.
 * **Bounded reads.**  A JSON answer is read as a stream and abandoned past
-  ``max_json_response_bytes``; a file chunk past the requested length.  Each
-  request also has a wall-clock deadline on top of httpx's per-read timeout,
-  so a bridge that trickles bytes cannot hold the worker.
+  ``max_json_response_bytes``; a file chunk past the requested length.  Every
+  request asks for ``accept-encoding: identity`` (outside the signed
+  components) and an answer with any other ``content-encoding`` is refused
+  before a byte is read, so the limit counts the bytes that reach memory, not
+  a compressed size a small chunk could expand past.  Each request also has a
+  wall-clock deadline on top of httpx's per-read timeout, so a bridge that
+  trickles bytes cannot hold the worker.
 * **Validated answers.**  Every JSON answer must be exactly
   ``{"message": <model>}`` with no duplicate key, and the model is validated
   with the contract's ``extra="forbid"`` models.  A lesson answer must name the
   lesson asked for.  A file is read in ranges of at most
   ``MAX_LMS_FILE_CHUNK_BYTES``; every range must be exactly the requested
   length, the total must equal the attachment's size, which may not exceed
-  ``min(MAX_LMS_FILE_BYTES, MAX_UPLOAD_BYTES)``, and the SHA-256 must match the
-  attachment's digest when it has one.
+  ``min(MAX_LMS_FILE_BYTES, MAX_UPLOAD_BYTES)``, the ``content-type`` must be
+  exactly ``application/octet-stream`` (an allowlist: an HTML or text page of
+  the right length is not a file), and the SHA-256 must match the attachment's
+  digest when it has one.
 * **No partial results.**  The catalogue iterator raises when a cursor repeats
   (a bridge that does not advance) or after ``max_catalog_pages``; it never
   stops quietly, because a consumer would read a truncated catalogue as the
   deletion of everything after it.
 * **Fixed errors.**  ``LmsReaderUnavailable`` (transient: transport failure,
-  timeout, 429, 5xx) and ``LmsReaderRejected`` (everything else) carry a
-  fixed message and a closed ``code``; no text from the bridge's answer, and
-  no lesson body or file byte, ever reaches an exception or a log.
+  timeout, 429, 5xx, and a signing key that is missing or ambiguous in the
+  reloadable keyring, which a rotation can fix) and ``LmsReaderRejected``
+  (everything else, including ``misconfigured``: a signing configuration the
+  signer refuses permanently, such as plain HTTP outside the isolated stack or
+  a Host override it does not allow) carry a fixed message and a closed
+  ``code``; no text from the bridge's answer, and no lesson body or file
+  byte, ever reaches an exception or a log.  ``LmsReaderSettings`` also signs
+  one probe request per method URL at construction, so a ``misconfigured``
+  deployment fails when it is built, not at the first sync.
 
 What it cannot see: a file that grew on the bench after the bridge listed it
 is read only up to the listed size, and only the digest (when the bridge
@@ -121,6 +138,7 @@ _MAX_JSON_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_LMS_CATALOG_PAGES = 2_000
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_OCTET_STREAM = "application/octet-stream"
 
 RejectedCode = Literal[
     "denied",
@@ -133,6 +151,7 @@ RejectedCode = Literal[
     "file_too_large",
     "file_size_mismatch",
     "file_digest_mismatch",
+    "misconfigured",
 ]
 UnavailableCode = Literal["transport", "timeout", "busy", "signing"]
 
@@ -224,6 +243,18 @@ class LmsReaderSettings:
             raise ValueError("LMS reader file cap is invalid")
         if not _bounded_int(self.max_catalog_pages, 1, MAX_LMS_CATALOG_PAGES):
             raise ValueError("LMS reader page cap is invalid")
+        # A probe signature per URL: the signer's permanent refusals (plain
+        # HTTP outside the isolated stack, a Host override it does not allow,
+        # an invalid authority) surface here instead of as an endless retry.
+        # A missing or ambiguous key is not checked here: the keyring is
+        # reloadable, so that stays a transient ``signing`` outage per call.
+        for url in (self.catalog_url, self.lesson_content_url, self.file_url):
+            try:
+                _sign(self, url=url, body=b"{}")
+            except ServiceAuthConfigurationError:
+                raise ValueError("LMS reader signing configuration is invalid") from None
+            except ServiceAuthError:
+                pass
 
     @classmethod
     def from_environment(
@@ -233,7 +264,11 @@ class LmsReaderSettings:
         site: str | None = None,
         delivery_settings: RavenDeliverySettings | None = None,
     ) -> "LmsReaderSettings":
-        """Read the reader's configuration; every failure names the variable, never its value."""
+        """Read the reader's configuration.
+
+        Every failure is a ``RuntimeError`` (``ServiceAuthConfigurationError``
+        included) that names the variable, never its value.
+        """
 
         resolved_site = (site if site is not None else os.getenv("RAVEN_CHAT_SITE", "")).strip()
         if not resolved_site:
@@ -248,31 +283,41 @@ class LmsReaderSettings:
         auth = service_auth_settings if service_auth_settings is not None else ServiceAuthSettings.from_environment()
         if auth.mode != "signed":
             raise RuntimeError("LMS reads require RAVEN_SERVICE_AUTH_MODE=signed")
-        delivery = delivery_settings or RavenDeliverySettings.from_environment()
+        try:
+            delivery = delivery_settings or RavenDeliverySettings.from_environment()
+        except ValueError as exc:
+            # ``RavenDeliverySettings`` raises fixed messages that name the
+            # variable (never its value); keep them, as a RuntimeError.
+            raise RuntimeError(f"LMS reads need a valid bridge destination: {exc}") from None
         try:
             urls = {method: lms_method_url(delivery.callback_url, method) for method in _LMS_METHODS}
         except ValueError:
             raise RuntimeError(
                 "RAVEN_BRIDGE_CALLBACK_URL must name deliver_job_result for LMS reader composition"
             ) from None
-        return cls(
-            catalog_url=urls[LMS_CATALOG_METHOD],
-            lesson_content_url=urls[LMS_LESSON_CONTENT_METHOD],
-            file_url=urls[LMS_FILE_METHOD],
-            site=resolved_site,
-            principal=principal,
-            service_auth_settings=auth,
-            bridge_host=delivery.callback_host,
-            connect_timeout_seconds=_env_seconds("RAVEN_LMS_READ_CONNECT_TIMEOUT_SECONDS", 10.0, maximum=60.0),
-            request_timeout_seconds=_env_seconds("RAVEN_LMS_READ_TIMEOUT_SECONDS", 30.0, maximum=120.0),
-            request_deadline_seconds=_env_seconds("RAVEN_LMS_READ_DEADLINE_SECONDS", 120.0, maximum=600.0),
-            max_json_response_bytes=_env_bytes(
-                "RAVEN_LMS_READ_MAX_RESPONSE_BYTES",
-                DEFAULT_MAX_JSON_RESPONSE_BYTES,
-                minimum=_MIN_JSON_RESPONSE_BYTES,
-                maximum=_MAX_JSON_RESPONSE_BYTES,
-            ),
-        )
+        try:
+            return cls(
+                catalog_url=urls[LMS_CATALOG_METHOD],
+                lesson_content_url=urls[LMS_LESSON_CONTENT_METHOD],
+                file_url=urls[LMS_FILE_METHOD],
+                site=resolved_site,
+                principal=principal,
+                service_auth_settings=auth,
+                bridge_host=delivery.callback_host,
+                connect_timeout_seconds=_env_seconds("RAVEN_LMS_READ_CONNECT_TIMEOUT_SECONDS", 10.0, maximum=60.0),
+                request_timeout_seconds=_env_seconds("RAVEN_LMS_READ_TIMEOUT_SECONDS", 30.0, maximum=120.0),
+                request_deadline_seconds=_env_seconds("RAVEN_LMS_READ_DEADLINE_SECONDS", 120.0, maximum=600.0),
+                max_json_response_bytes=_env_bytes(
+                    "RAVEN_LMS_READ_MAX_RESPONSE_BYTES",
+                    DEFAULT_MAX_JSON_RESPONSE_BYTES,
+                    minimum=_MIN_JSON_RESPONSE_BYTES,
+                    maximum=_MAX_JSON_RESPONSE_BYTES,
+                ),
+            )
+        except ValueError as exc:
+            # Construction refusals (timeouts out of order, a signing
+            # configuration the signer refuses, a bad site) are fixed texts.
+            raise RuntimeError(f"LMS reader configuration is invalid: {exc}") from None
 
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -286,10 +331,14 @@ class FrappeLmsReader:
     """
 
     def __init__(self, settings: LmsReaderSettings, *, client: httpx.Client | None = None) -> None:
+        # No redirects: the signature covers the target URI, so a redirect is
+        # a configuration error, never something to follow.  An injected
+        # client that would follow one is refused, and every request also
+        # passes ``follow_redirects=False`` explicitly.
+        if client is not None and client.follow_redirects:
+            raise ValueError("LMS reader client must not follow redirects")
         self._settings = settings
         self._owns_client = client is None
-        # No redirects: the signature covers the target URI, so a redirect is
-        # a configuration error, never something to follow.
         self._client = client or httpx.Client(follow_redirects=False)
 
     def close(self) -> None:
@@ -355,15 +404,18 @@ class FrappeLmsReader:
             raise LmsReaderRejected("LMS bridge answer violates the contract", code="invalid_response") from None
 
     def _read_range(self, url: str, request: BaseModel, *, length: int) -> bytes:
-        raw, content_type = self._exchange(url, request, limit=length, exact=length)
-        if "json" in content_type.lower():
-            raise LmsReaderRejected("LMS file answer is not a byte range", code="invalid_response")
+        raw, _ = self._exchange(url, request, limit=length, exact=length, content_type=_OCTET_STREAM)
         return raw
 
-    def _exchange(self, url: str, request: BaseModel, *, limit: int, exact: int | None) -> tuple[bytes, str]:
+    def _exchange(
+        self, url: str, request: BaseModel, *, limit: int, exact: int | None, content_type: str | None = None
+    ) -> tuple[bytes, str]:
         settings = self._settings
         body = json.dumps(request.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers = self._headers(url=url, body=body)
+        # Not a signed component: it only stops a compressed answer from
+        # expanding past ``limit`` inside httpx before the limit is checked.
+        headers["accept-encoding"] = "identity"
         deadline = monotonic() + settings.request_deadline_seconds
         try:
             with self._client.stream(
@@ -372,8 +424,15 @@ class FrappeLmsReader:
                 headers=headers,
                 content=body,
                 timeout=httpx.Timeout(settings.request_timeout_seconds, connect=settings.connect_timeout_seconds),
+                follow_redirects=False,
             ) as response:
                 _check_status(response)
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                if encoding not in {"", "identity"}:
+                    raise LmsReaderRejected("LMS bridge answer is encoded", code="invalid_response")
+                answered_type = response.headers.get("content-type", "")
+                if content_type is not None and answered_type.split(";", 1)[0].strip().lower() != content_type:
+                    raise LmsReaderRejected("LMS file answer is not a byte range", code="invalid_response")
                 declared = response.headers.get("content-length")
                 if declared is not None:
                     try:
@@ -391,33 +450,41 @@ class FrappeLmsReader:
                         raise LmsReaderUnavailable("LMS bridge answer is too slow", code="timeout")
                 if monotonic() > deadline:
                     raise LmsReaderUnavailable("LMS bridge answer is too slow", code="timeout")
-                content_type = response.headers.get("content-type", "")
         except httpx.TimeoutException:
             raise LmsReaderUnavailable("LMS bridge timed out", code="timeout") from None
         except httpx.HTTPError:
             raise LmsReaderUnavailable("LMS bridge is unavailable", code="transport") from None
         if exact is not None and len(received) != exact:
             raise LmsReaderRejected("LMS file range has the wrong length", code="file_size_mismatch")
-        return bytes(received), content_type
+        return bytes(received), answered_type
 
     def _headers(self, *, url: str, body: bytes) -> dict[str, str]:
-        settings = self._settings
         try:
-            return sign_service_request(
-                settings=settings.service_auth_settings,
-                purpose=ServicePurpose.NATIVE_READ,
-                site=settings.site,
-                method="POST",
-                transport_url=url,
-                body=body,
-                # Owner-only: the LMS sync principal is the whole claim; an
-                # LMS read has no student and no channel.
-                owner_user_id=settings.principal,
-                channel_id=None,
-                effective_authority=settings.bridge_host,
-            )
-        except (ServiceAuthConfigurationError, ServiceAuthError):
+            return _sign(self._settings, url=url, body=body)
+        except ServiceAuthConfigurationError:
+            # Permanent: retrying cannot fix the signer's refusal of this
+            # configuration, so it must fail loudly, not be retried forever.
+            raise LmsReaderRejected("LMS reader signing is misconfigured", code="misconfigured") from None
+        except ServiceAuthError:
+            # A missing or ambiguous key in the reloadable keyring; a rotation
+            # can fix it, so it stays a transient outage.
             raise LmsReaderUnavailable("LMS reader signing is unavailable", code="signing") from None
+
+
+def _sign(settings: LmsReaderSettings, *, url: str, body: bytes) -> dict[str, str]:
+    return sign_service_request(
+        settings=settings.service_auth_settings,
+        purpose=ServicePurpose.NATIVE_READ,
+        site=settings.site,
+        method="POST",
+        transport_url=url,
+        body=body,
+        # Owner-only: the LMS sync principal is the whole claim; an LMS read
+        # has no student and no channel.
+        owner_user_id=settings.principal,
+        channel_id=None,
+        effective_authority=settings.bridge_host,
+    )
 
 
 def _check_status(response: httpx.Response) -> None:
