@@ -187,6 +187,9 @@ def test_visual_observation_decision_rejects_forged_context(override: dict) -> N
         NativeAnswerDecision(**values)
 
 
+# M13 T19: v6 changes only the source header; every v5 rule holds under it,
+# and v5 rows stored before it keep validating.
+_OUTSIDE_SOURCES_VERSIONS = ("raven-native-library-answer-v5", "raven-native-library-answer-v6")
 _OUTSIDE_SOURCES_BASE = dict(
     outcome="outside_sources", finish_reason="stop", citation_status="missing",
     valid_citation_count=0, unknown_citation_count=0, source_count=2,
@@ -203,8 +206,9 @@ _OUTSIDE_SOURCES_BASE = dict(
     {"citation_status": "not_applicable", "source_count": 0, "fallback_status": "no_context",
      "threshold_status": "not_configured", "post_processing_status": "vector_baseline"},
 ])
-def test_outside_sources_decision_round_trips_canonically(override: dict) -> None:
-    decision = NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | override))
+@pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
+def test_outside_sources_decision_round_trips_canonically(override: dict, prompt_version: str) -> None:
+    decision = NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | {"prompt_version": prompt_version} | override))
 
     assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
     assert '"outcome":"outside_sources"' in decision.canonical_json
@@ -228,9 +232,10 @@ def test_outside_sources_decision_round_trips_canonically(override: dict) -> Non
     {"source_count": 0, "citation_status": "missing", "fallback_status": "no_context"},
     {"source_count": 0, "citation_status": "not_applicable", "fallback_status": "no_context", "unknown_citation_count": 1},
 ])
-def test_outside_sources_decision_rejects_every_broken_invariant(override: dict) -> None:
+@pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
+def test_outside_sources_decision_rejects_every_broken_invariant(override: dict, prompt_version: str) -> None:
     with pytest.raises(ValueError):
-        NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | override))
+        NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | {"prompt_version": prompt_version} | override))
 
 
 _V5_MODEL_BASE = dict(
@@ -250,8 +255,9 @@ _V5_MODEL_BASE = dict(
     {"prompt_version": "raven-native-library-answer-v4", "citation_status": "missing",
      "valid_citation_count": 0, "cited_sentence_count": 0},
 ])
-def test_a_v5_model_decision_is_accepted_only_with_a_displayed_citation(override: dict) -> None:
-    decision = NativeAnswerDecision(**(_V5_MODEL_BASE | override))
+@pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
+def test_a_v5_or_v6_model_decision_is_accepted_only_with_a_displayed_citation(override: dict, prompt_version: str) -> None:
+    decision = NativeAnswerDecision(**(_V5_MODEL_BASE | {"prompt_version": prompt_version} | override))
 
     assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
 
@@ -267,10 +273,25 @@ def test_a_v5_model_decision_is_accepted_only_with_a_displayed_citation(override
     {"citation_status": "not_applicable", "source_count": 0, "valid_citation_count": 0,
      "cited_sentence_count": 0},
 ])
-def test_an_uncited_v5_library_answer_cannot_be_stored_as_model(override: dict) -> None:
-    """M5.3: the worker's rule is repeated in the decision (mutation-checked)."""
-    with pytest.raises(ValueError, match="must be outside_sources"):
-        NativeAnswerDecision(**(_V5_MODEL_BASE | override))
+@pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
+def test_an_uncited_v5_or_v6_library_answer_cannot_be_stored_as_model(override: dict, prompt_version: str) -> None:
+    """M5.3: the worker's rule is repeated in the decision (mutation-checked).
+
+    M13 T19: the same rule binds v6.
+    """
+    with pytest.raises(ValueError, match=r"uncited v5\+ library answer must be outside_sources"):
+        NativeAnswerDecision(**(_V5_MODEL_BASE | {"prompt_version": prompt_version} | override))
+
+
+def test_the_current_prompt_version_is_one_the_decision_accepts() -> None:
+    """The serving prompt version (v6, M13 T19) is a stored, v5-ruled version."""
+    from scr.DB.schemas.native_library import _OUTSIDE_SOURCES_PROMPT_VERSIONS, _PROMPT_VERSIONS
+    from scr.stores.library.retrieval_context import SOURCE_GROUNDED_PROMPT_VERSION
+
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v6"
+    assert SOURCE_GROUNDED_PROMPT_VERSION in _PROMPT_VERSIONS
+    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset(_OUTSIDE_SOURCES_VERSIONS)
+    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS <= _PROMPT_VERSIONS
 
 
 def test_outside_sources_declarations_are_stripped_from_the_start_only() -> None:
