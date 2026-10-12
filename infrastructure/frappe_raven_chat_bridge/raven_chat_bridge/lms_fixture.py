@@ -34,27 +34,37 @@ What ``install_lms_fixture()`` creates
 
 Every run is idempotent: each record is looked up by its fixture key first,
 and an existing record that does not carry the fixture marker is a hard
-failure, never adopted.  ``uninstall_lms_fixture()`` removes only what the
-markers identify, and keeps (and reports) anything another record still
-depends on: a course with a non-fixture enrollment, progress row or file, or
-a user Raven or Frappe still links (run the bridge's identity retirement
+failure, never adopted (the ``Academic Year`` marker is its exact fixture
+dates).  ``uninstall_lms_fixture()`` removes only what the markers identify,
+and keeps (and reports) anything another record still depends on: a course
+with a non-fixture enrollment, progress row, file, chapter or lesson, a
+record Frappe's link check still finds (nothing is deleted with ``force``),
+or a user Raven or Frappe still links (run the bridge's identity retirement
 first).
 
 Gate
 ----
-Both functions refuse unless the site's ``site_config.json`` has
-``raven_chat_bridge_lms_fixture_enabled`` set to JSON ``true`` (or ``1``).
-Neither is whitelisted, so no HTTP request can reach them.
+Both functions refuse unless all three hold:
+
+* the site is ``raven.localhost`` (the isolated bench's site);
+* the process environment has ``RAVEN_LMS_BENCH_FIXTURE=isolated-marker``;
+* the site's **own** ``site_config.json`` (read from the file, so a value in
+  ``common_site_config.json``, which ``frappe.conf`` merges in, never counts)
+  sets ``raven_chat_bridge_lms_fixture_enabled`` to the JSON boolean
+  ``true`` or the number ``1``.
+
+Neither function is whitelisted, so no HTTP request can reach them.
 
 Running it on the isolated bench
 --------------------------------
-::
+``set-config --parse`` evaluates the value as a Python literal, so it is
+``True``/``False`` (``true`` is a parse error there)::
 
-    bench --site <site> set-config -p raven_chat_bridge_lms_fixture_enabled true
-    bench --site <site> execute raven_chat_bridge.lms_fixture.install_lms_fixture
+    bench --site raven.localhost set-config --parse raven_chat_bridge_lms_fixture_enabled True
+    RAVEN_LMS_BENCH_FIXTURE=isolated-marker bench --site raven.localhost execute raven_chat_bridge.lms_fixture.install_lms_fixture
     # ... T17 checks ...
-    bench --site <site> execute raven_chat_bridge.lms_fixture.uninstall_lms_fixture
-    bench --site <site> set-config -p raven_chat_bridge_lms_fixture_enabled false
+    RAVEN_LMS_BENCH_FIXTURE=isolated-marker bench --site raven.localhost execute raven_chat_bridge.lms_fixture.uninstall_lms_fixture
+    bench --site raven.localhost set-config --parse raven_chat_bridge_lms_fixture_enabled False
 
 ``bench execute`` prints the returned summary as JSON.  The students get no
 password from here; set one on the isolated bench's Desk when a browser
@@ -65,6 +75,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import struct
 import zipfile
@@ -80,6 +91,9 @@ except ModuleNotFoundError:  # pragma: no cover - exercised with a facade in uni
 
 
 FIXTURE_ENABLED_CONF = "raven_chat_bridge_lms_fixture_enabled"
+FIXTURE_SITE = "raven.localhost"
+FIXTURE_OPT_IN = "RAVEN_LMS_BENCH_FIXTURE"
+FIXTURE_OPT_IN_VALUE = "isolated-marker"
 FIXTURE_TAG = "rag-lms-fixture-20261012"
 FIXTURE_FILE_PREFIX = "rag-lms-fixture-"
 FIXTURE_FIRST_NAME = "RAG LMS Fixture"
@@ -92,6 +106,8 @@ EDUCATION_COURSE = "RAG LMS Fixture Course 1"
 EDUCATION_PROGRAM = "RAG LMS Fixture Program"
 EDUCATION_PROGRAM_MARKER = "RAG-LMS-FIXTURE"
 ACADEMIC_YEAR = "RAG LMS Fixture 2026-2027"
+ACADEMIC_YEAR_START = "2026-09-01"
+ACADEMIC_YEAR_END = "2027-08-31"
 EDUCATION_LINK_FIELDS = ("lms_course", "custom_lms_course")
 ENROLLMENT_DATE = "2026-09-01"
 
@@ -354,11 +370,24 @@ ENROLLMENTS: tuple[tuple[str, str], ...] = ((STUDENT_A, "c1"), (STUDENT_B, "c2")
 def _require_enabled() -> Any:
     if frappe is None:
         raise LmsFixtureError("Frappe is unavailable")
-    conf = getattr(frappe, "conf", None)
-    value = conf.get(FIXTURE_ENABLED_CONF) if conf is not None else None
-    # JSON ``true`` (``set-config -p``) or ``1``; the string "true" is refused.
+    site = getattr(getattr(frappe, "local", None), "site", None)
+    if site != FIXTURE_SITE:
+        raise LmsFixtureError(f"the LMS fixture is limited to the isolated site {FIXTURE_SITE}")
+    if os.environ.get(FIXTURE_OPT_IN) != FIXTURE_OPT_IN_VALUE:
+        raise LmsFixtureError(f"the LMS fixture needs {FIXTURE_OPT_IN}={FIXTURE_OPT_IN_VALUE} in the environment")
+    # The site's own file, never ``frappe.conf``: that merges
+    # ``common_site_config.json``, so a bench-wide value would open every site.
+    try:
+        with open(frappe.get_site_path("site_config.json"), encoding="utf-8") as handle:
+            site_config = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise LmsFixtureError("the LMS fixture is disabled; the site's site_config.json is unreadable") from error
+    value = site_config.get(FIXTURE_ENABLED_CONF) if isinstance(site_config, dict) else None
+    # JSON ``true`` (``set-config --parse ... True``) or ``1``; the string "true" is refused.
     if not (value is True or (type(value) is int and value == 1)):
-        raise LmsFixtureError(f"the LMS fixture is disabled; set {FIXTURE_ENABLED_CONF}=true on an isolated site")
+        raise LmsFixtureError(
+            f"the LMS fixture is disabled; set {FIXTURE_ENABLED_CONF} to true in this site's site_config.json"
+        )
     return frappe
 
 
@@ -483,13 +512,18 @@ def _int(value) -> int:
 
 
 def _ensure_references(document: Any, table: str, field: str, wanted: list[str]) -> bool:
-    """Make ``document.<table>`` exactly ``wanted`` in order (``idx`` 1..n)."""
+    """Put ``wanted`` first in ``document.<table>``, in order (``idx`` 1..n).
+
+    A reference someone else added (not in ``wanted``) is kept, after the
+    fixture's own, in its existing order: the fixture never drops it.
+    """
 
     existing = [getattr(row, field, None) for row in (document.get(table) or ())]
-    if existing == wanted:
+    target = list(wanted) + [value for value in existing if value not in wanted]
+    if existing == target:
         return False
     document.set(table, [])
-    for value in wanted:
+    for value in target:
         document.append(table, {field: value})
     return True
 
@@ -516,9 +550,10 @@ def _ensure_lesson(api: Any, course: str, chapter: str, spec: LessonSpec, *, has
     files = [_ensure_file(api, name, file_spec) for file_spec in spec.files]
     urls = {item["file_name"]: item["file_url"] for item in files}
     body = _resolve(spec.body, urls)
+    blocks = json.loads(_resolve(json.dumps(list(spec.editorjs), ensure_ascii=False), urls)) if spec.editorjs else None
     content = (
-        json.dumps({"time": 0, "blocks": json.loads(_resolve(json.dumps(list(spec.editorjs), ensure_ascii=False), urls)), "version": "2.29.0"}, ensure_ascii=False)
-        if spec.editorjs and has_content
+        json.dumps({"time": 0, "blocks": blocks, "version": "2.29.0"}, ensure_ascii=False)
+        if blocks is not None and has_content
         else None
     )
     lesson = api.get_doc("Course Lesson", name)
@@ -526,7 +561,7 @@ def _ensure_lesson(api: Any, course: str, chapter: str, spec: LessonSpec, *, has
     if lesson.get("body") != body:
         lesson.set("body", body)
         changed = True
-    if has_content and (lesson.get("content") or None) != content:
+    if has_content and not _same_editorjs(lesson.get("content") or None, blocks if content else None):
         lesson.set("content", content)
         changed = True
     if changed:
@@ -537,6 +572,25 @@ def _ensure_lesson(api: Any, course: str, chapter: str, spec: LessonSpec, *, has
         "body_field": "content" if content else "body",
         "files": files,
     }
+
+
+def _same_editorjs(stored: Any, blocks: list | None) -> bool:
+    """Compare EditorJS ``content`` by its blocks, not its serialisation.
+
+    The LMS re-serialises ``content`` on save (``sanitize_editorjs``), so the
+    stored string need not equal the one written; ``time`` and ``version``
+    are not content either.  Unparseable text is never equal to blocks.
+    """
+
+    if blocks is None:
+        return stored is None
+    if not isinstance(stored, str):
+        return False
+    try:
+        parsed = json.loads(stored)
+    except ValueError:
+        return False
+    return isinstance(parsed, dict) and parsed.get("blocks") == blocks
 
 
 def _resolve(text: str, urls: dict[str, str]) -> str:
@@ -625,13 +679,16 @@ def _ensure_education(api: Any, *, lms_course: str, student_user: str) -> dict:
             }
         ).insert(ignore_permissions=True)
 
-    if not api.db.exists("Academic Year", ACADEMIC_YEAR):
+    if api.db.exists("Academic Year", ACADEMIC_YEAR):
+        if not _is_fixture_academic_year(api.get_doc("Academic Year", ACADEMIC_YEAR)):
+            raise LmsFixtureError(f"refusing a non-fixture Academic Year: {ACADEMIC_YEAR}")
+    else:
         api.get_doc(
             {
                 "doctype": "Academic Year",
                 "academic_year_name": ACADEMIC_YEAR,
-                "year_start_date": "2026-09-01",
-                "year_end_date": "2027-08-31",
+                "year_start_date": ACADEMIC_YEAR_START,
+                "year_end_date": ACADEMIC_YEAR_END,
             }
         ).insert(ignore_permissions=True)
 
@@ -672,6 +729,16 @@ def _ensure_education(api: Any, *, lms_course: str, student_user: str) -> dict:
         "student": student,
         "program_enrollment": enrollment_name,
     }
+
+
+def _is_fixture_academic_year(document: Any) -> bool:
+    """The Academic Year has no free-text field: its marker is name + exact dates."""
+
+    # Frappe returns ``datetime.date``; ``str()`` of one is ISO, as written.
+    return (
+        str(document.get("year_start_date") or "") == ACADEMIC_YEAR_START
+        and str(document.get("year_end_date") or "") == ACADEMIC_YEAR_END
+    )
 
 
 def _ensure_education_student(api: Any, user: str) -> str:
@@ -759,16 +826,47 @@ def _uninstall_education(api: Any, delete, kept: list) -> None:
         if api.get_doc("Course", EDUCATION_COURSE).get("description") == FIXTURE_TAG:
             delete("Course", EDUCATION_COURSE)
     if api.db.exists("Academic Year", ACADEMIC_YEAR):
-        delete("Academic Year", ACADEMIC_YEAR)
+        if _is_fixture_academic_year(api.get_doc("Academic Year", ACADEMIC_YEAR)):
+            delete("Academic Year", ACADEMIC_YEAR)
+        else:
+            kept.append({"doctype": "Academic Year", "name": ACADEMIC_YEAR, "reason": "not a fixture academic year"})
 
 
 def _uninstall_course(api: Any, course: str, delete, kept: list) -> None:
-    chapters = api.get_all("Course Chapter", filters={"course": course}, pluck="name")
-    lessons = api.get_all("Course Lesson", filters={"course": course}, pluck="name")
+    document = api.get_doc("LMS Course", course)
+    spec = next((item for item in COURSES if item.title == document.get("title")), None)
+    if spec is None:
+        kept.append({"doctype": "LMS Course", "name": course, "reason": "tagged, but not a fixture course title"})
+        return
+    chapter_titles = {chapter.title: {lesson.title for lesson in chapter.lessons} for chapter in spec.chapters}
+
+    # The fixture's own chapters and lessons are named by (course, title) and
+    # (chapter, title); anything else under the course is someone else's.
+    chapter_rows = api.get_all("Course Chapter", filters={"course": course}, fields=["name", "title"])
+    chapters = [row["name"] for row in chapter_rows if row.get("title") in chapter_titles]
+    foreign = [row["name"] for row in chapter_rows if row.get("title") not in chapter_titles]
+    lesson_rows = {row["name"]: row for row in api.get_all("Course Lesson", filters={"course": course}, fields=["name", "title", "chapter"])}
     if chapters:
-        for lesson in api.get_all("Course Lesson", filters={"chapter": ["in", chapters]}, pluck="name"):
-            if lesson not in lessons:
-                lessons.append(lesson)
+        for row in api.get_all("Course Lesson", filters={"chapter": ["in", chapters]}, fields=["name", "title", "chapter"]):
+            lesson_rows.setdefault(row["name"], row)
+    titles_by_chapter = {row["name"]: chapter_titles[row["title"]] for row in chapter_rows if row["name"] in chapters}
+    lessons = [
+        name for name, row in lesson_rows.items()
+        if row.get("title") in titles_by_chapter.get(row.get("chapter"), ())
+    ]
+    foreign += [name for name in lesson_rows if name not in lessons]
+    # A reference row pointing outside the fixture's records is foreign too.
+    foreign += [
+        row.chapter for row in (document.get("chapters") or ()) if getattr(row, "chapter", None) not in chapters
+    ]
+    chapter_documents = {name: api.get_doc("Course Chapter", name) for name in chapters}
+    foreign += [
+        row.lesson
+        for chapter in chapter_documents.values()
+        for row in (chapter.get("lessons") or ())
+        if getattr(row, "lesson", None) not in lessons
+    ]
+
     enrollments = api.get_all("LMS Enrollment", filters={"course": course}, fields=["name", "member"])
     progress = (
         api.get_all("LMS Course Progress", filters={"course": course}, fields=["name", "member"])
@@ -778,13 +876,13 @@ def _uninstall_course(api: Any, course: str, delete, kept: list) -> None:
     files = (
         api.get_all(
             "File",
-            filters={"attached_to_doctype": "Course Lesson", "attached_to_name": ["in", lessons]},
+            filters={"attached_to_doctype": "Course Lesson", "attached_to_name": ["in", list(lesson_rows)]},
             fields=["name", "file_name"],
         )
-        if lessons
+        if lesson_rows
         else []
     )
-    foreign = (
+    foreign += (
         [row["name"] for row in enrollments if row.get("member") not in FIXTURE_USERS]
         + [row["name"] for row in progress if row.get("member") not in FIXTURE_USERS]
         + [row["name"] for row in files if not str(row.get("file_name") or "").startswith(FIXTURE_FILE_PREFIX)]
@@ -798,13 +896,22 @@ def _uninstall_course(api: Any, course: str, delete, kept: list) -> None:
         delete("LMS Enrollment", row["name"])
     for row in files:
         delete("File", row["name"])
-    # Chapter and Lesson References are child rows of these documents; the
-    # LMS links them both ways, so the documents go with ``force``.
-    delete("LMS Course", course, force=True)
-    for chapter in chapters:
-        delete("Course Chapter", chapter, force=True)
+    # Chapter and Lesson References are child rows that link the documents
+    # both ways.  Empty them first so nothing is deleted with ``force``: a
+    # record the fixture does not know (a batch, a certificate, a quiz
+    # submission) still stops the delete, and is reported in ``kept``.
+    for chapter in chapter_documents.values():
+        if chapter.get("lessons"):
+            chapter.set("lessons", [])
+            chapter.save(ignore_permissions=True)
+    if document.get("chapters"):
+        document.set("chapters", [])
+        document.save(ignore_permissions=True)
     for lesson in lessons:
-        delete("Course Lesson", lesson, force=True)
+        delete("Course Lesson", lesson)
+    for chapter in chapters:
+        delete("Course Chapter", chapter)
+    delete("LMS Course", course)
 
 
 # --- synthetic file bytes (standard library only) ---------------------------

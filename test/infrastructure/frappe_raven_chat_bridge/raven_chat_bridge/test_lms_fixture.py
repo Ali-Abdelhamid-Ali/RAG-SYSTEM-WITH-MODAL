@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import ast
 import copy
+import datetime
 import io
 import json
 import re
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from infrastructure.frappe_raven_chat_bridge.raven_chat_bridge import lms_fixture
+from infrastructure.frappe_raven_chat_bridge.raven_chat_bridge import library_fixture, lms_fixture
 
 _BRIDGE = Path(__file__).resolve().parents[4] / "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge"
 _LMS_DOCTYPES = {
@@ -56,6 +58,11 @@ class _Doc:
     def save(self, *, ignore_permissions):
         assert ignore_permissions is True
         assert self._api.store[self.doctype].get(self.name) is self
+        if self.doctype == "Course Lesson" and isinstance(getattr(self, "content", None), str):
+            # Like the LMS's ``sanitize_editorjs``: the stored text is re-serialised.
+            parsed = json.loads(self.content)
+            parsed["time"] = 1760000000000
+            self.content = json.dumps(parsed)
         self._api.saves.append((self.doctype, self.name))
         return self
 
@@ -112,11 +119,28 @@ class _Database:
         self.commits += 1
 
 
+# Who links whom, for the non-``force`` delete: (doctype, field, child table or None).
+_LINKS = {
+    "LMS Course": [("Course Chapter", "course", None), ("Course Lesson", "course", None),
+                   ("LMS Enrollment", "course", None), ("LMS Course Progress", "course", None),
+                   ("Course", "lms_course", None), ("Course", "custom_lms_course", None)],
+    "Course Chapter": [("Course Lesson", "chapter", None), ("LMS Course", "chapter", "chapters")],
+    "Course Lesson": [("Course Chapter", "lesson", "lessons"), ("LMS Enrollment", "current_lesson", None)],
+    "Academic Year": [("Program Enrollment", "academic_year", None)],
+}
+
+
 class _Frappe:
     LinkExistsError = type("LinkExistsError", (Exception,), {})
+    site_root: Path | None = None
 
-    def __init__(self, *, conf=None, doctypes=None, fields=None):
-        self.conf = {lms_fixture.FIXTURE_ENABLED_CONF: True} if conf is None else conf
+    def __init__(self, *, conf=None, doctypes=None, fields=None, common=None, site=lms_fixture.FIXTURE_SITE):
+        site_conf = {lms_fixture.FIXTURE_ENABLED_CONF: True} if conf is None else conf
+        # ``frappe.conf`` is common_site_config.json merged with site_config.json.
+        self.conf = {**(common or {}), **site_conf}
+        self.local = SimpleNamespace(site=site)
+        self.site_dir = Path(tempfile.mkdtemp(dir=self.site_root))
+        (self.site_dir / "site_config.json").write_text(json.dumps(site_conf), encoding="utf-8")
         self.doctypes = set(_LMS_DOCTYPES | _EDUCATION_DOCTYPES if doctypes is None else doctypes)
         self.fields = {"Course Lesson": {"body", "content"}, "Course": {"lms_course"}} if fields is None else fields
         self.store: dict[str, dict[str, _Doc]] = defaultdict(dict)
@@ -130,6 +154,9 @@ class _Frappe:
 
     def seed(self, values):
         return self.get_doc(values).insert(ignore_permissions=True)
+
+    def get_site_path(self, *parts):
+        return str(self.site_dir.joinpath(*parts))
 
     def get_meta(self, doctype):
         return SimpleNamespace(has_field=lambda field: field in self.fields.get(doctype, set()))
@@ -175,11 +202,23 @@ class _Frappe:
         assert ignore_permissions is True and delete_permanently is True
         if doctype == "User" and name in self.linked_users and not force:
             raise self.LinkExistsError(name)
+        if not force:
+            for source, field, table in _LINKS.get(doctype, ()):
+                for doc in self.store[source].values():
+                    rows = (doc.get(table) or ()) if table else (doc,)
+                    if any(row.get(field) == name for row in rows):
+                        raise self.LinkExistsError(f"{doctype} {name} is linked from {source} {doc.name}")
         del self.store[doctype][name]
         self.deleted.append((doctype, name, force))
 
     def snapshot(self):
         return {doctype: sorted(docs) for doctype, docs in self.store.items() if docs}
+
+
+@pytest.fixture(autouse=True)
+def _isolated_bench(monkeypatch, tmp_path):
+    monkeypatch.setenv(lms_fixture.FIXTURE_OPT_IN, lms_fixture.FIXTURE_OPT_IN_VALUE)
+    monkeypatch.setattr(_Frappe, "site_root", tmp_path)
 
 
 @pytest.fixture
@@ -223,6 +262,86 @@ def test_the_flag_accepts_json_true_and_one(monkeypatch):
         assert lms_fixture.install_lms_fixture()["fixture"] == lms_fixture.FIXTURE_TAG
 
 
+def _refused_without_writes(api, match):
+    with pytest.raises(lms_fixture.LmsFixtureError, match=match):
+        lms_fixture.install_lms_fixture()
+    with pytest.raises(lms_fixture.LmsFixtureError, match=match):
+        lms_fixture.uninstall_lms_fixture()
+    assert api.deleted == [] and api.db.commits == 0
+    assert set(api.store) == {"Role"}
+
+
+def test_a_bench_wide_flag_in_common_site_config_alone_is_refused(monkeypatch):
+    api = _Frappe(conf={}, common={lms_fixture.FIXTURE_ENABLED_CONF: True})
+    assert api.conf[lms_fixture.FIXTURE_ENABLED_CONF] is True  # frappe.conf would say yes
+    monkeypatch.setattr(lms_fixture, "frappe", api)
+    _refused_without_writes(api, "disabled")
+
+
+@pytest.mark.parametrize("site", ["university.example.edu", "raven.localhost.evil", "", None])
+def test_any_site_but_the_isolated_one_is_refused_even_with_the_flag(monkeypatch, site):
+    api = _Frappe(site=site)
+    monkeypatch.setattr(lms_fixture, "frappe", api)
+    _refused_without_writes(api, "limited to the isolated site")
+
+
+@pytest.mark.parametrize("value", [None, "", "1", "true", "isolated-marker "])
+def test_the_environment_opt_in_must_be_the_exact_literal(monkeypatch, fake, value):
+    if value is None:
+        monkeypatch.delenv(lms_fixture.FIXTURE_OPT_IN)
+    else:
+        monkeypatch.setenv(lms_fixture.FIXTURE_OPT_IN, value)
+    _refused_without_writes(fake, lms_fixture.FIXTURE_OPT_IN)
+
+
+@pytest.mark.parametrize("text", [None, "{not json", "[true]"])
+def test_a_missing_or_unreadable_site_config_is_refused(fake, text):
+    path = fake.site_dir / "site_config.json"
+    if text is None:
+        path.unlink()
+    else:
+        path.write_text(text, encoding="utf-8")
+    _refused_without_writes(fake, "disabled")
+
+
+def test_the_isolated_site_is_the_library_fixtures_site():
+    assert lms_fixture.FIXTURE_SITE == library_fixture.FIXTURE_SITE == "raven.localhost"
+
+
+def _docstring_commands():
+    return [line.strip() for line in (lms_fixture.__doc__ or "").splitlines() if line.strip().startswith(("bench ", "RAVEN_"))]
+
+
+def test_the_documented_set_config_values_parse_like_bench_does(monkeypatch):
+    """``bench set-config --parse`` runs ``ast.literal_eval``: ``true`` would be an error."""
+
+    values = {}
+    for command in _docstring_commands():
+        if " set-config" not in command:
+            continue
+        words = command.split()
+        assert "--parse" in words and words[-2] == lms_fixture.FIXTURE_ENABLED_CONF, command
+        assert words[words.index("--site") + 1] == lms_fixture.FIXTURE_SITE
+        values[len(values)] = ast.literal_eval(words[-1])
+    assert values == {0: True, 1: False}
+    with pytest.raises(ValueError):
+        ast.literal_eval("true")
+    for value, allowed in ((values[0], True), (values[1], False)):
+        api = _Frappe(conf={lms_fixture.FIXTURE_ENABLED_CONF: value})
+        monkeypatch.setattr(lms_fixture, "frappe", api)
+        if allowed:
+            assert lms_fixture.install_lms_fixture()["fixture"] == lms_fixture.FIXTURE_TAG
+        else:
+            _refused_without_writes(api, "disabled")
+
+
+def test_the_documented_execute_commands_carry_the_opt_in_and_the_site():
+    executes = [command for command in _docstring_commands() if " execute " in command]
+    assert [command.rsplit(".", 1)[-1] for command in executes] == ["install_lms_fixture", "uninstall_lms_fixture"]
+    for command in executes:
+        assert command.startswith(f"{lms_fixture.FIXTURE_OPT_IN}={lms_fixture.FIXTURE_OPT_IN_VALUE} bench --site {lms_fixture.FIXTURE_SITE} ")
+
+
 def test_the_fixture_refuses_without_frappe(monkeypatch):
     monkeypatch.setattr(lms_fixture, "frappe", None)
     with pytest.raises(lms_fixture.LmsFixtureError, match="unavailable"):
@@ -236,7 +355,7 @@ def test_no_function_is_whitelisted_for_http():
     decorators = {ast.unparse(decorator) for node in functions for decorator in node.decorator_list}
     assert decorators == {"property"}
     assert "lms_fixture" not in (_BRIDGE / "hooks.py").read_text(encoding="utf-8")
-    assert "bench --site <site> execute raven_chat_bridge.lms_fixture.install_lms_fixture" in source
+    assert "bench --site raven.localhost execute raven_chat_bridge.lms_fixture.install_lms_fixture" in source
 
 
 def test_the_fixture_refuses_a_site_without_lms(monkeypatch):
@@ -537,8 +656,8 @@ def test_uninstall_removes_exactly_what_install_created(fake):
     assert result["kept"] == []
     assert not foreign & {(doctype, name) for doctype, name, _ in fake.deleted}
     assert set(result["removed"]) >= {"LMS Course", "Course Chapter", "Course Lesson", "File", "LMS Enrollment", "User", "Program Enrollment", "Student", "Program", "Course", "Academic Year"}
-    # A submitted Program Enrollment is cancelled before it is deleted.
-    assert all(force is False for doctype, _, force in fake.deleted if doctype not in {"LMS Course", "Course Chapter", "Course Lesson"})
+    # Nothing goes with ``force``: Frappe's link check stays on for every delete.
+    assert fake.deleted and all(force is False for _, _, force in fake.deleted)
 
 
 def test_uninstall_without_an_install_deletes_nothing(fake):
@@ -582,6 +701,143 @@ def test_uninstall_never_deletes_a_non_fixture_user_with_the_fixture_email(fake)
 
     assert lms_fixture.STUDENT_A in fake.store["User"]
     assert result["kept"] == [{"doctype": "User", "name": lms_fixture.STUDENT_A, "reason": "not a fixture user"}]
+
+
+# --- review fixes: Academic Year marker, stored-content normalisation, foreign children
+
+
+def test_install_refuses_an_academic_year_with_the_fixture_name_but_other_dates(fake):
+    fake.seed({"doctype": "Academic Year", "academic_year_name": lms_fixture.ACADEMIC_YEAR,
+               "year_start_date": "2026-08-01", "year_end_date": "2027-07-31"})
+    with pytest.raises(lms_fixture.LmsFixtureError, match="non-fixture Academic Year"):
+        lms_fixture.install_lms_fixture()
+    assert fake.db.commits == 0
+
+
+def test_uninstall_keeps_an_academic_year_with_the_fixture_name_but_other_dates(fake):
+    fake.seed({"doctype": "Academic Year", "academic_year_name": lms_fixture.ACADEMIC_YEAR,
+               "year_start_date": "2026-08-01", "year_end_date": "2027-07-31"})
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert lms_fixture.ACADEMIC_YEAR in fake.store["Academic Year"]
+    assert result["kept"] == [{"doctype": "Academic Year", "name": lms_fixture.ACADEMIC_YEAR, "reason": "not a fixture academic year"}]
+    assert fake.deleted == []
+
+
+def test_the_academic_year_marker_accepts_the_dates_frappe_returns(fake):
+    lms_fixture.install_lms_fixture()
+    year = fake.store["Academic Year"][lms_fixture.ACADEMIC_YEAR]
+    year.year_start_date, year.year_end_date = datetime.date(2026, 9, 1), datetime.date(2027, 8, 31)
+
+    assert lms_fixture.install_lms_fixture()["education"]["academic_year"] == lms_fixture.ACADEMIC_YEAR
+    lms_fixture.uninstall_lms_fixture()
+    assert lms_fixture.ACADEMIC_YEAR not in fake.store["Academic Year"]
+
+
+def test_a_re_serialised_editorjs_content_is_not_saved_again(fake):
+    lms_fixture.install_lms_fixture()
+    stored = [doc.content for doc in fake.store["Course Lesson"].values() if doc.get("content")]
+    # The fake re-serialised them like the LMS does: escaped, new ``time``.
+    assert len(stored) == 2 and all(text.isascii() and '"time": 1760000000000' in text for text in stored)
+    saves = list(fake.saves)
+
+    lms_fixture.install_lms_fixture()
+
+    assert fake.saves == saves
+
+
+def test_install_rewrites_content_whose_blocks_changed(fake):
+    summary = lms_fixture.install_lms_fixture()
+    lesson = next(fake.store["Course Lesson"][item["name"]] for chapter in _course(summary, "c2")["chapters"]
+                  for item in chapter["lessons"] if item["body_field"] == "content")
+    lesson.content = json.dumps({"time": 1, "blocks": [{"type": "paragraph", "data": {"text": "edited"}}]})
+
+    lms_fixture.install_lms_fixture()
+
+    assert {block["type"] for block in json.loads(lesson.content)["blocks"]} >= {"header", "table"}
+
+
+@pytest.mark.parametrize("stored", ["not json", "[]", None])
+def test_unparseable_content_never_counts_as_the_fixtures(stored):
+    blocks = [{"type": "paragraph", "data": {"text": "x"}}]
+    assert lms_fixture._same_editorjs(stored, blocks) is False
+    assert lms_fixture._same_editorjs(json.dumps({"blocks": blocks}), blocks) is True
+    assert lms_fixture._same_editorjs(None, None) is True
+
+
+def _seed_foreign_lesson(api, summary, *, referenced=True):
+    chapter = _course(summary, "c1")["chapters"][0]
+    course = _course(summary, "c1")["name"]
+    lesson = api.seed({"doctype": "Course Lesson", "title": "Instructor's own lesson", "chapter": chapter["name"], "course": course})
+    if referenced:
+        api.store["Course Chapter"][chapter["name"]].append("lessons", {"lesson": lesson.name})
+    return course, chapter["name"], lesson.name
+
+
+def test_install_keeps_a_lesson_reference_someone_else_added(fake):
+    summary = lms_fixture.install_lms_fixture()
+    _, chapter, foreign = _seed_foreign_lesson(fake, summary)
+
+    lms_fixture.install_lms_fixture()
+
+    lessons = [row.lesson for row in fake.store["Course Chapter"][chapter].lessons]
+    fixture = [item["name"] for item in _course(summary, "c1")["chapters"][0]["lessons"]]
+    assert lessons == fixture + [foreign]
+
+
+@pytest.mark.parametrize("referenced", [True, False])
+def test_uninstall_keeps_a_course_with_a_foreign_lesson_in_a_fixture_chapter(fake, referenced):
+    summary = lms_fixture.install_lms_fixture()
+    course, chapter, foreign = _seed_foreign_lesson(fake, summary, referenced=referenced)
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert {"doctype": "LMS Course", "name": course, "reason": "non-fixture records depend on it"} in result["kept"]
+    assert foreign in fake.store["Course Lesson"] and chapter in fake.store["Course Chapter"]
+    assert course in fake.store["LMS Course"]
+    assert not any(name in {course, chapter, foreign} for _, name, _ in fake.deleted)
+
+
+def test_uninstall_keeps_a_course_with_a_foreign_chapter(fake):
+    summary = lms_fixture.install_lms_fixture()
+    course = _course(summary, "c2")["name"]
+    chapter = fake.seed({"doctype": "Course Chapter", "title": "Instructor's chapter", "course": course})
+    fake.store["LMS Course"][course].append("chapters", {"chapter": chapter.name})
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert {"doctype": "LMS Course", "name": course, "reason": "non-fixture records depend on it"} in result["kept"]
+    assert chapter.name in fake.store["Course Chapter"]
+    assert {doc.course for doc in fake.store["Course Chapter"].values()} == {course}
+
+
+def test_a_record_the_fixture_does_not_know_stops_the_delete_through_the_link_check(fake):
+    summary = lms_fixture.install_lms_fixture()
+    c1 = _course(summary, "c1")
+    lesson = c1["chapters"][0]["lessons"][0]["name"]
+    # A record in another course still points at a fixture lesson (like a
+    # batch, a certificate or a submission would): ``force`` would orphan it.
+    other = fake.seed({"doctype": "LMS Course", "title": "Real course", "tags": "", "published": 1})
+    fake.seed({"doctype": "LMS Enrollment", "course": other.name, "member": "someone@example.invalid", "current_lesson": lesson})
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert lesson in fake.store["Course Lesson"]
+    kept = {(item["doctype"], item["name"]) for item in result["kept"]}
+    assert ("Course Lesson", lesson) in kept and ("LMS Course", c1["name"]) in kept
+    assert all(force is False for _, _, force in fake.deleted)
+    # The other fixture courses are gone as usual.
+    assert set(fake.store["LMS Course"]) == {c1["name"], other.name}
+
+
+def test_uninstall_skips_a_tagged_course_whose_title_is_not_the_fixtures(fake):
+    stray = fake.seed({"doctype": "LMS Course", "title": "Someone tagged this", "tags": lms_fixture.FIXTURE_TAG})
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert stray.name in fake.store["LMS Course"]
+    assert result["kept"] == [{"doctype": "LMS Course", "name": stray.name, "reason": "tagged, but not a fixture course title"}]
 
 
 # --- the generated bytes ------------------------------------------------------
