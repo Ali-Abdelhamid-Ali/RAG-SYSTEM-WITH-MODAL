@@ -398,3 +398,21 @@ def test_signed_body_read_uses_one_total_deadline_for_empty_slow_trickle(monkeyp
         asyncio.run(_read_limited_body({"headers": ()}, receive, MAX_SIGNED_BODY_BYTES))
     assert calls == 2
     assert waits == pytest.approx([0.03, 0.02])
+
+
+def test_service_route_policy_is_the_gate_own_decision_for_a_path(monkeypatch) -> None:
+    """The published policy is the middleware's, not a copy that could drift."""
+
+    paths = (
+        "/v1/raven/jobs", "/v1/raven/jobs/terminal/reply", "/v1/chats", "/v1/chats/x/messages",
+        "/v1/data/documents", "/v1/processes/1", "/v1/admin/academic-resources/tree",
+        "/v1/admin/analytics/report", "/v1/health/live", "/v1/raven/stream", "/openapi.json",
+    )
+    for path in paths:
+        assert service_auth_adapter.service_route_policy(path) == service_auth_adapter._route_policy({"path": path})
+    assert service_auth_adapter.service_route_policy("/v1/data/documents").purpose is ServicePurpose.LIBRARY
+    assert service_auth_adapter.service_route_policy("/v1/health/live") is None
+
+    sentinel = object()
+    monkeypatch.setattr(service_auth_adapter, "_route_policy", lambda scope: sentinel)
+    assert service_auth_adapter.service_route_policy("/anything") is sentinel

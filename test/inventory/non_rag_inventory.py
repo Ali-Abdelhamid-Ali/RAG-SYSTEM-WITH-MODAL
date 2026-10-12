@@ -1720,6 +1720,130 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
 })
 
+# M3.4: the local dev signing console (tools/dev_console), development only.
+_DEV_CONSOLE_APP = "test/tools/dev_console/test_app.py::"
+_DEV_CONSOLE_CONFIG = "test/tools/dev_console/test_config.py::"
+_DEV_CONSOLE_SIGNING = "test/tools/dev_console/test_signing.py::"
+_DEV_CONSOLE_CHUNKS = "test/tools/dev_console/test_chunks.py::"
+_DEV_CONSOLE_INGRESS = "test/tools/dev_console/test_ingress.py::"
+_DEV_CONSOLE_MAIN = "test/tools/dev_console/test___main__.py::"
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/integrations/service_auth.py:service_route_policy": (
+        "test/scr/integrations/test_service_auth.py::test_service_route_policy_is_the_gate_own_decision_for_a_path",
+    ),
+    "tools/dev_console/config.py:require_loopback_bind": (
+        _DEV_CONSOLE_CONFIG + "test_only_exactly_loopback_18090_is_accepted",
+        _DEV_CONSOLE_CONFIG + "test_every_other_bind_is_refused",
+    ),
+    "tools/dev_console/config.py:require_local_site": (
+        _DEV_CONSOLE_CONFIG + "test_a_site_other_than_the_local_one_is_refused",
+    ),
+    "tools/dev_console/config.py:require_api_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_api_authority": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_local_qdrant_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:require_local_database_url": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_local_target_is_refused_without_echoing_the_value",
+    ),
+    "tools/dev_console/config.py:validate_synthetic_user": (
+        _DEV_CONSOLE_CONFIG + "test_a_non_synthetic_user_is_refused",
+    ),
+    "tools/dev_console/config.py:validate_channel": (
+        _DEV_CONSOLE_CONFIG + "test_a_malformed_channel_is_refused",
+    ),
+    "tools/dev_console/config.py:identity_by_key": (
+        _DEV_CONSOLE_CONFIG + "test_every_offered_identity_is_synthetic_with_unique_keys",
+    ),
+    "tools/dev_console/config.py:ConsoleSettings.from_environment": (
+        _DEV_CONSOLE_CONFIG + "test_defaults_target_the_isolated_api_by_its_bridge_name",
+        _DEV_CONSOLE_CONFIG + "test_host_mode_settings_are_accepted",
+    ),
+    "tools/dev_console/signing.py:purpose_for_path": (
+        _DEV_CONSOLE_SIGNING + "test_every_rendered_operation_has_the_purpose_the_api_documents_for_it",
+        _DEV_CONSOLE_SIGNING + "test_the_set_equality_detects_a_gate_that_drops_a_family",
+    ),
+    "tools/dev_console/signing.py:claims_for": (
+        _DEV_CONSOLE_SIGNING + "test_claims_follow_the_gate_policy_of_each_family",
+    ),
+    "tools/dev_console/signing.py:_load_keyring": (
+        _DEV_CONSOLE_SIGNING + "test_a_keyring_for_another_site_stops_the_console",
+        _DEV_CONSOLE_SIGNING + "test_an_unsafe_or_wrong_keyring_is_refused_without_quoting_it",
+        _DEV_CONSOLE_SIGNING + "test_a_symlinked_keyring_is_refused",
+    ),
+    "tools/dev_console/signing.py:ConsoleSigner.from_keyring_dir": (
+        _DEV_CONSOLE_SIGNING + "test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes",
+    ),
+    "tools/dev_console/signing.py:ConsoleSigner.sign": (
+        _DEV_CONSOLE_APP + "test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+        _DEV_CONSOLE_APP + "test_a_signature_the_server_cannot_verify_comes_back_as_the_servers_own_401",
+    ),
+    "tools/dev_console/chunks.py:QdrantChunkReader.chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_qdrant_chunks_of_one_version_are_ordered_and_reads_only",
+        _DEV_CONSOLE_CHUNKS + "test_qdrant_chunks_by_resource_cover_every_version",
+        _DEV_CONSOLE_CHUNKS + "test_exactly_one_selector_is_required",
+    ),
+    "tools/dev_console/chunks.py:make_read_only_engine": (
+        _DEV_CONSOLE_CHUNKS + "test_the_console_engine_cannot_write",
+    ),
+    "tools/dev_console/chunks.py:read_only_statement": (
+        _DEV_CONSOLE_CHUNKS + "test_the_server_side_read_only_statement_per_dialect",
+    ),
+    "tools/dev_console/chunks.py:manifest_chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_manifest_parsing_and_length_summary",
+    ),
+    "tools/dev_console/chunks.py:summarize_lengths": (
+        _DEV_CONSOLE_CHUNKS + "test_manifest_parsing_and_length_summary",
+    ),
+    "tools/dev_console/chunks.py:DatabaseChunkReader.version": (
+        _DEV_CONSOLE_CHUNKS + "test_database_view_returns_the_manifest_chunks_in_order",
+    ),
+    "tools/dev_console/chunks.py:DatabaseChunkReader.recent_versions": (
+        _DEV_CONSOLE_CHUNKS + "test_database_view_returns_the_manifest_chunks_in_order",
+    ),
+    "tools/dev_console/app.py:annotate_openapi": (
+        _DEV_CONSOLE_APP + "test_the_served_openapi_is_the_apis_own_document_annotated_with_purposes",
+        _DEV_CONSOLE_APP + "test_annotate_openapi_never_mutates_the_upstream_document",
+    ),
+    "tools/dev_console/app.py:_resolve_identity": (
+        _DEV_CONSOLE_APP + "test_a_request_the_identity_cannot_sign_is_refused_before_the_api",
+        _DEV_CONSOLE_APP + "test_a_custom_synthetic_user_and_an_explicit_channel_are_signed_as_given",
+    ),
+    "tools/dev_console/app.py:_read_bounded_body": (
+        _DEV_CONSOLE_APP + "test_an_oversized_body_is_refused_before_signing",
+    ),
+    "tools/dev_console/app.py:create_console_app.relay": (
+        _DEV_CONSOLE_APP + "test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+        _DEV_CONSOLE_APP + "test_a_foreign_site_is_refused_and_nothing_reaches_the_api",
+        _DEV_CONSOLE_APP + "test_browser_credentials_and_routing_headers_are_never_relayed",
+        _DEV_CONSOLE_APP + "test_an_ungated_health_probe_is_relayed_unsigned",
+        _DEV_CONSOLE_APP + "test_no_key_appears_in_any_log_or_response",
+    ),
+    "tools/dev_console/app.py:create_console_app.chunks": (
+        _DEV_CONSOLE_CHUNKS + "test_the_chunks_endpoint_combines_both_sources_read_only",
+        _DEV_CONSOLE_CHUNKS + "test_a_failing_source_is_a_fixed_code_never_its_message",
+    ),
+    "tools/dev_console/ingress.py:require_container_ingress": (
+        _DEV_CONSOLE_INGRESS + "test_the_ingress_refuses_to_start_on_a_host",
+    ),
+    "tools/dev_console/ingress.py:forward": (
+        _DEV_CONSOLE_INGRESS + "test_bytes_reach_the_console_socket_unchanged_and_come_back",
+        _DEV_CONSOLE_INGRESS + "test_a_missing_console_socket_closes_the_connection_quietly",
+    ),
+    "tools/dev_console/__main__.py:main": (
+        _DEV_CONSOLE_MAIN + "test_a_non_loopback_or_other_port_bind_never_reaches_uvicorn",
+        _DEV_CONSOLE_MAIN + "test_the_default_serve_binds_exactly_loopback_18090_without_access_logs",
+        _DEV_CONSOLE_MAIN + "test_the_compose_mode_listens_on_a_private_unix_socket_only",
+    ),
+    "tools/dev_console/__main__.py:require_private_socket_path": (
+        _DEV_CONSOLE_MAIN + "test_a_socket_directory_others_can_enter_is_refused",
+    ),
+})
+
 # A packaging/config module can have observable module-level behavior without
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.

@@ -1,0 +1,125 @@
+# Local dev signing console -- development only, synthetic raven.localhost only.
+#
+# Load this file ONLY through dev-console.sh, which layers it on the files
+# api-start.sh already selects (project raven-isolated-api).  Every service is
+# behind the "dev-console" profile, so an ordinary `api-start.sh up` never
+# starts it, and dev-console.sh starts it with --no-deps, so it never starts
+# (or recreates) the API, the gateway or anything that can reach a model.
+#
+# Shape (see tools/dev_console/ingress.py):
+#   * raven-dev-console joins raven-isolated to reach the API (rag-chat-api),
+#     the synthetic database and Qdrant, and listens on NO TCP port: only on a
+#     Unix socket in the private raven-dev-console-socket volume.  No other
+#     container on raven-isolated can reach it.
+#   * raven-dev-console-ingress is the only member of its own network and the
+#     only service that publishes a port: 127.0.0.1:18090, loopback only.  It
+#     forwards bytes to that socket and nothing else.
+#   * raven-dev-console-init copies exactly the three bridge-side keyrings the
+#     console signs with into a private volume (uid 10001, mode 0600).  It has
+#     no network.  The API's verifier aggregate is never mounted.
+# Nothing here touches infrastructure/k8s.
+services:
+  raven-dev-console-init:
+    image: alpine:3.20
+    profiles: ["dev-console"]
+    user: "0:0"
+    network_mode: "none"
+    volumes:
+      - raven-dev-console-keys:/keys
+      - raven-dev-console-socket:/socket
+      - type: bind
+        source: ./.service-auth/bridge-outbound.json
+        target: /source/bridge-outbound.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./.service-auth/bridge-library.json
+        target: /source/bridge-library.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./.service-auth/bridge-admin.json
+        target: /source/bridge-admin.json
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - /bin/sh
+      - -ec
+      - >-
+        install -d -m 0700 -o 10001 -g 10001 /keys /socket;
+        for name in bridge-outbound bridge-library bridge-admin; do
+        cp /source/$$name.json /keys/$$name.json;
+        chown 10001:10001 /keys/$$name.json;
+        chmod 0600 /keys/$$name.json;
+        done;
+        rm -f /socket/console.sock
+    restart: "no"
+
+  raven-dev-console:
+    # The API image's Dockerfile, built from this tree under its own tag so the
+    # console runs the same scr/ it ships with and never replaces the API image.
+    image: raven-dev-console:latest
+    build:
+      context: ../..
+      dockerfile: infrastructure/raven_isolated/api.Dockerfile
+    profiles: ["dev-console"]
+    working_dir: /app
+    command: ["python", "-m", "tools.dev_console", "serve", "--uds", "/run/dev-console/socket/console.sock"]
+    environment:
+      PYTHONPATH: /app
+      RAVEN_DEV_CONSOLE_API_URL: http://rag-chat-api:8080
+      RAVEN_DEV_CONSOLE_API_AUTHORITY: rag-chat-api:8080
+      RAVEN_DEV_CONSOLE_KEYRING_DIR: /run/dev-console/service-auth
+      # The same values the API reads, interpolated by Compose from the private
+      # runtime files api-start.sh sources; empty disables that chunk source.
+      RAVEN_DEV_CONSOLE_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      RAVEN_DEV_CONSOLE_DATABASE_URL: ${RAVEN_ISOLATED_DATABASE_URL:-}
+    volumes:
+      - ../../tools/dev_console:/app/tools/dev_console:ro
+      - raven-dev-console-keys:/run/dev-console/service-auth:ro
+      - raven-dev-console-socket:/run/dev-console/socket
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    restart: "no"
+    networks: [raven-isolated]
+
+  raven-dev-console-ingress:
+    image: raven-dev-console:latest
+    profiles: ["dev-console"]
+    working_dir: /app
+    command: ["python", "-m", "tools.dev_console", "ingress"]
+    environment:
+      PYTHONPATH: /app
+      RAVEN_DEV_CONSOLE_INGRESS: dedicated-network-only
+    volumes:
+      - ../../tools/dev_console:/app/tools/dev_console:ro
+      - raven-dev-console-socket:/run/dev-console/socket
+    ports:
+      - "127.0.0.1:18090:18090"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 256m
+    restart: "no"
+    networks: [raven-dev-console-ui]
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated
+  raven-dev-console-ui:
+    name: raven-dev-console-ui
+
+volumes:
+  raven-dev-console-keys:
+    name: raven-dev-console-keys
+  raven-dev-console-socket:
+    name: raven-dev-console-socket

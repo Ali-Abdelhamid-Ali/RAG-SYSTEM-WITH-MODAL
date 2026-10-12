@@ -311,6 +311,20 @@
     {
       "classification": "container_composition",
       "execution_evidence": "not_measured",
+      "path": "infrastructure/raven_isolated/dev-console.compose.yml",
+      "planned_contract": "compose_parse_and_isolated_network_contract",
+      "scope": "non_rag"
+    },
+    {
+      "classification": "operational_shell",
+      "execution_evidence": "not_measured",
+      "path": "infrastructure/raven_isolated/dev-console.sh",
+      "planned_contract": "shell_syntax_and_safe_argument_contract",
+      "scope": "non_rag"
+    },
+    {
+      "classification": "container_composition",
+      "execution_evidence": "not_measured",
       "path": "infrastructure/raven_isolated/evaluation.compose.yml",
       "planned_contract": "compose_parse_and_isolated_network_contract",
       "scope": "non_rag"
@@ -850,6 +864,9 @@
       "test/scr/integrations/test_service_auth.py::test_adapter_rejects_duplicate_sensitive_headers_before_signature_work",
       "test/scr/integrations/test_service_auth.py::test_adapter_maps_replay_outage_to_safe_503"
     ],
+    "scr/integrations/service_auth.py:service_route_policy": [
+      "test/scr/integrations/test_service_auth.py::test_service_route_policy_is_the_gate_own_decision_for_a_path"
+    ],
     "scr/integrations/streaming/event_store.py:RavenStreamPublisher.enabled": "test/scr/integrations/streaming/test_event_store.py::test_preview_publisher_is_an_explicit_noop_when_disabled_and_propagates_store_failure",
     "scr/integrations/streaming/event_store.py:RavenStreamPublisher.publish": "test/scr/integrations/streaming/test_event_store.py::test_preview_publisher_is_an_explicit_noop_when_disabled_and_propagates_store_failure",
     "scr/integrations/streaming/websocket_api.py:raven_stream": [
@@ -1348,6 +1365,117 @@
     "tools/answer_evaluation/runs.py:load_shards_index": [
       "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
       "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable"
+    ],
+    "tools/dev_console/__main__.py:main": [
+      "test/tools/dev_console/test___main__.py::test_a_non_loopback_or_other_port_bind_never_reaches_uvicorn",
+      "test/tools/dev_console/test___main__.py::test_the_default_serve_binds_exactly_loopback_18090_without_access_logs",
+      "test/tools/dev_console/test___main__.py::test_the_compose_mode_listens_on_a_private_unix_socket_only"
+    ],
+    "tools/dev_console/__main__.py:require_private_socket_path": [
+      "test/tools/dev_console/test___main__.py::test_a_socket_directory_others_can_enter_is_refused"
+    ],
+    "tools/dev_console/app.py:_read_bounded_body": [
+      "test/tools/dev_console/test_app.py::test_an_oversized_body_is_refused_before_signing"
+    ],
+    "tools/dev_console/app.py:_resolve_identity": [
+      "test/tools/dev_console/test_app.py::test_a_request_the_identity_cannot_sign_is_refused_before_the_api",
+      "test/tools/dev_console/test_app.py::test_a_custom_synthetic_user_and_an_explicit_channel_are_signed_as_given"
+    ],
+    "tools/dev_console/app.py:annotate_openapi": [
+      "test/tools/dev_console/test_app.py::test_the_served_openapi_is_the_apis_own_document_annotated_with_purposes",
+      "test/tools/dev_console/test_app.py::test_annotate_openapi_never_mutates_the_upstream_document"
+    ],
+    "tools/dev_console/app.py:create_console_app.chunks": [
+      "test/tools/dev_console/test_chunks.py::test_the_chunks_endpoint_combines_both_sources_read_only",
+      "test/tools/dev_console/test_chunks.py::test_a_failing_source_is_a_fixed_code_never_its_message"
+    ],
+    "tools/dev_console/app.py:create_console_app.relay": [
+      "test/tools/dev_console/test_app.py::test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+      "test/tools/dev_console/test_app.py::test_a_foreign_site_is_refused_and_nothing_reaches_the_api",
+      "test/tools/dev_console/test_app.py::test_browser_credentials_and_routing_headers_are_never_relayed",
+      "test/tools/dev_console/test_app.py::test_an_ungated_health_probe_is_relayed_unsigned",
+      "test/tools/dev_console/test_app.py::test_no_key_appears_in_any_log_or_response"
+    ],
+    "tools/dev_console/chunks.py:DatabaseChunkReader.recent_versions": [
+      "test/tools/dev_console/test_chunks.py::test_database_view_returns_the_manifest_chunks_in_order"
+    ],
+    "tools/dev_console/chunks.py:DatabaseChunkReader.version": [
+      "test/tools/dev_console/test_chunks.py::test_database_view_returns_the_manifest_chunks_in_order"
+    ],
+    "tools/dev_console/chunks.py:QdrantChunkReader.chunks": [
+      "test/tools/dev_console/test_chunks.py::test_qdrant_chunks_of_one_version_are_ordered_and_reads_only",
+      "test/tools/dev_console/test_chunks.py::test_qdrant_chunks_by_resource_cover_every_version",
+      "test/tools/dev_console/test_chunks.py::test_exactly_one_selector_is_required"
+    ],
+    "tools/dev_console/chunks.py:make_read_only_engine": [
+      "test/tools/dev_console/test_chunks.py::test_the_console_engine_cannot_write"
+    ],
+    "tools/dev_console/chunks.py:manifest_chunks": [
+      "test/tools/dev_console/test_chunks.py::test_manifest_parsing_and_length_summary"
+    ],
+    "tools/dev_console/chunks.py:read_only_statement": [
+      "test/tools/dev_console/test_chunks.py::test_the_server_side_read_only_statement_per_dialect"
+    ],
+    "tools/dev_console/chunks.py:summarize_lengths": [
+      "test/tools/dev_console/test_chunks.py::test_manifest_parsing_and_length_summary"
+    ],
+    "tools/dev_console/config.py:ConsoleSettings.from_environment": [
+      "test/tools/dev_console/test_config.py::test_defaults_target_the_isolated_api_by_its_bridge_name",
+      "test/tools/dev_console/test_config.py::test_host_mode_settings_are_accepted"
+    ],
+    "tools/dev_console/config.py:identity_by_key": [
+      "test/tools/dev_console/test_config.py::test_every_offered_identity_is_synthetic_with_unique_keys"
+    ],
+    "tools/dev_console/config.py:require_api_authority": [
+      "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+    ],
+    "tools/dev_console/config.py:require_api_url": [
+      "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+    ],
+    "tools/dev_console/config.py:require_local_database_url": [
+      "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+    ],
+    "tools/dev_console/config.py:require_local_qdrant_url": [
+      "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+    ],
+    "tools/dev_console/config.py:require_local_site": [
+      "test/tools/dev_console/test_config.py::test_a_site_other_than_the_local_one_is_refused"
+    ],
+    "tools/dev_console/config.py:require_loopback_bind": [
+      "test/tools/dev_console/test_config.py::test_only_exactly_loopback_18090_is_accepted",
+      "test/tools/dev_console/test_config.py::test_every_other_bind_is_refused"
+    ],
+    "tools/dev_console/config.py:validate_channel": [
+      "test/tools/dev_console/test_config.py::test_a_malformed_channel_is_refused"
+    ],
+    "tools/dev_console/config.py:validate_synthetic_user": [
+      "test/tools/dev_console/test_config.py::test_a_non_synthetic_user_is_refused"
+    ],
+    "tools/dev_console/ingress.py:forward": [
+      "test/tools/dev_console/test_ingress.py::test_bytes_reach_the_console_socket_unchanged_and_come_back",
+      "test/tools/dev_console/test_ingress.py::test_a_missing_console_socket_closes_the_connection_quietly"
+    ],
+    "tools/dev_console/ingress.py:require_container_ingress": [
+      "test/tools/dev_console/test_ingress.py::test_the_ingress_refuses_to_start_on_a_host"
+    ],
+    "tools/dev_console/signing.py:ConsoleSigner.from_keyring_dir": [
+      "test/tools/dev_console/test_signing.py::test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes"
+    ],
+    "tools/dev_console/signing.py:ConsoleSigner.sign": [
+      "test/tools/dev_console/test_app.py::test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+      "test/tools/dev_console/test_app.py::test_a_signature_the_server_cannot_verify_comes_back_as_the_servers_own_401"
+    ],
+    "tools/dev_console/signing.py:_load_keyring": [
+      "test/tools/dev_console/test_signing.py::test_a_keyring_for_another_site_stops_the_console",
+      "test/tools/dev_console/test_signing.py::test_an_unsafe_or_wrong_keyring_is_refused_without_quoting_it",
+      "test/tools/dev_console/test_signing.py::test_a_symlinked_keyring_is_refused"
+    ],
+    "tools/dev_console/signing.py:claims_for": [
+      "test/tools/dev_console/test_signing.py::test_claims_follow_the_gate_policy_of_each_family"
+    ],
+    "tools/dev_console/signing.py:purpose_for_path": [
+      "test/tools/dev_console/test_signing.py::test_every_rendered_operation_has_the_purpose_the_api_documents_for_it",
+      "test/tools/dev_console/test_signing.py::test_the_set_equality_detects_a_gate_that_drops_a_family"
     ],
     "tools/evaluate_chunk_reranking.py:_bounded_input": "test/tools/test_evaluate_chunk_reranking.py::test_bounded_input_reads_up_to_four_mebibytes_and_refuses_more",
     "tools/evaluate_chunk_reranking.py:_cached_rerank": [
@@ -2361,7 +2489,7 @@
       ],
       "physical_all_count": 5
     },
-    "first_party_import_edges": 758,
+    "first_party_import_edges": 774,
     "in_function_first_party_imports": 100,
     "in_function_first_party_imports_scr_only": 92,
     "modules": [
@@ -2381,7 +2509,7 @@
     ],
     "type_checking_only_imports": 2
   },
-  "inventory_sha256": "f25b3c71c4b21e191f0383964522ed96516e4af4fb3106469baef169219efeb1",
+  "inventory_sha256": "f26f0494087c024937329d61859ae5120d5f2471c3b1203f4d0c123975d3adb9",
   "migration_chain": [
     {
       "down_revision": null,
@@ -4641,6 +4769,13 @@
       "tools/check_isolated_rollout_preflight.py": "tooling",
       "tools/check_modal_runtime_cost.py": "tooling",
       "tools/dev/provision_non_rag_mariadb.py": "tooling",
+      "tools/dev_console/__init__.py": "tooling",
+      "tools/dev_console/__main__.py": "tooling",
+      "tools/dev_console/app.py": "tooling",
+      "tools/dev_console/chunks.py": "tooling",
+      "tools/dev_console/config.py": "tooling",
+      "tools/dev_console/ingress.py": "tooling",
+      "tools/dev_console/signing.py": "tooling",
       "tools/evaluate_chunk_reranking.py": "tooling",
       "tools/evaluate_retrieval_levers.py": "tooling",
       "tools/evaluate_semantic_chunking.py": "tooling",
@@ -9031,6 +9166,12 @@
             "test/scr/integrations/test_service_auth.py::test_adapter_rejects_duplicate_sensitive_headers_before_signature_work",
             "test/scr/integrations/test_service_auth.py::test_adapter_maps_replay_outage_to_safe_503"
           ]
+        },
+        {
+          "qualname": "service_route_policy",
+          "tests": [
+            "test/scr/integrations/test_service_auth.py::test_service_route_policy_is_the_gate_own_decision_for_a_path"
+          ]
         }
       ],
       "classification": "service_auth_adapter",
@@ -12439,6 +12580,346 @@
       "test_file_exists": true
     },
     {
+      "authored_behavior_symbols": [],
+      "classification": "operational_tooling",
+      "mirror_requirement": "not_required_package_marker",
+      "mirror_status": "not_required",
+      "mirrored_test_path": "test/tools/dev_console/test___init__.py",
+      "path": "tools/dev_console/__init__.py",
+      "pending_behavior_symbols": [],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": false
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "require_private_socket_path",
+          "tests": [
+            "test/tools/dev_console/test___main__.py::test_a_socket_directory_others_can_enter_is_refused"
+          ]
+        },
+        {
+          "qualname": "main",
+          "tests": [
+            "test/tools/dev_console/test___main__.py::test_a_non_loopback_or_other_port_bind_never_reaches_uvicorn",
+            "test/tools/dev_console/test___main__.py::test_the_default_serve_binds_exactly_loopback_18090_without_access_logs",
+            "test/tools/dev_console/test___main__.py::test_the_compose_mode_listens_on_a_private_unix_socket_only"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test___main__.py",
+      "path": "tools/dev_console/__main__.py",
+      "pending_behavior_symbols": [
+        "_parser"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "_resolve_identity",
+          "tests": [
+            "test/tools/dev_console/test_app.py::test_a_request_the_identity_cannot_sign_is_refused_before_the_api",
+            "test/tools/dev_console/test_app.py::test_a_custom_synthetic_user_and_an_explicit_channel_are_signed_as_given"
+          ]
+        },
+        {
+          "qualname": "_read_bounded_body",
+          "tests": [
+            "test/tools/dev_console/test_app.py::test_an_oversized_body_is_refused_before_signing"
+          ]
+        },
+        {
+          "qualname": "annotate_openapi",
+          "tests": [
+            "test/tools/dev_console/test_app.py::test_the_served_openapi_is_the_apis_own_document_annotated_with_purposes",
+            "test/tools/dev_console/test_app.py::test_annotate_openapi_never_mutates_the_upstream_document"
+          ]
+        },
+        {
+          "qualname": "create_console_app.chunks",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_the_chunks_endpoint_combines_both_sources_read_only",
+            "test/tools/dev_console/test_chunks.py::test_a_failing_source_is_a_fixed_code_never_its_message"
+          ]
+        },
+        {
+          "qualname": "create_console_app.relay",
+          "tests": [
+            "test/tools/dev_console/test_app.py::test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+            "test/tools/dev_console/test_app.py::test_a_foreign_site_is_refused_and_nothing_reaches_the_api",
+            "test/tools/dev_console/test_app.py::test_browser_credentials_and_routing_headers_are_never_relayed",
+            "test/tools/dev_console/test_app.py::test_an_ungated_health_probe_is_relayed_unsigned",
+            "test/tools/dev_console/test_app.py::test_no_key_appears_in_any_log_or_response"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "pending_behavior_symbols": [
+        "_ConsoleState.engine",
+        "_ConsoleState.qdrant",
+        "_database_section",
+        "_qdrant_section",
+        "_unconfigured",
+        "create_console_app",
+        "create_console_app.chunks_page",
+        "create_console_app.docs",
+        "create_console_app.identities",
+        "create_console_app.lifespan",
+        "create_console_app.openapi",
+        "create_console_app.root",
+        "create_console_app.status",
+        "create_console_app.versions",
+        "refusal"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "QdrantChunkReader.chunks",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_qdrant_chunks_of_one_version_are_ordered_and_reads_only",
+            "test/tools/dev_console/test_chunks.py::test_qdrant_chunks_by_resource_cover_every_version",
+            "test/tools/dev_console/test_chunks.py::test_exactly_one_selector_is_required"
+          ]
+        },
+        {
+          "qualname": "read_only_statement",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_the_server_side_read_only_statement_per_dialect"
+          ]
+        },
+        {
+          "qualname": "make_read_only_engine",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_the_console_engine_cannot_write"
+          ]
+        },
+        {
+          "qualname": "manifest_chunks",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_manifest_parsing_and_length_summary"
+          ]
+        },
+        {
+          "qualname": "DatabaseChunkReader.recent_versions",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_database_view_returns_the_manifest_chunks_in_order"
+          ]
+        },
+        {
+          "qualname": "DatabaseChunkReader.version",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_database_view_returns_the_manifest_chunks_in_order"
+          ]
+        },
+        {
+          "qualname": "summarize_lengths",
+          "tests": [
+            "test/tools/dev_console/test_chunks.py::test_manifest_parsing_and_length_summary"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "pending_behavior_symbols": [
+        "DatabaseChunkReader",
+        "DatabaseChunkReader.__init__",
+        "QdrantChunkReader",
+        "QdrantChunkReader.__init__",
+        "_chunk_entry",
+        "_iso",
+        "_row",
+        "_sortable",
+        "make_read_only_engine._mark_read_only"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "require_loopback_bind",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_only_exactly_loopback_18090_is_accepted",
+            "test/tools/dev_console/test_config.py::test_every_other_bind_is_refused"
+          ]
+        },
+        {
+          "qualname": "require_local_site",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_site_other_than_the_local_one_is_refused"
+          ]
+        },
+        {
+          "qualname": "require_api_url",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+          ]
+        },
+        {
+          "qualname": "require_api_authority",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+          ]
+        },
+        {
+          "qualname": "require_local_qdrant_url",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+          ]
+        },
+        {
+          "qualname": "require_local_database_url",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_non_local_target_is_refused_without_echoing_the_value"
+          ]
+        },
+        {
+          "qualname": "validate_synthetic_user",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_non_synthetic_user_is_refused"
+          ]
+        },
+        {
+          "qualname": "validate_channel",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_a_malformed_channel_is_refused"
+          ]
+        },
+        {
+          "qualname": "identity_by_key",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_every_offered_identity_is_synthetic_with_unique_keys"
+          ]
+        },
+        {
+          "qualname": "ConsoleSettings.from_environment",
+          "tests": [
+            "test/tools/dev_console/test_config.py::test_defaults_target_the_isolated_api_by_its_bridge_name",
+            "test/tools/dev_console/test_config.py::test_host_mode_settings_are_accepted"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "pending_behavior_symbols": [
+        "ConsoleSettings.__post_init__",
+        "ConsoleSettings.from_environment.optional",
+        "Identity.__post_init__",
+        "_is_local_host"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "require_container_ingress",
+          "tests": [
+            "test/tools/dev_console/test_ingress.py::test_the_ingress_refuses_to_start_on_a_host"
+          ]
+        },
+        {
+          "qualname": "forward",
+          "tests": [
+            "test/tools/dev_console/test_ingress.py::test_bytes_reach_the_console_socket_unchanged_and_come_back",
+            "test/tools/dev_console/test_ingress.py::test_a_missing_console_socket_closes_the_connection_quietly"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "pending_behavior_symbols": [
+        "IngressRefused",
+        "main",
+        "relay",
+        "serve",
+        "serve.accepted"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "purpose_for_path",
+          "tests": [
+            "test/tools/dev_console/test_signing.py::test_every_rendered_operation_has_the_purpose_the_api_documents_for_it",
+            "test/tools/dev_console/test_signing.py::test_the_set_equality_detects_a_gate_that_drops_a_family"
+          ]
+        },
+        {
+          "qualname": "claims_for",
+          "tests": [
+            "test/tools/dev_console/test_signing.py::test_claims_follow_the_gate_policy_of_each_family"
+          ]
+        },
+        {
+          "qualname": "_load_keyring",
+          "tests": [
+            "test/tools/dev_console/test_signing.py::test_a_keyring_for_another_site_stops_the_console",
+            "test/tools/dev_console/test_signing.py::test_an_unsafe_or_wrong_keyring_is_refused_without_quoting_it",
+            "test/tools/dev_console/test_signing.py::test_a_symlinked_keyring_is_refused"
+          ]
+        },
+        {
+          "qualname": "ConsoleSigner.from_keyring_dir",
+          "tests": [
+            "test/tools/dev_console/test_signing.py::test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes"
+          ]
+        },
+        {
+          "qualname": "ConsoleSigner.sign",
+          "tests": [
+            "test/tools/dev_console/test_app.py::test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+            "test/tools/dev_console/test_app.py::test_a_signature_the_server_cannot_verify_comes_back_as_the_servers_own_401"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "pending_behavior_symbols": [
+        "ClaimsRefused",
+        "ClaimsRefused.__init__",
+        "ConsoleSigner",
+        "ConsoleSigner.__init__",
+        "ConsoleSigner.purposes",
+        "SigningUnavailable"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
       "authored_behavior_symbols": [
         {
           "qualname": "_metrics",
@@ -13702,13 +14183,13 @@
     }
   ],
   "symbol_disposition_totals": {
-    "authored_behavior_test": 433,
+    "authored_behavior_test": 465,
     "excluded_rag_runtime": 1,
-    "not_applicable_data_contract": 238,
-    "not_applicable_exception_type": 44,
+    "not_applicable_data_contract": 242,
+    "not_applicable_exception_type": 45,
     "not_applicable_protocol": 51,
     "not_applicable_protocol_member": 85,
-    "planned_behavior_test": 2868,
+    "planned_behavior_test": 2908,
     "retired_legacy_projection": 2
   },
   "symbols": [
@@ -38405,10 +38886,23 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 516,
+      "end_line": 510,
       "execution_evidence": "not_measured",
       "kind": "function",
       "line": 501,
+      "methods": [],
+      "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
+      "path": "scr/integrations/service_auth.py",
+      "qualname": "service_route_policy",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "service_auth_adapter",
+      "end_line": 528,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 513,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38418,10 +38912,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 535,
+      "end_line": 547,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 519,
+      "line": 531,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38431,10 +38925,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 546,
+      "end_line": 558,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 538,
+      "line": 550,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38444,10 +38938,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 562,
+      "end_line": 574,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 549,
+      "line": 561,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38457,10 +38951,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 589,
+      "end_line": 601,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 565,
+      "line": 577,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38470,10 +38964,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 608,
+      "end_line": 620,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 592,
+      "line": 604,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -38483,10 +38977,10 @@
     },
     {
       "classification": "service_auth_adapter",
-      "end_line": 619,
+      "end_line": 631,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 611,
+      "line": 623,
       "methods": [],
       "mirrored_test_path": "test/scr/integrations/test_service_auth.py",
       "path": "scr/integrations/service_auth.py",
@@ -57383,6 +57877,1010 @@
       "qualname": "main",
       "route": null,
       "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 40,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 28,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test___main__.py",
+      "path": "tools/dev_console/__main__.py",
+      "qualname": "require_private_socket_path",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 51,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 43,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test___main__.py",
+      "path": "tools/dev_console/__main__.py",
+      "qualname": "_parser",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 84,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 54,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test___main__.py",
+      "path": "tools/dev_console/__main__.py",
+      "qualname": "main",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 75,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 72,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "refusal",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 98,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 79,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_ConsoleState",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 92,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 88,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_ConsoleState.qdrant",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 98,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 94,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_ConsoleState.engine",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 104,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 101,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_unconfigured",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 121,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 107,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_qdrant_section",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 135,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 124,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_database_section",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 160,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 138,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_resolve_identity",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 174,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 163,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "_read_bounded_body",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 223,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 177,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "annotate_openapi",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 412,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 226,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 258,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 247,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.lifespan",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 272,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 271,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.root",
+      "route": "/",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 276,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 275,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.docs",
+      "route": "/docs",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 280,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 279,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.chunks_page",
+      "route": "/dev-console/chunks",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 291,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 283,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.status",
+      "route": "/dev-console/api/status",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 307,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 294,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.identities",
+      "route": "/dev-console/api/identities",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 319,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 310,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.versions",
+      "route": "/dev-console/api/versions",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 331,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 322,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.chunks",
+      "route": "/dev-console/api/chunks",
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 355,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 336,
+      "methods": [
+        "GET"
+      ],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.openapi",
+      "route": "/openapi.json",
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 410,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 358,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_app.py",
+      "path": "tools/dev_console/app.py",
+      "qualname": "create_console_app.relay",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 62,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 49,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "_chunk_entry",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 111,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 65,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "QdrantChunkReader",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 69,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 68,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "QdrantChunkReader.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 111,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 71,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "QdrantChunkReader.chunks",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 115,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 114,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "_sortable",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 121,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 118,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "read_only_statement",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 141,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 124,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "make_read_only_engine",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 139,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 134,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "make_read_only_engine._mark_read_only",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 145,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 144,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "_iso",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 149,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 148,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "_row",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 166,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 152,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "manifest_chunks",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 297,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 205,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "DatabaseChunkReader",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 209,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 208,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "DatabaseChunkReader.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 233,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 211,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "DatabaseChunkReader.recent_versions",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 297,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 235,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "DatabaseChunkReader.version",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 304,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 300,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_chunks.py",
+      "path": "tools/dev_console/chunks.py",
+      "qualname": "summarize_lengths",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 52,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 51,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "ConsoleConfigurationError",
+      "route": null,
+      "test_disposition": "not_applicable_exception_type"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 64,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 55,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_loopback_bind",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 70,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 67,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_local_site",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 87,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 73,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "_is_local_host",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 102,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 90,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_api_url",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 109,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 105,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_api_authority",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 116,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 112,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_local_qdrant_url",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 128,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 119,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "require_local_database_url",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 135,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 131,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "validate_synthetic_user",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 141,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 138,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "validate_channel",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 157,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 145,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "Identity",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 157,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 154,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "Identity.__post_init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 180,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 176,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "identity_by_key",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 243,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 184,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "ConsoleSettings",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 202,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 195,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "ConsoleSettings.__post_init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 243,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 205,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "ConsoleSettings.from_environment",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 218,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 216,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_config.py",
+      "path": "tools/dev_console/config.py",
+      "qualname": "ConsoleSettings.from_environment.optional",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 36,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 35,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "IngressRefused",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 47,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 39,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "require_container_ingress",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 55,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 50,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "relay",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 80,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 58,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "forward",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 89,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 83,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "serve",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 85,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 84,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "serve.accepted",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 95,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 92,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_ingress.py",
+      "path": "tools/dev_console/ingress.py",
+      "qualname": "main",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 38,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 37,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "SigningUnavailable",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 46,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 41,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ClaimsRefused",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 46,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 44,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ClaimsRefused.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 52,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 50,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "Claims",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 59,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 55,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "purpose_for_path",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 83,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 62,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "claims_for",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 108,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 86,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "_load_keyring",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 178,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 111,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ConsoleSigner",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 116,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 114,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ConsoleSigner.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 135,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 119,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ConsoleSigner.from_keyring_dir",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 139,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 138,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ConsoleSigner.purposes",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 178,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 141,
+      "methods": [],
+      "mirrored_test_path": "test/tools/dev_console/test_signing.py",
+      "path": "tools/dev_console/signing.py",
+      "qualname": "ConsoleSigner.sign",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
     },
     {
       "classification": "operational_tooling",
