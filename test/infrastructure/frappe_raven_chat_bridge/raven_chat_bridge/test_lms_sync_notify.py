@@ -8,8 +8,10 @@ the owner-only claim and the path are proved to agree on both sides.
 
 from __future__ import annotations
 
+import ast
 import base64
 import importlib
+import inspect
 import json
 import os
 import runpy
@@ -69,6 +71,7 @@ def _module(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **conf):
     frappe.ValidationError = ValueError
     frappe.PermissionError = PermissionError
     frappe.enqueue = lambda *_args, **_kwargs: None
+    frappe.db = _Db()
     # ``lms_read`` (whose name/principal/timestamp rules are reused) decorates
     # its read methods at import.
     frappe.whitelist = lambda *_args, **_kwargs: (lambda function: function)
@@ -110,10 +113,79 @@ def _audit(monkeypatch, module) -> list[str]:
     return lines
 
 
-def _queue(module) -> list[dict]:
+class _Callbacks:
+    """Frappe's ``CallbackManager``: run in order, and an exception propagates."""
+
+    def __init__(self) -> None:
+        self._functions: list = []
+
+    def add(self, function) -> None:
+        self._functions.append(function)
+
+    def run(self) -> None:
+        while self._functions:
+            self._functions.pop(0)()
+
+    def reset(self) -> None:
+        self._functions.clear()
+
+
+class _Db:
+    """``frappe.db``: ``commit`` runs ``after_commit``; ``rollback`` clears it."""
+
+    def __init__(self) -> None:
+        self.after_commit = _Callbacks()
+
+    def commit(self) -> None:
+        self.after_commit.run()
+
+    def rollback(self) -> None:
+        self.after_commit.reset()
+
+
+def _queue(module, *, active: set[str] | None = None) -> list[dict]:
+    """Install a ``frappe.enqueue`` with Frappe 16's real signature.
+
+    Copied from ``frappe/utils/background_jobs.py`` (Frappe 16): every named
+    parameter is ``enqueue``'s own and never reaches the job; only ``**kwargs``
+    does.  A lenient ``lambda path, **kwargs`` stub hid exactly that.  With
+    ``active`` it also applies Frappe's dedupe: a ``job_id`` that is queued or
+    started is not queued again.
+    """
+
     queued: list[dict] = []
-    module.frappe.enqueue = lambda path, **kwargs: queued.append({"path": path, **kwargs})
+
+    def enqueue(
+        method, queue="default", timeout=None, event=None, is_async=True, job_name=None, now=False,
+        enqueue_after_commit=False, *, on_success=None, on_failure=None, at_front=False, job_id=None,
+        deduplicate=False, at_front_when_starved=False, **kwargs,
+    ):
+        kwargs.pop("async", None)
+        if deduplicate and active is not None:
+            if job_id in active:
+                return None
+            active.add(job_id)
+        queued.append({
+            "path": method, "queue": queue, "timeout": timeout, "enqueue_event": event,
+            "enqueue_after_commit": enqueue_after_commit, "job_id": job_id, "deduplicate": deduplicate,
+            "kwargs": kwargs,
+        })
+        return None
+
+    module.frappe.enqueue = enqueue
     return queued
+
+
+def _notice(job: dict) -> dict:
+    return job["kwargs"]["notice"]
+
+
+def _execute(module, job: dict) -> None:
+    """What ``execute_job`` does: resolve the method path and call ``method(**kwargs)``."""
+
+    module_path, _, attribute = job["path"].rpartition(".")
+    method = getattr(importlib.import_module(module_path), attribute)
+    method(**job["kwargs"])
 
 
 # --- hooks.py ----------------------------------------------------------------
@@ -145,31 +217,161 @@ def test_a_change_queues_one_notice_after_the_commit(monkeypatch, tmp_path, doct
     queued = _queue(module)
 
     module.enqueue_lms_content_notice(_doc(doctype), method)
+    # Nothing is queued before the commit: the hook does no I/O.
+    assert queued == []
+    module.frappe.db.commit()
 
     assert len(queued) == 1
     job = queued[0]
     assert job["path"] == "raven_chat_bridge.lms_sync_notify.post_lms_sync_notice"
-    # The commit barrier: a rolled-back save queues nothing.
-    assert job["enqueue_after_commit"] is True
     assert job["queue"] == "short"
     assert job["deduplicate"] is True
-    assert job["job_id"] == module.notice_job_id(doctype, "lesson-1")
-    assert (job["doctype"], job["name"], job["event"]) == (doctype, "lesson-1", event)
+    # Our own guarded after-commit callback, not Frappe's unguarded one.
+    assert job["enqueue_after_commit"] is False
+    # The notice reaches the job intact; ``enqueue`` kept none of it.
+    assert set(job["kwargs"]) == {"notice"}
+    assert job["enqueue_event"] is None
+    notice = _notice(job)
+    assert job["job_id"] == module.notice_job_id(notice)
+    assert (notice["doctype"], notice["name"], notice["event"]) == (doctype, "lesson-1", event)
     if event == "delete":
-        assert job["modified"].endswith("Z")
+        assert notice["modified"].endswith("Z")
     else:
         # 12:30 in Cairo (UTC+3 in October 2026) is 09:30 UTC.
-        assert job["modified"] == "2026-10-12T09:30:00.000000Z"
+        assert notice["modified"] == "2026-10-12T09:30:00.000000Z"
 
 
-def test_the_job_id_is_per_document_not_per_event_and_reveals_no_name(monkeypatch, tmp_path) -> None:
+def test_a_rolled_back_save_queues_nothing(monkeypatch, tmp_path) -> None:
     module = _module(monkeypatch, tmp_path)
     queued = _queue(module)
-    module.enqueue_lms_content_notice(_doc("Course Lesson", "anatomy-lesson-7"), "on_update")
-    module.enqueue_lms_content_notice(_doc("Course Lesson", "anatomy-lesson-7"), "on_trash")
-    module.enqueue_lms_content_notice(_doc("Course Chapter", "anatomy-lesson-7"), "on_update")
+    module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.rollback()
+    module.frappe.db.commit()
+    assert queued == []
 
-    assert queued[0]["job_id"] == queued[1]["job_id"] != queued[2]["job_id"]
+
+def test_the_queued_job_runs_with_the_kwargs_frappe_hands_it(monkeypatch, tmp_path) -> None:
+    """Hook -> commit -> real ``enqueue`` signature -> ``method(**kwargs)`` -> one signed POST.
+
+    The defect this pins: spreading the notice as ``**notice`` let
+    ``enqueue`` keep ``event`` for itself, and every job failed with a
+    ``TypeError`` before posting anything.
+    """
+
+    module = _module(monkeypatch, tmp_path)
+    _keyring(tmp_path / "library.json", purpose="library-admin")
+    queued = _queue(module)
+    sent = _capture_post(monkeypatch, module)
+    lines = _audit(monkeypatch, module)
+
+    module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.enqueue_lms_file_notice(_doc("File", "f1a2", attached_to_doctype="Course Lesson"), "on_trash")
+    module.frappe.db.commit()
+    for job in queued:
+        _execute(module, job)
+
+    assert [json.loads(request["data"]) for request in sent] == [_notice(job) for job in queued]
+    assert [json.loads(request["data"])["event"] for request in sent] == ["update", "delete"]
+    assert sum('"outcome":"http_202"' in line for line in lines) == 2
+
+
+_ENQUEUE_PARAMETERS_EXPECTED = frozenset({
+    "method", "queue", "timeout", "event", "is_async", "async", "job_name", "now",
+    "enqueue_after_commit", "on_success", "on_failure", "at_front", "job_id",
+    "deduplicate", "at_front_when_starved",
+})
+
+
+def test_the_job_keyword_is_not_a_parameter_frappe_enqueue_keeps(monkeypatch, tmp_path) -> None:
+    """``_ENQUEUE_PARAMETERS`` is Frappe 16's ``enqueue`` signature; the job keyword is not in it."""
+
+    module = _module(monkeypatch, tmp_path)
+    _queue(module)
+    named = {
+        name for name, parameter in inspect.signature(module.frappe.enqueue).parameters.items()
+        if parameter.kind is not inspect.Parameter.VAR_KEYWORD
+    }
+    # The fake's signature and the module's list are both Frappe's.
+    assert named | {"async"} == _ENQUEUE_PARAMETERS_EXPECTED
+    # Every ``frappe.enqueue`` call in the module hands the job exactly one
+    # keyword, the module's ``_JOB_KWARG``, and spreads nothing it cannot see.
+    tree = ast.parse((_BRIDGE_SOURCE / "raven_chat_bridge/lms_sync_notify.py").read_text(encoding="utf-8"))
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "enqueue"
+    ]
+    assert len(calls) == 1
+    job_keywords: set[str] = set()
+    for keyword in calls[0].keywords:
+        if keyword.arg is not None:
+            if keyword.arg not in _ENQUEUE_PARAMETERS_EXPECTED:
+                job_keywords.add(keyword.arg)
+            continue
+        # A ``**`` spread is allowed only as a literal dict of named keys.
+        assert isinstance(keyword.value, ast.Dict), "frappe.enqueue spreads a mapping it cannot name"
+        for key in keyword.value.keys:
+            assert isinstance(key, ast.Name) and key.id == "_JOB_KWARG"
+            job_keywords.add(module._JOB_KWARG)
+    assert job_keywords == {"notice"}
+    assert not job_keywords & _ENQUEUE_PARAMETERS_EXPECTED
+    assert module._ENQUEUE_PARAMETERS == _ENQUEUE_PARAMETERS_EXPECTED
+    assert module._JOB_KWARG not in module._ENQUEUE_PARAMETERS
+    # Every notice field is reserved-safe only because it is nested; ``event``
+    # proves why nesting is required.
+    assert "event" in module._ENQUEUE_PARAMETERS
+
+
+def test_a_redis_failure_at_commit_never_escapes_the_commit(monkeypatch, tmp_path) -> None:
+    """The callback runs inside ``frappe.db.commit()``; it must not raise there."""
+
+    module = _module(monkeypatch, tmp_path)
+    lines = _audit(monkeypatch, module)
+
+    def exploding(*_args, **_kwargs):
+        raise ConnectionError("redis is down")
+
+    module.frappe.enqueue = exploding
+    later: list[str] = []
+    module.enqueue_lms_content_notice(_doc("Course Lesson", "secret-lesson"), "on_update")
+    # Another app's after-commit callback, registered after ours.
+    module.frappe.db.after_commit.add(lambda: later.append("ran"))
+
+    module.frappe.db.commit()
+
+    assert later == ["ran"]
+    assert any('"outcome":"not_queued"' in line and '"doctype":"Course Lesson"' in line for line in lines)
+    assert all("secret-lesson" not in line for line in lines)
+
+
+def test_the_same_change_collapses_but_a_new_change_is_never_dropped(monkeypatch, tmp_path) -> None:
+    """Frappe skips a ``job_id`` that is queued *or started*.
+
+    With one id per document, a change committed while the previous job was
+    already running (and may have posted) was dropped.  The id is per change.
+    """
+
+    module = _module(monkeypatch, tmp_path)
+    active: set[str] = set()
+    queued = _queue(module, active=active)
+
+    first = _doc("Course Lesson", "anatomy-lesson-7")
+    module.enqueue_lms_content_notice(first, "on_update")
+    module.enqueue_lms_content_notice(first, "on_update")  # the same change, reported twice
+    module.frappe.db.commit()
+    assert len(queued) == 1  # collapsed; the job is now "started" (still in ``active``)
+
+    second = _doc("Course Lesson", "anatomy-lesson-7")
+    second.modified = "2026-10-12 12:31:00.000000"
+    module.enqueue_lms_content_notice(second, "on_update")
+    module.enqueue_lms_content_notice(second, "on_trash")
+    module.frappe.db.commit()
+
+    assert [(_notice(job)["event"], _notice(job)["modified"][:19]) for job in queued] == [
+        ("update", "2026-10-12T09:30:00"),
+        ("update", "2026-10-12T09:31:00"),
+        ("delete", queued[2]["kwargs"]["notice"]["modified"][:19]),
+    ]
+    assert len({job["job_id"] for job in queued}) == 3
     assert all("anatomy" not in job["job_id"] for job in queued)
 
 
@@ -181,8 +383,9 @@ def test_on_update_during_an_insert_is_skipped(monkeypatch, tmp_path) -> None:
     doc = _doc("Course Lesson", in_insert=True)
     module.enqueue_lms_content_notice(doc, "after_insert")
     module.enqueue_lms_content_notice(doc, "on_update")
+    module.frappe.db.commit()
 
-    assert [job["event"] for job in queued] == ["insert"]
+    assert [_notice(job)["event"] for job in queued] == ["insert"]
 
 
 def test_only_a_file_attached_to_a_course_lesson_is_notified(monkeypatch, tmp_path) -> None:
@@ -194,8 +397,9 @@ def test_only_a_file_attached_to_a_course_lesson_is_notified(monkeypatch, tmp_pa
     for other in ("User", "Raven Message", "Course Chapter", None, ""):
         module.enqueue_lms_file_notice(_doc("File", "f9", attached_to_doctype=other), "after_insert")
     module.enqueue_lms_file_notice(_doc("File", "f9"), "after_insert")
+    module.frappe.db.commit()
 
-    assert [(job["doctype"], job["name"], job["event"]) for job in queued] == [
+    assert [(_notice(job)["doctype"], _notice(job)["name"], _notice(job)["event"]) for job in queued] == [
         ("File", "f1a2", "insert"),
         ("File", "f1a2", "delete"),
     ]
@@ -207,6 +411,7 @@ def test_a_doctype_or_method_it_does_not_own_queues_nothing(monkeypatch, tmp_pat
     module.enqueue_lms_content_notice(_doc("Raven Message"), "on_update")
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "validate")
     module.enqueue_lms_content_notice(_doc("Course Lesson"), None)
+    module.frappe.db.commit()
     assert queued == []
 
 
@@ -226,6 +431,7 @@ def test_it_is_off_unless_enabled_with_a_principal_and_a_url(monkeypatch, tmp_pa
     module = _module(monkeypatch, tmp_path, **conf)
     queued = _queue(module)
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.commit()
     assert queued == []
 
 
@@ -235,6 +441,7 @@ def test_bulk_operations_queue_nothing(monkeypatch, tmp_path, flag) -> None:
     queued = _queue(module)
     setattr(module.frappe.flags, flag, True)
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.commit()
     assert queued == []
 
 
@@ -249,15 +456,25 @@ def test_the_hook_never_raises_into_the_universitys_save(monkeypatch, tmp_path) 
     # An unusable queue, document, name or configuration is a no-op, never a
     # failed save or delete.
     module.enqueue_lms_content_notice(_doc("Course Lesson", "secret-lesson"), "on_update")
+    module.frappe.db.commit()  # the failing enqueue runs here and must not escape
+    assert ['"outcome":"not_queued"' in line for line in lines] == [True]
     queued = _queue(module)
     for doc in (None, object(), _doc("Course Lesson", ""), _doc("Course Lesson", " x"), _doc("Course Lesson", "a\nb"),
                 _doc("Course Lesson", "x" * 141)):
         module.enqueue_lms_content_notice(doc, "on_update")
         module.enqueue_lms_file_notice(doc, "after_insert")
+    # No ``frappe.db`` to register on: the hook itself fails, quietly.
+    database = module.frappe.db
+    del module.frappe.db
+    before = len(lines)
+    module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    assert len(lines) == before + 1 and '"outcome":"not_queued"' in lines[-1]
+    module.frappe.db = database
     module.frappe.conf = None  # a broken site config
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.commit()
     assert queued == []
-    assert any('"outcome":"not_queued"' in line for line in lines)
+    assert all('"outcome":"not_queued"' in line for line in lines)
     assert all("secret-lesson" not in line for line in lines)
 
 
@@ -266,8 +483,9 @@ def test_an_unconvertible_modified_is_stamped_now_rather_than_dropped(monkeypatc
     queued = _queue(module)
     before = datetime.now(UTC)
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.commit()
     assert len(queued) == 1
-    stamped = datetime.fromisoformat(queued[0]["modified"].replace("Z", "+00:00"))
+    stamped = datetime.fromisoformat(_notice(queued[0])["modified"].replace("Z", "+00:00"))
     assert stamped >= before.replace(microsecond=0)
 
 
@@ -301,7 +519,7 @@ def test_the_job_posts_one_library_admin_owner_only_signed_notice(monkeypatch, t
     sent = _capture_post(monkeypatch, module)
     lines = _audit(monkeypatch, module)
 
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
 
     assert len(sent) == 1
     request = sent[0]
@@ -324,7 +542,7 @@ def test_an_unreachable_api_is_logged_not_raised(monkeypatch, tmp_path) -> None:
     sent = _capture_post(monkeypatch, module, error=module.requests.ConnectionError("refused"))
     lines = _audit(monkeypatch, module)
 
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
 
     assert len(sent) == 1  # not retried
     assert any('"outcome":"unreachable"' in line for line in lines)
@@ -335,7 +553,7 @@ def test_without_a_library_keyring_nothing_is_sent(monkeypatch, tmp_path) -> Non
     sent = _capture_post(monkeypatch, module)
     lines = _audit(monkeypatch, module)
 
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
 
     assert sent == []
     assert any('"outcome":"unsigned"' in line for line in lines)
@@ -346,10 +564,12 @@ def test_a_disabled_bridge_or_a_bad_job_argument_sends_nothing(monkeypatch, tmp_
     _keyring(tmp_path / "library.json", purpose="library-admin")
     sent = _capture_post(monkeypatch, module)
     for bad in ({"doctype": "User"}, {"event": "rename"}, {"name": "a\nb"}, {"modified": "2026-10-12 09:30"},
-                {"doctype": "File", "event": "update"}):
-        module.post_lms_sync_notice(**{**_NOTICE, **bad})
+                {"doctype": "File", "event": "update"}, {"extra": "x"}):
+        module.post_lms_sync_notice(notice={**_NOTICE, **bad})
+    for not_a_notice in (None, "x", [], {"doctype": "Course Lesson"}):
+        module.post_lms_sync_notice(notice=not_a_notice)
     module.frappe.conf["raven_chat_bridge_enabled"] = False
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
     assert sent == []
 
 
@@ -363,7 +583,7 @@ def test_the_bridge_signed_notice_is_accepted_by_the_real_api_route(monkeypatch,
     module = _module(monkeypatch, tmp_path)
     _keyring(tmp_path / "library.json", purpose="library-admin")
     sent = _capture_post(monkeypatch, module)
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
     request = sent[0]
 
     key = ServiceKey(key_id="library-admin-key", purpose=ServicePurpose.LIBRARY_ADMIN, site=_SITE, secret=_SECRET)
@@ -377,6 +597,6 @@ def test_the_bridge_signed_notice_is_accepted_by_the_real_api_route(monkeypatch,
 
     # The same bridge request for another principal is refused by the API.
     monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", "other-sync@service.invalid")
-    module.post_lms_sync_notice(**_NOTICE)
+    module.post_lms_sync_notice(notice=_NOTICE)
     status, _ = api._drive(api._app(requester=recorder), sent[1]["data"], sent[1]["headers"])
     assert status == 403

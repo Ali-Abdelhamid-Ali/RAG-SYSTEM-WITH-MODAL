@@ -23,8 +23,16 @@ Rules this module does not bend
    (``.cache/m13/research/R1-frappe-lms.md`` §1.4, §3.1), so a notice was never
    the only signal.
 2. **No I/O inside the hook.**  The hook only reads ``frappe.conf`` and the
-   document in hand, then ``frappe.enqueue(..., enqueue_after_commit=True)``:
-   a rolled-back save queues nothing (``frappe.db.after_commit``).
+   document in hand and adds one callback to ``frappe.db.after_commit`` (an
+   in-memory list): a rolled-back save queues nothing, because Frappe clears
+   that list on rollback.  The callback runs inside ``frappe.db.commit()``,
+   after the data is committed, and does short Redis I/O there (Frappe's
+   ``deduplicate`` lookup and the ``enqueue`` itself).  It is wrapped like the
+   hook: a Redis failure at commit time is logged as ``not_queued`` and never
+   escapes into ``commit()``, so neither the university's request nor the
+   other ``after_commit`` callbacks Frappe runs after ours are affected.
+   (``enqueue(..., enqueue_after_commit=True)`` was not used for exactly that
+   reason: Frappe registers its own unguarded ``enqueue_call`` then.)
 3. **Off unless deliberately configured.**  ``raven_chat_bridge_enabled`` must
    be exactly ``true``, ``raven_chat_bridge_lms_sync_principal`` must be a
    well-formed ``<label>@service.invalid`` principal, and
@@ -52,18 +60,30 @@ the owner claim and refuses any owner other than its own
 
 Deduplication
 -------------
-Each job has ``job_id`` = a digest of ``doctype`` + ``name`` and
-``deduplicate=True`` (Frappe 16 ``utils/background_jobs.enqueue``): while a
-notice for the same document is still queued or running, another change to
-it queues nothing more -- the queued notice already makes the API re-read
-that document.  ``on_update`` during an insert (Frappe runs it right after
-``after_insert``) is skipped through ``doc.flags.in_insert``; Frappe's own
-dedupe check runs when ``enqueue`` is called, not at commit, so it cannot
-collapse two calls from one transaction.
+Each job has ``job_id`` = a digest of ``doctype`` + ``name`` + ``event`` +
+``modified`` and ``deduplicate=True`` (Frappe 16 ``utils/background_jobs.enqueue``),
+checked when the callback runs, i.e. at commit.  The same change reported
+twice collapses into one job.  A *different* change to the same document
+always gets its own job: a per-document id would drop a change committed
+while the previous job was already ``STARTED`` (Frappe skips a duplicate id in
+``QUEUED`` *or* ``STARTED``), and that job may have posted before the new
+commit.  Bursts are merged by the API's requester, not here.  ``on_update``
+during an insert (Frappe runs it right after ``after_insert``) is skipped
+through ``doc.flags.in_insert``.  Anything still missed (a Redis outage at
+commit, a failed job) is covered by the periodic reconciliation.
+
+How the job receives the notice
+-------------------------------
+As one keyword, ``notice={...}``.  Never spread as ``**notice``: ``event`` is a
+named parameter of ``frappe.enqueue`` itself (``enqueue(method, queue,
+timeout, event=None, ...)``), so Frappe would keep it in ``queue_args`` and
+the job would be called without it.  ``notice`` is not one of ``enqueue``'s
+parameters (``_ENQUEUE_PARAMETERS`` lists them; a test pins the set).
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -88,6 +108,15 @@ _REQUEST_TIMEOUT_SECONDS = (5, 15)
 _JOB_ID_PREFIX = "raven-lms-sync-notify"
 _BULK_FLAGS = ("in_install", "in_migrate", "in_patch", "in_uninstall", "in_import", "in_install_app")
 _LOGGER_NAME = "raven_chat_bridge.lms_sync_notify"
+_JOB_METHOD = "raven_chat_bridge.lms_sync_notify.post_lms_sync_notice"
+# The job's keyword.  It must not be a parameter ``frappe.enqueue`` keeps for
+# itself (Frappe 16 ``utils/background_jobs.enqueue``), or the job never sees it.
+_JOB_KWARG = "notice"
+_ENQUEUE_PARAMETERS = frozenset({
+    "method", "queue", "timeout", "event", "is_async", "async", "job_name", "now",
+    "enqueue_after_commit", "on_success", "on_failure", "at_front", "job_id",
+    "deduplicate", "at_front_when_starved",
+})
 
 
 # --- hooks (registered in hooks.py) ----------------------------------------
@@ -125,30 +154,45 @@ def _hook(doc, method, *, file: bool) -> None:
             # insert; one notice per insert is enough.
             return
         notice = build_notice(doctype=doctype, name=_field(doc, "name"), event=event, modified=_field(doc, "modified"))
-        frappe.enqueue(
-            "raven_chat_bridge.lms_sync_notify.post_lms_sync_notice",
-            queue=_QUEUE,
-            timeout=_JOB_TIMEOUT_SECONDS,
-            # The commit barrier: a rolled-back save or delete queues nothing.
-            enqueue_after_commit=True,
-            job_id=notice_job_id(notice["doctype"], notice["name"]),
-            deduplicate=True,
-            **notice,
-        )
+        # The commit barrier: Frappe clears ``after_commit`` on rollback, so a
+        # rolled-back save or delete queues nothing.  In memory; no I/O here.
+        frappe.db.after_commit.add(functools.partial(_enqueue_notice, notice))
     except Exception:
         # Rule 1: the university's save completes regardless.
         _record(doctype=doctype, event=event, outcome="not_queued")
 
 
+def _enqueue_notice(notice: dict[str, str]) -> None:
+    """Runs inside ``frappe.db.commit()``, after the data is committed; never raises."""
+
+    try:
+        frappe.enqueue(
+            _JOB_METHOD,
+            queue=_QUEUE,
+            timeout=_JOB_TIMEOUT_SECONDS,
+            job_id=notice_job_id(notice),
+            deduplicate=True,
+            **{_JOB_KWARG: dict(notice)},
+        )
+    except Exception:
+        # Rule 1 again: an exception here would escape from ``commit()`` after
+        # the data is written and skip every later ``after_commit`` callback.
+        _record(doctype=notice.get("doctype"), event=notice.get("event"), outcome="not_queued")
+
+
 # --- the background job ------------------------------------------------------
 
 
-def post_lms_sync_notice(*, doctype: str, name: str, event: str, modified: str) -> None:
+def post_lms_sync_notice(*, notice: dict) -> None:
     """Post one ``library-admin``-signed notice; log the outcome and never raise."""
 
+    doctype = event = None
     try:
         if not lms_sync_notify_enabled():
             return
+        if not isinstance(notice, dict) or set(notice) != {"doctype", "name", "event", "modified"}:
+            raise frappe.ValidationError("Raven LMS notice is invalid")
+        doctype, name, event, modified = notice["doctype"], notice["name"], notice["event"], notice["modified"]
         principal = frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)
         body = json_bytes(_checked_notice(doctype=doctype, name=name, event=event, modified=modified))
         url = f"{_service_url()}{LMS_SYNC_NOTIFY_PATH}"
@@ -222,10 +266,11 @@ def build_notice(*, doctype, name, event: str, modified) -> dict[str, str]:
     return _checked_notice(doctype=doctype, name=name, event=event, modified=_rfc3339(stamp))
 
 
-def notice_job_id(doctype: str, name: str) -> str:
-    """One stable job id per document (not per event), safe for any name."""
+def notice_job_id(notice: dict[str, str]) -> str:
+    """One job id per change (document + event + ``modified``), revealing no name."""
 
-    digest = hashlib.sha256(f"{doctype}\x00{name}".encode("utf-8")).hexdigest()[:32]
+    key = "\x00".join(notice[field] for field in ("doctype", "name", "event", "modified"))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
     return f"{_JOB_ID_PREFIX}:{digest}"
 
 
