@@ -1012,6 +1012,14 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/integrations/raven_job_contract.py:failure_notice_text": "test/scr/integrations/test_raven_job_contract.py::test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary",
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_failure_notice": "test/scr/DB/crud/test_jobs.py::test_failure_notice_claims_only_recent_noticeable_failures_and_is_fenced",
     "scr/DB/crud/jobs.py:RagChatJobRepository.abandon_failure_notice": "test/scr/DB/crud/test_jobs.py::test_an_abandoned_failure_notice_is_never_claimed_again",
+    # M13 F4: the operator's way out of a stuck ``uncertain`` answer.
+    "scr/DB/crud/jobs.py:RagChatJobRepository.list_uncertain_answers": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.resolve_uncertain_answer_by_operator": (
+        "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_durable_text_is_left_to_the_reconciler",
+    ),
+    "scr/DB/crud/jobs.py:UncertainAnswerJob": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
+    "scr/DB/crud/jobs.py:UncertainResolution": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:RagChatJobRepository.skip_native_summary_if_fenced": "test/scr/DB/crud/test_jobs.py::test_a_summary_with_nothing_to_compact_completes_without_writing_state",
     "scr/integrations/raven_chat_service.py:_require_completion_ledger_category": "test/scr/integrations/test_raven_chat_service.py::test_a_completion_category_must_match_its_model_run_kind",
     "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
@@ -1875,6 +1883,13 @@ AUTHORED_MODULE_TESTS = {
         "test/tools/test_lms_sync.py::test_the_chunk_estimate_takes_the_larger_of_the_window_and_the_measured_density",
         "test/tools/test_lms_sync.py::test_a_shared_report_directory_is_refused_and_not_chmodded",
         "test/tools/test_lms_sync.py::test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+    ),
+    # M13 F4: the stuck-answer operator tool, tested through its command line.
+    "tools/chat_jobs/__main__.py": (
+        "test/tools/test_chat_jobs.py::test_resolve_without_yes_refuses_and_opens_no_database",
+        "test/tools/test_chat_jobs.py::test_bad_arguments_are_refused_before_the_database",
+        "test/tools/test_chat_jobs.py::test_the_thread_pseudonym_is_keyed_and_never_the_channel",
+        "test/tools/test_chat_jobs.py::test_list_and_resolve_an_uncertain_answer_end_to_end",
     ),
 }
 
