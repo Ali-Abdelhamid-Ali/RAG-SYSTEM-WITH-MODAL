@@ -67,7 +67,7 @@ cd sites
     assert evidence["foreign_denied_status"] in {401, 403}
     assert evidence["pre_expiry_status"] == 200
     assert evidence["expired_status"] in {401, 403}
-    assert evidence["model_runs_unchanged"] is True
+    assert evidence["retrieval_results_unchanged"] is True
     assert evidence["workflow_artifacts_unchanged"] is True
     assert cleanup == {"channel_memberships_remaining": 0, "exact_objects_remaining": 0, "sessions_remaining": 0}
 
@@ -281,7 +281,7 @@ def test_setup_failure_cleans_the_committed_temporary_user(monkeypatch: pytest.M
     monkeypatch.setitem(sys.modules, "frappe", frappe)
     monkeypatch.setattr(helper.secrets, "token_hex", lambda _length: "a" * 24)
     monkeypatch.setattr(helper.secrets, "token_urlsafe", lambda _length: "password-not-emitted")
-    monkeypatch.setattr(helper, "_model_run_count", lambda: 0)
+    monkeypatch.setattr(helper, "_retrieval_result_count", lambda: 0)
     monkeypatch.setattr(helper, "_configured_eligibility_role", lambda: "Student")
 
     password_module = ModuleType("frappe.utils.password")

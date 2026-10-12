@@ -27,11 +27,17 @@ ENSURE_PATH = "/api/method/raven_chat_bridge.provisioning.ensure_assistant"
 HISTORY_PATH = "/api/method/raven_chat_bridge.events.get_chat_history"
 
 
-def _model_run_count() -> int:
-    """Read the isolated API-owned ledger without creating a Frappe DocType."""
+def _retrieval_result_count() -> int:
+    """Read an isolated API-owned answer table without creating a Frappe DocType.
+
+    ``model_runs`` was dropped in M8.2 (model calls are traced in LangSmith,
+    not stored).  ``retrieval_results`` survives and every answered question
+    writes to it, so an unchanged count still proves this auth probe
+    produced no answer.
+    """
     import frappe
 
-    return int(frappe.db.sql("SELECT COUNT(*) FROM model_runs")[0][0])
+    return int(frappe.db.sql("SELECT COUNT(*) FROM retrieval_results")[0][0])
 
 
 def _activity_counts() -> dict[str, int]:
@@ -41,7 +47,7 @@ def _activity_counts() -> dict[str, int]:
 
     return {
         "jobs": int(frappe.db.sql("SELECT COUNT(*) FROM rag_chat_jobs")[0][0]),
-        "model_runs": _model_run_count(),
+        "retrieval_results": _retrieval_result_count(),
         "marked_handoffs": int(
             frappe.db.sql(
                 "SELECT COUNT(*) FROM `tabRaven Message` WHERE rag_chat_handoff_state IS NOT NULL"
@@ -91,7 +97,7 @@ def _setup() -> tuple[Created, str, int]:
     created = Created(user=user, eligibility_role=eligibility_role)
     _connect_site()
     frappe.set_user("Administrator")
-    before = _model_run_count()
+    before = _retrieval_result_count()
     try:
         frappe.get_doc(
             {
@@ -804,13 +810,13 @@ def _main() -> int:
         _assert_expired_session_deleted(created, sid)
 
         _connect_site()
-        after = _model_run_count()
+        after = _retrieval_result_count()
         activity_after = _activity_counts()
         _close_read_snapshot()
         if after != before:
-            raise AssertionError("session proof must not create a model run")
+            raise AssertionError("session proof must not create retrieval results")
         if activity_after != activity_before:
-            raise AssertionError("session proof must not create jobs, model runs, or marked handoffs")
+            raise AssertionError("session proof must not create jobs, retrieval results, or marked handoffs")
         print(
             "RAVEN_SESSION_AUTH_EVIDENCE="
             + json.dumps(
@@ -829,7 +835,7 @@ def _main() -> int:
                     "isolation_positive_status": isolation_positive.status_code,
                     "pre_expiry_status": pre_expiry.status_code,
                     "expired_status": expired.status_code,
-                    "model_runs_unchanged": True,
+                    "retrieval_results_unchanged": True,
                     "workflow_artifacts_unchanged": True,
                 },
                 sort_keys=True,

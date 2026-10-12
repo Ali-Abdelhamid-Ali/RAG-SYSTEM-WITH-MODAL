@@ -115,12 +115,13 @@ def test_a_delivered_job_is_submitted_to_the_trace_sink_exactly_once(monkeypatch
     "outcome_for",
     [
         lambda job, expected: RavenDeliveryError("callback timeout"),
-        lambda job, expected: RavenDeliveryStaleSource("source revision advanced"),
         lambda job, expected: RavenDeliveryReceipt(job_id=job.id, raven_reply_message_id="other-native-row"),
     ],
-    ids=["retry", "stale", "wrong_receipt"],
+    ids=["retry", "wrong_receipt"],
 )
-def test_an_undelivered_job_is_not_submitted(monkeypatch: pytest.MonkeyPatch, outcome_for) -> None:
+def test_a_delivery_that_will_be_retried_is_not_submitted(monkeypatch: pytest.MonkeyPatch, outcome_for) -> None:
+    """Only a terminal outcome is traced; a requeued delivery is not yet one.
+    (A stale source is terminal: see the M8.2 transition tests below.)"""
     sink = RecordingSink()
     _deliver(monkeypatch, outcome_for, sink=sink)
     assert sink.submitted == []
@@ -328,3 +329,194 @@ def test_the_query_is_recorded_right_after_retrieval_in_the_generation_path() ->
     prepare = source.index("self._library_context_assembler.prepare")
     record = source.index("self._record_trace_retrieval_query(job, library_context)")
     assert prepare < record
+
+
+# ---------------------------------------------------------------------------
+# M8.2 review: every terminal job reaches the trace, not only a delivered answer
+# ---------------------------------------------------------------------------
+
+from scr.DB.crud.jobs import PreDispatchRescheduleResult  # noqa: E402
+from scr.trace_export import BoundedJobTraceSink, JobTraceRecord, ModelRunFact  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("method", "result", "submitted"),
+    [
+        ("mark_ambiguous_failure", None, True),
+        ("fail_generation_terminal", None, True),
+        ("fail_pre_dispatch", None, True),
+        ("fail_delivery_terminal", None, True),
+        ("complete_native_title_if_fenced", False, True),
+        ("complete_native_summary_if_fenced", True, True),
+        ("reschedule_pre_dispatch", PreDispatchRescheduleResult.EXHAUSTED, True),
+        ("reschedule_pre_dispatch", PreDispatchRescheduleResult.REQUEUED, False),
+        ("reschedule_known_rejection", PreDispatchRescheduleResult.EXHAUSTED, True),
+        ("reschedule_known_rejection", PreDispatchRescheduleResult.REQUEUED, False),
+        ("fail_pre_dispatch_if_budget_exhausted", True, True),
+        ("fail_pre_dispatch_if_budget_exhausted", False, False),
+        ("fail_native_library_pre_dispatch_if_deadline_exhausted", True, True),
+        ("fail_native_library_pre_dispatch_if_deadline_exhausted", False, False),
+        # Not terminal for the trace: no model call, a retry, or still running.
+        ("skip_native_summary_if_fenced", True, False),
+        ("reschedule_delivery", None, False),
+        ("mark_generation_started", None, False),
+        ("persist_native_answer_if_fenced", object(), False),
+    ],
+)
+def test_a_terminal_transition_hands_the_job_to_the_trace_sink(method, result, submitted) -> None:
+    sink = RecordingSink()
+    job_id = uuid4()
+    jobs._submit_trace_after_transition(sink, method, {"job_id": job_id, "lease_fence": 3}, result)
+    assert sink.submitted == ([job_id] if submitted else [])
+
+
+def test_the_transition_hand_off_never_raises() -> None:
+    jobs._submit_trace_after_transition(RecordingSink(explode=True), "fail_pre_dispatch", {"job_id": uuid4()}, None)
+    jobs._submit_trace_after_transition(None, "fail_pre_dispatch", {"job_id": uuid4()}, None)
+    jobs._submit_trace_after_transition(RecordingSink(), "fail_pre_dispatch", {}, None)
+
+
+class _Session:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def begin(self):
+        return self
+
+
+class _Repository:
+    def __init__(self, results: dict[str, object]) -> None:
+        self.results = results
+
+    def __getattr__(self, method: str):
+        return lambda **_kwargs: self.results.get(method)
+
+
+def _dispatcher_with_real_repo_call(sink, results: dict[str, object]) -> RavenJobDispatcher:
+    return RavenJobDispatcher(
+        session_factory=_Session,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=_Delivery(None),
+        settings=RavenJobRuntimeSettings(delivery_retry_delay_seconds=9),
+        repository_factory=lambda _session: _Repository(results),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=lambda _job: None,
+        native_only=True,
+        trace_sink=sink,
+    )
+
+
+def test_a_stale_delivery_is_terminal_and_is_submitted_once_through_the_real_repo_call() -> None:
+    """The generated (paid) answer of a job whose source went stale is traced."""
+
+    sink = RecordingSink()
+    dispatcher = _dispatcher_with_real_repo_call(sink, {})
+    job = _job()
+
+    async def native_call(method: str, **_kwargs):
+        if method == "load_native_answer_for_delivery":
+            return "durably persisted response"
+        raise AssertionError(method)
+
+    dispatcher._native_worker_call = native_call
+    dispatcher._schedule_job_preview = lambda *_args, **_kwargs: None
+    dispatcher._delivery = _Delivery(RavenDeliveryStaleSource("source revision advanced"))
+    asyncio.run(dispatcher._run_claimed_delivery(job))
+    assert sink.submitted == [job.id]
+
+
+def test_an_exhausted_pre_dispatch_budget_is_submitted_and_a_requeue_is_not() -> None:
+    sink = RecordingSink()
+    job = _job()
+    dispatcher = _dispatcher_with_real_repo_call(
+        sink, {"reschedule_pre_dispatch": PreDispatchRescheduleResult.REQUEUED},
+    )
+    dispatcher._schedule_job_preview = lambda *_args, **_kwargs: None
+    assert asyncio.run(dispatcher._reschedule_pre_dispatch(job, delay_seconds=1, failure_kind="channel_busy")) is False
+    assert sink.submitted == []
+    dispatcher = _dispatcher_with_real_repo_call(
+        sink, {"reschedule_pre_dispatch": PreDispatchRescheduleResult.EXHAUSTED},
+    )
+    dispatcher._schedule_job_preview = lambda *_args, **_kwargs: None
+    assert asyncio.run(dispatcher._reschedule_pre_dispatch(job, delay_seconds=1, failure_kind="channel_busy")) is True
+    assert sink.submitted == [job.id]
+
+
+def _fact(kind: str, outcome: str, *, failure_kind: str | None = None, http_status: int | None = None) -> ModelRunFact:
+    from datetime import UTC, datetime
+
+    now = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    return ModelRunFact(
+        run_id=uuid4(), invocation_kind=kind, outcome=outcome, provider="gateway", configured_model="medmo",
+        returned_model=None, prompt_version=None, started_at=now, completed_at=now, latency_ms=5,
+        input_tokens=None, output_tokens=None, total_tokens=None, cached_tokens=None, finish_reason=None,
+        failure_kind=failure_kind, upstream_http_status=http_status, usage_source=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("job_kind", "job_state", "run_kind", "run_outcome"),
+    [
+        ("answer", "failed", "answer", "failed"),
+        ("answer", "uncertain", "answer", "uncertain"),
+        ("title", "delivered", "title", "succeeded"),
+        ("summary", "delivered", "summary", "succeeded"),
+    ],
+)
+def test_title_summary_and_failed_runs_reach_the_exported_trace(job_kind, job_state, run_kind, run_outcome) -> None:
+    """In process, end to end: fact -> sink -> loader record -> built trace."""
+
+    from scr.trace_export import build_job_trace
+
+    job_id = uuid4()
+
+    class _Loader:
+        def load_job_trace(self, requested):
+            assert requested == job_id
+            return JobTraceRecord(
+                job_id=job_id, kind=job_kind, state=job_state, owner_user_id="o", site="s", channel_id="c",
+                question_message_id="q", failure_kind="native_source_stale" if job_state == "failed" else None,
+            )
+
+    built: list[object] = []
+
+    class _Redactor:
+        def redact_trace(self, raw):
+            built.append(raw)
+            return None  # stop before the exporter; the raw tree is what we assert
+
+    sink = BoundedJobTraceSink(
+        loader=_Loader(), exporter=object(), redactor=_Redactor(),  # type: ignore[arg-type]
+        capacity=4, max_age_seconds=60,
+    )
+    fact = _fact(run_kind, run_outcome, failure_kind="transport" if run_outcome != "succeeded" else None,
+                 http_status=502 if run_outcome == "failed" else None)
+    # The summary's key is now the job id itself, not ``<job>:chunk:<n>``.
+    sink.record_model_run(str(job_id), fact)
+    jobs._submit_trace_after_transition(
+        sink, "mark_ambiguous_failure" if job_state == "uncertain" else "fail_pre_dispatch"
+        if job_state == "failed" else f"complete_native_{job_kind}_if_fenced", {"job_id": job_id}, None,
+    )
+    asyncio.run(sink.drain_once())
+    assert len(built) == 1
+    spans = {span.name: span for span in built[0].spans}
+    assert spans["job"].attributes["job_state"] == job_state
+    run = spans["model_run"].attributes
+    assert (run["invocation_kind"], run["run_outcome"]) == (run_kind, run_outcome)
+    if run_outcome == "failed":
+        assert (run["run_failure_kind"], run["upstream_http_status"]) == ("transport", 502)
+    assert sink.facts.take(job_id) is None, "the facts were taken by the export, not left to evict"
+    assert build_job_trace  # imported for the reader: this is the tree it builds
+
+
+def test_a_summary_chunk_run_is_keyed_by_the_job_id() -> None:
+    """A ``<job>:chunk:<n>`` key is not a UUID; the fact buffer dropped it silently."""
+
+    import inspect
+
+    source = inspect.getsource(jobs.NativeRavenJobGenerationHandler._generate_auxiliary)
+    assert 'logical_request_id=f"' not in source
+    assert "logical_request_id=str(job.id)" in source

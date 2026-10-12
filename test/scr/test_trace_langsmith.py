@@ -8,6 +8,8 @@ before it is called.  The suite also runs with ``--disable-socket``.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import asyncio
 from datetime import UTC, datetime, timedelta
 import logging
@@ -186,6 +188,21 @@ def test_a_failed_job_or_stage_is_an_errored_run() -> None:
     assert trace is not None
     ingestion_root = build_langsmith_runs(trace, project_name="p")[0]
     assert ingestion_root["error"] == "qdrant_unavailable"
+
+
+def test_an_uncertain_job_is_an_errored_run_and_auxiliary_jobs_are_named_by_kind() -> None:
+    """M8.2 review: failed/uncertain answers and title/summary jobs are traced too."""
+
+    uncertain = redacted(FULL, staged_record(state="uncertain", failure_kind="native_history_unavailable"))
+    root = next(run for run in build_langsmith_runs(uncertain, project_name="p") if run["parent_run_id"] is None)
+    assert root["name"] == "rag_answer_job" and root["error"] == "native_history_unavailable"
+    for kind in ("title", "summary"):
+        auxiliary = redacted(FULL, record(kind=kind, model_runs=tuple(
+            replace(run, invocation_kind=kind) for run in record().model_runs if run.invocation_kind == "answer"
+        ), evidence=()))
+        runs = build_langsmith_runs(auxiliary, project_name="p")
+        names = {run["name"] for run in runs}
+        assert f"rag_{kind}_job" in names and f"model_run:{kind}" in names, names
 
 
 # ---------------------------------------------------------------------------

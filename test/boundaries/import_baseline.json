@@ -5,23 +5,8 @@
       "module_pairs": {}
     },
     "deep_relative_import": {
-      "count": 34,
+      "count": 23,
       "module_pairs": {
-        "analytics -> analytics": [
-          "scr/DB/crud/analytics.py:24 imports scr.DB.models.training_example",
-          "scr/DB/crud/analytics.py:25 imports scr.DB.schemas.analytics"
-        ],
-        "analytics -> conversation": [
-          "scr/DB/crud/analytics.py:23 imports scr.DB.models.chat_event"
-        ],
-        "analytics -> platform": [
-          "scr/DB/crud/analytics.py:22 imports scr.DB.models.base",
-          "scr/DB/crud/analytics.py:29 imports scr.DB.validation",
-          "scr/DB/models/training_example.py:11 imports scr.DB.external_user",
-          "scr/DB/schemas/analytics.py:16 imports scr.DB.models.base",
-          "scr/DB/schemas/analytics.py:17 imports scr.DB.validation",
-          "scr/DB/schemas/native_analytics.py:17 imports scr.DB.validation"
-        ],
         "answering -> answering": [
           "scr/DB/crud/jobs.py:23 imports scr.DB.models.rag_chat_job"
         ],
@@ -34,7 +19,6 @@
         "answering -> platform": [
           "scr/DB/crud/jobs.py:19 imports scr.DB.models.base",
           "scr/DB/crud/jobs.py:23 imports scr.DB.validation",
-          "scr/DB/models/model_run.py:11 imports scr.DB.external_user",
           "scr/DB/models/rag_chat_job.py:15 imports scr.DB.external_user"
         ],
         "conversation -> conversation": [
@@ -47,7 +31,6 @@
           "scr/DB/crud/memory.py:16 imports scr.DB.models.base",
           "scr/DB/crud/memory.py:18 imports scr.DB.validation",
           "scr/DB/models/chat.py:13 imports scr.DB.external_user",
-          "scr/DB/models/chat_event.py:11 imports scr.DB.external_user",
           "scr/DB/models/message_feedback.py:11 imports scr.DB.external_user",
           "scr/DB/models/user_memory_fact.py:12 imports scr.DB.external_user"
         ],
@@ -110,12 +93,8 @@
       }
     },
     "in_function_first_party_import": {
-      "count": 103,
+      "count": 101,
       "module_pairs": {
-        "analytics -> analytics": [
-          "scr/integrations/raven_analytics_service.py:214 imports scr.DB.crud.native_analytics [in function body]",
-          "scr/integrations/raven_analytics_service.py:215 imports scr.DB.schemas.native_analytics [in function body]"
-        ],
         "answering -> answering": [
           "scr/integrations/raven_chat_service.py:1746 imports scr.integrations.chat_graph [in function body]",
           "scr/integrations/raven_chat_service.py:1747 imports scr.stores.llm.medmo_chat_model [in function body]",
@@ -296,25 +275,8 @@
       }
     },
     "module_independence": {
-      "count": 146,
+      "count": 123,
       "module_pairs": {
-        "analytics -> answering": [
-          "scr/DB/crud/analytics.py:19 imports scr.DB.crud.answer_read_model",
-          "scr/DB/crud/native_analytics.py:23 imports scr.DB.crud.answer_read_model"
-        ],
-        "analytics -> conversation": [
-          "scr/DB/crud/analytics.py:23 imports scr.DB.models.chat_event",
-          "scr/DB/crud/native_analytics.py:24 imports scr.DB.models.message_feedback"
-        ],
-        "analytics -> raven": [
-          "scr/DB/crud/analytics.py:20 imports scr.stores.access",
-          "scr/DB/crud/native_analytics.py:27 imports scr.DB.schemas.raven_provenance",
-          "scr/DB/crud/native_analytics.py:29 imports scr.integrations.raven_native_source",
-          "scr/DB/crud/native_analytics.py:31 imports scr.DB.crud.raven_provenance",
-          "scr/DB/models/training_example.py:13 imports scr.DB.models.raven_provenance",
-          "scr/integrations/analytics_reporting.py:16 imports scr.stores.access",
-          "scr/integrations/raven_analytics_service.py:21 imports scr.integrations.service_auth"
-        ],
         "answering -> conversation": [
           "scr/DB/crud/jobs.py:1847 imports scr.DB.crud.memory [in function body]",
           "scr/DB/crud/jobs.py:1875 imports scr.DB.crud.memory [in function body]",
@@ -333,64 +295,55 @@
         ],
         "answering -> library": [
           "scr/DB/crud/jobs.py:22 imports scr.DB.schemas.native_library",
-          "scr/DB/crud/native_answer_evidence.py:23 imports scr.DB.models.rag_library",
-          "scr/DB/crud/native_answer_evidence.py:28 imports scr.stores.library.source_spans",
-          "scr/integrations/raven_chat_service.py:2063 imports scr.DB.schemas.native_library [in function body]",
+          "scr/DB/crud/native_answer_evidence.py:26 imports scr.DB.models.rag_library",
+          "scr/DB/crud/native_answer_evidence.py:31 imports scr.stores.library.source_spans",
+          "scr/integrations/raven_chat_service.py:2106 imports scr.DB.schemas.native_library [in function body]",
           "scr/integrations/raven_chat_service.py:61 imports scr.integrations.library_api",
           "scr/integrations/raven_job_service.py:10 imports scr.stores.documents.pdf_quality_policy",
-          "scr/integrations/raven_job_service.py:1005 imports scr.DB.schemas.native_library [in function body]",
-          "scr/integrations/raven_job_service.py:3012 imports scr.DB.schemas.native_library [in function body]",
-          "scr/integrations/raven_job_service.py:3638 imports scr.integrations.library_access [in function body]",
-          "scr/integrations/raven_job_service.py:3899 imports scr.integrations.library_access [in function body]",
-          "scr/integrations/raven_job_service.py:3902 imports scr.stores.library.management [in function body]",
-          "scr/integrations/raven_job_service.py:3908 imports scr.stores.library.qdrant [in function body]",
-          "scr/integrations/raven_job_service.py:3977 imports scr.stores.library.hybrid_qdrant [in function body]",
-          "scr/integrations/raven_job_service.py:466 imports scr.DB.schemas.native_library [in function body]",
-          "scr/integrations/raven_job_service.py:90 imports scr.stores.library.contracts",
-          "scr/integrations/raven_job_service.py:926 imports scr.DB.schemas.native_library [in function body]",
+          "scr/integrations/raven_job_service.py:1051 imports scr.DB.schemas.native_library [in function body]",
+          "scr/integrations/raven_job_service.py:3294 imports scr.DB.schemas.native_library [in function body]",
+          "scr/integrations/raven_job_service.py:3941 imports scr.integrations.library_access [in function body]",
+          "scr/integrations/raven_job_service.py:4204 imports scr.integrations.library_access [in function body]",
+          "scr/integrations/raven_job_service.py:4207 imports scr.stores.library.management [in function body]",
+          "scr/integrations/raven_job_service.py:4213 imports scr.stores.library.qdrant [in function body]",
+          "scr/integrations/raven_job_service.py:4282 imports scr.stores.library.hybrid_qdrant [in function body]",
+          "scr/integrations/raven_job_service.py:512 imports scr.DB.schemas.native_library [in function body]",
+          "scr/integrations/raven_job_service.py:969 imports scr.DB.schemas.native_library [in function body]",
+          "scr/integrations/raven_job_service.py:99 imports scr.stores.library.contracts",
           "scr/stores/library/evaluation.py:23 imports scr.DB.schemas.native_library",
           "scr/stores/library/evaluation_entrypoint.py:19 imports scr.DB.schemas.native_library",
-          "scr/stores/library/evaluation_entrypoint.py:283 imports scr.stores.documents.pdf_quality_policy [in function body]",
+          "scr/stores/library/evaluation_entrypoint.py:286 imports scr.stores.documents.pdf_quality_policy [in function body]",
           "scr/stores/library/evaluation_runtime.py:20 imports scr.DB.models.rag_library",
           "scr/stores/library/evaluation_runtime.py:21 imports scr.DB.schemas.native_library",
           "scr/stores/library/evaluation_runtime.py:39 imports scr.stores.library.pipeline",
-          "scr/stores/library/evaluation_ui_evidence.py:22 imports scr.DB.models.rag_library",
-          "scr/stores/library/evaluation_ui_evidence.py:24 imports scr.DB.schemas.native_library",
-          "scr/stores/library/evaluation_ui_evidence.py:37 imports scr.stores.library.pipeline",
           "scr/stores/library/medmo_prompt_tokenizer.py:33 imports scr.stores.library.contracts"
         ],
         "answering -> raven": [
-          "scr/DB/crud/answer_read_model.py:39 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/answer_read_model.py:33 imports scr.DB.schemas.raven_provenance",
           "scr/DB/crud/jobs.py:17 imports scr.stores.access",
-          "scr/DB/crud/jobs.py:333 imports scr.integrations.raven_native_source [in function body]",
           "scr/DB/crud/jobs.py:34 imports scr.DB.crud.raven_provenance",
-          "scr/DB/crud/model_runs.py:20 imports scr.stores.access",
-          "scr/DB/crud/model_runs.py:26 imports scr.DB.schemas.raven_provenance",
-          "scr/DB/crud/model_runs.py:29 imports scr.DB.crud.raven_provenance",
-          "scr/DB/crud/native_answer_evidence.py:25 imports scr.DB.schemas.raven_provenance",
-          "scr/DB/crud/native_answer_evidence.py:27 imports scr.integrations.raven_native_source",
-          "scr/DB/crud/native_answer_evidence.py:30 imports scr.DB.crud.raven_provenance",
-          "scr/DB/models/model_run.py:13 imports scr.DB.models.raven_provenance",
+          "scr/DB/crud/jobs.py:351 imports scr.integrations.raven_native_source [in function body]",
+          "scr/DB/crud/native_answer_evidence.py:28 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/native_answer_evidence.py:30 imports scr.integrations.raven_native_source",
+          "scr/DB/crud/native_answer_evidence.py:33 imports scr.DB.crud.raven_provenance",
           "scr/DB/models/rag_chat_job.py:17 imports scr.DB.models.raven_provenance",
-          "scr/DB/schemas/model_run.py:19 imports scr.DB.schemas.raven_provenance",
-          "scr/integrations/model_telemetry.py:16 imports scr.DB.schemas.raven_provenance",
-          "scr/integrations/model_telemetry.py:18 imports scr.stores.access",
+          "scr/integrations/model_telemetry.py:27 imports scr.DB.schemas.raven_provenance",
           "scr/integrations/raven_chat_service.py:34 imports scr.integrations.raven_persistence",
           "scr/integrations/raven_chat_service.py:57 imports scr.integrations.raven_native_source",
           "scr/integrations/raven_chat_service.py:62 imports scr.integrations.service_auth",
           "scr/integrations/raven_chat_service.py:86 imports scr.stores.access",
           "scr/integrations/raven_job_contract.py:15 imports scr.integrations.raven_persistence",
           "scr/integrations/raven_job_contract.py:16 imports scr.integrations.frappe_native_reader",
-          "scr/integrations/raven_job_service.py:192 imports scr.integrations.vision_context_policy [in function body]",
-          "scr/integrations/raven_job_service.py:233 imports scr.integrations.vision_context_policy [in function body]",
-          "scr/integrations/raven_job_service.py:3494 imports scr.integrations.raven_persistence [in function body]",
-          "scr/integrations/raven_job_service.py:3517 imports scr.integrations.raven_persistence [in function body]",
-          "scr/integrations/raven_job_service.py:3528 imports scr.integrations.frappe_native_reader [in function body]",
-          "scr/integrations/raven_job_service.py:3536 imports scr.integrations.raven_persistence [in function body]",
-          "scr/integrations/raven_job_service.py:3900 imports scr.integrations.vision_context_policy [in function body]",
-          "scr/integrations/raven_job_service.py:58 imports scr.integrations.raven_native_source",
-          "scr/integrations/raven_job_service.py:67 imports scr.DB.schemas.raven_provenance",
-          "scr/integrations/raven_job_service.py:68 imports scr.stores.access",
+          "scr/integrations/raven_job_service.py:222 imports scr.integrations.vision_context_policy [in function body]",
+          "scr/integrations/raven_job_service.py:263 imports scr.integrations.vision_context_policy [in function body]",
+          "scr/integrations/raven_job_service.py:3764 imports scr.integrations.raven_persistence [in function body]",
+          "scr/integrations/raven_job_service.py:3793 imports scr.integrations.raven_persistence [in function body]",
+          "scr/integrations/raven_job_service.py:3813 imports scr.integrations.frappe_native_reader [in function body]",
+          "scr/integrations/raven_job_service.py:3821 imports scr.integrations.raven_persistence [in function body]",
+          "scr/integrations/raven_job_service.py:4205 imports scr.integrations.vision_context_policy [in function body]",
+          "scr/integrations/raven_job_service.py:66 imports scr.integrations.raven_native_source",
+          "scr/integrations/raven_job_service.py:74 imports scr.DB.schemas.raven_provenance",
+          "scr/integrations/raven_job_service.py:75 imports scr.stores.access",
           "scr/integrations/raven_metadata_service.py:14 imports scr.stores.access",
           "scr/integrations/raven_metadata_service.py:15 imports scr.DB.schemas.raven_provenance",
           "scr/integrations/streaming/websocket_api.py:12 imports scr.integrations.service_auth",
@@ -398,51 +351,48 @@
           "scr/stores/llm/medmo_chat_model.py:93 imports scr.integrations.raven_multimodal [in function body]"
         ],
         "answering -> retrieval": [
-          "scr/DB/crud/native_answer_evidence.py:24 imports scr.DB.models.retrieval_result",
-          "scr/integrations/raven_job_service.py:3727 imports scr.stores.library.evaluation_calibration [in function body]",
-          "scr/integrations/raven_job_service.py:3730 imports scr.stores.library.reranker_calibration [in function body]",
-          "scr/integrations/raven_job_service.py:3904 imports scr.stores.library.evaluation_calibration [in function body]",
-          "scr/integrations/raven_job_service.py:3905 imports scr.stores.library.neighbors [in function body]",
-          "scr/integrations/raven_job_service.py:3906 imports scr.stores.library.search_pipeline [in function body]",
-          "scr/integrations/raven_job_service.py:3907 imports scr.stores.library.query_rewriter [in function body]",
-          "scr/integrations/raven_job_service.py:3927 imports scr.stores.library.reranker_calibration [in function body]",
-          "scr/integrations/raven_job_service.py:3978 imports scr.stores.library.search_pipeline [in function body]",
-          "scr/integrations/raven_job_service.py:91 imports scr.stores.library.retrieval_context",
+          "scr/DB/crud/native_answer_evidence.py:27 imports scr.DB.models.retrieval_result",
+          "scr/integrations/raven_job_service.py:100 imports scr.stores.library.retrieval_context",
+          "scr/integrations/raven_job_service.py:4030 imports scr.stores.library.evaluation_calibration [in function body]",
+          "scr/integrations/raven_job_service.py:4033 imports scr.stores.library.reranker_calibration [in function body]",
+          "scr/integrations/raven_job_service.py:4209 imports scr.stores.library.evaluation_calibration [in function body]",
+          "scr/integrations/raven_job_service.py:4210 imports scr.stores.library.neighbors [in function body]",
+          "scr/integrations/raven_job_service.py:4211 imports scr.stores.library.search_pipeline [in function body]",
+          "scr/integrations/raven_job_service.py:4212 imports scr.stores.library.query_rewriter [in function body]",
+          "scr/integrations/raven_job_service.py:4232 imports scr.stores.library.reranker_calibration [in function body]",
+          "scr/integrations/raven_job_service.py:4283 imports scr.stores.library.search_pipeline [in function body]",
           "scr/stores/library/evaluation.py:25 imports scr.stores.library.evaluation_calibration",
-          "scr/stores/library/evaluation_entrypoint.py:276 imports scr.stores.library.retrieval_context [in function body]",
-          "scr/stores/library/evaluation_entrypoint.py:835 imports scr.stores.library.query_rewriter [in function body]",
-          "scr/stores/library/evaluation_runtime.py:40 imports scr.stores.library.retrieval_context",
-          "scr/stores/library/evaluation_ui_evidence.py:23 imports scr.DB.models.retrieval_result",
-          "scr/stores/library/evaluation_ui_evidence.py:38 imports scr.stores.library.retrieval_context"
+          "scr/stores/library/evaluation_entrypoint.py:279 imports scr.stores.library.retrieval_context [in function body]",
+          "scr/stores/library/evaluation_entrypoint.py:850 imports scr.stores.library.query_rewriter [in function body]",
+          "scr/stores/library/evaluation_runtime.py:40 imports scr.stores.library.retrieval_context"
         ],
         "conversation -> library": [
           "scr/DB/crud/memory.py:32 imports scr.DB.schemas.native_library"
         ],
         "conversation -> raven": [
-          "scr/DB/crud/conversation_activity.py:31 imports scr.DB.schemas.raven_provenance",
-          "scr/DB/crud/conversation_activity.py:33 imports scr.integrations.raven_native_source",
-          "scr/DB/crud/conversation_activity.py:37 imports scr.stores.access",
-          "scr/DB/crud/conversation_activity.py:40 imports scr.DB.crud.raven_provenance",
+          "scr/DB/crud/conversation_activity.py:52 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/conversation_activity.py:54 imports scr.integrations.raven_native_source",
+          "scr/DB/crud/conversation_activity.py:58 imports scr.stores.access",
+          "scr/DB/crud/conversation_activity.py:61 imports scr.DB.crud.raven_provenance",
           "scr/DB/crud/memory.py:14 imports scr.stores.access",
           "scr/DB/crud/memory.py:27 imports scr.DB.crud.raven_provenance",
           "scr/DB/crud/memory.py:29 imports scr.DB.schemas.raven_provenance",
-          "scr/DB/models/chat_event.py:13 imports scr.DB.models.raven_provenance",
           "scr/DB/models/message_feedback.py:13 imports scr.DB.models.raven_provenance",
           "scr/DB/models/user_memory_fact.py:14 imports scr.DB.models.raven_provenance",
           "scr/integrations/chat_access.py:25 imports scr.stores.access",
           "scr/integrations/chat_access.py:26 imports scr.integrations.service_auth",
           "scr/integrations/chat_api.py:28 imports scr.integrations.raven_native_source",
           "scr/integrations/chat_memory_api.py:20 imports scr.DB.schemas.raven_provenance",
-          "scr/integrations/chat_memory_api.py:32 imports scr.integrations.raven_native_source",
-          "scr/integrations/chat_memory_api.py:34 imports scr.stores.access",
-          "scr/integrations/chat_metadata_api.py:42 imports scr.integrations.raven_native_source",
-          "scr/integrations/chat_metadata_api.py:44 imports scr.DB.schemas.raven_provenance",
-          "scr/integrations/chat_metadata_api.py:45 imports scr.stores.access",
+          "scr/integrations/chat_memory_api.py:31 imports scr.integrations.raven_native_source",
+          "scr/integrations/chat_memory_api.py:33 imports scr.stores.access",
+          "scr/integrations/chat_metadata_api.py:51 imports scr.integrations.raven_native_source",
+          "scr/integrations/chat_metadata_api.py:53 imports scr.DB.schemas.raven_provenance",
+          "scr/integrations/chat_metadata_api.py:54 imports scr.stores.access",
           "scr/integrations/chat_resources.py:21 imports scr.stores.access",
           "scr/integrations/chat_resources.py:24 imports scr.integrations.raven_native_history",
           "scr/stores/Orchestration/langgraph_fact_store.py:22 imports scr.DB.schemas.raven_provenance",
           "scr/stores/Orchestration/langgraph_fact_store.py:23 imports scr.stores.access",
-          "scr/stores/Orchestration/memory_store.py:19 imports scr.stores.access",
+          "scr/stores/Orchestration/memory_store.py:17 imports scr.stores.access",
           "scr/stores/Orchestration/native_langgraph_memory.py:152 imports scr.integrations.raven_native_source [in function body]",
           "scr/stores/Orchestration/native_langgraph_memory.py:16 imports scr.stores.access"
         ],
@@ -488,26 +438,18 @@
       }
     },
     "platform_purity": {
-      "count": 19,
+      "count": 13,
       "module_pairs": {
-        "platform -> analytics": [
-          "scr/DB/crud/__init__.py:5 imports scr.DB.crud.analytics",
-          "scr/DB/models/__init__.py:11 imports scr.DB.models.training_example",
-          "scr/DB/schemas/__init__.py:3 imports scr.DB.schemas.analytics"
-        ],
         "platform -> answering": [
-          "scr/DB/crud/__init__.py:9 imports scr.DB.crud.jobs",
-          "scr/DB/models/__init__.py:8 imports scr.DB.models.model_run",
-          "scr/DB/models/__init__.py:9 imports scr.DB.models.rag_chat_job",
-          "scr/DB/schemas/__init__.py:7 imports scr.DB.schemas.model_run"
+          "scr/DB/crud/__init__.py:5 imports scr.DB.crud.jobs",
+          "scr/DB/models/__init__.py:7 imports scr.DB.models.rag_chat_job"
         ],
         "platform -> conversation": [
           "scr/DB/crud/__init__.py:4 imports scr.DB.crud.memory",
-          "scr/DB/models/__init__.py:12 imports scr.DB.models.user_memory_fact",
           "scr/DB/models/__init__.py:4 imports scr.DB.models.chat",
-          "scr/DB/models/__init__.py:5 imports scr.DB.models.chat_event",
-          "scr/DB/models/__init__.py:6 imports scr.DB.models.message_feedback",
-          "scr/DB/models/__init__.py:7 imports scr.DB.models.messages"
+          "scr/DB/models/__init__.py:5 imports scr.DB.models.message_feedback",
+          "scr/DB/models/__init__.py:6 imports scr.DB.models.messages",
+          "scr/DB/models/__init__.py:9 imports scr.DB.models.user_memory_fact"
         ],
         "platform -> library": [
           "scr/DB/models/__init__.py:13 imports scr.DB.models.rag_library",
@@ -584,7 +526,7 @@
   },
   "enforced_rule": "per_contract_count_may_never_increase",
   "format": 2,
-  "headline_measurement": "0 of the 15 possible business-slice pairs are mutually circular, against 4 recorded monolith-scope package cycles (3 measured). Until 2026-10-06 the slice figure was the larger one (9, then 8, then 7) and showed that the package count understated the problem; the raven pass broke the four cycles through raven (analytics, answering, conversation and library <-> raven) by moving the chat wiring to the composition root and the chat orchestration to answering, the library/retrieval pass broke library <-> retrieval by relabelling the two Qdrant stores to library (the writer owns the index) and splitting query-time search out of pipeline.py into search_pipeline.py (retrieval), and the analytics pass (2026-10-11, the user's decision ق-ل) broke analytics <-> answering and analytics <-> conversation: answering publishes a read model (crud/answer_read_model.py) that analytics queries instead of joining rag_chat_jobs and model_runs, model_runs and its writers moved to answering, and the event and feedback writes moved to conversation, which checks the delivered answer through its own port. Every later phase is still judged against the business_slice_cycle contract, not the package one.",
+  "headline_measurement": "0 of the 10 possible business-slice pairs are mutually circular, against 4 recorded monolith-scope package cycles (3 measured). Until 2026-10-06 the slice figure was the larger one (9, then 8, then 7) and showed that the package count understated the problem; the raven pass broke the four cycles through raven (analytics, answering, conversation and library <-> raven) by moving the chat wiring to the composition root and the chat orchestration to answering, the library/retrieval pass broke library <-> retrieval by relabelling the two Qdrant stores to library (the writer owns the index) and splitting query-time search out of pipeline.py into search_pipeline.py (retrieval), and the analytics pass (2026-10-11, the user's decision ق-ل) broke analytics <-> answering and analytics <-> conversation: answering publishes a read model (crud/answer_read_model.py) that analytics queries instead of joining rag_chat_jobs and model_runs, model_runs and its writers moved to answering, and the event and feedback writes moved to conversation, which checks the delivered answer through its own port. M8.2 (2026-10-12, the owner's decision) dropped the four pure logging tables (model_runs, chat_events, training_examples, rag_library_audit), removed the report and training routes and retired the analytics slice, which no path maps to any more, so 10 pairs of the five remaining slices are possible instead of the 15 of six. Every later phase is still judged against the business_slice_cycle contract, not the package one.",
   "policy": "Packwerk deprecated-references ratchet. Exactly one rule is enforced: a contract's count may never increase. An existing violation does not fail; a new one does. Fixing happens in P4 and P6, never here.",
-  "total": 342
+  "total": 300
 }

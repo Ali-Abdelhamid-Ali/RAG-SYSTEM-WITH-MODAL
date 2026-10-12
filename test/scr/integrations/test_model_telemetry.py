@@ -164,6 +164,20 @@ def test_capture_never_blocks_a_call_and_never_raises() -> None:
     assert repr(TraceModelRunRecorder()) == "TraceModelRunRecorder(enabled=False)"
 
 
+def test_the_null_sink_disables_the_recorder_so_nothing_is_kept_or_built(monkeypatch) -> None:
+    """Tracing disabled (the default) keeps nothing: no start time, no fact."""
+
+    import scr.integrations.model_telemetry as telemetry
+
+    recorder = TraceModelRunRecorder(NULL_JOB_TRACE_SINK)
+    assert repr(recorder) == "TraceModelRunRecorder(enabled=False)"
+    monkeypatch.setattr(telemetry, "model_run_fact", lambda *_a, **_k: pytest.fail("a fact was built"))
+    invocation = _native_invocation()
+    assert asyncio.run(recorder.start(invocation)) is True
+    assert recorder._started == {}
+    assert asyncio.run(recorder.finish(invocation, ModelInvocationFinish(outcome="succeeded", latency_ms=1))) is True
+
+
 def test_a_run_reaches_the_job_trace_through_the_bounded_sink() -> None:
     """End to end in process: recorder -> sink fact buffer -> the record the exporter builds."""
 

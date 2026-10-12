@@ -24,6 +24,10 @@ One answered question becomes::
     ├── generation            (llm)        prompt -> answer, finish_reason, tokens, model
     └── delivery              (chain)
 
+A title or summary job (M8.2) becomes ``rag_title_job`` / ``rag_summary_job``
+with its ``model_run:title`` / ``model_run:summary`` runs; a ``failed`` or
+``uncertain`` job carries its failure kind as the root run's error.
+
 One library ingestion attempt becomes ``library_ingestion_job`` with
 ``extraction`` -> ``chunking`` (every chunk as a document, text cut to 2,000
 characters), ``embeddings``, ``qdrant_upsert`` and ``publish``.  A stage the
@@ -314,6 +318,10 @@ def _run_name(span: RedactedSpan) -> str:
         if kind == "query_rewrite":
             return "query_rewrite"
         return f"model_run:{kind}" if isinstance(kind, str) else "model_run"
+    if span.name == "job":
+        kind = span.attributes.get("job_kind")
+        if kind in {"title", "summary"}:
+            return f"rag_{kind}_job"
     return _RUN_NAMES.get(span.name, span.name)
 
 
@@ -391,8 +399,8 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
             run.outputs["answer"] = take("answer_text")
         if "answer_outcome" in attributes:
             run.outputs["answer_outcome"] = attributes["answer_outcome"]
-        if attributes.get("job_state") == "failed":
-            run.error = str(attributes.get("job_failure_kind") or "failed")
+        if attributes.get("job_state") in {"failed", "uncertain"}:
+            run.error = str(attributes.get("job_failure_kind") or attributes.get("job_state"))
     elif name == "ingestion_job":
         if "source_name" in attributes:
             run.inputs["source_name"] = take("source_name")

@@ -63,8 +63,6 @@ PROJECT_LOGGERS = (
     "rag.api",
     "rag.identity.retirement",
     "rag.library.api",
-    # M8.2: library audit events, replacing the dropped rag_library_audit table.
-    "rag.library.audit",
     "rag.metrics",
     "raven.chat_service",
     "raven.job_service",
@@ -176,7 +174,7 @@ def test_identity_retirement_audit_record_survives_a_migration_run_in_one_interp
         # the record that purge produces can still be written at all.
         monkeypatch.setattr(
             "scr.stores.access.identity_retirement.purge_retired_identity",
-            lambda _session, _user_id: {"messages.user_id": 2, "retained.rag_library_audit.actor_user_id": 1},
+            lambda _session, _user_id: {"rag_chat_jobs.owner_user_id": 2, "retained.rag_library_resources.created_by_user_id": 1},
         )
         report = apply_confirmed_identity_retirement(
             session_factory=lambda: contextlib.nullcontext(
@@ -191,7 +189,7 @@ def test_identity_retirement_audit_record_survives_a_migration_run_in_one_interp
     finally:
         retirement_logger.removeHandler(capture)
 
-    assert report == {"messages.user_id": 2, "retained.rag_library_audit.actor_user_id": 1}
+    assert report == {"rag_chat_jobs.owner_user_id": 2, "retained.rag_library_resources.created_by_user_id": 1}
     assert len(capture.messages) == 1
     applied = capture.messages[0]
     assert applied.startswith("identity_retirement_applied ")

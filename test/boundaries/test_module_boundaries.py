@@ -174,6 +174,11 @@ def test_every_inventoried_source_path_maps_to_a_declared_target_module() -> Non
 def test_the_module_map_declares_every_business_slice_and_exempts_infrastructure() -> None:
     declared = set(MODULE_BY_PREFIX.values())
     assert BUSINESS_MODULES <= declared
+    # The slice set is pinned exactly.  ``analytics`` was retired in M8.2
+    # (2026-10-12) with its routes and tables; no path may map to it again
+    # without a reviewed decision that re-declares it here.
+    assert BUSINESS_MODULES == frozenset({"library", "retrieval", "conversation", "answering", "raven"})
+    assert "analytics" not in declared
     assert PLATFORM_MODULE in declared
     # Technical infrastructure is exempt from independence by construction: it
     # is reachable from every slice and may itself reach nothing else.

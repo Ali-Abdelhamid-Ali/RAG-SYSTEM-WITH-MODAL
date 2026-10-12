@@ -317,9 +317,8 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/stores/library/audit_log.py:queue_library_audit": (
         "test/scr/stores/library/test_audit_log.py::test_an_audit_event_is_logged_once_and_only_after_commit",
         "test/scr/stores/library/test_audit_log.py::test_a_rolled_back_mutation_leaves_no_audit_line",
-    ),
-    "scr/stores/library/audit_log.py:actor_reference": (
-        "test/scr/stores/library/test_audit_log.py::test_the_actor_identity_never_reaches_the_line_and_bad_input_is_refused",
+        "test/scr/stores/library/test_audit_log.py::test_the_actor_identity_never_reaches_the_event_and_bad_input_is_refused",
+        "test/scr/stores/library/test_audit_log.py::test_the_production_formatter_keeps_the_audit_fields",
     ),
     "scr/stores/access/identity_retirement.py:AdminBearerSettings.from_environment": (
         "test/scr/stores/access/test_identity_retirement.py::test_the_admin_bearer_is_read_only_outside_signed_mode_and_never_echoed",
@@ -2392,16 +2391,21 @@ def build_inventory() -> dict[str, Any]:
 # and every rule below stay exactly as they are.
 # ===========================================================================
 
-# The six vertical business slices. Siblings must not import each other: that
-# is the independence check.
+# The vertical business slices. Siblings must not import each other: that is
+# the independence check.  P1 declared six; ``analytics`` was retired in M8.2
+# (2026-10-12, the owner's decision): its report and training routes, service,
+# repositories and tables were removed and tracing moved to LangSmith, so no
+# path maps to it any more.  A declared slice that no path maps to would only
+# lower every count measured against it, so it is not kept as a placeholder.
 BUSINESS_MODULES = frozenset({
     "library",
     "retrieval",
     "conversation",
     "answering",
-    "analytics",
     "raven",
 })
+# Unordered sibling pairs: the denominator of the slice-cycle headline.
+BUSINESS_SLICE_PAIR_COUNT = len(BUSINESS_MODULES) * (len(BUSINESS_MODULES) - 1) // 2
 # Technical infrastructure. Explicitly exempt from the independence check:
 # every slice may depend on it, and it may depend on nothing but itself.
 PLATFORM_MODULE = "platform"
@@ -2680,9 +2684,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/crud/native_answer_evidence.py": "answering",
     "scr/DB/crud/answer_read_model.py": "answering",
 
-    # --- analytics: reports, training-data review -----------------------
-    # Empty since M8.2 (2026-10-12): the report and training routes, their
-    # service and repositories were removed with their tables.
+    # --- analytics: retired in M8.2 (2026-10-12) -----------------------
+    # The report and training routes, their service and repositories were
+    # removed with their tables, so the slice left ``BUSINESS_MODULES``.
 
     # --- separately deployed GPU services (not the monolith) ------------
     "scr/gpu_modal/": GPU_SERVICE_MODULE,
@@ -3140,7 +3144,7 @@ def violation_ledger(
         ),
         "enforced_rule": "per_contract_count_may_never_increase",
         "headline_measurement": (
-            f"{len(measured['business_slice_pairs'])} of the 15 possible business-slice "
+            f"{len(measured['business_slice_pairs'])} of the {BUSINESS_SLICE_PAIR_COUNT} possible business-slice "
             f"pairs are mutually circular, against {len(measured['monolith'])} "
             "package-level cycles. "
             + (

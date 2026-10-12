@@ -222,8 +222,9 @@ forbidden_modules = ["scr.gpu_modal"]
 [[tool.importlinter.contracts]]
 # Sibling independence, expressed on the only sibling set the current physical
 # layout actually exposes. The full slice-level independence check (library /
-# retrieval / conversation / answering / analytics / raven) cannot be written
-# against these paths because today's slices cut across packages; it is
+# retrieval / conversation / answering / raven; analytics retired in M8.2)
+# cannot be written against these paths because today's slices cut across
+# packages; it is
 # enforced by MODULE_BY_PREFIX + ALLOWED_MODULE_EDGES in the AST walker, and
 # becomes expressible here at P5.
 name = "C7 independence: sibling domain stores"

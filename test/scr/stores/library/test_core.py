@@ -399,12 +399,13 @@ def test_private_resource_page_cannot_leak_another_allowed_course(library_sessio
     assert [item.title for item in page.items] == ["A"]
 
 
-def test_resource_deletion_tombstones_the_resource_and_logs_its_audit_after_commit(library_session, caplog) -> None:
+def test_resource_deletion_tombstones_the_resource_and_logs_its_audit_after_commit(library_session, monkeypatch) -> None:
     """``rag_library_audit`` was dropped in M8.2: each action is one
-    ``rag.library.audit`` log line, emitted only once its transaction commits."""
-    import logging
+    ``library_audit`` safe event, emitted only once its transaction commits."""
+    import scr.stores.library.audit_log as audit_log
 
-    caplog.set_level(logging.INFO, logger="rag.library.audit")
+    emitted: list[dict[str, object]] = []
+    monkeypatch.setattr(audit_log, "log_metric", lambda event, **fields: emitted.append({"event": event, **fields}) or True)
     session = library_session
     actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
     repository = LibraryRepository(session)
@@ -418,14 +419,14 @@ def test_resource_deletion_tombstones_the_resource_and_logs_its_audit_after_comm
     repository.finalize_resource_deletion(resource_id=resource.id)
     tombstone = session.get(RagLibraryResource, resource.id)
     assert tombstone is not None and tombstone.publication_state == "deleted"
-    assert not [record for record in caplog.records if record.name == "rag.library.audit"], "logged before commit"
+    assert emitted == [], "logged before commit"
     session.commit()
-    lines = [record.getMessage() for record in caplog.records if record.name == "rag.library.audit"]
-    assert {line.split()[1] for line in lines} >= {
-        "action=resource_created", "action=version_staged", "action=resource_deletion_requested",
+    assert {event["event"] for event in emitted} == {"library_audit"}
+    assert {event["audit_action"] for event in emitted} >= {
+        "resource_created", "version_staged", "resource_deletion_requested",
     }
-    assert all(f"resource_id={resource.id}" in line for line in lines)
-    assert not any("student" in line for line in lines), "the actor identity is never logged"
+    assert all(event["audit_resource_id"] == str(resource.id) for event in emitted)
+    assert not any("student" in str(event) for event in emitted), "the actor identity is never logged"
     with pytest.raises(LibraryNotFound):
         repository.get_resource_metadata(actor=actor, resource_id=resource.id)
 

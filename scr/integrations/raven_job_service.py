@@ -23,7 +23,7 @@ import random
 import re
 import time
 from functools import partial
-from typing import Any, Awaitable, Callable, Iterator, Sequence
+from typing import Any, Awaitable, Callable, Iterator, Mapping, Sequence
 from uuid import UUID, uuid4
 
 import anyio
@@ -1913,7 +1913,9 @@ class NativeRavenJobGenerationHandler:
         operation = getattr(self._native_store_factory(), method, None)
         if not callable(operation):
             raise NativeRavenGenerationError("native job store operation is unavailable")
-        return await anyio.to_thread.run_sync(partial(operation, **kwargs))
+        result = await anyio.to_thread.run_sync(partial(operation, **kwargs))
+        _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
+        return result
 
     async def _superseded_native_reply_message_ids(
         self, *, access: StudentAccessContext, job: Any
@@ -2276,7 +2278,11 @@ class NativeRavenJobGenerationHandler:
                     native_ref=RavenMessageRef(owner_user_id=terminal.owner_user_id, site=terminal.site, channel_id=terminal.conversation_channel_id, message_id=terminal.message_id),
                     native_source_revision=getattr(job, "source_revision", 0),
                     kind="summary", configured_model=self._chat._settings.medmo_model, owner=access,
-                    logical_request_id=f"{job.id}:chunk:{index}", prompt_version="raven-native-summary-v1",
+                    # The job id, so every chunk's run is filed under the
+                    # summary job's trace (a ``<job>:chunk:<n>`` key was not a
+                    # UUID and its facts were dropped).  Chunks are ordered
+                    # by their start time in the trace.
+                    logical_request_id=str(job.id), prompt_version="raven-native-summary-v1",
                 ),
             )
             if result is None:
@@ -2509,7 +2515,9 @@ class NativeRavenJobGenerationHandler:
                         repository = RagChatJobRepository(session)
                     return getattr(repository, method)(**kwargs)
 
-        return await anyio.to_thread.run_sync(invoke)
+        result = await anyio.to_thread.run_sync(invoke)
+        _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
+        return result
 
     def _load_native_memory(self, *, access: StudentAccessContext, site: str, channel_id: str) -> Any:
         from scr.DB.crud.memory import ChatMemoryRepository
@@ -3005,7 +3013,9 @@ class RavenJobDispatcher:
         One synchronous ``put_nowait``: it cannot block delivery, and a sink
         failure is swallowed because a lost trace is acceptable and a failed
         delivery bookkeeping step is not.  The delivered receipt is the
-        job-completion point, so one question yields one trace rooted at it.
+        completion point of a delivered answer; every other terminal
+        transition (a failed or uncertain job, a finished title or summary)
+        is submitted by ``_submit_trace_after_transition`` (M8.2).
         """
 
         try:
@@ -3035,7 +3045,9 @@ class RavenJobDispatcher:
                 with session.begin():
                     return getattr(self._repository(session), method)(**kwargs)
 
-        return await anyio.to_thread.run_sync(invoke)
+        result = await anyio.to_thread.run_sync(invoke)
+        _submit_trace_after_transition(getattr(self, "_trace_sink", None), method, kwargs, result)
+        return result
 
     @contextmanager
     def _job_execution_span(self, job: Any, name: str) -> Iterator[None]:
@@ -3457,6 +3469,51 @@ async def _generate_with_telemetry(
         )
     from scr.integrations.raven_chat_service import _generate_with_telemetry as generate_answer
     return await generate_answer(llm, **arguments)
+
+
+#: Job transitions after which no model call and no delivery follows for that
+#: job (M8.2 review).  ``model_runs`` used to keep every call, whatever its
+#: outcome; the in-process facts are exported only when the job is handed to
+#: the trace sink, and before this only a delivered answer was.  Each of these
+#: is submitted once, right after its transaction commits, so a failed or
+#: uncertain answer and every title or summary call reach the trace too.
+#: ``skip_native_summary_if_fenced`` (no model call) and the bulk
+#: ``quarantine_expired_generations`` (no job id) are deliberately absent.
+_TRACE_TERMINAL_TRANSITIONS = frozenset({
+    "mark_ambiguous_failure",
+    "fail_generation_terminal",
+    "fail_pre_dispatch",
+    "fail_delivery_terminal",
+    "complete_native_title_if_fenced",
+    "complete_native_summary_if_fenced",
+})
+#: Requeues that end the job when the durable pre-dispatch budget is spent.
+_TRACE_TERMINAL_WHEN_EXHAUSTED = frozenset({"reschedule_pre_dispatch", "reschedule_known_rejection"})
+#: Budget/deadline checks that fail the job when they return ``True``.
+_TRACE_TERMINAL_WHEN_TRUE = frozenset({
+    "fail_pre_dispatch_if_budget_exhausted",
+    "fail_native_library_pre_dispatch_if_deadline_exhausted",
+})
+
+
+def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, Any], result: Any) -> None:
+    """Hand a job that just reached a terminal state to the trace sink.
+
+    One ``put_nowait`` (``JobTraceSink.submit_job_completed``): it never
+    blocks or raises.  With tracing disabled the null sink drops it.
+    """
+
+    try:
+        terminal = (
+            method in _TRACE_TERMINAL_TRANSITIONS
+            or (method in _TRACE_TERMINAL_WHEN_EXHAUSTED and result is PreDispatchRescheduleResult.EXHAUSTED)
+            or (method in _TRACE_TERMINAL_WHEN_TRUE and result is True)
+        )
+        job_id = kwargs.get("job_id")
+        if terminal and job_id is not None:
+            sink.submit_job_completed(job_id)
+    except Exception:
+        pass
 
 
 def _safe_failure_kind(error: BaseException) -> str:

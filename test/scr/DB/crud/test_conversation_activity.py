@@ -144,6 +144,35 @@ def test_the_event_ledger_forgets_an_uncommitted_admission_and_evicts_oldest_fir
         NativeConversationEventLedger(max_entries=0)
 
 
+def test_the_replay_and_rate_guarantees_are_process_local() -> None:
+    """M8.2 review, pinned on purpose: the 409/429 rules hold within one
+    ledger only.  A restarted API process (or a second replica) starts with an
+    empty ledger, so a replayed ``open`` is ``recorded`` again -- which is why
+    wake-on-open keeps its own per-conversation cooldown -- and a full bucket
+    in one process is not full in another."""
+
+    reference = _reference("thread-restart")
+    first_process, restarted = NativeConversationEventLedger(), NativeConversationEventLedger()
+    opened = NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="open")
+    assert first_process.admit(reference=reference, payload=opened, bucket=_BUCKET)[0] == "recorded"
+    assert first_process.admit(reference=reference, payload=opened, bucket=_BUCKET)[0] == "deduplicated"
+    assert restarted.admit(reference=reference, payload=opened, bucket=_BUCKET) == ("recorded", opened.event_id)
+    conflicting = NativeChatEventCreate(event_id=opened.event_id, ui_session_id=uuid4(), event_type="blur")
+    with pytest.raises(ConversationActivityConflict):
+        first_process.admit(reference=reference, payload=conflicting, bucket=_BUCKET)
+    assert NativeConversationEventLedger().admit(reference=reference, payload=conflicting, bucket=_BUCKET)[0] == "recorded"
+    for _ in range(NATIVE_EVENT_BUCKET_CAPACITY - 1):
+        first_process.admit(
+            reference=reference,
+            payload=NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="open"),
+            bucket=_BUCKET,
+        )
+    extra = NativeChatEventCreate(event_id=uuid4(), ui_session_id=uuid4(), event_type="open")
+    with pytest.raises(ConversationActivityRateLimited):
+        first_process.admit(reference=reference, payload=extra, bucket=_BUCKET)
+    assert restarted.admit(reference=reference, payload=extra, bucket=_BUCKET)[0] == "recorded"
+
+
 @pytest.mark.non_rag_mariadb
 def test_native_feedback_writer_commits_only_a_verified_delivered_assistant_reply(migrated_native_schema) -> None:
     from scr.DB.crud.answer_read_model import AnswerReadModel, DeliveredAnswerNotFound

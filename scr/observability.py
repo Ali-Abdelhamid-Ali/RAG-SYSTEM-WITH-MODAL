@@ -32,7 +32,7 @@ _SCHEMA_VERSION = "1"
 _SERVICE_NAME = "raven"
 _ENVIRONMENT = "unknown"
 _REDACTED = "[redacted]"
-_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "medmo_gateway", "medmo_generation", "paid_call", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
+_EVENTS = frozenset({"ingestion_stage", "ingestion_completed", "ingestion_failed", "library_audit", "medmo_gateway", "medmo_generation", "paid_call", "qdrant_search", "reranker", "stage_begin", "stage_end", "stage_failure"})
 _STAGES = frozenset({"accepted", "admission", "analytics_bind", "analytics_finish", "analytics_reconcile", "analytics_start", "callback", "claimed", "cleanup", "chunking", "delivery", "dispatch", "embedding", "extraction", "first_content_received", "first_transport_byte", "generation", "http_request", "indexing", "job_accept", "job_delivery", "job_generation", "library_retrieval", "memory_write", "metadata_event", "metadata_feedback", "neighbor_lookup", "pending", "preparing", "qdrant_query", "query_embedding", "query_rewrite", "queued", "readiness", "rerank", "response_headers", "retry", "sql_connection_acquire", "sql_pool_wait", "sql_query", "sql_transaction", "sql_transaction_scope", "stream", "stream_closed", "unknown", "upstream_headers", "upstream_response", "body_received"})
 _OUTCOMES = frozenset({"success", "failure", "cancelled"})
 _STATUSES = frozenset({"accepted", "answered", "cancelled", "claimed", "deduplicated", "delivered", "failed", "generating", "pending", "ready", "recorded", "uncertain"})
@@ -67,6 +67,14 @@ _APP_CODE_ROOT = Path(__file__).resolve().parent
 _ERROR_MODULE = re.compile(r"^scr(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _ERROR_LOCATION_FIELDS = frozenset({"error_module", "error_function", "error_line"})
 _SAFE_FIELDS = _SAFE_FIELDS | _ERROR_LOCATION_FIELDS
+# M8.2 (2026-10-12): the ``library_audit`` event replaces the dropped
+# ``rag_library_audit`` table (``scr/stores/library/audit_log.py``).  The ids
+# are prefixed so they never collide with the trace vocabulary's own
+# ``resource_id``/``version_id`` (``scr/trace_redaction.py``).  No actor field.
+_AUDIT_ACTION = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
+_CANONICAL_UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_AUDIT_UUID_FIELDS = frozenset({"audit_resource_id", "audit_version_id", "audit_node_id"})
+_SAFE_FIELDS = _SAFE_FIELDS | _AUDIT_UUID_FIELDS | {"audit_action"}
 _MAX_ERROR_FRAMES = 64
 
 
@@ -529,6 +537,10 @@ def _safe_scalar(key: str, value: Any) -> int | str | bool | None:
         return value if isinstance(value, str) and _SAFE_OPAQUE_ID.fullmatch(value) else _REDACTED
     if key in {"has_image", "cache_hit"}:
         return value if isinstance(value, bool) else None
+    if key == "audit_action":
+        return value if isinstance(value, str) and _AUDIT_ACTION.fullmatch(value) else _REDACTED
+    if key in _AUDIT_UUID_FIELDS:
+        return value if isinstance(value, str) and _CANONICAL_UUID.fullmatch(value) else _REDACTED
     return _REDACTED
 
 

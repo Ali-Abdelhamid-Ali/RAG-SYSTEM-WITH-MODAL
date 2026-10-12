@@ -15,10 +15,8 @@ from scr.stores.library.evaluation import (
     load_frozen_cases,
     reserved_ui_case_ids,
     load_frozen_provenance_contract,
-    reserve_ui_evaluation_case,
 )
 from scr.stores.library.evaluation_entrypoint import (
-    load_verified_evaluation_runtime_policy,
     preflight_isolated_evaluation,
     run_isolated_evaluation,
     run_isolated_query_rewrite_evaluation,
@@ -82,7 +80,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--reserve-ui-case", metavar="ID",
-        help="durably reserve one verified UI send before the user presses Send",
+        help=(
+            "retired in M8.2 (2026-10-12): a reservation could only be closed by "
+            "--import-ui-evidence, which is retired; always refuses"
+        ),
     )
     parser.add_argument(
         "--import-ui-evidence", type=Path,
@@ -184,7 +185,14 @@ def main(argv: list[str] | None = None) -> int:
         _parser().error("--case-id may not be repeated")
     if args.mapping is None and not args.rewrite_only:
         _parser().error("--mapping is required unless --rewrite-only is used")
-    if args.execute or args.reserve_ui_case or (args.retrieve_only and (args.capture_retrieval or os.getenv("RAVEN_EVALUATION_RETRIEVAL") == "1")) or (args.rewrite_only and os.getenv("RAVEN_EVALUATION_QUERY_REWRITE") == "1"):
+    if args.reserve_ui_case:
+        # A reservation is closed only by importing the case's durable UI
+        # evidence, and that importer read ``model_runs``, dropped in M8.2
+        # (2026-10-12).  Reserving now would leave a dispatch reservation
+        # nothing can ever settle, so refuse before any budget or runtime.
+        print(json.dumps({"status": "ui_reservation_retired"}))
+        return 2
+    if args.execute or (args.retrieve_only and (args.capture_retrieval or os.getenv("RAVEN_EVALUATION_RETRIEVAL") == "1")) or (args.rewrite_only and os.getenv("RAVEN_EVALUATION_QUERY_REWRITE") == "1"):
         try:
             require_configured_v2_budget()
         except BudgetRefused:
@@ -240,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"status": "source_version_mapping_incomplete"}))
             return 2
     ui_ids = reserved_ui_case_ids(cases)
-    if (args.reserve_ui_case and args.reserve_ui_case not in ui_ids) or set(args.case_id) & ui_ids:
+    if set(args.case_id) & ui_ids:
         print(json.dumps({"status": "invalid_dispatch_case"}))
         return 2
     ordinary_retrieval_case_ids = (
@@ -256,30 +264,6 @@ def main(argv: list[str] | None = None) -> int:
         ):
             print(json.dumps({"status": "invalid_retrieval_case"}))
             return 2
-    if args.reserve_ui_case:
-        try:
-            runtime_policy = load_verified_evaluation_runtime_policy()
-            mapping.require_runtime_policy(runtime_policy)
-            case = next(item for item in cases if item.case_id == args.reserve_ui_case)
-            provenance = load_frozen_provenance_contract(
-                chunk_map_path=_chunks, source_manifest_path=_sources,
-                expected_chunk_map_version=_chunk_map_version, expected_chunk_map_sha256=_chunk_map_sha256,
-                expected_source_manifest_version=_source_manifest_version,
-                expected_source_manifest_sha256=_source_manifest_sha256,
-            )
-            report = reserve_ui_evaluation_case(
-                dataset_path=_dataset, expected_dataset_version=_version, expected_dataset_sha256=_sha256,
-                artifact_path=args.artifact, case_id=args.reserve_ui_case,
-                collection_policy_version=mapping.collection_policy_version,
-                provenance_contract=provenance, expected_selection=mapping.selection_for_case(case),
-                expected_private_versions=mapping.private_versions_for_case(case),
-                runtime_policy=runtime_policy,
-            )
-        except (EvaluationContractError, StopIteration):
-            print(json.dumps({"status": "ui_reservation_failed"}))
-            return 2
-        print(json.dumps({"status": "ui_dispatch_reserved", "case_id": args.reserve_ui_case, "dataset_version": report["dataset_version"]}))
-        return 0
     if args.import_ui_evidence is not None:
         # The importer (``scr/stores/library/evaluation_ui_evidence.py``)
         # proved a UI case from its ``model_runs`` row: provider, model,

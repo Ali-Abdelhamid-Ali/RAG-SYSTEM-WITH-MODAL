@@ -14,6 +14,15 @@ outcome, model (configured and returned), prompt version, request parameters
 ``full`` trace mode), tokens, ``finish_reason``, latency, failure kind and
 upstream HTTP status.  With tracing disabled (the default) the recorder is
 handed the null sink and keeps nothing.
+
+When it is exported: every run is filed under its job id and leaves with that
+job's trace once the job reaches a terminal state -- a delivered answer at its
+receipt, and a failed or uncertain job, a finished title or a finished summary
+at that transition (``raven_job_service._submit_trace_after_transition``).
+What is not covered: facts are in memory only, so a dispatcher restart between
+a call and its job's terminal transition loses them (the trace still exports,
+without those runs), and a generation whose lease expires and is quarantined
+in bulk is not submitted.
 """
 
 from __future__ import annotations
@@ -25,7 +34,7 @@ from typing import Callable, Literal, Protocol
 from uuid import UUID
 
 from scr.DB.schemas.raven_provenance import RavenMessageRef
-from scr.trace_export import ModelRunFact
+from scr.trace_export import ModelRunFact, NullJobTraceSink
 
 
 # Query rewriting is an optional, separately ledgered model call.  It is not
@@ -148,7 +157,8 @@ class TraceModelRunRecorder:
 
     ``sink`` is the dispatcher's job-trace sink: anything with a
     ``record_model_run(job_id, fact)`` method (``BoundedJobTraceSink``).  The
-    null sink, or no sink, keeps nothing.  ``start`` never blocks a POST: it
+    null sink (tracing disabled), or no sink, disables the recorder outright:
+    no start time is noted and no fact is built.  ``start`` never blocks a POST: it
     only notes the wall-clock start.  ``finish`` builds one
     ``ModelRunFact`` and files it under ``logical_request_id`` (the job id).
     Neither ever raises; a lost trace fact is acceptable, a failed answer is
@@ -156,7 +166,9 @@ class TraceModelRunRecorder:
     """
 
     def __init__(self, sink: object | None = None, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
-        record = getattr(sink, "record_model_run", None)
+        # The null sink accepts a fact and drops it; building one per call
+        # (prompt messages included) only to drop it is wasted work.
+        record = None if sink is None or isinstance(sink, NullJobTraceSink) else getattr(sink, "record_model_run", None)
         self._record = record if callable(record) else None
         self._clock = clock
         self._lock = threading.Lock()

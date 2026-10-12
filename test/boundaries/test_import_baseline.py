@@ -26,6 +26,8 @@ from test.boundaries.baseline import (
 )
 from test.inventory.non_rag_inventory import (
     BOUNDARY_RULES,
+    BUSINESS_MODULES,
+    BUSINESS_SLICE_PAIR_COUNT,
     RULE_BUSINESS_SLICE_CYCLE,
     RULE_MONOLITH_PACKAGE_CYCLE,
 )
@@ -159,8 +161,11 @@ def test_the_baseline_records_the_slice_cycle_figure_and_ratchets_it() -> None:
     packages = baseline["contracts"][RULE_MONOLITH_PACKAGE_CYCLE]
     # The headline states the recorded slice figure itself, so a burn-down
     # that forgets to restate it fails here instead of leaving a stale claim.
+    # The denominator follows the declared slices: 15 for P1's six, 10 since
+    # ``analytics`` was retired in M8.2 (2026-10-12).
+    assert BUSINESS_SLICE_PAIR_COUNT == len(BUSINESS_MODULES) * (len(BUSINESS_MODULES) - 1) // 2
     assert baseline["headline_measurement"].startswith(
-        f"{slices['count']} of the 15 possible business-slice pairs are mutually circular"
+        f"{slices['count']} of the {BUSINESS_SLICE_PAIR_COUNT} possible business-slice pairs are mutually circular"
     )
     # The pairs themselves are named, so a burn-down shows which one went.
     assert all(" <-> " in pair for pair in slices["module_pairs"])

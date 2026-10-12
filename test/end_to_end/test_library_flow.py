@@ -181,8 +181,9 @@ def _cleanup_fixture_schema(engine) -> None:
     with engine.begin() as connection:
         identities = {"a": _STUDENT_A, "b": _STUDENT_B, "m": _MODERATOR}
         # Remove only library artifacts whose actor is one of this test's three
-        # deterministic marker identities.
-        connection.execute(text("DELETE FROM rag_library_audit WHERE actor_user_id IN (:a,:b,:m)"), identities)
+        # deterministic marker identities.  ``rag_library_audit`` was dropped
+        # in M8.2 (audit events are log lines now), so there is no audit row
+        # to clear and the table does not exist at the migrated head.
         connection.execute(text("DELETE FROM rag_library_resources WHERE created_by_user_id IN (:a,:b,:m)"), identities)
         connection.execute(text("DELETE FROM rag_library_nodes WHERE local_alias = :chapter"), {"chapter": _CHAPTER})
         connection.execute(text("DELETE FROM rag_library_nodes WHERE local_alias = :course"), {"course": f"course:{_MARKER}"})

@@ -54,37 +54,27 @@ def test_module_entrypoint_help_does_not_require_pythonpath() -> None:
     assert "frozen isolated public ophthalmology evaluation" in completed.stdout
 
 
-def test_cli_reserves_a_ui_case_with_frozen_mapping_without_opening_runtime(
+def test_cli_ui_case_reservation_is_retired_before_any_budget_or_runtime(
     tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    artifact = tmp_path / "restricted" / "ledger.json"
-    monkeypatch.setattr("tools.run_ophthalmology_evaluation.require_configured_v2_budget", lambda: tmp_path / "approved.json")
-    monkeypatch.setenv("RAVEN_EVALUATION_BUDGET_PATH", str(tmp_path / "budget.json"))
-    mapping = tmp_path / "mapping.json"
-    mapping.write_text(json.dumps({
-        "owner_user_id": "evaluation.fixture@example.invalid", "site": "library-e2e.test", "channel_id": "evaluation-channel",
-        "source_bindings_by_version": {"33333333-3333-3333-3333-333333333333": {
-            "resource_id": "22222222-2222-2222-2222-222222222222", "source_id": "nei-public-source", "original_digest": "a" * 64,
-        }},
-        "default_selection": {"course_ref": "course/" + "a" * 64},
-        "selections_by_case": {"oph-v1-001": {"course_ref": "course/" + "a" * 64}},
-        "injected_controls_by_case": {"oph-v1-001": {
-            "resource_id": "22222222-2222-2222-2222-222222222222", "version_id": "33333333-3333-3333-3333-333333333333",
-            "chunk_index": 0, "collection_name": "student_materials",
-        }},
-    }), encoding="utf-8")
+    """M8.2 review: a reservation was closed only by ``--import-ui-evidence``,
+    which read the dropped ``model_runs``.  A reservation nothing can settle
+    is refused; the flag stays so a documented command fails loudly."""
 
+    import tools.run_ophthalmology_evaluation as tool
+
+    assert not hasattr(tool, "reserve_ui_evaluation_case")
+    assert not hasattr(tool, "load_verified_evaluation_runtime_policy")
     monkeypatch.setattr(
-        "tools.run_ophthalmology_evaluation.load_verified_evaluation_runtime_policy",
-        lambda: {"fingerprint": "a" * 64, "policy": {"collection_policy_version": "qdrant-v1"}},
+        "tools.run_ophthalmology_evaluation.require_configured_v2_budget",
+        lambda: pytest.fail("a retired reservation must not read the budget"),
     )
-    assert main(["--mapping", str(mapping), "--artifact", str(artifact), "--reserve-ui-case", "oph-v1-013"]) == 0
-
-    assert json.loads(capsys.readouterr().out) == {
-        "status": "ui_dispatch_reserved",
-        "case_id": "oph-v1-013",
-        "dataset_version": "ophthalmology-eval-v1.7",
-    }
+    artifact = tmp_path / "restricted" / "ledger.json"
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text("{}", encoding="utf-8")
+    assert main(["--mapping", str(mapping), "--artifact", str(artifact), "--reserve-ui-case", "oph-v1-013"]) == 2
+    assert json.loads(capsys.readouterr().out) == {"status": "ui_reservation_retired"}
+    assert not artifact.exists()
 
 
 def test_cli_retrieval_only_requires_a_separate_explicit_network_arm(tmp_path: Path, capsys) -> None:
@@ -306,7 +296,7 @@ def test_frozen_validation_pack_local_only_no_clients_or_budget(capsys, monkeypa
     def forbidden(*args, **kwargs):
         pytest.fail("local dataset validation must not construct runtime or read budget")
     # ``create_session_factory`` left the tool with the UI-evidence importer (M8.2).
-    for name in ("require_configured_v2_budget", "preflight_isolated_evaluation", "load_verified_evaluation_runtime_policy"):
+    for name in ("require_configured_v2_budget", "preflight_isolated_evaluation"):
         monkeypatch.setattr("tools.run_ophthalmology_evaluation." + name, forbidden)
     assert main(_validation_args() + ["--validate-dataset"]) == 0
     assert json.loads(capsys.readouterr().out)["paid_approval"] is False
@@ -503,10 +493,6 @@ def test_ui_evidence_import_is_retired_and_reads_nothing(tmp_path: Path, capsys,
             "chunk_index": 0, "collection_name": "student_materials",
         }},
     }), encoding="utf-8")
-    monkeypatch.setattr(
-        "tools.run_ophthalmology_evaluation.load_verified_evaluation_runtime_policy",
-        lambda: pytest.fail("a retired import must not load the runtime policy"),
-    )
     evidence = tmp_path / "evidence.json"
     evidence.write_text("{}", encoding="utf-8")
     assert main([

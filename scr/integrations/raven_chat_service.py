@@ -1676,8 +1676,9 @@ def _with_actual_request_snapshot(
         if isinstance(content, str):
             text_content = content
         elif isinstance(content, list):
-            # Preserve only prompt text for durable analytics.  Image bytes/data
-            # URIs are deliberately never recorded in ModelRun snapshots.
+            # Preserve only prompt text for the in-process trace record.  Image
+            # bytes/data URIs are deliberately never recorded in model
+            # invocation snapshots.
             text_parts = [
                 part.get("text")
                 for part in content
