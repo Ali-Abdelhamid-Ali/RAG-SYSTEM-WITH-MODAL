@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import secrets
+import struct
 import time
 import uuid
 import warnings
@@ -323,7 +324,9 @@ def _validate_decoded_chat_image(decoded: bytes, declared_format: str) -> None:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(BytesIO(decoded)) as image:
+            # Only the declared format's plugin may parse the bytes: without
+            # ``formats`` pillow offers them to every registered plugin first.
+            with Image.open(BytesIO(decoded), formats=(declared_format,)) as image:
                 if image.format != declared_format:
                     raise ValueError("declared image type does not match decoded image")
                 width, height = image.size
@@ -334,7 +337,18 @@ def _validate_decoded_chat_image(decoded: bytes, declared_format: str) -> None:
                 if bool(getattr(image, "is_animated", False)) or getattr(image, "n_frames", 1) != 1:
                     raise ValueError("animated image formats are unsupported")
                 image.verify()
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning, OSError, UnidentifiedImageError, ValueError):
+    # pillow reports a corrupt chunk (bad CRC, a truncated IEND) as SyntaxError
+    # and a short chunk header as struct.error.  Both are the caller's bad
+    # image: a 400, never an unhandled 500 that reads as an uncertain upstream.
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        SyntaxError,
+        struct.error,
+        UnidentifiedImageError,
+        ValueError,
+    ):
         raise _error(
             400,
             "image_url must contain one valid static image within the 1638400-pixel processor limit",
