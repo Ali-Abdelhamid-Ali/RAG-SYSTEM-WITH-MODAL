@@ -1374,6 +1374,216 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
 })
 
+# M9.1 (MVP-2.4): the answer evaluation set, its export to simulation shards and the pure evaluator.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:parse_strict_document": (
+        "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+        "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_deeply_nested_set_is_refused_as_unparseable_not_raised",
+    ),
+    "tools/student_simulation/reports.py:title_digest": (
+        "test/tools/student_simulation/test_reports.py::test_title_digest_normalizes_whitespace_case_and_nfc",
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text",
+    ),
+    "tools/student_simulation/reports.py:displayed_title_digests": (
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_title_digests_follow_the_reported_labels_when_the_api_order_differs",
+    ),
+    "tools/answer_evaluation/evalset.py:load_evaluation_set": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_refusal_never_echoes_question_text_or_titles",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_set_question_ceiling_is_implied_by_the_conversation_bounds",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationQuestion._kind_and_behavior_agree": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_clarify_is_refused_for_an_in_source_question_by_its_own_rule",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationConversation._opens_with_a_fresh_question": (
+        "test/tools/answer_evaluation/test_evalset.py::test_a_follow_up_cannot_open_a_conversation",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationSet._file_wide_rules": (
+        "test/tools/answer_evaluation/test_evalset.py::test_file_wide_rules_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:MedicalReview._only_a_sample_is_reviewed": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:ExpectedSource._pages_are_positive": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:distribution": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:plan_distribution_violations": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:simulation_kind": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+    ),
+    "tools/answer_evaluation/evalset.py:set_fragments": (
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/export.py:build_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+        "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+        "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
+        "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused",
+    ),
+    "tools/answer_evaluation/export.py:derived_expect": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+        "test/tools/answer_evaluation/test_export.py::test_the_shard_expectations_load_as_the_simulations_own_expectations",
+    ),
+    "tools/answer_evaluation/export.py:render_shard": (
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+    ),
+    "tools/answer_evaluation/export.py:export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+    ),
+    "tools/answer_evaluation/export.py:prepare_export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+    ),
+    "tools/answer_evaluation/export.py:build_index": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+    ),
+    "tools/answer_evaluation/export.py:write_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_holding_other_files_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+        "test/tools/answer_evaluation/test_export.py::test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+        "test/tools/answer_evaluation/test_export.py::test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code",
+    ),
+    "tools/answer_evaluation/runs.py:load_shards_index": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable",
+    ),
+    "tools/answer_evaluation/runs.py:load_run": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_symlinked_run_directory_or_report_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_oversized_report_or_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_quality_rows_may_grow_without_breaking_the_reader",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_without_title_digests_is_accepted_as_null",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+        "test/tools/answer_evaluation/test_runs.py::test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/runs.py:bind_runs": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_clean_binding_returns_one_row_per_question",
+        "test/tools/answer_evaluation/test_runs.py::test_a_partial_set_of_runs_binds_only_what_ran",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_of_another_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_rows_must_be_exactly_the_shards_questions",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_the_same_shard_in_two_runs_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+    "tools/answer_evaluation/metrics.py:evaluate": (
+        "test/tools/answer_evaluation/test_metrics.py::test_perfect_rows_give_exact_figures_per_language_and_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+        "test/tools/answer_evaluation/test_metrics.py::test_unmeasured_displayed_sources_leave_the_gate_unmet",
+        "test/tools/answer_evaluation/test_metrics.py::test_provisional_follows_the_set_status",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_question_is_not_counted_as_a_violation",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:ratio": (
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+    ),
+    "tools/answer_evaluation/metrics.py:uncited_undeclared": (
+        "test/tools/answer_evaluation/test_metrics.py::test_uncited_and_undeclared_counts_only_unproven_declarations",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+    ),
+    "tools/answer_evaluation/metrics.py:citation_valid": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+    ),
+    "tools/answer_evaluation/metrics.py:source_hit": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:expected_digests": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+    ),
+    "tools/answer_evaluation/metrics.py:build_report": (
+        "test/tools/answer_evaluation/test_metrics.py::test_the_report_document_carries_the_set_and_runs",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+    ),
+    "tools/answer_evaluation/metrics.py:report_exempt": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/__main__.py:main": (
+        "test/tools/answer_evaluation/test___main__.py::test_validate_accepts_the_seed_and_prints_no_text",
+        "test/tools/answer_evaluation/test___main__.py::test_validate_refuses_a_broken_set_without_echoing_it",
+        "test/tools/answer_evaluation/test___main__.py::test_require_plan_distribution_makes_a_deviation_a_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_destination_outside_its_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_one_when_a_gate_fails",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_two_on_a_binding_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_most_questions_were_not_delivered",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_a_report_that_would_carry_question_words_is_refused_not_printed",
+        "test/tools/answer_evaluation/test___main__.py::test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_an_out_directory_outside_the_simulation_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_the_evaluator_imports_no_network_or_process_module",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_only_a_full_lowercase_hex_git_head_reaches_the_output",
+    ),
+    "tools/answer_evaluation/evalset.py:Source._titles_are_bounded": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly",
+    ),
+    "tools/answer_evaluation/metrics.py:behavior_matches": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/export.py:index_exempt": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+    ),
+    "tools/answer_evaluation/__main__.py:build_parser": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+    ),
+    "tools/answer_evaluation/runs.py:RunManifest.strict_quality": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+})
+
 # M5.3 (decision ق-ت): answers that are not from the selected sources.
 AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/schemas/native_library.py:strip_outside_sources_declarations": (

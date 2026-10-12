@@ -43,6 +43,8 @@ DISPATCHER_CONTAINER = "raven-isolated-api-rag-chat-native-dispatcher-1"
 GATEWAY_CONTAINER = "raven-isolated-api-raven-isolated-gateway-1"
 ANSWER_MARKER = "ANSWER-MARKER-7f3c"
 TITLE_MARKER = "TITLE-MARKER-9d1e"
+#: The second displayed citation's title: distinct, so the order of the title digests is observable.
+SECOND_TITLE_MARKER = "TITLE-MARKER-2b4a"
 SMOKE = load_question_file(DEFAULT_QUESTION_FILE)
 SMOKE_TEXTS = tuple(question.text for question in SMOKE.file.questions)
 
@@ -218,6 +220,7 @@ class World:
         keep_deleted_facts: bool = False,
         extra_message_ids: tuple[str, ...] = (),
         citation_label: str = "S1",
+        untitled_citation_label: str | None = None,
         visible: str = "normal",
         open_response: Any = None,
         title_source: str = "generated",
@@ -236,6 +239,8 @@ class World:
         self.keep_deleted_facts = keep_deleted_facts
         self.extra_message_ids = extra_message_ids
         self.citation_label = citation_label
+        #: When set, a third displayed citation with this label and no ``title`` key.
+        self.untitled_citation_label = untitled_citation_label
         #: ``normal``; ``no_job`` (the handoff never shows a job id); ``no_thread`` (a job id, never a thread).
         self.visible = visible
         #: Replaces the ``open`` event's ``{"status": "recorded"}`` when set.
@@ -347,11 +352,16 @@ class World:
             return 200, {"state": "available",
                          "terminal": {"outcome": "model", "finish_reason": "stop", "fallback_status": "none"}}
         if path == "/v1/raven/jobs/citations/reply":
-            return 200, {"state": "available", "citations": [
+            citations = [
                 {"label": self.citation_label, "title": TITLE_MARKER, "page_number_zero_based": None, "rank": 1,
                  "scope": "public"},
-                {"label": "S3", "title": TITLE_MARKER, "page_number_zero_based": 4, "rank": 2, "scope": "private"},
-            ]}
+                {"label": "S3", "title": SECOND_TITLE_MARKER, "page_number_zero_based": 4, "rank": 2,
+                 "scope": "private"},
+            ]
+            if self.untitled_citation_label is not None:
+                citations.append({"label": self.untitled_citation_label, "page_number_zero_based": 1, "rank": 3,
+                                  "scope": "public"})
+            return 200, {"state": "available", "citations": citations}
         if path == "/v1/raven/jobs/relevance/reply":
             return 200, {"state": "available", "sources": [
                 {"label": "S1", "reranker_relevance": 0.91, "reranker_relevance_transform": "sigmoid-v1"},

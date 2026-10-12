@@ -26,6 +26,7 @@ from test.tools.student_simulation._support import (
     DISPATCHER_CONTAINER,
     OWNER,
     PARENT,
+    SECOND_TITLE_MARKER,
     SMOKE_TEXTS,
     TITLE_MARKER,
     FakeModal,
@@ -48,6 +49,7 @@ from tools.student_simulation.driver import (
     run_simulation,
 )
 from tools.student_simulation.questions import question_fragments
+from tools.student_simulation.reports import title_digest
 
 STOP = ("app", "stop", "rag-query-path-inference", "--yes")
 
@@ -213,7 +215,7 @@ def test_no_output_contains_question_or_answer_text(tmp_path: Path, capsys: pyte
     outputs += [path.read_text(encoding="utf-8") for path in _report_dir(rig).iterdir()]
     assert len(outputs) == 7
     for output in outputs:
-        for forbidden in (ANSWER_MARKER, TITLE_MARKER, "MARKER", *SMOKE_TEXTS):
+        for forbidden in (ANSWER_MARKER, TITLE_MARKER, SECOND_TITLE_MARKER, "MARKER", *SMOKE_TEXTS):
             assert forbidden not in output
         assert not any("؀" <= character <= "ۿ" for character in output)
 
@@ -856,3 +858,32 @@ def test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run(tmp_
     assert rig.docker.calls == [] and rig.modal.calls == [] and rig.check.calls == 0
     assert oct(target.stat().st_mode & 0o777) == "0o755", "an existing directory must never be chmod-ed"
     assert not (target / ".run.lock").exists()
+
+
+def test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text(tmp_path: Path) -> None:
+    rig = build_rig(tmp_path)
+    assert _run(rig) == 0
+    quality = _reports(rig)["quality-report.json"]
+    expected = [title_digest(TITLE_MARKER), title_digest(SECOND_TITLE_MARKER)]
+    for row in quality["questions"]:
+        # The fake lists S1 (or the configured label) first and S3 second.
+        assert row["displayed_title_sha256"] == expected
+        assert len(row["displayed_title_sha256"]) == len(row["displayed_labels"])
+    for path in _report_dir(rig).iterdir():
+        text = path.read_text(encoding="utf-8")
+        assert TITLE_MARKER not in text and SECOND_TITLE_MARKER not in text
+
+
+def test_title_digests_follow_the_reported_labels_when_the_api_order_differs(tmp_path: Path) -> None:
+    # The API lists S5, S3 and an untitled S2; the report sorts the labels to S2, S3, S5,
+    # and each digest must stay with its own label (null for the item without a title).
+    rig = build_rig(tmp_path, world_options={"citation_label": "S5", "untitled_citation_label": "S2"})
+    _run(rig)
+    quality = _reports(rig)["quality-report.json"]
+    assert quality["questions"]
+    for row in quality["questions"]:
+        assert row["displayed_labels"] == ["S2", "S3", "S5"]
+        assert row["displayed_title_sha256"] == [None, title_digest(SECOND_TITLE_MARKER), title_digest(TITLE_MARKER)]
+    for path in _report_dir(rig).iterdir():
+        text = path.read_text(encoding="utf-8")
+        assert TITLE_MARKER not in text and SECOND_TITLE_MARKER not in text
