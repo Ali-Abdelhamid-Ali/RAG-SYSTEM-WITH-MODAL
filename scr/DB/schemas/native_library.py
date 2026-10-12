@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 import re
+from types import MappingProxyType
+from typing import Mapping
 from uuid import UUID
 
 from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINISH_REASONS, VALID_ANSWER_OUTCOMES
@@ -33,9 +35,81 @@ _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
-    "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-image-observation-v1",
+    "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
+    "raven-native-image-observation-v1",
 })
+# ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
+# instructions tell the model to answer from general knowledge without [S#].
+_OUTSIDE_SOURCES_PROMPT_VERSION = "raven-native-library-answer-v5"
+_OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
+_OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})
 _OBSERVATION_KINDS = frozenset({"visual_observation"})
+
+# M5.3 (decision ق-ت): the fixed line a library answer that displays no
+# citation starts with.  The service adds it, never the model, so the student
+# is told in the message itself that the answer is not from the selected
+# sources.  Neither text contains ``[S`` or a bracket, so it can never be read
+# as a citation marker.  Declared here, beside the decision it accompanies, so
+# the worker that writes it (via ``retrieval_context``) and the repository that
+# persists it (``crud/jobs.py``) read one value through imports they already
+# have.
+OUTSIDE_SOURCES_DECLARATIONS: Mapping[str, str] = MappingProxyType({
+    "ar": "تنبيه: هذه الإجابة ليست من المصادر المختارة، بل من المعرفة الطبية العامة؛ تحقّق منها في مراجع المقرّر.",
+    "en": (
+        "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+        "Check it against your course references."
+    ),
+})
+OUTSIDE_SOURCES_SEPARATOR = "\n\n"
+# Invisible format characters a copied declaration may carry in front of it:
+# zero-width space, non-joiner and joiner, word joiner and the BOM.  None is
+# whitespace to ``str.strip``, so each would hide a leading copy.
+_INVISIBLE_LEADING = "\u200b\u200c\u200d\u2060\ufeff"
+
+
+def _lstrip_blank(text: str) -> str:
+    """Remove leading whitespace and invisible format characters."""
+
+    stripped = text.lstrip()
+    while stripped and stripped[0] in _INVISIBLE_LEADING:
+        stripped = stripped[1:].lstrip()
+    return stripped
+
+
+def strip_outside_sources_declarations(text: str) -> str:
+    """Remove every fixed declaration, in either language, that opens ``text``.
+
+    The declaration reaches the model again through the conversation history,
+    so a model may copy it, in the other language, or in front of an answer
+    that does cite a source.  Only the service may declare an answer, so a
+    leading copy is removed before the rule runs.  Text that opens with no
+    declaration is returned unchanged (byte for byte).
+    """
+
+    if not isinstance(text, str):
+        raise ValueError("outside-sources answer text is invalid")
+    remainder = text
+    while True:
+        candidate = _lstrip_blank(remainder)
+        for declaration in OUTSIDE_SOURCES_DECLARATIONS.values():
+            if candidate.startswith(declaration):
+                remainder = _lstrip_blank(candidate[len(declaration):])
+                break
+        else:
+            return remainder
+
+
+def outside_sources_declared(content: str) -> bool:
+    """True when ``content`` is one fixed declaration, the separator and an answer."""
+
+    if not isinstance(content, str):
+        return False
+    for declaration in OUTSIDE_SOURCES_DECLARATIONS.values():
+        prefix = declaration + OUTSIDE_SOURCES_SEPARATOR
+        if content.startswith(prefix):
+            body = content[len(prefix):]
+            return bool(body.strip()) and strip_outside_sources_declarations(body) == body
+    return False
 
 
 def _course_ref(value: str) -> str:
@@ -375,6 +449,40 @@ class NativeAnswerDecision:
                 raise ValueError("unknown citation decision is invalid")
             if self.citation_status == "unknown_stripped_overflow" and self.unknown_citation_count != 20:
                 raise ValueError("overflow citation decision is invalid")
+            # M5.3 (decision ق-ت): from the v5 contract on, a library answer
+            # that displays no valid citation is ``outside_sources``, never
+            # ``model``.  Repeated here so a worker regression cannot store an
+            # uncited library answer without its declaration.  Plain chat
+            # (``raven-native-answer-v1``) and the image-only observation
+            # (``raven-native-image-observation-v1``) use other versions.
+            if self.prompt_version == _OUTSIDE_SOURCES_PROMPT_VERSION and (
+                self.valid_citation_count < 1 or self.source_count < 1
+            ):
+                raise ValueError("uncited v5 library answer must be outside_sources")
+        if self.outcome == "outside_sources":
+            # A completed model answer that displays no citation.  With no
+            # source sent (the general-knowledge prompt) it is the former
+            # ``no_context`` case; with sources sent, none was cited.
+            if (
+                self.finish_reason is None
+                or self.fallback_status not in _OUTSIDE_SOURCES_FALLBACK_STATUSES
+                or self.observation_kind is not None
+                or self.valid_citation_count != 0
+                or self.cited_sentence_count != 0
+                or self.prompt_version != _OUTSIDE_SOURCES_PROMPT_VERSION
+            ):
+                raise ValueError("outside-sources native answer decision is invalid")
+            general = self.source_count == 0
+            if general != (self.fallback_status == "no_context"):
+                raise ValueError("outside-sources native answer decision is invalid")
+            if general and (self.citation_status != "not_applicable" or self.unknown_citation_count != 0):
+                raise ValueError("outside-sources native answer decision is invalid")
+            if not general and (
+                self.citation_status not in _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES
+                or (self.citation_status == "missing") != (self.unknown_citation_count == 0)
+                or (self.citation_status == "unknown_stripped_overflow" and self.unknown_citation_count != 20)
+            ):
+                raise ValueError("outside-sources native answer decision is invalid")
         if self.observation_kind is not None and (
             self.outcome != "model"
             or self.citation_status != "not_applicable"

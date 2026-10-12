@@ -22,10 +22,10 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence, get_args
 
 from scr.gpu_modal.prepare2 import L4_USD_PER_SECOND, LIVE_SCALEDOWN_WINDOW_SECONDS
-from tools.student_simulation.questions import Expectations, contains_fragment
+from tools.student_simulation.questions import Expectations, Outcome, contains_fragment
 
 REPORT_SUBDIRECTORY = "student-simulation"
 COST_SCHEMA = "student-simulation-cost/1"
@@ -57,13 +57,17 @@ _OPAQUE_ID = re.compile(
 )
 _EXPECTATION_NAMES = ("outcome_in", "citations_state_in", "min_cited_labels", "max_cited_labels", "answer_language")
 
+#: The answer outcomes, read from the one harness copy (``questions.Outcome``,
+#: itself pinned to ``scr.DB.validation.AnswerOutcome`` by a set-equality test).
+OUTCOME_VALUES = frozenset(get_args(Outcome))
+
 #: Values the harness itself emits from closed sets.  An exact match is exempt
 #: from the question-word rule (an outcome named ``model`` must stay writable
 #: when a question happens to say "model"); everything else is checked.
 TEXT_FREE_VOCABULARY = frozenset({
     RECEIPT_NOTE, MODAL_SOURCE, MODAL_BASIS, COST_SCHEMA, QUALITY_SCHEMA, LATENCY_SCHEMA, MANIFEST_SCHEMA,
     "answer", "auxiliary", "embedding", "rerank",
-    "model", "no_context", "clarification", "unknown", "none", "mixed", "ar", "en",
+    *OUTCOME_VALUES, "unknown", "none", "mixed", "ar", "en",
     "stop", "length", "content_filter", "reranker_fallback", "rewrite_fallback",
     "available", "pending", "missing", "unavailable",
     "accepted", "claimed", "generating", "answered", "delivered", "failed", "cancelled", "uncertain",
@@ -520,7 +524,10 @@ def build_quality_report(
     rows = [question_quality(item) for item in observations]
     outcomes: dict[str, int] = {}
     for row in rows:
-        key = row["outcome"] if row["outcome"] in {"model", "no_context", "clarification"} else "unknown"
+        key = (
+            row["outcome"] if row["outcome"] in OUTCOME_VALUES
+            else "unknown"
+        )
         outcomes[key] = outcomes.get(key, 0) + 1
     with_cites = [row for row in rows if row["cited_labels"] is not None]
     expectation_failures = sum(

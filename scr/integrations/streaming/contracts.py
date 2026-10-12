@@ -96,6 +96,14 @@ class RavenStreamEvent(BaseModel):
             if self.finish_reason is not None or self.fallback_status != self.answer_outcome:
                 raise ValueError("no-context terminal metadata is invalid")
             return self
+        if self.answer_outcome == "outside_sources":
+            # M5.3: a completed model answer that displays no citation.  It may
+            # be the general-knowledge answer to a no-context question, so
+            # ``no_context`` is its one extra fallback; never ``clarification``
+            # and never a visual observation (refused above).
+            if self.finish_reason not in _FINISH_REASONS or self.fallback_status == "clarification":
+                raise ValueError("outside-sources terminal metadata is invalid")
+            return self
         if self.finish_reason not in _FINISH_REASONS or self.fallback_status in {"no_context", "clarification"}:
             raise ValueError("model terminal metadata is invalid")
         return self

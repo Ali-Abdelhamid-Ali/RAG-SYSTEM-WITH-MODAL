@@ -27,6 +27,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from scr.shared.service_auth import ServicePurpose
+from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
 
 from . import _fakes
 from . import _harness as h
@@ -690,7 +691,14 @@ def job_status(ctx: JourneyContext) -> None:
     assert status["job_id"] == ctx.ids["job_a"] and status["status"] == "delivered"
     assert status["updated_at"].endswith("Z")
     terminal = status["terminal"]
-    assert terminal is not None and terminal["outcome"] in {"model", "no_context"}
+    assert terminal is not None and terminal["outcome"] in {"model", "outside_sources"}
+    # M5.3: the declaration is in the delivered text exactly when the outcome
+    # says the answer is not from the selected sources.
+    declared = _declared(ctx.ids["reply_text_a"])
+    assert declared == (terminal["outcome"] == "outside_sources"), (terminal, ctx.ids["reply_text_a"][:120])
+    if ctx.library:
+        # The default script cites the first source sent: a grounded answer.
+        assert terminal["outcome"] == "model" and not declared
     # Student B cannot read A's job, even naming A's channel under B's claims.
     other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
                  owner=h.STUDENT_B, channel=CHANNEL_A)
@@ -838,6 +846,12 @@ def reply_relevance(ctx: JourneyContext) -> None:
         assert set(source) & {"title", "text"} == set(), "relevance must stay label-only"
 
 
+def _declared(reply_text: str) -> bool:
+    """Whether a delivered reply opens with the M5.3 outside-sources declaration."""
+
+    return any(reply_text.startswith(text + "\n\n") for text in OUTSIDE_SOURCES_DECLARATIONS.values())
+
+
 @step("POST", "/v1/raven/jobs/terminal/reply")
 def reply_terminal(ctx: JourneyContext) -> None:
     result = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
@@ -845,6 +859,28 @@ def reply_terminal(ctx: JourneyContext) -> None:
     exact_keys(result, {"state", "terminal"})
     assert result["state"] == "available"
     exact_keys(result["terminal"], {"outcome", "finish_reason", "fallback_status"}, optional={"observation_kind"})
+    if ctx.library:
+        assert result["terminal"]["outcome"] == "model"
+        # M5.3 leg: a question the selected sources do not answer (the model
+        # cites none of what it was sent) is delivered under the declaration,
+        # its terminal says so, and it displays no source.
+        question = ctx.bridge.post(CHANNEL_A, "Which symptoms does congestion in heart failure cause?")
+        ctx.gateway.script.cite = "none"
+        try:
+            ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A,
+                                                     message_id=question.message_id, question=question.content,
+                                                     selection=True),
+                    owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+            ctx.api.settle()
+        finally:
+            ctx.gateway.script.cite = "first"
+        delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
+        assert delivered["reply"].startswith(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n"), delivered["reply"][:120]
+        outside = reply_body(h.STUDENT_A, CHANNEL_A, str(delivered["reply_message_id"]))
+        terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        assert terminal["state"] == "available" and terminal["terminal"]["outcome"] == "outside_sources", terminal
+        cited = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        assert cited == {"state": "available", "citations": []}, cited
     unknown = jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, "reply-does-not-exist"),
                    owner=h.STUDENT_A, channel=CHANNEL_A)
     if unknown.status_code == 200:

@@ -447,9 +447,13 @@ def test_native_library_followup_uses_production_store_epoch_with_summary(monkey
         calls = []
         def prepare(self, **kwargs):
             self.calls.append(kwargs)
+            # A model-free terminal keeps this memory-epoch test offline.
+            # Since M5.3 only the deterministic clarification route is
+            # model-free; a plain no-context result now calls the model once.
             return PreparedNativeLibraryContext(
                 RetrievalDecision(LibrarySelection("course/" + "a" * 64), (), "not_configured", True),
                 None, "No context in this offline fixture.", followup.content,
+                terminal_outcome="clarification",
             )
     context = Context()
     store = RagChatJobNativeStore(session_factory)
@@ -1944,26 +1948,119 @@ def test_native_acceptance_forwards_only_a_server_built_library_selection(monkey
     assert captured["library_selection"] is selection
 
 
-def test_native_library_no_context_persists_without_calling_provider(monkeypatch) -> None:
-    """A selected but empty scope yields a durable answer without a ModelRun."""
+def _run_m53_library_answer(
+    monkeypatch,
+    *,
+    raw: str | None,
+    question: str = "What is the retina?",
+    mode: str = "sourced",
+    structured: bool = False,
+):
+    """Drive one native answer for M5.3 without a database.
+
+    ``mode`` is ``sourced`` (one source ``S1`` in the prompt), ``general`` (no
+    excerpt matched: the real v5 general-knowledge prompt), ``no_prompt`` (a
+    no-context result missing that prompt), ``clarification`` (the
+    deterministic unresolved-reference route), ``image`` (no excerpt matched
+    and one verified image is selected; a general prompt is supplied anyway,
+    to prove the worker never uses it there), ``sourced_image`` (one source
+    ``S1`` and one verified image; the prompt is built by the real
+    ``build_source_grounded_prompt`` with the worker's instruction and the
+    selection's image flag, as ``prepare`` does), ``general_no_system`` (a
+    general prompt whose first message is not the system policy) or ``plain``
+    (no library selection at all).  ``raw=None`` makes any model call fail the
+    test.
+    """
     import asyncio
     from datetime import UTC, datetime
     from types import SimpleNamespace
     from uuid import uuid4
 
     import scr.integrations.raven_job_service as jobs
-    from scr.integrations.raven_native_source import VerifiedRavenSource
-    from scr.stores.library.retrieval_context import PreparedNativeLibraryContext, RetrievalDecision
-    from scr.stores.library.retrieval_context import LibrarySelection
+    from hashlib import sha256
 
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_multimodal import NativeImageAttachmentReference, VerifiedNativeImageAttachment
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
+        build_outside_sources_prompt, build_source_grounded_prompt, no_context_response,
+    )
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    if structured:
+        monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+        monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    else:
+        monkeypatch.delenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", raising=False)
+        monkeypatch.delenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", raising=False)
     now = datetime(2026, 10, 1, tzinfo=UTC)
     source = VerifiedRavenSource(
         owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
         conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
         channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
-        message_id="library-question", content="سؤال تجريبي", message_created_at=now,
-        role="user", source_key="b" * 64, source_revision=1,
+        message_id="m53-question", content=question, message_created_at=now,
+        role="user", source_key="9" * 64, source_revision=1,
     )
+    course_ref = "course/" + "a" * 64
+    library_source = LibrarySource(
+        label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref=course_ref,
+        chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+        collection_name="university_materials", chunk_index=0, page=1, score=0.9, text="Retina fact.",
+    )
+    language = "ar" if any("؀" <= character <= "ۿ" for character in question) else "en"
+    empty = RetrievalDecision(LibrarySelection(course_ref), (), "not_configured", True)
+
+    image_reference = NativeImageAttachmentReference(
+        attachment_id="m53-image", source_message_id=source.message_id, source_revision=source.source_revision,
+        server_handle="private-image", media_type="image/png", byte_size=3, sha256=sha256(b"png").hexdigest(),
+    )
+    verified_image = VerifiedNativeImageAttachment(reference=image_reference, content=b"png")
+
+    class Context:
+        _serving_context_tokens = 8_192
+        _max_answer_tokens = 512
+        calls: list[dict] = []
+
+        def prepare(self, **kwargs):
+            self.calls.append(kwargs)
+            if mode == "sourced_image":
+                decision = RetrievalDecision(LibrarySelection(course_ref), (library_source,), "not_configured", False)
+                prompt = build_source_grounded_prompt(
+                    question=question, decision=decision, prior_messages=kwargs["prior_messages"],
+                    max_answer_tokens=512,
+                    additional_system_instruction=kwargs["additional_system_instruction"],
+                    has_image=bool(NativeLibrarySelection.from_canonical_json(kwargs["selection_json"]).images),
+                )
+                return PreparedNativeLibraryContext(decision, prompt, None, question)
+            if mode == "general_no_system":
+                return PreparedNativeLibraryContext(
+                    empty, None, no_context_response(language=language), question,
+                    general_prompt=SourceGroundedPrompt(
+                        messages=(("user", question),), sources=(), max_answer_tokens=512, language=language,
+                    ),
+                )
+            if mode == "sourced":
+                prompt = SourceGroundedPrompt(
+                    messages=(("system", "source policy"), ("user", question)), sources=(library_source,),
+                    max_answer_tokens=512, language=language,
+                )
+                return PreparedNativeLibraryContext(
+                    RetrievalDecision(LibrarySelection(course_ref), (library_source,), "not_configured", False),
+                    prompt, None, question,
+                )
+            if mode == "clarification":
+                return PreparedNativeLibraryContext(
+                    empty, None, "Which condition or procedure are you referring to?", question,
+                    terminal_outcome="clarification",
+                )
+            return PreparedNativeLibraryContext(
+                empty, None, no_context_response(language=language), question,
+                general_prompt=None if mode == "no_prompt" else build_outside_sources_prompt(
+                    question=question, prior_messages=kwargs["prior_messages"], max_answer_tokens=512,
+                    additional_system_instruction=kwargs["additional_system_instruction"],
+                ),
+            )
 
     class History:
         def history_through_source(self, **_kwargs): return (source,)
@@ -1975,76 +2072,535 @@ def test_native_library_no_context_persists_without_calling_provider(monkeypatch
     class Leases:
         async def acquire(self, **_kwargs): return Lease()
 
-    class Context:
-        calls: list[dict[str, object]] = []
-        def prepare(self, **kwargs):
-            self.calls.append(kwargs)
-            return PreparedNativeLibraryContext(
-                decision=RetrievalDecision(LibrarySelection("course/" + "a" * 64), (), "not_configured", True),
-                prompt=None,
-                no_context_answer="لا أجد هذا الموضوع في المصادر المختارة.",
-                query="سؤال تجريبي",
-            )
+    generated: list[dict] = []
 
-    async def forbidden_model(*_args, **_kwargs):
-        raise AssertionError("no-context selection must not call the model")
+    async def fake_generate(_llm, **kwargs):
+        if raw is None:
+            raise AssertionError("this branch must not call the model")
+        generated.append(kwargs)
+        return ModelAnswer(text=raw, finish_reason="stop")
 
-    monkeypatch.setattr(jobs, "_generate_with_telemetry", forbidden_model)
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
     context = Context()
     handler = jobs.NativeRavenJobGenerationHandler(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(
             _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
-            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+            _settings=SimpleNamespace(
+                history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512,
+            ),
         ),
-        history_provider=History(), native_store_factory=lambda: SimpleNamespace(),
-        library_context_assembler=context,
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=context,
+        image_resolver=SimpleNamespace(read_verified_image=lambda **_kwargs: verified_image),
     )
     handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
-    calls: list[tuple[str, dict[str, object]]] = []
+    persisted: list[tuple[str, dict]] = []
+    recorded: list[dict] = []
+    previews: list[tuple[str, dict]] = []
+    calls: list[tuple[str, dict]] = []
 
-    async def repo_call(method: str, **kwargs):
+    async def repo_call(method, **kwargs):
         calls.append((method, kwargs))
 
-    async def native_call(method: str, **kwargs):
-        if method == "reconcile_native_persisted_answer": return False
-        if method == "persist_native_no_context_answer_if_fenced":
-            calls.append((method, kwargs)); return None
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer":
+            return False
+        if method in {"persist_native_answer_if_fenced", "persist_native_no_context_answer_if_fenced"}:
+            persisted.append((method, kwargs))
+            return None
         raise AssertionError(method)
 
+    async def record(**kwargs): recorded.append(kwargs)
     handler._repo_call = repo_call
     handler._native_call = native_call
+    handler._record_native_library_retrieval = record
+    handler._preview = lambda _job, event_type, **kwargs: previews.append((event_type, kwargs))
     job = SimpleNamespace(
         id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
         question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
         channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
-        rag_library_selection_json='{"chapter_refs":[],"course_ref":"course/' + "a" * 64 + '","private_resource_ids":[]}',
-        rag_library_selection_digest=None, rag_library_selection_version=1,
     )
-    # Use the schema digest rather than accepting an unchecked literal.
-    from scr.DB.schemas.native_library import NativeLibrarySelection
-    selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
-    job.rag_library_selection_json = selection.canonical_json
-    job.rag_library_selection_digest = selection.digest
-
+    if mode != "plain":
+        selection = NativeLibrarySelection.from_values(
+            course_ref=course_ref, images=(image_reference,) if mode in {"image", "sourced_image"} else (),
+        )
+        job.rag_library_selection_json = selection.canonical_json
+        job.rag_library_selection_digest = selection.digest
+        job.rag_library_selection_version = 1
     asyncio.run(handler._generate_answer(job))
-
-    assert context.calls and context.calls[0]["prior_messages"] == ()
-    assert len(calls) == 1
-    method, payload = calls[0]
-    assert method == "persist_native_no_context_answer_if_fenced"
-    assert payload | {"answer_decision": None} == {
-        "job_id": job.id,
-        "lease_fence": 1,
-        "access": StudentAccessContext(user_id="student-a", role="student", course_offering_ids=()),
-        "content": "لا أجد هذا الموضوع في المصادر المختارة.",
-        "answer_decision": None,
-    }
-    decision = payload["answer_decision"]
-    assert decision is not None
-    assert (decision.outcome, decision.finish_reason, decision.citation_status, decision.source_count, decision.fallback_status) == (
-        "no_context", None, "not_applicable", 0, "no_context",
+    return SimpleNamespace(
+        generated=generated, persisted=persisted, recorded=recorded, previews=previews, calls=calls,
+        context_calls=context.calls,
     )
+
+
+@pytest.mark.parametrize("structured", (False, True))
+@pytest.mark.parametrize("question,language", (("What is the retina?", "en"), ("ما وظيفة الشبكية؟", "ar")))
+def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration(
+    monkeypatch, structured, question, language,
+) -> None:
+    """Zero displayed citations: the stored, delivered and previewed text carries the declaration."""
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    model_text = "The retina converts light into neural signals."
+    raw = (
+        '{"kind":"insufficient_sources","text":"' + model_text + '","citations":[]}' if structured else model_text
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=raw, question=question, structured=structured)
+
+    expected = OUTSIDE_SOURCES_DECLARATIONS[language] + "\n\n" + model_text
+    assert len(run.generated) == 1
+    [(method, payload)] = run.persisted
+    assert method == "persist_native_answer_if_fenced"
+    assert payload["content"] == expected
+    assert payload["answer_reason"] == "model"
+    decision = payload["answer_decision"]
+    assert (decision.outcome, decision.citation_status, decision.valid_citation_count, decision.source_count) == (
+        "outside_sources", "missing", 0, 1,
+    )
+    assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
+        "none", "stop", "raven-native-library-answer-v5",
+    )
+    # Sentences are counted on the model's own text, not on the declaration.
+    assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
+    assert run.recorded[0]["cited_labels"] == ()
+    finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
+    assert finished == [{
+        "text": expected, "state": "answered", "answer_outcome": "outside_sources",
+        "finish_reason": "stop", "fallback_status": "none", "observation_kind": None,
+    }]
+    if structured:
+        # The reviewed structured contract tells the model how to return it.
+        assert "insufficient_sources with citations []" in run.context_calls[0]["additional_system_instruction"]
+
+
+def test_library_answer_citing_a_sent_source_has_no_declaration(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="The retina converts light [S1].")
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == "The retina converts light [S1]."
+    assert (payload["answer_decision"].outcome, payload["answer_decision"].citation_status) == ("model", "valid")
+    finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
+    assert (finished[0]["answer_outcome"], finished[0]["text"]) == ("model", "The retina converts light [S1].")
+
+
+def test_unknown_only_citations_are_stripped_then_declared_outside_sources(monkeypatch) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    run = _run_m53_library_answer(monkeypatch, raw="The retina converts light [S7].")
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nThe retina converts light ."
+    decision = payload["answer_decision"]
+    assert (decision.outcome, decision.citation_status, decision.unknown_citation_count) == (
+        "outside_sources", "unknown_stripped", 1,
+    )
+
+
+def test_structured_declared_but_unmarked_citations_are_outside_sources(monkeypatch) -> None:
+    """M5.8's declared-without-any-marker answer displays nothing, so it is declared."""
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    run = _run_m53_library_answer(
+        monkeypatch, raw='{"kind":"answer","text":"Light without markers.","citations":["S1"]}', structured=True,
+    )
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers."
+    assert payload["answer_decision"].outcome == "outside_sources"
+    assert run.recorded[0]["cited_labels"] == ()
+
+
+def test_a_model_written_declaration_is_not_repeated(monkeypatch) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    already = OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nThe retina converts light."
+    run = _run_m53_library_answer(monkeypatch, raw=already)
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == already
+    assert payload["answer_decision"].outcome == "outside_sources"
+
+
+@pytest.mark.parametrize("structured", (False, True))
+def test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration(
+    monkeypatch, structured,
+) -> None:
+    """No matching excerpt: one v5 general-knowledge call, declared, with no source recorded."""
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    model_text = "General answer about the retina."
+    raw = (
+        '{"kind":"insufficient_sources","text":"' + model_text + '","citations":[]}' if structured else model_text
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=raw, mode="general", structured=structured)
+
+    assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
+    assert len(run.generated) == 1
+    generation = run.generated[0]
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v5"
+    contents = "\n".join(message.content for message in generation["messages"])
+    assert "source_data_json" not in contents
+    assert "general medical knowledge" in generation["messages"][0].content
+    assert generation["messages"][-1].content.startswith("CURRENT QUESTION")
+    assert ("response_format" in generation) is structured
+    assert [method for method, _ in run.calls] == ["mark_generation_started"]
+    [(method, payload)] = run.persisted
+    assert method == "persist_native_answer_if_fenced"
+    assert payload["answer_reason"] == "model"
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+    decision = payload["answer_decision"]
+    assert (
+        decision.outcome, decision.citation_status, decision.fallback_status, decision.source_count,
+        decision.valid_citation_count, decision.unknown_citation_count, decision.finish_reason,
+    ) == ("outside_sources", "not_applicable", "no_context", 0, 0, 0, "stop")
+    assert run.recorded == []
+    finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
+    assert (finished[0]["answer_outcome"], finished[0]["fallback_status"]) == ("outside_sources", "no_context")
+
+
+def test_general_knowledge_answer_never_shows_a_marker_with_no_source(monkeypatch) -> None:
+    """No source was sent, so a free-text ``[S#]`` names nothing and is removed."""
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    run = _run_m53_library_answer(monkeypatch, raw="General answer [S1].", mode="general")
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer ."
+    assert payload["answer_decision"].unknown_citation_count == 0
+
+
+def test_native_library_no_context_without_a_general_prompt_fails_closed(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw=None, mode="no_prompt")
+
+    assert run.persisted == [] and run.generated == []
+    assert [method for method, _ in run.calls] == ["fail_pre_dispatch"]
+    assert run.calls[0][1]["failure_kind"] == "library_context_unavailable"
+
+
+def test_unresolved_reference_clarification_stays_model_free(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw=None, mode="clarification", question="What are its symptoms?")
+
+    [(method, payload)] = run.persisted
+    assert method == "persist_native_no_context_answer_if_fenced"
+    assert payload["content"] == "Which condition or procedure are you referring to?"
+    assert payload["answer_decision"].outcome == "clarification"
+
+
+def test_plain_chat_without_a_library_selection_is_never_declared(monkeypatch) -> None:
+    run = _run_m53_library_answer(monkeypatch, raw="A plain answer with no marker.", mode="plain")
+
+    assert run.context_calls == []
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == "A plain answer with no marker."
+    assert payload["answer_decision"].outcome == "model"
+    assert payload["answer_decision"].prompt_version == "raven-native-answer-v1"
+
+
+def test_a_declared_answer_over_the_byte_limit_fails_closed(monkeypatch) -> None:
+    """The 60,000-byte bound is checked again after the declaration is added."""
+    raw = "a" * 59_990
+    run = _run_m53_library_answer(monkeypatch, raw=raw)
+
+    assert run.persisted == [] and run.recorded[0]["cited_labels"] == ()
+    assert [method for method, _ in run.calls] == ["mark_generation_started", "mark_ambiguous_failure"]
+    assert run.calls[1][1]["failure_kind"] == "invalid_model_answer"
+    assert ("uncertain", {"state": "uncertain"}) in run.previews
+
+
+def test_native_answer_decision_for_outside_sources() -> None:
+    from types import SimpleNamespace
+
+    import scr.integrations.raven_job_service as jobs
+
+    sourced = SimpleNamespace(
+        decision=SimpleNamespace(threshold_status="configured", post_processing_status="reranker_fallback"),
+        prompt=SimpleNamespace(sources=(object(), object())), query_rewrite_status="deterministic_baseline",
+    )
+    general = SimpleNamespace(
+        decision=SimpleNamespace(threshold_status="not_configured", post_processing_status="vector_baseline"),
+        prompt=None, general_prompt=SimpleNamespace(sources=()), query_rewrite_status="rewrite_fallback",
+    )
+    missing = jobs._native_answer_decision(
+        outcome="outside_sources", prompt_version="raven-native-library-answer-v5", library_context=sourced,
+        citation_valid_count=0, citation_unknown_count=0, finish_reason=None,
+        answer_text="One sentence. Two sentences.",
+    )
+    overflow = jobs._native_answer_decision(
+        outcome="outside_sources", prompt_version="raven-native-library-answer-v5", library_context=sourced,
+        citation_valid_count=0, citation_unknown_count=20, citation_unknown_overflow=True, finish_reason="length",
+    )
+    no_context = jobs._native_answer_decision(
+        outcome="outside_sources", prompt_version="raven-native-library-answer-v5", library_context=general,
+        citation_valid_count=0, citation_unknown_count=0, finish_reason="stop", answer_text="General.",
+    )
+
+    assert (
+        missing.citation_status, missing.source_count, missing.fallback_status, missing.finish_reason,
+        missing.cited_sentence_count, missing.answer_sentence_count, missing.observation_kind,
+    ) == ("missing", 2, "reranker_fallback", "unknown", 0, 2, None)
+    assert (overflow.citation_status, overflow.unknown_citation_count) == ("unknown_stripped_overflow", 20)
+    assert (no_context.citation_status, no_context.source_count, no_context.fallback_status) == (
+        "not_applicable", 0, "no_context",
+    )
+    # The rewrite fallback is not reported for a general answer: no source was sent.
+    assert no_context.query_status == "rewrite_fallback"
+
+
+@pytest.mark.parametrize("structured", (False, True))
+def test_no_context_with_a_verified_image_keeps_the_visual_observation_path(monkeypatch, structured) -> None:
+    """Image, no excerpt: the image-observation contract, never the general prompt or the declaration.
+
+    The context deliberately carries a general prompt too, so the branch order
+    in the worker (image first) is what is proved here.
+    """
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    observation = "A circular bright area is visible."
+    raw = (
+        '{"kind":"visual_observation","text":"' + observation + '","citations":[]}' if structured else observation
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=raw, mode="image", structured=structured)
+
+    assert len(run.generated) == 1
+    generation = run.generated[0]
+    assert generation["invocation"].prompt_version == "raven-native-image-observation-v1"
+    system = generation["messages"][0].content
+    assert "general-knowledge" not in system and "general medical knowledge" not in system
+    assert generation["messages"][-1].image is not None
+    [(method, payload)] = run.persisted
+    assert method == "persist_native_answer_if_fenced"
+    assert payload["content"] == observation
+    assert not any(declaration in payload["content"] for declaration in OUTSIDE_SOURCES_DECLARATIONS.values())
+    decision = payload["answer_decision"]
+    assert (decision.outcome, decision.source_count, decision.prompt_version) == (
+        "model", 0, "raven-native-image-observation-v1",
+    )
+    assert decision.observation_kind == ("visual_observation" if structured else None)
+    assert run.recorded == []
+
+
+@pytest.mark.parametrize("structured", (False, True))
+def test_an_image_with_sources_never_sends_the_general_knowledge_rule(monkeypatch, structured) -> None:
+    """Image plus sources that do not support an answer: visible observations only.
+
+    The same limit as an image with no source (``_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION``):
+    the v5 general-knowledge rule must not reach the model next to a verified
+    image, in the prompt text or in the structured contract.  Mutation-checked:
+    building the structured header without ``has_image`` fails the structured
+    case, and building the prompt without the image flag fails both.
+    """
+    import json
+
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    observation = "A bright round area is visible."
+    raw = (
+        '{"kind":"insufficient_sources","text":' + json.dumps(observation) + ',"citations":[]}'
+        if structured else observation
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=raw, mode="sourced_image", structured=structured)
+
+    [generation] = run.generated
+    messages = generation["messages"]
+    system = messages[0].content
+    assert messages[0].role == "system"
+    assert "general-knowledge" not in system and "general medical knowledge" not in system
+    assert "describe only what the image shows" in system
+    if structured:
+        assert "describe only the visible image: no interpretation or diagnosis" in system
+    assert messages[-1].role == "user" and messages[-1].image is not None
+    assert sum(message.image is not None for message in messages) == 1
+    # The M5.3 rule itself is unchanged: no displayed citation is declared.
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + observation
+    assert payload["answer_decision"].outcome == "outside_sources"
+
+
+def test_the_image_structured_contract_carries_no_general_knowledge_rule() -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    with_image = jobs._native_library_additional_instruction(structured=True, has_image=True)
+    without_image = jobs._native_library_additional_instruction(structured=True, has_image=False)
+    assert "general-knowledge" not in with_image and "general knowledge" not in with_image
+    assert "no interpretation or diagnosis" in with_image
+    assert "general-knowledge answer" in without_image
+    # Never longer than the text rule, so the reviewed memory byte budget,
+    # sized by the largest header, does not shrink.
+    assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())
+
+
+def test_a_copied_declaration_behind_an_unknown_marker_fails_as_empty_citation_output(monkeypatch) -> None:
+    """``[S9] <declaration>``: the copy opens the text only once ``[S9]`` is stripped.
+
+    It is removed then too, so nothing is left: a terminal citation failure
+    with no stored answer, never the ``uncertain`` state a ``LibraryConflict``
+    from the declaration step would leave after the paid call.
+    """
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    for mode in ("sourced", "general"):
+        run = _run_m53_library_answer(monkeypatch, raw="[S9] " + OUTSIDE_SOURCES_DECLARATIONS["en"], mode=mode)
+
+        assert run.persisted == [] and run.recorded == []
+        assert [method for method, _ in run.calls] == ["mark_generation_started", "fail_generation_terminal"]
+        assert run.calls[1][1]["failure_kind"] == "invalid_library_citation_output"
+        assert ("failed", {"state": "failed"}) in run.previews
+
+
+def test_a_copied_declaration_behind_an_unknown_marker_and_an_answer_is_declared_once(monkeypatch) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    model_text = "The retina converts light."
+    for mode in ("sourced", "general"):
+        run = _run_m53_library_answer(
+            monkeypatch, raw="[S9] " + OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n" + model_text, mode=mode,
+        )
+
+        [(_method, payload)] = run.persisted
+        assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+        assert payload["answer_decision"].outcome == "outside_sources"
+
+
+@pytest.mark.parametrize("invisible", ("\u200b", "\ufeff", "\u200d\u2060", " \u200b\n"))
+def test_a_copied_declaration_behind_invisible_characters_is_declared_once(monkeypatch, invisible) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    model_text = "The retina converts light."
+    run = _run_m53_library_answer(
+        monkeypatch, raw=invisible + OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text,
+    )
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 1
+
+
+def test_a_structured_general_prompt_without_its_system_policy_fails_before_dispatch(monkeypatch) -> None:
+    """The structured contract needs the general prompt's system message; without it, no model call."""
+    run = _run_m53_library_answer(monkeypatch, raw=None, mode="general_no_system", structured=True)
+
+    assert run.persisted == [] and run.generated == []
+    assert [method for method, _ in run.calls] == ["fail_pre_dispatch"]
+    assert run.calls[0][1]["failure_kind"] == "library_context_unavailable"
+
+
+def test_the_visual_observation_contract_carries_no_general_knowledge_rule() -> None:
+    """Only the textual library contract may tell the model to answer from general knowledge."""
+    import scr.integrations.raven_job_service as jobs
+
+    textual = jobs._structured_answer_instruction()
+    visual = jobs._structured_answer_instruction(allow_visual_observation=True)
+    assert "general-knowledge answer" in textual
+    assert "general-knowledge" not in visual and "general knowledge" not in visual
+
+
+def test_a_general_answer_that_is_only_markers_fails_closed(monkeypatch) -> None:
+    """No source was sent; once its markers are removed nothing is left, so nothing is stored."""
+    run = _run_m53_library_answer(monkeypatch, raw="[S1] [S2]", mode="general")
+
+    assert run.persisted == [] and run.recorded == []
+    assert [method for method, _ in run.calls] == ["mark_generation_started", "fail_generation_terminal"]
+    assert run.calls[1][1]["failure_kind"] == "invalid_library_citation_output"
+    assert ("failed", {"state": "failed"}) in run.previews
+    assert not any(event == "generation_finished" for event, _ in run.previews)
+
+
+@pytest.mark.parametrize("copied", ("ar", "en"))
+@pytest.mark.parametrize("separator", ("\n\n", "\n", " "))
+def test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language(
+    monkeypatch, copied, separator,
+) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    model_text = "The retina converts light."
+    run = _run_m53_library_answer(
+        monkeypatch, raw=OUTSIDE_SOURCES_DECLARATIONS[copied] + separator + model_text,
+    )
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + model_text
+    assert sum(payload["content"].count(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values()) == 1
+    assert payload["answer_decision"].outcome == "outside_sources"
+    finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
+    assert finished[0]["text"] == payload["content"]
+
+
+@pytest.mark.parametrize("structured", (False, True))
+def test_a_model_copied_declaration_before_a_cited_answer_is_removed(monkeypatch, structured) -> None:
+    """A cited answer is ``model``; a copied declaration would contradict it, so it is removed."""
+    import json
+
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    cited = "The retina converts light [S1]."
+    text = OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n" + cited
+    raw = (
+        '{"kind":"answer","text":' + json.dumps(text) + ',"citations":["S1"]}' if structured else text
+    )
+    run = _run_m53_library_answer(monkeypatch, raw=raw, structured=structured)
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == cited
+    decision = payload["answer_decision"]
+    assert (decision.outcome, decision.citation_status, decision.valid_citation_count) == ("model", "valid", 1)
+    assert run.recorded[0]["cited_labels"] == ("S1",)
+    finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
+    assert (finished[0]["answer_outcome"], finished[0]["text"]) == ("model", cited)
+
+
+def test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer(monkeypatch) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    run = _run_m53_library_answer(monkeypatch, raw=OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n  ")
+
+    assert run.persisted == []
+    assert [method for method, _ in run.calls] == ["mark_generation_started", "mark_ambiguous_failure"]
+    assert run.calls[1][1]["failure_kind"] == "invalid_model_answer"
+
+
+def test_a_structured_clarification_with_sources_and_no_citation_is_declared_today(monkeypatch) -> None:
+    """Known limit, pinned so M9.1 measures it (open decision, see the M5.3 spec §5).
+
+    The rule is "zero displayed citations", whatever the structured ``kind``:
+    a model clarification sent with sources and citing none is stored as
+    ``outside_sources`` and opens with the general-knowledge declaration.
+    Exempting it changes the definition of decision ق-ت, so it is the user's
+    call; when it is made, this test is the one to change.
+    """
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    question = "Which chapter do you want to study?"
+    run = _run_m53_library_answer(
+        monkeypatch, raw='{"kind":"clarification","text":"' + question + '","citations":[]}', structured=True,
+    )
+
+    [(_method, payload)] = run.persisted
+    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + question
+    decision = payload["answer_decision"]
+    assert (decision.outcome, decision.citation_status, decision.source_count) == ("outside_sources", "missing", 1)
+
+
+def test_outside_sources_cannot_carry_a_visual_observation() -> None:
+    """The decision refuses it, so the worker's own guard is never the only one."""
+    from dataclasses import replace
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.schemas.native_library import NativeAnswerDecision
+    from types import SimpleNamespace
+
+    decision = jobs._native_answer_decision(
+        outcome="outside_sources", prompt_version="raven-native-library-answer-v5",
+        library_context=SimpleNamespace(decision=None, prompt=None, query_rewrite_status=None),
+        citation_valid_count=0, citation_unknown_count=0, finish_reason="stop",
+    )
+    assert decision.observation_kind is None
+    with pytest.raises(ValueError, match="outside-sources"):
+        replace(decision, observation_kind="visual_observation")
+    with pytest.raises(ValueError):
+        NativeAnswerDecision.from_canonical_json(
+            decision.canonical_json.replace('"citation_status"', '"observation_kind":"visual_observation","citation_status"')
+        )
 
 
 def test_native_library_non_transport_failure_is_terminal_and_never_calls_model(monkeypatch) -> None:
@@ -2522,7 +3078,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v4",
+            "none", "raven-native-library-answer-v5",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -2746,12 +3302,18 @@ def _run_two_source_answer(monkeypatch, *, raw: str, structured: bool, repo_call
     ("Light [S01, S02] [S2].", "Light [S01, S02] [S2].", ("S2",)),
 ])
 def test_free_text_answer_records_exactly_the_labels_it_shows_as_cited(monkeypatch, raw, delivered, cited) -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
     persisted, recorded, library_sources = _run_two_source_answer(monkeypatch, raw=raw, structured=False)
 
-    assert persisted[0]["content"] == delivered
+    # M5.3: an answer that displays no citation carries the declaration.
+    assert persisted[0]["content"] == (
+        delivered if cited else OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + delivered
+    )
     assert recorded[0]["sources"] == library_sources
     assert recorded[0]["cited_labels"] == cited
     decision = persisted[0]["answer_decision"]
+    assert decision.outcome == ("model" if cited else "outside_sources")
     assert decision.valid_citation_count == len(cited)
     assert decision.citation_status == (
         "unknown_stripped" if decision.unknown_citation_count else "valid" if cited else "missing"
@@ -2786,13 +3348,17 @@ def test_structured_answer_declaring_citations_without_any_inline_marker_display
     agrees with the display (``missing``, 0 valid), so an audit or a gate
     reading it cannot count this answer as cited.
     """
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
     persisted, recorded, _sources = _run_two_source_answer(
         monkeypatch, raw='{"kind":"answer","text":"Light without markers.","citations":["S1","S2"]}', structured=True,
     )
 
-    assert persisted[0]["content"] == "Light without markers."
+    # M5.3: nothing displayed as cited, so the delivered text is declared.
+    assert persisted[0]["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without markers."
     assert recorded[0]["cited_labels"] == ()
     decision = persisted[0]["answer_decision"]
+    assert decision.outcome == "outside_sources"
     assert decision.valid_citation_count == 0
     assert decision.citation_status == "missing"
     assert decision.cited_sentence_count == 0
@@ -3142,6 +3708,10 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
     assert "Return exactly one JSON object" in generated[0]["messages"][0].content
     assert "visual_observation" in generated[0]["messages"][0].content
     assert generated[0]["messages"][-1].image is verified_image
+    # M5.3: the general-knowledge rule belongs to the textual library
+    # contract only; an image without sources stays a visual observation.
+    assert "general-knowledge" not in generated[0]["messages"][0].content
+    assert "general-knowledge" not in jobs._structured_answer_instruction(allow_visual_observation=True)
     assert "JSON object" in Context.calls[0]["additional_system_instruction"]
     assert persisted[0]["content"] == "A circular bright area is visible."
     assert persisted[0]["answer_decision"].valid_citation_count == 0

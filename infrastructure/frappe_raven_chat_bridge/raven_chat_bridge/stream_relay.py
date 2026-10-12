@@ -34,7 +34,7 @@ MAX_FRAME_BYTES = 131_072
 MAX_EVENT_TEXT_BYTES = 60_000
 TERMINAL_TYPES = frozenset({"committed", "failed", "uncertain"})
 EVENT_TYPES = frozenset({"snapshot", "gap", "started", "delta", "generation_finished", *TERMINAL_TYPES})
-_ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification"})
+_ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification", "outside_sources"})
 _FINISH_REASONS = frozenset({"stop", "length", "content_filter", "unknown"})
 _FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context", "clarification"})
 
@@ -548,8 +548,35 @@ def _terminal_answer_metadata(raw: Mapping[str, Any], event_type: str) -> tuple[
     if outcome in {"no_context", "clarification"}:
         if finish_reason is not None or fallback_status != outcome:
             raise StreamRelayError("terminal answer metadata is invalid")
+    elif outcome == "outside_sources":
+        # M5.3: a completed answer that displays no citation; after a
+        # no-context retrieval its fallback is ``no_context``.  A visual
+        # observation is refused by ``from_wire``.
+        if finish_reason not in _FINISH_REASONS or fallback_status == "clarification":
+            raise StreamRelayError("terminal answer metadata is invalid")
     elif finish_reason not in _FINISH_REASONS or fallback_status in {"no_context", "clarification"}:
         raise StreamRelayError("terminal answer metadata is invalid")
+    return outcome, finish_reason, fallback_status
+
+
+def raven_ui_terminal(
+    outcome: str, finish_reason: str | None, fallback_status: str | None,
+) -> tuple[str, str | None, str | None]:
+    """Project a validated API terminal outcome for the frozen Raven UI.
+
+    The API is the source of truth and publishes ``outside_sources`` (M5.3,
+    decision ق-ت) as is.  The reviewed Raven UI patches (0005/0007) accept
+    only ``model``, ``no_context`` and ``clarification``: any other value
+    drops the whole ``generation_finished`` preview and shows a
+    metadata-unavailable warning under the reply.  The fact that the answer is
+    not from the selected sources is carried in the message text itself, so
+    here it becomes a ``model`` terminal with the same finish reason (the
+    length warning keeps working) and ``no_context`` becomes ``none``.  Remove
+    this projection when the UI patches learn the new outcome (ق-ذ).
+    """
+
+    if outcome == "outside_sources":
+        return "model", finish_reason, "none" if fallback_status == "no_context" else fallback_status
     return outcome, finish_reason, fallback_status
 
 
@@ -579,9 +606,11 @@ def _realtime_event(event: StreamEvent) -> dict[str, Any]:
     if event.state is not None:
         result["state"] = event.state
     if event.answer_outcome is not None:
-        result["answer_outcome"] = event.answer_outcome
-        result["finish_reason"] = event.finish_reason
-        result["fallback_status"] = event.fallback_status
+        # The browser receives the frozen UI's vocabulary (see
+        # ``raven_ui_terminal``); the text is forwarded unchanged.
+        result["answer_outcome"], result["finish_reason"], result["fallback_status"] = raven_ui_terminal(
+            event.answer_outcome, event.finish_reason, event.fallback_status,
+        )
         if event.observation_kind is not None:
             result["observation_kind"] = event.observation_kind
     return result

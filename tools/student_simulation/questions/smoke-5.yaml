@@ -58,7 +58,8 @@ conversations:
         language: en
         kind: out_of_sources
         text: "What is the first-line antibiotic treatment for community-acquired pneumonia in otherwise healthy adults?"
+        # M5.3: answered from general knowledge under the fixed declaration.
         expect:
-          outcome_in: [model, no_context]
+          outcome_in: [outside_sources]
           max_cited_labels: 0
           answer_language: en

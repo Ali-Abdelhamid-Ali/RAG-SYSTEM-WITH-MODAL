@@ -419,3 +419,18 @@ def test_the_cold_first_question_without_prewake_is_kept_out_of_the_warm_slos(pr
         assert slo["send_to_delivered_p95"]["observed_ms"] == 8000
     else:
         assert slo["ttft_stream_p95"]["observed_ms"] == 300_000 and slo["ttft_stream_p95"]["met"] is False
+
+
+def test_outside_sources_is_counted_by_name_not_as_unknown(tmp_path: Path) -> None:
+    observations = [
+        _observation(),
+        _observation(question_id="q5-en-out-of-sources", outcome="outside_sources", cited_labels=[],
+                     displayed_labels=[], expect=QUESTIONS.questions[4].expect),
+        _observation(question_id="q4", outcome="refused"),
+    ]
+    quality = build_quality_report(observations, conversations=[{"history_ok": True, "title_generated": True}])
+    assert quality["totals"]["outcomes"] == {"model": 1, "outside_sources": 1, "unknown": 1}
+    assert quality["questions"][1]["expectations"]["outcome_in"] == "pass"
+    # The value is harness vocabulary, so the text-free writer accepts it.
+    write_text_free_json(tmp_path / "quality.json", quality, fragments=FRAGMENTS)
+

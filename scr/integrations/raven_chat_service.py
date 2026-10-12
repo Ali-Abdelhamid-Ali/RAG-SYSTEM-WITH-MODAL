@@ -592,6 +592,19 @@ class RavenTerminalAnswerMetadata(BaseModel):
             raise ValueError("visual observation terminal metadata is invalid")
         return self
 
+    @model_validator(mode="after")
+    def outside_sources_is_a_completed_model_terminal(self) -> "RavenTerminalAnswerMetadata":
+        # M5.3: a completed answer that displays no citation.  It always has a
+        # finish reason, may follow a no-context retrieval, and is never a
+        # clarification or a visual observation.
+        if self.outcome == "outside_sources" and (
+            self.finish_reason is None
+            or self.fallback_status == "clarification"
+            or self.observation_kind is not None
+        ):
+            raise ValueError("outside-sources terminal metadata is invalid")
+        return self
+
 
 class RavenCancelledResponse(BaseModel):
     status: Literal["cancelled"]

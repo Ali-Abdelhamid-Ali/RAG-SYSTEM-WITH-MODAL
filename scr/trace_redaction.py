@@ -137,12 +137,12 @@ _MAX_INTEGER = 2**53
 # ``test/scr/test_trace_redaction.py`` (a subset check: a new upstream value
 # that is missing here fails that test rather than being silently dropped).
 # ---------------------------------------------------------------------------
-_ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification"})
+_ANSWER_OUTCOMES = frozenset({"model", "no_context", "clarification", "outside_sources"})
 _CITATION_STATUSES = frozenset({"valid", "missing", "unknown_stripped", "unknown_stripped_overflow", "not_applicable"})
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
-    "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-image-observation-v1",
-    "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
+    "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
+    "raven-native-image-observation-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})

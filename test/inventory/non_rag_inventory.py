@@ -255,7 +255,11 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
     ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.mark_generation_started": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": (
+        "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+        # M5.3: an ``outside_sources`` answer must open with its declaration.
+        "test/scr/DB/crud/test_jobs.py::test_an_outside_sources_answer_without_its_declaration_is_refused",
+    ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_delivery": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
     "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
     "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
@@ -348,6 +352,25 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_job_service.py::test_structured_answer_displays_only_declared_labels_its_text_marks",
         "test/scr/integrations/test_raven_job_service.py::test_structured_answer_declaring_citations_without_any_inline_marker_displays_none",
         "test/scr/integrations/test_raven_job_service.py::test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting",
+        # M5.3: zero displayed citations -> ``outside_sources`` + declaration.
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_citing_a_sent_source_has_no_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_unknown_only_citations_are_stripped_then_declared_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_declared_but_unmarked_citations_are_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_written_declaration_is_not_repeated",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_general_knowledge_answer_never_shows_a_marker_with_no_source",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_without_a_general_prompt_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_unresolved_reference_clarification_stays_model_free",
+        "test/scr/integrations/test_raven_job_service.py::test_plain_chat_without_a_library_selection_is_never_declared",
+        "test/scr/integrations/test_raven_job_service.py::test_a_declared_answer_over_the_byte_limit_fails_closed",
+        # M5.3 review fixes.
+        "test/scr/integrations/test_raven_job_service.py::test_no_context_with_a_verified_image_keeps_the_visual_observation_path",
+        "test/scr/integrations/test_raven_job_service.py::test_a_general_answer_that_is_only_markers_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer",
+        "test/scr/integrations/test_raven_job_service.py::test_a_structured_clarification_with_sources_and_no_citation_is_declared_today",
     ),
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
     "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.create_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
@@ -1347,6 +1370,58 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
         "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
         "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+    ),
+})
+
+# M5.3 (decision ق-ت): answers that are not from the selected sources.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/DB/schemas/native_library.py:strip_outside_sources_declarations": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/DB/schemas/native_library.py:outside_sources_declared": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/integrations/raven_job_service.py:_structured_answer_instruction": (
+        "test/scr/integrations/test_raven_job_service.py::test_the_visual_observation_contract_carries_no_general_knowledge_rule",
+    ),
+    "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last",
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit",
+    ),
+    "scr/stores/library/retrieval_context.py:outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker",
+    ),
+    "scr/stores/library/retrieval_context.py:apply_outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_apply_outside_sources_declaration_prefixes_once",
+    ),
+    "scr/stores/library/retrieval_context.py:source_grounded_prompt_contract_evidence": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions",
+        "test/scr/stores/library/test_retrieval_context.py::test_clarification_grammar_changes_policy_fingerprint",
+    ),
+    "scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
+    ),
+    "scr/integrations/raven_job_service.py:_native_answer_decision": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_for_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_outside_sources_cannot_carry_a_visual_observation",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_keeps_retrieval_diagnostics_and_bounds_hostile_citations",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_reports_bounded_sentence_citation_coverage_without_grading_claims",
+    ),
+    "scr/integrations/raven_metadata_service.py:_public_terminal_answer_metadata": (
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_publishes_outside_sources_as_is",
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_withholds_a_broken_outside_sources_terminal",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:raven_ui_terminal": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_accepts_outside_sources_and_projects_it_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_projection_leaves_every_earlier_outcome_unchanged",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_refuses_a_broken_outside_sources_event",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_clarification_terminal_metadata_roundtrip_and_mismatch",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_safe_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_outside_sources_terminal_is_projected_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_a_broken_outside_sources_terminal_is_dropped",
     ),
 })
 

@@ -42,6 +42,9 @@ _ANSWER_REASON_MODEL = "model"
 _ANSWER_INVOCATION_KIND = "answer"
 _ANSWER_PROMPT_VERSIONS = frozenset({
     "raven-native-library-answer-v2",
+    # Named explicitly so evidence written under v4 stays readable after the
+    # shared constant moved to v5 (M5.3).
+    "raven-native-library-answer-v4",
     SOURCE_GROUNDED_PROMPT_VERSION,
     "raven-native-image-observation-v1",
 })

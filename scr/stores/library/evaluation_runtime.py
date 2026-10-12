@@ -630,6 +630,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 ),
                 additional_system_instruction=additional_system_instruction,
                 token_counter=getattr(self._assembler, "prompt_token_counter", CONSERVATIVE_TOKEN_COUNTER),
+                # Same instructions as production ``prepare`` for an image case.
+                has_image=bool(selection.images),
             )
         except Exception as error:
             raise EvaluationContractError("evaluation retrieval control does not fit the bounded prompt") from error
