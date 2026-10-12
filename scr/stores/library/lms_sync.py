@@ -136,7 +136,8 @@ LMS_SYNC_FAILURE_CODES = frozenset({
 # staged again once by the next sync.
 # The retry is bounded by ``LMS_SYNC_MAX_RESTAGES``: a "toxic" file whose
 # attempts keep killing the worker (``lease_budget_exhausted``) is not staged
-# again on every periodic sync.
+# again on every periodic sync.  The streak restarts after an extraction
+# refusal, so an extraction retry gets its own transient retries.
 _RETRYABLE_INDEX_FAILURES = frozenset({
     "embedding_unavailable", "qdrant_unavailable", "extraction_unavailable", "gateway_backpressure",
     "paid_budget_unavailable", "lease_budget_exhausted", "attempt_budget_exhausted", "cleanup_unavailable",
@@ -675,24 +676,47 @@ class LmsSyncService:
                     # Refused by an older extraction policy, or an operator
                     # asked for a retry: staged again once.  Not bounded by
                     # the restage streak, because each policy version (and
-                    # each operator request) retries at most once.
-                    pass
-                elif not failed_retryably:
+                    # each operator request) retries at most once: a staged
+                    # retry records the current policy on its own refusal,
+                    # and a retry that ends before staging is spent below.
+                    if not self._stage_resource(item, placement=placement, state=state, counters=counters, restaged=restaged):
+                        self._spend_extraction_retry(state)
+                    return
+                if not failed_retryably:
                     counters.unchanged += 1
                     return
-                elif state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
+                if state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
                     counters.fail("lms_index_retry_exhausted")
                     return
+        self._stage_resource(item, placement=placement, state=state, counters=counters, restaged=restaged)
+
+    def _spend_extraction_retry(self, state: LmsResourceState) -> None:
+        """A due extraction retry ended before a version was staged: do not fetch it again on every sync."""
+
+        if state.latest_version_id is None:
+            return
+        version_id = state.latest_version_id
+        _transaction(
+            self._session_factory,
+            lambda repository: repository.consume_lms_extraction_retry(actor=self._actor, version_id=version_id),
+        )
+
+    def _stage_resource(
+        self, item: _Desired, *, placement: tuple[str, str, str], state: LmsResourceState | None,
+        counters: _Counters, restaged: set[UUID],
+    ) -> bool:
+        """Fetch, validate and stage one resource's new version; ``False`` when nothing was staged."""
+
         try:
             content = item.fetch()
         except LmsSyncRejected:
             counters.fail("lms_file_rejected")
-            return
+            return False
         try:
             _validate_original(content, item.media_type)
         except LibraryConflict:
             counters.fail("lms_file_invalid")
-            return
+            return False
         course_ref, chapter_ref, lesson_ref = placement
         original_digest = sha256(content).hexdigest()
         draft = ResourceDraft(
@@ -710,10 +734,10 @@ class LmsSyncService:
             resource_id = _transaction(self._session_factory, resolve)
         except LibraryConflict:
             counters.fail("lms_source_conflict")
-            return
+            return False
         if resource_id is None:
             counters.fail("lms_withdrawal_pending")
-            return
+            return False
         version_id = uuid4()
         filename = f"lms-original{item.original_suffix}"
         written, stored_digest = self._originals.write_academic_original(
@@ -756,6 +780,7 @@ class LmsSyncService:
             raise
         restaged.add(resource_id)
         counters.staged += 1
+        return True
 
     # -- withdrawal and titles ---------------------------------------------------
 
@@ -834,9 +859,12 @@ def _extraction_retry_due(state: LmsResourceState) -> bool:
 
     True when the refusal was made under an older extraction policy than
     ``LMS_EXTRACTION_POLICY_VERSION`` (no recorded version means a refusal
-    made before the version was recorded: policy 1), or when an operator
-    asked for a retry (``LibraryRepository.request_lms_extraction_retry``).
-    A refusal under the current policy with no request waits for the LMS
+    made before the version was recorded: policy 1, retried only when it is
+    the first refusal of these bytes), or when an operator asked for a retry
+    (``LibraryRepository.request_lms_extraction_retry``).  A refusal under
+    the current policy with no request, or one whose retry under the current
+    policy was already spent before staging
+    (``LibraryRepository.consume_lms_extraction_retry``), waits for the LMS
     content to change, as before.
     """
 
@@ -844,7 +872,16 @@ def _extraction_retry_due(state: LmsResourceState) -> bool:
         return False
     if state.latest_extraction_retry_requested:
         return True
-    return (state.latest_extraction_policy_version or 1) < LMS_EXTRACTION_POLICY_VERSION
+    if state.latest_extraction_retry_spent:
+        # Already tried under this policy and the LMS refused the file (or
+        # its bytes were invalid): wait for a policy change or a request.
+        return False
+    if state.latest_extraction_policy_version is None:
+        # No record: a refusal made before F3 is policy 1, retried once.  A
+        # refusal that follows another one of the same bytes is a retry whose
+        # record could not be kept: never restaged on every sync.
+        return state.latest_extraction_refusal_streak <= 1
+    return state.latest_extraction_policy_version < LMS_EXTRACTION_POLICY_VERSION
 
 
 def _is_live(state: LmsResourceState) -> bool:
