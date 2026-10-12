@@ -18,6 +18,7 @@ from tools.student_simulation.questions import (
     MAX_QUESTIONS,
     QuestionFileError,
     load_question_file,
+    parse_strict_document,
     question_fragments,
 )
 
@@ -275,3 +276,45 @@ def test_an_unknown_or_oversized_outcome_list_is_refused(tmp_path: Path, outcome
     document["conversations"][0]["questions"][0]["expect"] = {"outcome_in": outcome_in}
     assert _refusal(tmp_path, document).reasons
 
+
+
+def test_parse_strict_document_refuses_duplicates_tags_and_oversize(tmp_path: Path) -> None:
+    marker = tmp_path / "executed"
+    refused = {
+        "duplicate_yaml": (b"schema: a\nschema: b\n", ".yaml", 1024),
+        "duplicate_json": (b'{"schema": "a", "schema": "b"}', ".json", 1024),
+        "tag": (f"!!python/object/apply:os.mkdir [{str(marker)!r}]\n".encode(), ".yml", 1024),
+        "broken": (b"{not json", ".json", 1024),
+    }
+    for raw, suffix, limit in refused.values():
+        with pytest.raises(QuestionFileError) as caught:
+            parse_strict_document(raw, suffix, max_bytes=limit)
+        assert caught.value.reasons == ("question_file: unparseable",)
+    assert not marker.exists()
+    # The bound is the caller's: the same bytes pass under a larger limit.
+    with pytest.raises(QuestionFileError) as caught:
+        parse_strict_document(b"a: 1\n", ".yaml", max_bytes=4)
+    assert caught.value.reasons == ("question_file: too_large",)
+    assert parse_strict_document(b"a: 1\n", ".yaml", max_bytes=5) == {"a": 1}
+    with pytest.raises(QuestionFileError) as caught:
+        parse_strict_document(b"\xff\xfe", ".json", max_bytes=64)
+    assert caught.value.reasons == ("question_file: not_utf8",)
+    # The question loader still parses through it with its own ceiling.
+    assert parse_strict_document(b'{"a": [1, "x"]}', ".json", max_bytes=MAX_QUESTION_FILE_BYTES) == {"a": [1, "x"]}
+
+
+@pytest.mark.parametrize("suffix", [".json", ".yaml", ".yml"])
+def test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable(tmp_path: Path, suffix: str) -> None:
+    # Far below the byte ceiling, far above the interpreter's recursion limit:
+    # a RecursionError escaping here would exit 1, which callers read as a result.
+    depth = 100_000
+    raw = ("[" * depth + "]" * depth).encode("ascii")
+    assert len(raw) < MAX_QUESTION_FILE_BYTES
+    with pytest.raises(QuestionFileError) as caught:
+        parse_strict_document(raw, suffix, max_bytes=MAX_QUESTION_FILE_BYTES)
+    assert caught.value.reasons == ("question_file: unparseable",)
+    path = tmp_path / f"deep{suffix}"
+    path.write_bytes(raw)
+    with pytest.raises(QuestionFileError) as caught:
+        load_question_file(path)
+    assert caught.value.reasons == ("question_file: unparseable",)

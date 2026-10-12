@@ -19,7 +19,13 @@ Every request is signed exactly as the bridge signs it, with the bridge-side
 keyrings and the purpose of the route family.  The question text leaves this
 process only on the bench probe's stdin.  Answers, titles and memory-fact
 contents are parsed for identifiers and counts and dropped on the spot; the
-reports are written through ``reports.write_text_free_json`` only.
+reports are written through ``reports.write_text_free_json`` only.  One thing
+derived from a title is kept: each displayed citation's title is reduced to
+``reports.title_digest`` (SHA-256 of the whitespace-, case- and NFC-normalised
+title) and reported as ``displayed_title_sha256``, so the answer evaluator can
+match expected sources without any title text.  The digest is unsalted: a short
+title can be recovered by a dictionary guess, which is acceptable only because
+the simulation is synthetic-only (see ``reports.title_digest``).
 """
 
 from __future__ import annotations
@@ -84,6 +90,7 @@ from tools.student_simulation.reports import (
     question_quality,
     report_base,
     resolve_report_directory,
+    title_digest,
     write_text_free_json,
 )
 from tools.student_simulation.stream import StreamWorker, connect_factory
@@ -588,8 +595,15 @@ def _ask_question(
         state_value = citations.get("state") if isinstance(citations, dict) else None
         observation.citations_state = state_value if isinstance(state_value, str) and len(state_value) <= 32 else None
         if isinstance(items, list):
-            # ``title`` is dropped here: only label, scope and rank are kept.
+            # ``title`` is dropped here: only label, scope, rank and the title's
+            # SHA-256 digest (``reports.title_digest``) are kept.  The digests are
+            # parallel to the labels: an item without a string title keeps its
+            # place as ``None``, so ``question_quality`` can pair them.
             observation.displayed_labels = [str(item.get("label")) for item in items if isinstance(item, dict)]
+            observation.displayed_title_sha256 = [
+                title_digest(item["title"]) if isinstance(item.get("title"), str) else None
+                for item in items if isinstance(item, dict)
+            ]
             observation.citation_scopes = [str(item.get("scope")) for item in items if isinstance(item, dict)]
             observation.citation_ranks = [item.get("rank") for item in items
                                           if isinstance(item, dict) and type(item.get("rank")) is int]

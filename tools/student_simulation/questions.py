@@ -245,8 +245,20 @@ def _location(parts: tuple) -> str:
     return ".".join(rendered) or "question_file"
 
 
-def _parse(raw: bytes, suffix: str) -> object:
-    if len(raw) > MAX_QUESTION_FILE_BYTES:
+def parse_strict_document(raw: bytes, suffix: str, *, max_bytes: int) -> object:
+    """Bound, decode and parse one ``.json`` or ``.yaml``/``.yml`` document, or raise ``QuestionFileError``.
+
+    The one fail-closed parser every reviewed project file goes through (the
+    question file here, the answer evaluation set in ``tools.answer_evaluation``):
+    more than ``max_bytes``, not UTF-8, a duplicate mapping key (YAML and JSON),
+    a YAML tag or an unparseable document is refused.  A refusal carries a code
+    only -- parser messages quote the offending line, which may be question text.
+    A document nested deeper than the interpreter's recursion limit (``[[[...``
+    well under ``max_bytes``) is refused as ``unparseable`` too, never raised as
+    a ``RecursionError`` whose exit code a caller would read as a result.
+    """
+
+    if len(raw) > max_bytes:
         raise QuestionFileError(("question_file: too_large",))
     try:
         text = raw.decode("utf-8")
@@ -256,9 +268,13 @@ def _parse(raw: bytes, suffix: str) -> object:
         if suffix == ".json":
             return json.loads(text, object_pairs_hook=_reject_duplicate_json_keys)
         return yaml.load(text, Loader=_UniqueKeySafeLoader)  # noqa: S506 - a SafeLoader subclass
-    except (ValueError, yaml.YAMLError):
+    except (ValueError, yaml.YAMLError, RecursionError):
         # Parser messages quote the offending line, which may be question text.
         raise QuestionFileError(("question_file: unparseable",)) from None
+
+
+def _parse(raw: bytes, suffix: str) -> object:
+    return parse_strict_document(raw, suffix, max_bytes=MAX_QUESTION_FILE_BYTES)
 
 
 def load_question_file(path: str | Path) -> LoadedQuestions:

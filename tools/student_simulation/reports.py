@@ -13,12 +13,14 @@ measured instant.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import re
 import stat
 import tempfile
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -275,6 +277,23 @@ def answer_language(arabic_letters: int | None, latin_letters: int | None) -> st
     return "mixed"
 
 
+def title_digest(title: str) -> str:
+    """The SHA-256 of a normalized source title: whitespace collapsed, NFC, case-folded.
+
+    The driver keeps this digest of each displayed citation title instead of
+    the title, so an evaluator can match a displayed source against the titles
+    it expected (``tools.answer_evaluation``) while the reports stay text-free
+    (a 64-hex value is an opaque identifier to the writer).  The digest is not
+    salted: a short private file title could be recovered by guessing it from a
+    dictionary.  That is accepted only because the simulation is synthetic-only
+    (the question loader requires an ``@example.invalid`` student and the
+    isolated site), so the library it reads is the project's own fixture set.
+    """
+
+    normalized = unicodedata.normalize("NFC", " ".join(title.split())).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def _ms(later: float | None, earlier: float | None) -> int | None:
     if later is None or earlier is None:
         return None
@@ -419,6 +438,10 @@ class QuestionObservation:
     fallback_status: str | None = None
     citations_state: str | None = None
     displayed_labels: list[str] | None = None
+    #: ``title_digest`` of each displayed citation's title, parallel to
+    #: ``displayed_labels`` (``None`` where an item had no title); the title
+    #: itself is never kept.
+    displayed_title_sha256: list[str | None] | None = None
     citation_scopes: list[str] | None = None
     citation_ranks: list[int] | None = None
     cite_markers_total: int | None = None
@@ -473,6 +496,22 @@ def _expectations(observation: QuestionObservation, language: str | None) -> dic
     return result
 
 
+def displayed_title_digests(labels: list[str] | None, digests: list[str | None] | None) -> list[str | None] | None:
+    """The title digests in the order of the reported ``displayed_labels`` (sorted, de-duplicated).
+
+    ``digests`` is parallel to ``labels`` as the API listed them; a label listed
+    twice keeps its first digest.  Unpaired input -- either side missing, or the
+    lengths differ -- is unmeasured (``None``), never a guess.
+    """
+
+    if labels is None or digests is None or len(labels) != len(digests):
+        return None
+    by_label: dict[str, str | None] = {}
+    for label, digest in zip(labels, digests, strict=True):
+        by_label.setdefault(label, digest)
+    return [by_label[label] for label in sorted(by_label)]
+
+
 def question_quality(observation: QuestionObservation) -> dict[str, Any]:
     language = answer_language(observation.arabic_letters, observation.latin_letters)
     displayed = sorted(set(observation.displayed_labels)) if observation.displayed_labels is not None else None
@@ -492,6 +531,8 @@ def question_quality(observation: QuestionObservation) -> dict[str, Any]:
         "fallback_status": observation.fallback_status,
         "citations_state": observation.citations_state,
         "displayed_labels": displayed,
+        "displayed_title_sha256": displayed_title_digests(observation.displayed_labels,
+                                                          observation.displayed_title_sha256),
         "citation_scopes": observation.citation_scopes,
         "citation_ranks": observation.citation_ranks,
         "cited_labels": cited,

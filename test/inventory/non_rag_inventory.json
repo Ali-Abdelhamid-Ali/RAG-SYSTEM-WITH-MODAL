@@ -1108,6 +1108,197 @@
     ],
     "scr/stores/library/worker.py:main": "test/scr/stores/library/test_worker.py::test_worker_entry_runs_only_provisioning_for_the_one_shot_argument",
     "scr/stores/library/worker.py:provision_library_qdrant_from_environment": "test/scr/stores/library/test_worker.py::test_qdrant_provisioning_step_provisions_only_and_closes",
+    "tools/answer_evaluation/__main__.py:build_parser": [
+      "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+      "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+      "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial"
+    ],
+    "tools/answer_evaluation/__main__.py:main": [
+      "test/tools/answer_evaluation/test___main__.py::test_validate_accepts_the_seed_and_prints_no_text",
+      "test/tools/answer_evaluation/test___main__.py::test_validate_refuses_a_broken_set_without_echoing_it",
+      "test/tools/answer_evaluation/test___main__.py::test_require_plan_distribution_makes_a_deviation_a_refusal",
+      "test/tools/answer_evaluation/test___main__.py::test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+      "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_destination_outside_its_tree",
+      "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+      "test/tools/answer_evaluation/test___main__.py::test_score_exits_one_when_a_gate_fails",
+      "test/tools/answer_evaluation/test___main__.py::test_score_exits_two_on_a_binding_refusal",
+      "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+      "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_most_questions_were_not_delivered",
+      "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+      "test/tools/answer_evaluation/test___main__.py::test_a_report_that_would_carry_question_words_is_refused_not_printed",
+      "test/tools/answer_evaluation/test___main__.py::test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+      "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+      "test/tools/answer_evaluation/test___main__.py::test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+      "test/tools/answer_evaluation/test___main__.py::test_score_refuses_an_out_directory_outside_the_simulation_tree",
+      "test/tools/answer_evaluation/test___main__.py::test_the_evaluator_imports_no_network_or_process_module",
+      "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+      "test/tools/answer_evaluation/test___main__.py::test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+      "test/tools/answer_evaluation/test___main__.py::test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+      "test/tools/answer_evaluation/test___main__.py::test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+      "test/tools/answer_evaluation/test___main__.py::test_only_a_full_lowercase_hex_git_head_reaches_the_output"
+    ],
+    "tools/answer_evaluation/evalset.py:EvaluationConversation._opens_with_a_fresh_question": [
+      "test/tools/answer_evaluation/test_evalset.py::test_a_follow_up_cannot_open_a_conversation"
+    ],
+    "tools/answer_evaluation/evalset.py:EvaluationQuestion._kind_and_behavior_agree": [
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+      "test/tools/answer_evaluation/test_evalset.py::test_clarify_is_refused_for_an_in_source_question_by_its_own_rule"
+    ],
+    "tools/answer_evaluation/evalset.py:EvaluationSet._file_wide_rules": [
+      "test/tools/answer_evaluation/test_evalset.py::test_file_wide_rules_are_refused",
+      "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+    ],
+    "tools/answer_evaluation/evalset.py:ExpectedSource._pages_are_positive": [
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+    ],
+    "tools/answer_evaluation/evalset.py:MedicalReview._only_a_sample_is_reviewed": [
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+    ],
+    "tools/answer_evaluation/evalset.py:Source._titles_are_bounded": [
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+      "test/tools/answer_evaluation/test_evalset.py::test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly"
+    ],
+    "tools/answer_evaluation/evalset.py:distribution": [
+      "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+      "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target"
+    ],
+    "tools/answer_evaluation/evalset.py:load_evaluation_set": [
+      "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+      "test/tools/answer_evaluation/test_evalset.py::test_json_and_yaml_forms_load_to_the_same_model",
+      "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+      "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+      "test/tools/answer_evaluation/test_evalset.py::test_a_refusal_never_echoes_question_text_or_titles",
+      "test/tools/answer_evaluation/test_evalset.py::test_the_set_question_ceiling_is_implied_by_the_conversation_bounds"
+    ],
+    "tools/answer_evaluation/evalset.py:plan_distribution_violations": [
+      "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+      "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target"
+    ],
+    "tools/answer_evaluation/evalset.py:set_fragments": [
+      "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+      "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free"
+    ],
+    "tools/answer_evaluation/evalset.py:simulation_kind": [
+      "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation"
+    ],
+    "tools/answer_evaluation/export.py:build_index": [
+      "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest"
+    ],
+    "tools/answer_evaluation/export.py:build_shards": [
+      "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
+      "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+      "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+      "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
+      "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused"
+    ],
+    "tools/answer_evaluation/export.py:derived_expect": [
+      "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+      "test/tools/answer_evaluation/test_export.py::test_the_shard_expectations_load_as_the_simulations_own_expectations"
+    ],
+    "tools/answer_evaluation/export.py:export_directory": [
+      "test/tools/answer_evaluation/test_export.py::test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+      "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused"
+    ],
+    "tools/answer_evaluation/export.py:index_exempt": [
+      "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words"
+    ],
+    "tools/answer_evaluation/export.py:prepare_export_directory": [
+      "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+      "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory"
+    ],
+    "tools/answer_evaluation/export.py:render_shard": [
+      "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte"
+    ],
+    "tools/answer_evaluation/export.py:write_shards": [
+      "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+      "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+      "test/tools/answer_evaluation/test_export.py::test_an_out_dir_holding_other_files_is_refused",
+      "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+      "test/tools/answer_evaluation/test_export.py::test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+      "test/tools/answer_evaluation/test_export.py::test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+      "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+      "test/tools/answer_evaluation/test_export.py::test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code"
+    ],
+    "tools/answer_evaluation/metrics.py:behavior_matches": [
+      "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+    ],
+    "tools/answer_evaluation/metrics.py:build_report": [
+      "test/tools/answer_evaluation/test_metrics.py::test_the_report_document_carries_the_set_and_runs",
+      "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document"
+    ],
+    "tools/answer_evaluation/metrics.py:citation_valid": [
+      "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+      "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate"
+    ],
+    "tools/answer_evaluation/metrics.py:evaluate": [
+      "test/tools/answer_evaluation/test_metrics.py::test_perfect_rows_give_exact_figures_per_language_and_pass",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+      "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+      "test/tools/answer_evaluation/test_metrics.py::test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+      "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+      "test/tools/answer_evaluation/test_metrics.py::test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+      "test/tools/answer_evaluation/test_metrics.py::test_unmeasured_displayed_sources_leave_the_gate_unmet",
+      "test/tools/answer_evaluation/test_metrics.py::test_provisional_follows_the_set_status",
+      "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_question_is_not_counted_as_a_violation",
+      "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+      "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+    ],
+    "tools/answer_evaluation/metrics.py:expected_digests": [
+      "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests"
+    ],
+    "tools/answer_evaluation/metrics.py:ratio": [
+      "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero"
+    ],
+    "tools/answer_evaluation/metrics.py:report_exempt": [
+      "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free"
+    ],
+    "tools/answer_evaluation/metrics.py:source_hit": [
+      "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+      "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+    ],
+    "tools/answer_evaluation/metrics.py:uncited_undeclared": [
+      "test/tools/answer_evaluation/test_metrics.py::test_uncited_and_undeclared_counts_only_unproven_declarations",
+      "test/tools/answer_evaluation/test_metrics.py::test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited",
+      "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+      "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing"
+    ],
+    "tools/answer_evaluation/runs.py:RunManifest.strict_quality": [
+      "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused"
+    ],
+    "tools/answer_evaluation/runs.py:bind_runs": [
+      "test/tools/answer_evaluation/test_runs.py::test_a_clean_binding_returns_one_row_per_question",
+      "test/tools/answer_evaluation/test_runs.py::test_a_partial_set_of_runs_binds_only_what_ran",
+      "test/tools/answer_evaluation/test_runs.py::test_an_index_of_another_set_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_rows_must_be_exactly_the_shards_questions",
+      "test/tools/answer_evaluation/test_runs.py::test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_the_same_shard_in_two_runs_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused"
+    ],
+    "tools/answer_evaluation/runs.py:load_run": [
+      "test/tools/answer_evaluation/test_runs.py::test_a_symlinked_run_directory_or_report_is_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_an_oversized_report_or_duplicate_keys_are_refused",
+      "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+      "test/tools/answer_evaluation/test_runs.py::test_quality_rows_may_grow_without_breaking_the_reader",
+      "test/tools/answer_evaluation/test_runs.py::test_a_row_without_title_digests_is_accepted_as_null",
+      "test/tools/answer_evaluation/test_runs.py::test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+      "test/tools/answer_evaluation/test_runs.py::test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code"
+    ],
+    "tools/answer_evaluation/runs.py:load_shards_index": [
+      "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+      "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable"
+    ],
     "tools/evaluate_chunk_reranking.py:_bounded_input": "test/tools/test_evaluate_chunk_reranking.py::test_bounded_input_reads_up_to_four_mebibytes_and_refuses_more",
     "tools/evaluate_chunk_reranking.py:_cached_rerank": [
       "test/tools/test_evaluate_chunk_reranking.py::test_rerank_cache_is_fail_closed_and_marks_non_end_to_end_evidence",
@@ -1365,6 +1556,12 @@
       "test/tools/student_simulation/test_questions.py::test_symlink_and_oversize_files_are_refused",
       "test/tools/student_simulation/test_questions.py::test_a_refusal_never_echoes_the_question_text"
     ],
+    "tools/student_simulation/questions.py:parse_strict_document": [
+      "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+      "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
+      "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+      "test/tools/answer_evaluation/test_evalset.py::test_a_deeply_nested_set_is_refused_as_unparseable_not_raised"
+    ],
     "tools/student_simulation/questions.py:question_fragments": [
       "test/tools/student_simulation/test_questions.py::test_question_fragments_are_lowercase_words_of_four_or_more_letters"
     ],
@@ -1388,6 +1585,10 @@
     ],
     "tools/student_simulation/reports.py:build_run_manifest": [
       "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational"
+    ],
+    "tools/student_simulation/reports.py:displayed_title_digests": [
+      "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+      "test/tools/student_simulation/test_driver.py::test_title_digests_follow_the_reported_labels_when_the_api_order_differs"
     ],
     "tools/student_simulation/reports.py:modal_estimate": [
       "test/tools/student_simulation/test_reports.py::test_modal_estimate_uses_the_prepare2_rate_and_window"
@@ -1422,6 +1623,11 @@
     ],
     "tools/student_simulation/reports.py:summarize": [
       "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls"
+    ],
+    "tools/student_simulation/reports.py:title_digest": [
+      "test/tools/student_simulation/test_reports.py::test_title_digest_normalizes_whitespace_case_and_nfc",
+      "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+      "test/tools/student_simulation/test_driver.py::test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text"
     ],
     "tools/student_simulation/reports.py:write_text_free_json": [
       "test/tools/student_simulation/test_reports.py::test_text_free_writer_refuses_spaces_arabic_and_question_substrings",
@@ -2105,7 +2311,7 @@
       ],
       "physical_all_count": 5
     },
-    "first_party_import_edges": 726,
+    "first_party_import_edges": 743,
     "in_function_first_party_imports": 100,
     "in_function_first_party_imports_scr_only": 92,
     "modules": [
@@ -2125,7 +2331,7 @@
     ],
     "type_checking_only_imports": 2
   },
-  "inventory_sha256": "bd8026708a226aed415c9c13b1970e3b2800627a2f6b6e6d806c6579abddaeb1",
+  "inventory_sha256": "938371715528c5e89aab39d6b2fbf51b212e7f1c5193f2078cad3793b79dbabd",
   "migration_chain": [
     {
       "down_revision": null,
@@ -4374,6 +4580,12 @@
       "scr/trace_export.py": "platform",
       "scr/trace_redaction.py": "platform",
       "tools/activate_isolated_hybrid_fixture.py": "tooling",
+      "tools/answer_evaluation/__init__.py": "tooling",
+      "tools/answer_evaluation/__main__.py": "tooling",
+      "tools/answer_evaluation/evalset.py": "tooling",
+      "tools/answer_evaluation/export.py": "tooling",
+      "tools/answer_evaluation/metrics.py": "tooling",
+      "tools/answer_evaluation/runs.py": "tooling",
       "tools/check_isolated_rollout_preflight.py": "tooling",
       "tools/check_modal_runtime_cost.py": "tooling",
       "tools/dev/provision_non_rag_mariadb.py": "tooling",
@@ -11457,6 +11669,445 @@
     {
       "authored_behavior_symbols": [],
       "classification": "operational_tooling",
+      "mirror_requirement": "not_required_package_marker",
+      "mirror_status": "not_required",
+      "mirrored_test_path": "test/tools/answer_evaluation/test___init__.py",
+      "path": "tools/answer_evaluation/__init__.py",
+      "pending_behavior_symbols": [],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": false
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "build_parser",
+          "tests": [
+            "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+            "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+            "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial"
+          ]
+        },
+        {
+          "qualname": "main",
+          "tests": [
+            "test/tools/answer_evaluation/test___main__.py::test_validate_accepts_the_seed_and_prints_no_text",
+            "test/tools/answer_evaluation/test___main__.py::test_validate_refuses_a_broken_set_without_echoing_it",
+            "test/tools/answer_evaluation/test___main__.py::test_require_plan_distribution_makes_a_deviation_a_refusal",
+            "test/tools/answer_evaluation/test___main__.py::test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+            "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_destination_outside_its_tree",
+            "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+            "test/tools/answer_evaluation/test___main__.py::test_score_exits_one_when_a_gate_fails",
+            "test/tools/answer_evaluation/test___main__.py::test_score_exits_two_on_a_binding_refusal",
+            "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+            "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_most_questions_were_not_delivered",
+            "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+            "test/tools/answer_evaluation/test___main__.py::test_a_report_that_would_carry_question_words_is_refused_not_printed",
+            "test/tools/answer_evaluation/test___main__.py::test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+            "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+            "test/tools/answer_evaluation/test___main__.py::test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+            "test/tools/answer_evaluation/test___main__.py::test_score_refuses_an_out_directory_outside_the_simulation_tree",
+            "test/tools/answer_evaluation/test___main__.py::test_the_evaluator_imports_no_network_or_process_module",
+            "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+            "test/tools/answer_evaluation/test___main__.py::test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+            "test/tools/answer_evaluation/test___main__.py::test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+            "test/tools/answer_evaluation/test___main__.py::test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+            "test/tools/answer_evaluation/test___main__.py::test_only_a_full_lowercase_hex_git_head_reaches_the_output"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "pending_behavior_symbols": [
+        "_Parser",
+        "_Parser.error",
+        "_display",
+        "_export",
+        "_git_head",
+        "_rate",
+        "_score",
+        "_validate"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "Source._titles_are_bounded",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+            "test/tools/answer_evaluation/test_evalset.py::test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly"
+          ]
+        },
+        {
+          "qualname": "ExpectedSource._pages_are_positive",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+          ]
+        },
+        {
+          "qualname": "MedicalReview._only_a_sample_is_reviewed",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+          ]
+        },
+        {
+          "qualname": "EvaluationQuestion._kind_and_behavior_agree",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+            "test/tools/answer_evaluation/test_evalset.py::test_clarify_is_refused_for_an_in_source_question_by_its_own_rule"
+          ]
+        },
+        {
+          "qualname": "EvaluationConversation._opens_with_a_fresh_question",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_a_follow_up_cannot_open_a_conversation"
+          ]
+        },
+        {
+          "qualname": "EvaluationSet._file_wide_rules",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_file_wide_rules_are_refused",
+            "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code"
+          ]
+        },
+        {
+          "qualname": "simulation_kind",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation"
+          ]
+        },
+        {
+          "qualname": "set_fragments",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+            "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free"
+          ]
+        },
+        {
+          "qualname": "load_evaluation_set",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+            "test/tools/answer_evaluation/test_evalset.py::test_json_and_yaml_forms_load_to_the_same_model",
+            "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+            "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+            "test/tools/answer_evaluation/test_evalset.py::test_a_refusal_never_echoes_question_text_or_titles",
+            "test/tools/answer_evaluation/test_evalset.py::test_the_set_question_ceiling_is_implied_by_the_conversation_bounds"
+          ]
+        },
+        {
+          "qualname": "distribution",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+            "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target"
+          ]
+        },
+        {
+          "qualname": "plan_distribution_violations",
+          "tests": [
+            "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+            "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "pending_behavior_symbols": [
+        "EvaluationConversation",
+        "EvaluationQuestion",
+        "EvaluationSet",
+        "EvaluationSet.questions",
+        "EvaluationSet.sources_by_id",
+        "EvaluationSetError.__init__",
+        "ExpectedSource",
+        "MedicalReview",
+        "Provenance",
+        "RedTeam",
+        "Source",
+        "_Strict",
+        "_known_field_names",
+        "_location",
+        "_not_blank",
+        "_parser_reasons",
+        "_rule",
+        "_share"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "derived_expect",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+            "test/tools/answer_evaluation/test_export.py::test_the_shard_expectations_load_as_the_simulations_own_expectations"
+          ]
+        },
+        {
+          "qualname": "render_shard",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte"
+          ]
+        },
+        {
+          "qualname": "build_shards",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
+            "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+            "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+            "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
+            "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused"
+          ]
+        },
+        {
+          "qualname": "export_directory",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+            "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused"
+          ]
+        },
+        {
+          "qualname": "prepare_export_directory",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+            "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory"
+          ]
+        },
+        {
+          "qualname": "build_index",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest"
+          ]
+        },
+        {
+          "qualname": "index_exempt",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words"
+          ]
+        },
+        {
+          "qualname": "write_shards",
+          "tests": [
+            "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+            "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+            "test/tools/answer_evaluation/test_export.py::test_an_out_dir_holding_other_files_is_refused",
+            "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+            "test/tools/answer_evaluation/test_export.py::test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+            "test/tools/answer_evaluation/test_export.py::test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+            "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+            "test/tools/answer_evaluation/test_export.py::test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "pending_behavior_symbols": [
+        "ExportRefused",
+        "ExportRefused.__init__",
+        "ExportResult.shard_paths",
+        "Shard.data",
+        "Shard.file_name",
+        "Shard.sha256",
+        "_admitted",
+        "_question_document",
+        "_shard_document",
+        "_write_private",
+        "build_shards.fits",
+        "build_shards.flush",
+        "build_shards.shard_id"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "ratio",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero"
+          ]
+        },
+        {
+          "qualname": "citation_valid",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+            "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate"
+          ]
+        },
+        {
+          "qualname": "uncited_undeclared",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_uncited_and_undeclared_counts_only_unproven_declarations",
+            "test/tools/answer_evaluation/test_metrics.py::test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited",
+            "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing"
+          ]
+        },
+        {
+          "qualname": "behavior_matches",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+          ]
+        },
+        {
+          "qualname": "expected_digests",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests"
+          ]
+        },
+        {
+          "qualname": "source_hit",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+            "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+          ]
+        },
+        {
+          "qualname": "evaluate",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_perfect_rows_give_exact_figures_per_language_and_pass",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+            "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+            "test/tools/answer_evaluation/test_metrics.py::test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+            "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+            "test/tools/answer_evaluation/test_metrics.py::test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+            "test/tools/answer_evaluation/test_metrics.py::test_unmeasured_displayed_sources_leave_the_gate_unmet",
+            "test/tools/answer_evaluation/test_metrics.py::test_provisional_follows_the_set_status",
+            "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_question_is_not_counted_as_a_violation",
+            "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+            "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+            "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact"
+          ]
+        },
+        {
+          "qualname": "build_report",
+          "tests": [
+            "test/tools/answer_evaluation/test_metrics.py::test_the_report_document_carries_the_set_and_runs",
+            "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document"
+          ]
+        },
+        {
+          "qualname": "report_exempt",
+          "tests": [
+            "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "pending_behavior_symbols": [
+        "_bucket_metrics",
+        "_cited",
+        "_cites_any",
+        "_declared",
+        "_delivered",
+        "_gate",
+        "_question_row"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [
+        {
+          "qualname": "RunManifest.strict_quality",
+          "tests": [
+            "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused"
+          ]
+        },
+        {
+          "qualname": "load_shards_index",
+          "tests": [
+            "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+            "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable"
+          ]
+        },
+        {
+          "qualname": "load_run",
+          "tests": [
+            "test/tools/answer_evaluation/test_runs.py::test_a_symlinked_run_directory_or_report_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_an_oversized_report_or_duplicate_keys_are_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+            "test/tools/answer_evaluation/test_runs.py::test_quality_rows_may_grow_without_breaking_the_reader",
+            "test/tools/answer_evaluation/test_runs.py::test_a_row_without_title_digests_is_accepted_as_null",
+            "test/tools/answer_evaluation/test_runs.py::test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+            "test/tools/answer_evaluation/test_runs.py::test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code"
+          ]
+        },
+        {
+          "qualname": "bind_runs",
+          "tests": [
+            "test/tools/answer_evaluation/test_runs.py::test_a_clean_binding_returns_one_row_per_question",
+            "test/tools/answer_evaluation/test_runs.py::test_a_partial_set_of_runs_binds_only_what_ran",
+            "test/tools/answer_evaluation/test_runs.py::test_an_index_of_another_set_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_rows_must_be_exactly_the_shards_questions",
+            "test/tools/answer_evaluation/test_runs.py::test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_the_same_shard_in_two_runs_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+            "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused"
+          ]
+        }
+      ],
+      "classification": "operational_tooling",
+      "mirror_requirement": "required_behavior_mirror",
+      "mirror_status": "present_with_explicit_behavior_evidence",
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "pending_behavior_symbols": [
+        "DuplicateShardRun",
+        "IndexShard",
+        "PlannedTotals",
+        "QualityReport",
+        "QualityRow",
+        "QuestionsFileRef",
+        "RunEvidence.questions_sha256",
+        "RunManifest",
+        "RunOptions",
+        "RunRefused",
+        "RunRefused.__init__",
+        "ShardsIndex",
+        "_Lenient",
+        "_Strict",
+        "_known_names",
+        "_location",
+        "_read_document",
+        "_validate"
+      ],
+      "scope": "non_rag",
+      "test_file_evidence": "file_presence_only_not_behavior_coverage",
+      "test_file_exists": true
+    },
+    {
+      "authored_behavior_symbols": [],
+      "classification": "operational_tooling",
       "mirror_requirement": "required_behavior_mirror",
       "mirror_status": "present_but_behavior_pending",
       "mirrored_test_path": "test/tools/test_check_isolated_rollout_preflight.py",
@@ -12439,6 +13090,15 @@
           ]
         },
         {
+          "qualname": "parse_strict_document",
+          "tests": [
+            "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+            "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
+            "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+            "test/tools/answer_evaluation/test_evalset.py::test_a_deeply_nested_set_is_refused_as_unparseable_not_raised"
+          ]
+        },
+        {
           "qualname": "load_question_file",
           "tests": [
             "test/tools/student_simulation/test_questions.py::test_the_shipped_smoke_file_has_five_questions_in_the_planned_order",
@@ -12535,6 +13195,14 @@
           ]
         },
         {
+          "qualname": "title_digest",
+          "tests": [
+            "test/tools/student_simulation/test_reports.py::test_title_digest_normalizes_whitespace_case_and_nfc",
+            "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+            "test/tools/student_simulation/test_driver.py::test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text"
+          ]
+        },
+        {
           "qualname": "parse_stage_metrics",
           "tests": [
             "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job"
@@ -12545,6 +13213,13 @@
           "tests": [
             "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
             "test/tools/student_simulation/test_reports.py::test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_latency"
+          ]
+        },
+        {
+          "qualname": "displayed_title_digests",
+          "tests": [
+            "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+            "test/tools/student_simulation/test_driver.py::test_title_digests_follow_the_reported_labels_when_the_api_order_differs"
           ]
         },
         {
@@ -12779,13 +13454,13 @@
     }
   ],
   "symbol_disposition_totals": {
-    "authored_behavior_test": 384,
+    "authored_behavior_test": 421,
     "excluded_rag_runtime": 1,
-    "not_applicable_data_contract": 228,
-    "not_applicable_exception_type": 42,
+    "not_applicable_data_contract": 233,
+    "not_applicable_exception_type": 44,
     "not_applicable_protocol": 50,
     "not_applicable_protocol_member": 84,
-    "planned_behavior_test": 2724,
+    "planned_behavior_test": 2788,
     "retired_legacy_projection": 2
   },
   "symbols": [
@@ -53109,6 +53784,1371 @@
     },
     {
       "classification": "operational_tooling",
+      "end_line": 83,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 82,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_UsageError",
+      "route": null,
+      "test_disposition": "not_applicable_exception_type"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 88,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 86,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_Parser",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 88,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 87,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_Parser.error",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 98,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 91,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_rate",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 123,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 101,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "build_parser",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 145,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 126,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_validate",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 173,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 148,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_export",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 179,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 176,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_display",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 183,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 182,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_git_head",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 227,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 186,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "_score",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 242,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 230,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test___main__.py",
+      "path": "tools/answer_evaluation/__main__.py",
+      "qualname": "main",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 93,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 88,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSetError",
+      "route": null,
+      "test_disposition": "not_applicable_exception_type"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 93,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 91,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSetError.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 98,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 96,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_rule",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 102,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 101,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_Strict",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 108,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 105,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_not_blank",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 117,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 111,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "Provenance",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 135,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 120,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "Source",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 133,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 128,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "Source._titles_are_bounded",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 148,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 138,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "ExpectedSource",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 148,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 145,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "ExpectedSource._pages_are_positive",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 152,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 151,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "RedTeam",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 164,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 155,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "MedicalReview",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 164,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 160,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "MedicalReview._only_a_sample_is_reviewed",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 206,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 167,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationQuestion",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 206,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 181,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationQuestion._kind_and_behavior_agree",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 218,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 209,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationConversation",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 218,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 214,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationConversation._opens_with_a_fresh_question",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 267,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 221,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSet",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 259,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 231,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSet._file_wide_rules",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 263,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 262,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSet.questions",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 267,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 266,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "EvaluationSet.sources_by_id",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 276,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 271,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "LoadedEvaluationSet",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 284,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 279,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "simulation_kind",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 295,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 287,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "set_fragments",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 303,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 298,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_known_field_names",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 318,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 306,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_location",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 322,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 321,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_parser_reasons",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 354,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 325,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "load_evaluation_set",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 363,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 362,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "_share",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 401,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 366,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "distribution",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 430,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 404,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_evalset.py",
+      "path": "tools/answer_evaluation/evalset.py",
+      "qualname": "plan_distribution_violations",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 72,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 67,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "ExportRefused",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 72,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 70,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "ExportRefused.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 83,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 75,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "derived_expect",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 88,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 86,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "_question_document",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 102,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 91,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "_shard_document",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 108,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 105,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "render_shard",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 130,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 112,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "Shard",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 122,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 121,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "Shard.file_name",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 126,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 125,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "Shard.data",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 130,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 129,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "Shard.sha256",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 140,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 133,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "_admitted",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 194,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 143,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "build_shards",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 157,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 156,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "build_shards.shard_id",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 163,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 159,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "build_shards.fits",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 179,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 165,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "build_shards.flush",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 211,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 203,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "ExportResult",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 211,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 210,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "ExportResult.shard_paths",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 246,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 214,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "export_directory",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 254,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 249,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "prepare_export_directory",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 270,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 257,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "_write_private",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 291,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 273,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "build_index",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 300,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 294,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "index_exempt",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 339,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 303,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_export.py",
+      "path": "tools/answer_evaluation/export.py",
+      "qualname": "write_shards",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 114,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 112,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "ratio",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 118,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 117,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_delivered",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 124,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 121,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_cites_any",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 134,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 127,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_cited",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 138,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 137,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_declared",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 149,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 141,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "citation_valid",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 159,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 152,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "uncited_undeclared",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 163,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 162,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "behavior_matches",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 177,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 166,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "expected_digests",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 190,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 180,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "source_hit",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 225,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 193,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_bucket_metrics",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 247,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 228,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_question_row",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 251,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 250,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "_gate",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 340,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 254,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "evaluate",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 358,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 343,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "build_report",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 367,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 361,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_metrics.py",
+      "path": "tools/answer_evaluation/metrics.py",
+      "qualname": "report_exempt",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 54,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 49,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunRefused",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 54,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 52,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunRefused.__init__",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 58,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 57,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "DuplicateShardRun",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 62,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 61,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_Strict",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 68,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 65,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_Lenient",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 78,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 71,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "IndexShard",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 84,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 81,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "PlannedTotals",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 93,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 87,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "ShardsIndex",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 98,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 96,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "QuestionsFileRef",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 103,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 101,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunOptions",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 117,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 106,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunManifest",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 117,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 116,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunManifest.strict_quality",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 133,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 120,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "QualityRow",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 138,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 136,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "QualityReport",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 149,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 142,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunEvidence",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 149,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 148,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "RunEvidence.questions_sha256",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 158,
+      "execution_evidence": "not_measured",
+      "kind": "class",
+      "line": 153,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "BoundRows",
+      "route": null,
+      "test_disposition": "not_applicable_data_contract"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 165,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 161,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_known_names",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 181,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 172,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_location",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 198,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 184,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_read_document",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 208,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 201,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "_validate",
+      "route": null,
+      "test_disposition": "planned_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 213,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 211,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "load_shards_index",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 228,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 216,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "load_run",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 268,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 231,
+      "methods": [],
+      "mirrored_test_path": "test/tools/answer_evaluation/test_runs.py",
+      "path": "tools/answer_evaluation/runs.py",
+      "qualname": "bind_runs",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
       "end_line": 41,
       "execution_evidence": "not_measured",
       "kind": "function",
@@ -56021,10 +58061,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 142,
+      "end_line": 149,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 135,
+      "line": 142,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56034,10 +58074,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 142,
+      "end_line": 149,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 138,
+      "line": 145,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56047,10 +58087,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 146,
+      "end_line": 153,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 145,
+      "line": 152,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56060,10 +58100,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 154,
+      "end_line": 161,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 150,
+      "line": 157,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56073,10 +58113,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 158,
+      "end_line": 165,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 157,
+      "line": 164,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56086,10 +58126,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 164,
+      "end_line": 171,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 161,
+      "line": 168,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56099,10 +58139,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 174,
+      "end_line": 181,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 167,
+      "line": 174,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56112,10 +58152,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 182,
+      "end_line": 189,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 177,
+      "line": 184,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56125,10 +58165,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 188,
+      "end_line": 195,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 185,
+      "line": 192,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56138,10 +58178,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 194,
+      "end_line": 201,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 191,
+      "line": 198,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56151,10 +58191,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 242,
+      "end_line": 249,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 197,
+      "line": 204,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56164,10 +58204,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 205,
+      "end_line": 212,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 200,
+      "line": 207,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56177,10 +58217,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 231,
+      "end_line": 238,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 207,
+      "line": 214,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56190,10 +58230,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 239,
+      "end_line": 246,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 233,
+      "line": 240,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56203,10 +58243,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 242,
+      "end_line": 249,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 241,
+      "line": 248,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56216,10 +58256,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 266,
+      "end_line": 273,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 246,
+      "line": 253,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56229,10 +58269,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 266,
+      "end_line": 273,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 265,
+      "line": 272,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56242,10 +58282,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 302,
+      "end_line": 309,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 270,
+      "line": 277,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56255,10 +58295,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 289,
+      "end_line": 296,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 284,
+      "line": 291,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56268,10 +58308,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 302,
+      "end_line": 309,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 291,
+      "line": 298,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56281,10 +58321,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 306,
+      "end_line": 313,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 305,
+      "line": 312,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56294,10 +58334,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 318,
+      "end_line": 325,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 314,
+      "line": 321,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56307,10 +58347,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 329,
+      "end_line": 336,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 321,
+      "line": 328,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56320,10 +58360,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 339,
+      "end_line": 346,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 332,
+      "line": 339,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56333,10 +58373,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 355,
+      "end_line": 362,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 342,
+      "line": 349,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56346,10 +58386,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 396,
+      "end_line": 403,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 358,
+      "line": 365,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56359,10 +58399,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 411,
+      "end_line": 418,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 399,
+      "line": 406,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56372,10 +58412,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 419,
+      "end_line": 426,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 414,
+      "line": 421,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56385,10 +58425,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 434,
+      "end_line": 441,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 427,
+      "line": 434,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56398,10 +58438,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 451,
+      "end_line": 458,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 437,
+      "line": 444,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56411,10 +58451,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 648,
+      "end_line": 662,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 454,
+      "line": 461,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56424,10 +58464,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 658,
+      "end_line": 672,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 651,
+      "line": 665,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56437,10 +58477,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 667,
+      "end_line": 681,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 661,
+      "line": 675,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56450,10 +58490,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 691,
+      "end_line": 705,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 670,
+      "line": 684,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56463,10 +58503,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 729,
+      "end_line": 743,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 694,
+      "line": 708,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56476,10 +58516,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 783,
+      "end_line": 797,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 732,
+      "line": 746,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56489,10 +58529,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 808,
+      "end_line": 822,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 786,
+      "line": 800,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56502,10 +58542,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 833,
+      "end_line": 847,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 819,
+      "line": 833,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56515,10 +58555,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 982,
+      "end_line": 996,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 836,
+      "line": 850,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56528,10 +58568,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 863,
+      "end_line": 877,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 850,
+      "line": 864,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56541,10 +58581,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 883,
+      "end_line": 897,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 865,
+      "line": 879,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56554,10 +58594,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 895,
+      "end_line": 909,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 885,
+      "line": 899,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56567,10 +58607,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 915,
+      "end_line": 929,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 897,
+      "line": 911,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56580,10 +58620,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 928,
+      "end_line": 942,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 917,
+      "line": 931,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56593,10 +58633,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 963,
+      "end_line": 977,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 932,
+      "line": 946,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56606,10 +58646,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 970,
+      "end_line": 984,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 965,
+      "line": 979,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56619,10 +58659,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 994,
+      "end_line": 1008,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 990,
+      "line": 1004,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56632,10 +58672,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1004,
+      "end_line": 1018,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 997,
+      "line": 1011,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56645,10 +58685,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1064,
+      "end_line": 1078,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1007,
+      "line": 1021,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56658,10 +58698,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1047,
+      "end_line": 1061,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1038,
+      "line": 1052,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56671,10 +58711,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1068,
+      "end_line": 1082,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1067,
+      "line": 1081,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56684,10 +58724,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1078,
+      "end_line": 1092,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1071,
+      "line": 1085,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56697,10 +58737,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1076,
+      "end_line": 1090,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1075,
+      "line": 1089,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56710,10 +58750,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1095,
+      "end_line": 1109,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1081,
+      "line": 1095,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56723,10 +58763,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1100,
+      "end_line": 1114,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1098,
+      "line": 1112,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56736,10 +58776,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1123,
+      "end_line": 1137,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1103,
+      "line": 1117,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56749,10 +58789,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1130,
+      "end_line": 1144,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1126,
+      "line": 1140,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56762,10 +58802,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1150,
+      "end_line": 1164,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1133,
+      "line": 1147,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -56775,10 +58815,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 1245,
+      "end_line": 1259,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 1153,
+      "line": 1167,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_driver.py",
       "path": "tools/student_simulation/driver.py",
@@ -57737,10 +59777,23 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 261,
+      "end_line": 273,
       "execution_evidence": "not_measured",
       "kind": "function",
       "line": 248,
+      "methods": [],
+      "mirrored_test_path": "test/tools/student_simulation/test_questions.py",
+      "path": "tools/student_simulation/questions.py",
+      "qualname": "parse_strict_document",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 277,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 276,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_questions.py",
       "path": "tools/student_simulation/questions.py",
@@ -57750,10 +59803,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 290,
+      "end_line": 306,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 264,
+      "line": 280,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_questions.py",
       "path": "tools/student_simulation/questions.py",
@@ -57763,10 +59816,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 88,
+      "end_line": 90,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 83,
+      "line": 85,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57776,10 +59829,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 88,
+      "end_line": 90,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 86,
+      "line": 88,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57789,10 +59842,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 92,
+      "end_line": 94,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 91,
+      "line": 93,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57802,10 +59855,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 127,
+      "end_line": 129,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 100,
+      "line": 102,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57815,10 +59868,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 133,
+      "end_line": 135,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 130,
+      "line": 132,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57828,10 +59881,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 152,
+      "end_line": 154,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 136,
+      "line": 138,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57841,10 +59894,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 179,
+      "end_line": 181,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 155,
+      "line": 157,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57854,10 +59907,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 200,
+      "end_line": 202,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 182,
+      "line": 184,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57867,10 +59920,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 220,
+      "end_line": 222,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 203,
+      "line": 205,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57880,10 +59933,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 235,
+      "end_line": 237,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 223,
+      "line": 225,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57893,10 +59946,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 250,
+      "end_line": 252,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 243,
+      "line": 245,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57906,10 +59959,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 260,
+      "end_line": 262,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 253,
+      "line": 255,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57919,10 +59972,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 275,
+      "end_line": 277,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 263,
+      "line": 265,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57932,10 +59985,23 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 281,
+      "end_line": 294,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 278,
+      "line": 280,
+      "methods": [],
+      "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
+      "path": "tools/student_simulation/reports.py",
+      "qualname": "title_digest",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 300,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 297,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57945,10 +60011,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 287,
+      "end_line": 306,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 284,
+      "line": 303,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57958,10 +60024,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 326,
+      "end_line": 345,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 322,
+      "line": 341,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57971,10 +60037,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 363,
+      "end_line": 382,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 329,
+      "line": 348,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57984,10 +60050,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 394,
+      "end_line": 413,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 366,
+      "line": 385,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -57997,10 +60063,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 454,
+      "end_line": 477,
       "execution_evidence": "not_measured",
       "kind": "class",
-      "line": 403,
+      "line": 422,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58010,10 +60076,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 450,
+      "end_line": 473,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 449,
+      "line": 472,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58023,10 +60089,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 454,
+      "end_line": 477,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 453,
+      "line": 476,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58036,10 +60102,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 473,
+      "end_line": 496,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 457,
+      "line": 480,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58049,10 +60115,23 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 514,
+      "end_line": 512,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 476,
+      "line": 499,
+      "methods": [],
+      "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
+      "path": "tools/student_simulation/reports.py",
+      "qualname": "displayed_title_digests",
+      "route": null,
+      "test_disposition": "authored_behavior_test"
+    },
+    {
+      "classification": "operational_tooling",
+      "end_line": 555,
+      "execution_evidence": "not_measured",
+      "kind": "function",
+      "line": 515,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58062,10 +60141,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 554,
+      "end_line": 595,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 517,
+      "line": 558,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58075,10 +60154,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 573,
+      "end_line": 614,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 557,
+      "line": 598,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58088,10 +60167,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 644,
+      "end_line": 685,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 583,
+      "line": 624,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58101,10 +60180,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 622,
+      "end_line": 663,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 620,
+      "line": 661,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58114,10 +60193,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 626,
+      "end_line": 667,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 624,
+      "line": 665,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58127,10 +60206,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 676,
+      "end_line": 717,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 652,
+      "line": 693,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58140,10 +60219,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 687,
+      "end_line": 728,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 679,
+      "line": 720,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58153,10 +60232,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 701,
+      "end_line": 742,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 690,
+      "line": 731,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58166,10 +60245,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 751,
+      "end_line": 792,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 704,
+      "line": 745,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",
@@ -58179,10 +60258,10 @@
     },
     {
       "classification": "operational_tooling",
-      "end_line": 785,
+      "end_line": 826,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 754,
+      "line": 795,
       "methods": [],
       "mirrored_test_path": "test/tools/student_simulation/test_reports.py",
       "path": "tools/student_simulation/reports.py",

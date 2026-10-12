@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -34,6 +35,7 @@ from tools.student_simulation.reports import (
     resolve_report_directory,
     stage_latencies,
     summarize,
+    title_digest,
     write_text_free_json,
 )
 
@@ -434,3 +436,36 @@ def test_outside_sources_is_counted_by_name_not_as_unknown(tmp_path: Path) -> No
     # The value is harness vocabulary, so the text-free writer accepts it.
     write_text_free_json(tmp_path / "quality.json", quality, fragments=FRAGMENTS)
 
+
+
+def test_title_digest_normalizes_whitespace_case_and_nfc() -> None:
+    expected = hashlib.sha256("nei glaucoma semantic development fixture".encode("utf-8")).hexdigest()
+    assert title_digest("NEI glaucoma semantic development fixture") == expected
+    assert title_digest("  NEI\tglaucoma\n semantic   development FIXTURE ") == expected
+    # NFC: a decomposed "e" + combining acute equals the precomposed letter.
+    assert title_digest("Cafe\u0301 report") == title_digest("Caf\u00e9 report")
+    assert title_digest("Caf\u00e9 report") != title_digest("Cafe report")
+    assert title_digest("world-vision-report-accessible") != title_digest("world-vision-report")
+    assert len(expected) == 64 and set(expected) <= set("0123456789abcdef")
+
+
+def test_quality_rows_carry_title_digests_not_titles(tmp_path: Path) -> None:
+    titles = ["Facts About Glaucoma handout", "World report on vision accessible"]
+    digests = [title_digest(title) for title in titles]
+    row = question_quality(_observation(displayed_title_sha256=digests))
+    assert row["displayed_title_sha256"] == digests
+    assert question_quality(_observation())["displayed_title_sha256"] is None
+    # Each digest stays with its label when the report sorts and de-duplicates the labels.
+    swapped = question_quality(_observation(displayed_labels=["S3", "S1", "S3"],
+                                            displayed_title_sha256=[digests[1], None, digests[0]]))
+    assert swapped["displayed_labels"] == ["S1", "S3"]
+    assert swapped["displayed_title_sha256"] == [None, digests[1]]
+    # Unpaired lists are unmeasured, never re-aligned by guess.
+    assert question_quality(_observation(displayed_title_sha256=digests[:1]))["displayed_title_sha256"] is None
+    quality = build_quality_report([_observation(displayed_title_sha256=digests)], conversations=[])
+    title_fragments = question_fragments(titles) | FRAGMENTS
+    path = write_text_free_json(tmp_path / "quality.json", quality, fragments=title_fragments)
+    written = path.read_text(encoding="utf-8")
+    for word in ("glaucoma", "Glaucoma", "handout", "report", "vision", "accessible"):
+        assert word not in written
+    assert all(digest in written for digest in digests)
