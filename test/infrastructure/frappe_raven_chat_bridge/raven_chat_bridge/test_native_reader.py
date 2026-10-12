@@ -5,6 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from hashlib import sha256
 import importlib
+import json
+import logging
+import re
 import sys
 import types
 from pathlib import Path
@@ -299,16 +302,54 @@ def test_library_identity_refuses_an_ambiguous_student_record_rather_than_pickin
         reader.library_identity(owner_user_id="student@example.invalid")
 
 
+def _assert_the_only_log_call_is_the_dropped_count(source: str) -> None:
+    import ast
+
+    tree = ast.parse(source)
+    log_methods = {"debug", "info", "warning", "error", "exception", "critical", "log"}
+    calls = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in log_methods
+    ]
+    assert len(calls) == 1
+    (call,) = calls
+    assert isinstance(call.func.value, ast.Call) and getattr(call.func.value.func, "id", None) == "_logger"
+    assert call.func.attr == "warning" and not call.keywords
+    message, count = call.args
+    assert isinstance(message, ast.Constant) and message.value.count("%") == 1 and message.value.endswith("=%d")
+    assert isinstance(count, ast.Name) and count.id == "dropped_lms_courses"
+    getters = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "getLogger"
+    ]
+    assert len(getters) == 1 and [arg.value for arg in getters[0].args] == ["raven_chat_bridge.native_reader"]
+    # The count is the tuple's second element and nothing else.
+    assignments = [
+        node for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Tuple) and any(getattr(e, "id", None) == "dropped_lms_courses" for e in target.elts)
+            for target in node.targets
+        )
+    ]
+    assert len(assignments) == 1
+    assert getattr(assignments[0].value.func, "id", None) == "enrolled_live_lms_courses"
+
+
 def test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The hardest property in the system, on the method that handles the data.
 
-    Nothing in this module logs or emits a metric at all, which is the only
-    way to guarantee it: a sanitizer that has to be remembered gets forgotten.
-    The error paths are checked individually because a validation error that
-    echoed its input would echo a student identity.
+    Nothing in this module emits a metric, and it logs exactly one line: the
+    bare count of LMS enrolments dropped for a name outside the contract
+    (B1b).  That is pinned structurally below -- one ``_logger().warning``
+    call, a literal format whose only placeholder is ``%d`` and one argument
+    that is the count -- rather than by a sanitizer, because a sanitizer that
+    has to be remembered gets forgotten.  The error paths are checked
+    individually because a validation error that echoed its input would echo
+    a student identity.
     """
 
     import logging
@@ -319,7 +360,8 @@ def test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors(
     # part of the subject leaked, local part or domain.
     identity = "qz7subject@qz7host.test"
     source = Path(reader.__file__).read_text(encoding="utf-8")
-    assert "logging" not in source and "logger" not in source and "frappe.log" not in source
+    assert "frappe.log" not in source
+    _assert_the_only_log_call_is_the_dropped_count(source)
 
     caplog.set_level(logging.DEBUG)
     _identity_site(reader, enabled=None)
@@ -432,6 +474,165 @@ def test_more_lms_enrolments_than_the_bound_is_still_a_refusal_not_an_omission(
 ) -> None:
     reader = _identity_reader(monkeypatch)
     _identity_site(reader, lms_enrollments=tuple(f"course-{index:04d}" for index in range(513)))
+
+    from raven_chat_bridge.lms_read import LmsEnrollmentBoundExceeded
+
+    with pytest.raises(LmsEnrollmentBoundExceeded):
+        reader.library_identity(owner_user_id="student@example.invalid")
+
+
+# --- B1b: every lms_course_ids name is a contract LmsName -----------------
+
+_IDENTITY_SCHEMA = (
+    Path(__file__).resolve().parents[4] / "test/contracts/lms/LmsIdentityExtension.schema.json"
+)
+
+# Names on both sides of each LmsName rule: length, surrounding whitespace,
+# control (C0, DEL, C1) and format characters, and non-strings.
+_LMS_NAME_CANDIDATES = (
+    "anatomy-1", "Anatomy 101", "تشريح ١", "a" * 140, "a" * 141, "", " lead", "trail ", "\tlead",
+    "trail\n", "nbsp\u00a0", "mid\u00a0space", "x\x00y", "x\x7fy", "x\x85y", "x\u00ady", "x\u200by",
+    "x\u200fy", "x\u202ey", "x\u2060y", "x\u2066y", "x\ufeffy", "\ufeffbom", "ok\u2028ok", None, 7,
+)
+
+
+def _schema_accepts(item_schema: dict, value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and item_schema["minLength"] <= len(value) <= item_schema["maxLength"]
+        and re.fullmatch(item_schema["pattern"], value) is not None
+    )
+
+
+def _assert_conforms_to_identity_extension(lms_course_ids: list[str]) -> None:
+    schema = json.loads(_IDENTITY_SCHEMA.read_text(encoding="utf-8"))
+    field = schema["properties"]["lms_course_ids"]
+    assert field["type"] == "array" and field["uniqueItems"] is True
+    assert isinstance(lms_course_ids, list)
+    assert len(lms_course_ids) <= field["maxItems"]
+    assert len(set(lms_course_ids)) == len(lms_course_ids)
+    assert all(_schema_accepts(field["items"], value) for value in lms_course_ids)
+
+    from scr.integrations.lms_contract import LmsIdentityExtension
+
+    LmsIdentityExtension.model_validate({"lms_course_ids": lms_course_ids})
+
+
+@pytest.mark.parametrize("value", _LMS_NAME_CANDIDATES)
+def test_the_bridge_keeps_exactly_the_names_the_identity_schema_and_model_accept(
+    monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    from pydantic import TypeAdapter, ValidationError
+
+    from scr.integrations.lms_contract import LmsName
+
+    reader = _identity_reader(monkeypatch)
+    lms = sys.modules["raven_chat_bridge.lms_read"]
+    item_schema = json.loads(_IDENTITY_SCHEMA.read_text(encoding="utf-8"))["properties"]["lms_course_ids"]["items"]
+    try:
+        TypeAdapter(LmsName).validate_python(value, strict=True)
+        model_accepts = True
+    except ValidationError:
+        model_accepts = False
+
+    assert lms._is_name(value) is _schema_accepts(item_schema, value) is model_accepts
+    assert lms.MAX_LMS_NAME_LENGTH == item_schema["maxLength"]
+    assert lms._TEXT_PATTERN == item_schema["pattern"]
+
+    _identity_site(
+        reader,
+        lms_enrollments=(value,),
+        lms_courses=({"name": value, "published": 1, "upcoming": 0},),
+    )
+    payload = reader.library_identity(owner_user_id="student@example.invalid")
+    assert payload["lms_course_ids"] == ([value] if model_accepts else [])
+    _assert_conforms_to_identity_extension(payload["lms_course_ids"])
+
+
+def test_a_name_outside_the_contract_is_dropped_and_counted_without_the_name(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    bad = ("bad\u200bname-qz7", " lead-qz7", "a" * 141, "ctl\x01-qz7")
+    seen = _identity_site(
+        reader,
+        lms_enrollments=("surgery-1", *bad, "anatomy-1", None),
+        lms_courses=(
+            {"name": "anatomy-1", "published": 1, "upcoming": 0},
+            {"name": "surgery-1", "published": 1, "upcoming": 0},
+            *({"name": name, "published": 1, "upcoming": 0} for name in bad),
+        ),
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        payload = reader.library_identity(owner_user_id="student@example.invalid")
+
+    # The valid enrolments survive and the Education sources are untouched,
+    # where one bad name used to omit the whole LMS list.
+    assert payload == {
+        "owner_user_id": "student@example.invalid", "enabled": True, "roles": ["Student"],
+        "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
+        "lms_course_ids": ["anatomy-1", "surgery-1"],
+    }
+    _assert_conforms_to_identity_extension(payload["lms_course_ids"])
+    # A dropped name is never even asked about.
+    course_query = next(kwargs for name, kwargs in seen["get_all"] if name == "LMS Course")
+    assert set(course_query["filters"]["name"][1]) == {"anatomy-1", "surgery-1"}
+    records = [record for record in caplog.records if record.name.startswith("raven_chat_bridge")]
+    assert len(records) == 1
+    assert records[0].levelno == logging.WARNING
+    assert records[0].args == (5,)
+    rendered = records[0].getMessage()
+    assert rendered == "raven_library_identity_lms_course_ids_dropped count=5"
+    assert "qz7" not in rendered and "student" not in rendered and "a" * 141 not in rendered
+
+
+def test_only_names_outside_the_contract_leave_an_empty_list_not_an_omission(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(reader, lms_enrollments=("x\u2066y",), lms_courses=())
+
+    with caplog.at_level(logging.DEBUG):
+        payload = reader.library_identity(owner_user_id="student@example.invalid")
+
+    assert payload["lms_course_ids"] == []
+    assert [record.args for record in caplog.records if record.name.startswith("raven_chat_bridge")] == [(1,)]
+
+
+def test_valid_names_log_nothing(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(
+        reader, lms_enrollments=("anatomy-1",), lms_courses=({"name": "anatomy-1", "published": 1, "upcoming": 0},)
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        assert reader.library_identity(owner_user_id="student@example.invalid")["lms_course_ids"] == ["anatomy-1"]
+
+    assert not [record for record in caplog.records if record.name.startswith("raven_chat_bridge")]
+
+
+def test_the_full_bound_of_live_names_conforms_to_the_identity_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = _identity_reader(monkeypatch)
+    names = tuple(f"course-{index:04d}" for index in range(512))
+    _identity_site(
+        reader,
+        lms_enrollments=names,
+        lms_courses=tuple({"name": name, "published": 1, "upcoming": 0} for name in names),
+    )
+
+    payload = reader.library_identity(owner_user_id="student@example.invalid")
+
+    assert payload["lms_course_ids"] == list(names)
+    _assert_conforms_to_identity_extension(payload["lms_course_ids"])
+
+
+def test_the_bound_counts_rows_before_any_name_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(
+        reader,
+        lms_enrollments=(*(f"course-{index:04d}" for index in range(500)), *(f" bad-{index}" for index in range(13))),
+    )
 
     from raven_chat_bridge.lms_read import LmsEnrollmentBoundExceeded
 

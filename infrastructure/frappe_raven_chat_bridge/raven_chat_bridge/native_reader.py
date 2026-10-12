@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from base64 import b64encode
 from hashlib import sha256
 from html import unescape
+import logging
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -223,9 +224,11 @@ def library_identity(*, owner_user_id: str) -> dict:
       what, and whether an empty enrolment is a denial, are our decisions.  An
       enabled user with no ``Student`` record gets a complete body with an
       empty list, and the caller denies it.
-    * It does not log, and no identity appears in any message it raises.  An
-      identity method handles precisely the data that must never reach a log
-      line or a metric label.
+    * It does not log an identity or a name, and no identity appears in any
+      message it raises.  An identity method handles precisely the data that
+      must never reach a log line or a metric label.  Its one log line is the
+      bare count of LMS enrolments left out for a course name outside the
+      contract (B1b).
 
     Unknown and disabled are the same answer -- a denial with no body at all.
     They are not distinguished, because a distinguishable "no such user"
@@ -286,17 +289,24 @@ def library_identity(*, owner_user_id: str) -> dict:
     # the signal: the API grants no LMS source without the list, so this is
     # still fail-closed for the LMS.  More enrolments than the bound is not a
     # read failure but a broken contract, and refuses like every other list.
+    #
+    # A single enrolment whose course name is outside the contract's
+    # ``LmsName`` (B1b) is left out by ``enrolled_live_lms_courses`` instead
+    # of omitting the whole list; only how many were left out is logged,
+    # never a name or the identity.
     lms_course_ids: list[str] | None
     try:
-        lms_course_ids = _bounded_values(
-            enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES),
-            limit=_MAX_IDENTITY_COURSES,
-            label="lms course",
-        )
+        live_lms_courses, dropped_lms_courses = enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES)
+        lms_course_ids = _bounded_values(live_lms_courses, limit=_MAX_IDENTITY_COURSES, label="lms course")
     except LmsEnrollmentBoundExceeded:
         raise
     except Exception:  # noqa: BLE001 -- see above; nothing is logged, by design
         lms_course_ids = None
+    else:
+        if dropped_lms_courses:
+            _logger().warning(
+                "raven_library_identity_lms_course_ids_dropped count=%d", dropped_lms_courses
+            )
     identity = {
         # Echoed byte-for-byte.  The caller compares this against the identity
         # it asked about, which is now the only structural check left after
@@ -312,6 +322,12 @@ def library_identity(*, owner_user_id: str) -> dict:
     if lms_course_ids is not None:
         identity["lms_course_ids"] = lms_course_ids
     return identity
+
+
+def _logger() -> logging.Logger:
+    # A count is the only thing this logger is ever given (B1b): no identity,
+    # course name or message text.
+    return logging.getLogger("raven_chat_bridge.native_reader")
 
 
 def _user_is_enabled(owner: str) -> bool:

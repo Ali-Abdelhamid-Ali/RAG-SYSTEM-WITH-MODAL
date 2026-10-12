@@ -243,16 +243,28 @@ class LmsEnrollmentBoundExceeded(frappe.ValidationError):
 
 
 
-def enrolled_live_lms_courses(owner: str, *, limit: int) -> list[str]:
+def enrolled_live_lms_courses(owner: str, *, limit: int) -> tuple[list[str], int]:
     """The live ``LMS Course`` names ``owner`` holds an ``LMS Enrollment`` in.
+
+    Returns ``(names, dropped)``.  ``names`` is sorted, unique, and every one
+    is a contract ``LmsName`` (``_is_name``: at most ``MAX_LMS_NAME_LENGTH``
+    characters, ``_TEXT_PATTERN`` -- no control or format character, no
+    surrounding whitespace), so the list always validates against
+    ``LmsIdentityExtension``.  ``dropped`` counts the enrolment rows whose
+    course is not such a name (or is empty): those rows are left out rather
+    than failing the whole list (decision, B1b), because no ``LmsName`` can
+    ever be granted for them anyway.  The caller records the count; no name
+    is returned or raised for them.
 
     An empty list when the LMS is not installed on the site.  More enrolments
     than ``limit`` is refused, like every other identity list: truncating
-    would drop a course the caller's policy depends on.
+    would drop a course the caller's policy depends on.  The bound counts the
+    raw rows, before anything is dropped, so a site cannot pass it by holding
+    malformed rows.
     """
 
     if not _doctype_installed("LMS Enrollment"):
-        return []
+        return [], 0
     rows = frappe.get_all(
         "LMS Enrollment",
         filters={"member": owner},
@@ -264,9 +276,10 @@ def enrolled_live_lms_courses(owner: str, *, limit: int) -> list[str]:
         raise frappe.ValidationError("Raven library identity lms course source is unavailable")
     if len(rows) > limit:
         raise LmsEnrollmentBoundExceeded("Raven library identity lms course count exceeds its bound")
-    names = sorted({_name(value) for value in rows if value})
+    valid = [value for value in rows if _is_name(value)]
+    names = sorted(set(valid))
     live = _course_states(names)
-    return [name for name in names if live.get(name) is True]
+    return [name for name in names if live.get(name) is True], len(rows) - len(valid)
 
 
 # --- authorization --------------------------------------------------------
