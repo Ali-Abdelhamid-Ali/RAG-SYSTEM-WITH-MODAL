@@ -36,6 +36,7 @@ from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
+from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
@@ -48,6 +49,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import Moda
 from scr.integrations.streaming import RavenStreamPublisher, RavenStreamSettings, RedisRavenStreamEventStore
 from scr.integrations.streaming.websocket_api import install_raven_stream_routes
 from scr.integrations.service_auth import (
+    LMS_SYNC_ROUTE_PREFIX,
     SignedServiceAuthMiddleware,
     close_service_auth,
     documentation_urls,
@@ -216,6 +218,8 @@ def _request_route_label(path: str) -> str:
         return "rag_processes"
     if path.startswith("/v1/admin/academic-resources"):
         return "rag_academic_admin"
+    if path.startswith(LMS_SYNC_ROUTE_PREFIX):
+        return "rag_lms_sync"
     if path.startswith("/v1/health/"):
         return "rag_health"
     return "unknown"
@@ -230,6 +234,7 @@ OPENAPI_TAGS = [
     {"name": "data", "description": "Deferred RAG data and private-file operations; outside the isolated Raven chat flow."},
     {"name": "admin-academic-resources", "description": "Deferred RAG academic-resource administration."},
     {"name": "processes", "description": "Deferred RAG process status."},
+    {"name": "admin-lms-sync", "description": "Bridge-only notice that LMS content changed; the API merges notices into one later sync and reads nothing in the request."},
     {"name": "chat-jobs", "description": "Trusted service job acceptance, status, and uncertain-job recovery."},
     {"name": "chats", "description": "Canonical conversation header and manual title operations."},
     {"name": "chat-messages", "description": "Canonical message history. Raven message submission happens in Raven before job acceptance."},
@@ -249,6 +254,7 @@ _TAG_TEST_STEP: dict[str, str] = {
     "data": "Step 1a · needs step 0 ready",
     "admin-academic-resources": "Step 1b · needs step 0 ready",
     "processes": "Step 1c · needs a job from step 1a or 1b",
+    "admin-lms-sync": "Step 1d · bridge-only, signed by the LMS sync principal; needs the library runtime's sync requester",
     "chat-jobs": "Step 3 · needs a published, index-verified version from step 1 and a Raven selection snapshot",
     "chats": "Step 4a · needs a delivered reply from step 3",
     "chat-messages": "Step 4b · needs a delivered reply from step 3",
@@ -264,7 +270,7 @@ _TAG_TEST_STEP: dict[str, str] = {
 # and never alters a security requirement.
 _OPENAPI_TAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("0 · Readiness", ("chat-health", )),
-    ("1 · Library ingestion", ("data", "admin-academic-resources", "processes", )),
+    ("1 · Library ingestion", ("data", "admin-academic-resources", "processes", "admin-lms-sync", )),
     # Group 2 was "Retrieval" (the retrieval-only ``/v1/nlp/search`` route,
     # removed on 2026-10-11 with no caller).  The remaining numbers are kept
     # as they were, as when group 8 (local development) was retired below.
@@ -301,6 +307,8 @@ OPENAPI_PATH_ORDER = (
     "/v1/data/my-files",
     "/v1/data/my-files/{file_id}",
     "/v1/processes/{job_id}",
+    # Step 1d - the bridge's LMS change notice.
+    "/v1/admin/lms-sync/notify",
     # Step 3 - ask a question through the signed bridge.
     "/v1/raven/jobs",
     "/v1/raven/jobs/status",
@@ -364,7 +372,11 @@ def _render_openapi_for_runtime(app: FastAPI) -> dict:
                 operation["security"] = [{"RavenJobsSignature": []}]
             elif tags & _METADATA_TAGS:
                 operation["security"] = [{"RavenMetadataSignature": []}]
-            elif tags & {"admin-academic-resources"} or path.startswith("/v1/admin/academic-resources"):
+            elif (
+                tags & {"admin-academic-resources", "admin-lms-sync"}
+                or path.startswith("/v1/admin/academic-resources")
+                or path.startswith(LMS_SYNC_ROUTE_PREFIX)
+            ):
                 # Tested before the generic administrator case below, and
                 # widened to the prefix, mirroring ``_route_policy``, which
                 # also matches the isolated-library administrator prefix
@@ -916,6 +928,13 @@ def create_app() -> FastAPI:
     # ``/v1/admin/`` -> ADMIN purpose policy, so it is signed by the
     # keyring that already exists and adds no auth configuration.
     install_identity_retirement_route(app)
+    # M13 T13: the bridge's LMS change notice.  Mounted here, like every
+    # route, and not from the lifespan; it is in both runtimes because the
+    # signed middleware gates its path in both.  The handler answers 503
+    # ``lms_sync_unavailable`` until the library runtime's sync requester is
+    # on ``app.state.lms_sync_requester`` (T12 wires it), so a runtime without
+    # the library accepts nothing.
+    install_lms_sync_routes(app)
     # The interactive reference follows the documentation policy rather than
     # registering itself.  The installer returns early when ``openapi_url`` is
     # None, so an unset auth environment -- which means production -- exposes

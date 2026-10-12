@@ -564,6 +564,66 @@ def process_status(ctx: JourneyContext) -> None:
 
 
 # ---------------------------------------------------------------------------
+# 1d . admin-lms-sync (the bridge's LMS change notice, M13 T13)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingLmsSyncRequester:
+    """Stands in for T12's requester: records, and merges nothing itself."""
+
+    def __init__(self) -> None:
+        self.notices: list[Any] = []
+
+    def request(self, notice: Any) -> None:
+        self.notices.append(notice)
+
+
+def _lms_notice(name: str = "api-flow-lesson-1", **overrides: Any) -> dict[str, Any]:
+    return {"doctype": "Course Lesson", "name": name, "event": "update", "modified": "2026-10-12T09:30:00Z", **overrides}
+
+
+@step("POST", "/v1/admin/lms-sync/notify")
+def lms_sync_notify(ctx: JourneyContext) -> None:
+    path = "/v1/admin/lms-sync/notify"
+
+    def notify(body: Any, *, owner: str | None = h.LMS_SYNC_PRINCIPAL, purpose=LIB_ADMIN, channel: str | None = None):
+        return ctx.api.call("POST", path, purpose=purpose, owner=owner, channel=channel, json_body=body)
+
+    # Authority first, in every runtime: only the LMS sync principal, owner-only,
+    # under the library-admin purpose.
+    refused(ctx, ctx.api.call("POST", path, json_body=_lms_notice(), sign=False), 401)
+    refused(ctx, notify(_lms_notice(), owner=h.STUDENT_A), 403, detail="forbidden")
+    refused(ctx, notify(_lms_notice(), owner=h.MODERATOR), 403, detail="forbidden")
+    refused(ctx, notify(_lms_notice(), channel=CHANNEL_A), 401)
+    refused(ctx, notify(_lms_notice(), purpose=LIB), 401)
+    refused(ctx, notify(_lms_notice(), purpose=ADMIN), 401)
+    # A body that is not exactly a notice; the envelope echoes none of it.
+    refused(ctx, notify(_lms_notice(extra=QUESTION_A)), 422, detail="Invalid request")
+    refused(ctx, notify(_lms_notice(name=h.STUDENT_A, event="rename")), 422, detail="Invalid request")
+    state = ctx.api.app.state
+    installed = getattr(state, "lms_sync_requester", None)
+    if not ctx.library:
+        # A runtime without the library has no sync to request.
+        assert installed is None, "a runtime without the library installed an LMS sync requester"
+    if installed is None:
+        # Fail closed: nothing recorded the notice, so it is not accepted.
+        refused(ctx, notify(_lms_notice()), 503, detail="lms_sync_unavailable")
+    recorder = _RecordingLmsSyncRequester()
+    state.lms_sync_requester = recorder
+    try:
+        # A teacher saving a course in a hurry: every notice is accepted; the
+        # requester, not the route, merges them into one sync.
+        names = [f"api-flow-lesson-{index % 2}" for index in range(5)]
+        for name in names:
+            assert ok(notify(_lms_notice(name)), 202) == {"accepted": True}
+        assert ok(notify(_lms_notice("api-flow-file", doctype="File", event="delete")), 202) == {"accepted": True}
+    finally:
+        state.lms_sync_requester = installed
+    assert [notice.name for notice in recorder.notices] == [*names, "api-flow-file"]
+    assert recorder.notices[-1].doctype == "File" and recorder.notices[-1].event == "delete"
+
+
+# ---------------------------------------------------------------------------
 # 3 . Ask a question
 # ---------------------------------------------------------------------------
 

@@ -49,6 +49,8 @@ CLASSIFICATION_BY_PREFIX = {
     # M13 T15: the student's course commands (/مواد ...): parser, the fixed
     # Arabic replies and the state transition.  Pure; no I/O.
     "scr/integrations/assistant_commands.py": "assistant_course_commands",
+    # M13 T13: the bridge's signed LMS change notice route.
+    "scr/integrations/lms_sync_api.py": "lms_sync_notice_route",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     "scr/integrations/streaming/": "stream_transport",
@@ -150,6 +152,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/lms_import.py": "library_catalogue",
     # M13: the library's read port onto the LMS, satisfied by lms_reader.py.
     "scr/stores/library/lms_ports.py": "library_contract",
+    # M13 T13: the library's LMS sync requester port, satisfied by T12.
+    "scr/stores/library/lms_sync_ports.py": "library_contract",
     "scr/stores/library/management.py": "library_core",
     "scr/stores/library/medmo_prompt_tokenizer.py": "prompt_budget_governance",
     "scr/stores/library/neighbors.py": "library_retrieval",
@@ -2584,6 +2588,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/integrations/lms_contract.py": "raven",
     # M13: the signed LMS bridge client; imports only raven and platform.
     "scr/integrations/lms_reader.py": "raven",
+    # M13 T13: the bridge-signed LMS change notice route; imports only raven
+    # and platform, and duck-types the library's requester port.
+    "scr/integrations/lms_sync_api.py": "raven",
     "scr/integrations/raven_multimodal.py": "raven",
     "scr/integrations/raven_native_history.py": "raven",
     "scr/integrations/raven_native_source.py": "raven",
@@ -2628,6 +2635,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/semantic_ingestion.py": "library",
     "scr/stores/library/source_spans.py": "library",
     "scr/stores/library/lms_ports.py": "library",
+    "scr/stores/library/lms_sync_ports.py": "library",
     "scr/stores/library/storage.py": "library",
     "scr/stores/library/worker.py": "library",
 

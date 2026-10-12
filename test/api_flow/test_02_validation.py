@@ -57,6 +57,10 @@ def test_every_json_operation_rejects_a_malformed_body_with_the_canonical_envelo
     for method, path in operations:
         purpose = purpose_for(path)
         owner, channel = claims_for(purpose) if purpose else (None, None)
+        if path.startswith("/v1/admin/lms-sync/"):
+            # Only the LMS sync principal reaches body validation there; any
+            # other owner is a 403 before the body is validated.
+            owner, channel = h.LMS_SYNC_PRINCIPAL, None
         response = api.call(method, concrete(path), purpose=purpose, owner=owner, channel=channel,
                             body=_BAD_JSON_BODY, headers={"origin": "http://127.0.0.1"})
         _assert_validation_envelope(response, f"{method} {path}")

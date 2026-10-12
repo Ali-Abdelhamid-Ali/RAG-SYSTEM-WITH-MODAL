@@ -50,6 +50,10 @@ def purpose_for(path: str) -> ServicePurpose | None:
         return ServicePurpose.LIBRARY_ADMIN
     if path.startswith(("/v1/data/", "/v1/processes/")):
         return ServicePurpose.LIBRARY
+    # M13 T13: the bridge's LMS change notice, before the administrator
+    # catch-all (decision ق-R).
+    if path.startswith("/v1/admin/lms-sync/"):
+        return ServicePurpose.LIBRARY_ADMIN
     if path.startswith("/v1/admin/"):
         return ServicePurpose.ADMIN
     if path.startswith("/v1/chats"):

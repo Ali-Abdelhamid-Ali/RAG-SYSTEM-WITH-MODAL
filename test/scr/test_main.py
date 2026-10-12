@@ -955,6 +955,10 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         # the separate administrator purpose.  It is a new entry, not a
         # changed one -- every other entry in this map is byte-identical.
         "/v1/admin/identity-retirements": "admin",
+        # Added visibly (M13 T13): the bridge's LMS change notice is routed to
+        # the library-admin purpose *before* the ``/v1/admin/`` catch-all, so
+        # it is the library keyring and not the separate administrator one.
+        "/v1/admin/lms-sync/notify": "library-admin",
         "/v1/chats/{chat_id}": "chat-metadata",
         "/v1/chats/{chat_id}/events": "chat-metadata",
         "/v1/chats/{chat_id}/memory/facts": "chat-metadata",
