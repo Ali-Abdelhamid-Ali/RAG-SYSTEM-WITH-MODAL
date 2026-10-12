@@ -116,6 +116,10 @@ CLASSIFICATION_BY_PREFIX = {
     # ``scr/observability.py``, whose field policy the boundary reuses.
     "scr/trace_redaction.py": "trace_redaction_boundary",
     "scr/trace_export.py": "trace_export_seam",
+    # M8.1 (2026-10-12): the LangSmith backend behind the boundary, and the
+    # composition-root reader that loads one delivered answer for its trace.
+    "scr/trace_langsmith.py": "trace_exporter_backend",
+    "scr/integrations/raven_job_trace_loader.py": "trace_job_loader",
     "scr/prompt_budget.py": "prompt_budget_governance",
     "scr/stores/Orchestration/langgraph_fact_store.py": "chat_memory_runtime",
     "scr/stores/Orchestration/native_checkpoint.py": "chat_memory_runtime",
@@ -1662,6 +1666,60 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
 })
 
+# M8.1 (2026-10-12): LangSmith full-text tracing, the owner's opt-in.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/trace_redaction.py:_cloud_full_text_approval": (
+        "test/scr/test_trace_redaction.py::test_any_value_other_than_the_exact_literal_refuses_startup",
+        "test/scr/test_trace_redaction.py::test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal",
+        "test/scr/test_trace_redaction.py::test_accepting_any_value_as_approval_makes_the_refusal_test_fail",
+    ),
+    "scr/trace_redaction.py:_resolve_endpoint": (
+        "test/scr/test_trace_redaction.py::test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default",
+        "test/scr/test_trace_redaction.py::test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours",
+    ),
+    "scr/trace_export.py:JobTraceFactBuffer": (
+        "test/scr/test_trace_export.py::test_the_fact_buffer_maps_safe_metric_events_to_stage_spans",
+        "test/scr/test_trace_export.py::test_the_fact_buffer_is_bounded_and_evicts_the_oldest_job",
+    ),
+    "scr/trace_export.py:build_ingestion_trace": (
+        "test/scr/test_trace_export.py::test_an_ingestion_attempt_builds_one_tree_with_its_chunks",
+        "test/scr/test_trace_export.py::test_chunk_spans_are_capped_but_the_count_is_not",
+    ),
+    "scr/trace_export.py:BoundedIngestionTraceSink": (
+        "test/scr/test_trace_export.py::test_the_ingestion_sink_drops_when_full_and_never_raises",
+        "test/scr/test_trace_export.py::test_the_ingestion_drain_thread_exports_and_stops",
+    ),
+    "scr/trace_langsmith.py:build_langsmith_runs": (
+        "test/scr/test_trace_langsmith.py::test_one_answer_becomes_one_langsmith_run_tree",
+        "test/scr/test_trace_langsmith.py::test_full_mode_shows_question_rewrite_documents_prompt_answer_tokens_and_model",
+        "test/scr/test_trace_langsmith.py::test_one_ingestion_attempt_becomes_one_run_tree_with_every_chunk",
+    ),
+    "scr/trace_langsmith.py:LangSmithSettings": (
+        "test/scr/test_trace_langsmith.py::test_the_api_key_never_appears_in_any_rendering",
+        "test/scr/test_trace_langsmith.py::test_a_missing_or_malformed_key_refuses_without_echoing_it",
+    ),
+    "scr/trace_langsmith.py:refuse_ambient_langchain_tracing": (
+        "test/scr/test_trace_langsmith.py::test_langchain_ambient_tracing_is_refused_because_it_bypasses_the_boundary",
+    ),
+    "scr/trace_langsmith.py:LangSmithTraceExporter": (
+        "test/scr/test_trace_langsmith.py::test_export_hands_every_run_to_the_client_in_parent_first_order",
+        "test/scr/test_trace_langsmith.py::test_the_default_client_gets_the_key_and_the_classified_endpoint",
+    ),
+    "scr/integrations/raven_job_trace_loader.py:SqlAlchemyJobTraceLoader": (
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_the_loader_reads_every_recorded_fact_of_a_delivered_answer",
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_identifiers_only_loads_no_text_at_all",
+        "test/scr/integrations/test_raven_job_trace_loader.py::test_the_loader_writes_nothing",
+    ),
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_trace_retrieval_query": (
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_the_handler_hands_the_search_query_to_the_sink",
+        "test/scr/integrations/test_raven_job_service_trace_wiring.py::test_a_failing_query_recorder_never_disturbs_generation",
+    ),
+    "scr/stores/library/worker.py:_IngestionTrace": (
+        "test/scr/stores/library/test_worker_ingestion_trace.py::test_a_completed_index_job_submits_one_trace_with_its_chunks",
+        "test/scr/stores/library/test_worker_ingestion_trace.py::test_a_failed_index_job_submits_a_failed_trace_with_its_code",
+    ),
+})
+
 # A packaging/config module can have observable module-level behavior without
 # declaring an AST class/function. Keep that evidence separate from symbol
 # mappings instead of inventing a fake callable name.
@@ -2290,6 +2348,17 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # every slice and owns no behaviour of its own -- which is the test the
     # ``evaluation_entrypoint.py`` note below sets for this module.
     "scr/integrations/raven_chat_app.py": COMPOSITION_ROOT_MODULE,
+    # M8.1 (2026-10-12, the owner's LangSmith decision): one delivered answer's
+    # trace joins rows that four slices own -- the job and its model runs
+    # (``answering``), its retrieval results (``retrieval``), the chunk texts
+    # and titles (``library``) and the rating (``conversation``).  The reader
+    # is a read-only adapter handed to the dispatcher by
+    # ``raven_job_dispatcher.py`` above, the same shape as the conversation-
+    # state adapter in ``raven_chat_app.py``: it builds one record from every
+    # slice and owns no behaviour.  Placed in any business slice it would add
+    # a sibling edge to three others.  Flagged for review: it is a reader, not
+    # an entry point, so the note below applies if it ever grows behaviour.
+    "scr/integrations/raven_job_trace_loader.py": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2331,6 +2400,10 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # any slice import either one ever gained.
     "scr/trace_redaction.py": PLATFORM_MODULE,
     "scr/trace_export.py": PLATFORM_MODULE,
+    # M8.1: imports only ``scr.trace_redaction`` (and the third-party SDK,
+    # lazily), so it stays platform; ``platform_purity`` would report a slice
+    # import.
+    "scr/trace_langsmith.py": PLATFORM_MODULE,
     "scr/model_cost_ledger.py": PLATFORM_MODULE,
     "scr/helper/": PLATFORM_MODULE,
     "scr/shared/": PLATFORM_MODULE,

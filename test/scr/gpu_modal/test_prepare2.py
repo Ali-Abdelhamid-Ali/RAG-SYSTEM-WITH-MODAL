@@ -940,10 +940,14 @@ def test_the_gateway_loads_the_generated_files_last_and_optionally(monkeypatch, 
     environment = compose["services"]["raven-isolated-gateway"]["environment"]
     assert not set(environment) & {*_table().ENDPOINT_VARIABLES, _table().PROXY_TOKEN_VARIABLE}  # environment: would override env_file
     for service in ("raven-isolated-api", "rag-chat-native-dispatcher"):
-        # No application process holds a Modal URL or the token.  Their only
-        # env file is the serving cost-ledger pointer (CLAUDE.md §2.1).
+        # No application process holds a Modal URL or the token.  Their env
+        # files are the serving cost-ledger pointer (CLAUDE.md §2.1) and, since
+        # M8.1, the optional LangSmith tracing file -- neither holds a Modal name.
         app_env_files = compose["services"][service].get("env_file", [])
-        assert app_env_files == [{"path": ".serving-ledger.runtime.env", "required": False}]
+        assert app_env_files == [
+            {"path": ".serving-ledger.runtime.env", "required": False},
+            {"path": ".langsmith.runtime.env", "required": False},
+        ]
         assert not {module.ENDPOINTS_FILE.name, module.PROXY_TOKEN_FILE.name} & {entry["path"] for entry in app_env_files}
     assert module.ENDPOINTS_FILE.parent == REPOSITORY / "infrastructure" / "raven_isolated"
     for generated in (module.ENDPOINTS_FILE, module.PROXY_TOKEN_FILE):

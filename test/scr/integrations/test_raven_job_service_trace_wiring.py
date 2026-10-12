@@ -94,6 +94,16 @@ def _deliver(monkeypatch: pytest.MonkeyPatch, outcome_for, *, sink=None, explode
     return job, dispatcher, previews
 
 
+def _scrub_langsmith_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer shell may export LangSmith variables of its own; pin them."""
+
+    for name in (
+        "LANGSMITH_ENDPOINT", "LANGSMITH_API_KEY", "LANGSMITH_PROJECT", "LANGSMITH_TRACING", "LANGSMITH_TRACING_V2",
+        "LANGCHAIN_TRACING", "LANGCHAIN_TRACING_V2", "RAG_TRACE_CLOUD_FULL_TEXT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_a_delivered_job_is_submitted_to_the_trace_sink_exactly_once(monkeypatch: pytest.MonkeyPatch) -> None:
     sink = RecordingSink()
     job, _dispatcher, previews = _deliver(
@@ -172,6 +182,7 @@ def test_the_worker_entry_point_refuses_enabled_tracing_before_opening_anything(
     monkeypatch.setenv("RAG_TRACE_EXPORT_ENABLED", "true")
     monkeypatch.setenv("RAG_TRACE_ENDPOINT", "http://localhost:1984")
     monkeypatch.setenv("RAG_TRACE_PSEUDONYM_KEY_FILE", str(key))
+    _scrub_langsmith_environment(monkeypatch)
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
     monkeypatch.setattr(observability, "configure_observability_identity", lambda **_kwargs: None)
     monkeypatch.setattr(observability, "configure_safe_namespace_logging", lambda *_names, **_kwargs: None)
@@ -180,8 +191,11 @@ def test_the_worker_entry_point_refuses_enabled_tracing_before_opening_anything(
         raise AssertionError("the database was configured before the tracing refusal")
 
     monkeypatch.setattr(db_config.DatabaseSettings, "from_environment", classmethod(no_database))
-    with pytest.raises(TraceConfigurationRefused, match="pending decisions"):
+    # Called without the composition root's ports: refused before the database.
+    with pytest.raises(TraceConfigurationRefused, match="no trace exporter backend"):
         asyncio.run(jobs.run_native_dispatcher_from_environment())
+    with pytest.raises(TraceConfigurationRefused, match="no job-trace loader"):
+        asyncio.run(jobs.run_native_dispatcher_from_environment(trace_exporter_factory=lambda _settings: object()))
 
 
 def test_the_worker_entry_point_refuses_full_mode_with_a_cloud_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -190,6 +204,7 @@ def test_the_worker_entry_point_refuses_full_mode_with_a_cloud_endpoint(monkeypa
     monkeypatch.delenv("RAG_TRACE_EXPORT_ENABLED", raising=False)
     monkeypatch.setenv("RAG_TRACE_REDACTION_MODE", "full")
     monkeypatch.setenv("RAG_TRACE_ENDPOINT", "https://api.smith.langchain.com")
+    _scrub_langsmith_environment(monkeypatch)
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
     monkeypatch.setattr(observability, "configure_observability_identity", lambda **_kwargs: None)
     monkeypatch.setattr(observability, "configure_safe_namespace_logging", lambda *_names, **_kwargs: None)
@@ -203,3 +218,115 @@ def test_removing_the_completion_hand_off_makes_the_wiring_test_fail(monkeypatch
     monkeypatch.setattr(RavenJobDispatcher, "_submit_job_trace", lambda self, job: None)
     with pytest.raises(AssertionError):
         test_a_delivered_job_is_submitted_to_the_trace_sink_exactly_once(monkeypatch)
+
+
+# ---------------------------------------------------------------------------
+# M8.1: the composition root's ports and the in-process search query
+# ---------------------------------------------------------------------------
+
+
+def test_the_worker_entry_point_builds_the_exporter_before_opening_the_database(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """An enabled trace configuration is validated, exporter included, before any resource."""
+
+    import scr.DB.config as db_config
+    import scr.observability as observability
+    from scr.trace_langsmith import langsmith_trace_exporter_factory
+
+    key = tmp_path / "key"
+    key.write_bytes(b"k" * 32)
+    key.chmod(0o600)
+    _scrub_langsmith_environment(monkeypatch)
+    monkeypatch.setenv("RAG_TRACE_EXPORT_ENABLED", "true")
+    monkeypatch.setenv("RAG_TRACE_PSEUDONYM_KEY_FILE", str(key))
+    monkeypatch.setenv("RAG_TRACE_REDACTION_MODE", "full")
+    monkeypatch.delenv("RAG_TRACE_ENDPOINT", raising=False)
+    monkeypatch.setattr(observability, "configure_observability_identity", lambda **_kwargs: None)
+    monkeypatch.setattr(observability, "configure_safe_namespace_logging", lambda *_names, **_kwargs: None)
+
+    def no_database(*_args, **_kwargs):
+        raise AssertionError("the database was configured before the tracing refusal")
+
+    monkeypatch.setattr(db_config.DatabaseSettings, "from_environment", classmethod(no_database))
+    loader_calls: list[object] = []
+    # Cloud + full without the owner's literal: the boundary refuses first.
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        asyncio.run(jobs.run_native_dispatcher_from_environment(
+            trace_loader_factory=lambda *args, **kwargs: loader_calls.append(args),
+            trace_exporter_factory=langsmith_trace_exporter_factory,
+        ))
+    # With the literal, the exporter is built next -- and a missing key refuses, still before the database.
+    monkeypatch.setenv("RAG_TRACE_CLOUD_FULL_TEXT", "student-text-to-langsmith-approved")
+    with pytest.raises(TraceConfigurationRefused, match="LANGSMITH_API_KEY"):
+        asyncio.run(jobs.run_native_dispatcher_from_environment(
+            trace_loader_factory=lambda *args, **kwargs: loader_calls.append(args),
+            trace_exporter_factory=langsmith_trace_exporter_factory,
+        ))
+    # LangChain's ambient tracing would go around the boundary: refused too.
+    monkeypatch.setenv("LANGSMITH_API_KEY", "sentinel" * 4)
+    monkeypatch.setenv("LANGCHAIN_TRACING_V2", "true")
+    with pytest.raises(TraceConfigurationRefused, match="LANGCHAIN_TRACING_V2"):
+        asyncio.run(jobs.run_native_dispatcher_from_environment(
+            trace_loader_factory=lambda *args, **kwargs: loader_calls.append(args),
+            trace_exporter_factory=langsmith_trace_exporter_factory,
+        ))
+    assert loader_calls == []
+
+
+def test_the_handler_hands_the_search_query_to_the_sink() -> None:
+    class QuerySink(RecordingSink):
+        def __init__(self) -> None:
+            super().__init__()
+            self.queries: list[tuple[object, object, object]] = []
+
+        def record_retrieval_query(self, job_id, *, search_query, query_rewrite_status) -> None:
+            self.queries.append((job_id, search_query, query_rewrite_status))
+
+    sink = QuerySink()
+    dispatcher = jobs.create_native_raven_dispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object(), _leases=None, _memory=None, _settings=SimpleNamespace()),
+        delivery_client=_Delivery(None),
+        settings=RavenJobRuntimeSettings(),
+        history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(),
+        trace_sink=sink,
+    )
+    handler = dispatcher._native_generation_handler
+    job = _job()
+    handler._record_trace_retrieval_query(job, SimpleNamespace(query="rewritten anemia causes", query_rewrite_status="rewrite_used"))
+    assert sink.queries == [(job.id, "rewritten anemia causes", "rewrite_used")]
+
+
+def test_a_failing_query_recorder_never_disturbs_generation() -> None:
+    class Exploding(RecordingSink):
+        def record_retrieval_query(self, *_args, **_kwargs) -> None:
+            raise RuntimeError("sink failure must not reach generation")
+
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=SimpleNamespace(), history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(), trace_sink=Exploding(),
+    )
+    handler._record_trace_retrieval_query(_job(), SimpleNamespace(query="q", query_rewrite_status="deterministic_baseline"))
+    # A sink without the method (the P11 protocol) is accepted silently.
+    plain = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=SimpleNamespace(), history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(), trace_sink=RecordingSink(),
+    )
+    plain._record_trace_retrieval_query(_job(), SimpleNamespace(query="q", query_rewrite_status="deterministic_baseline"))
+    assert jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=SimpleNamespace(), history_provider=object(),
+        native_store_factory=lambda: SimpleNamespace(),
+    )._trace_sink is NULL_JOB_TRACE_SINK
+
+
+def test_the_query_is_recorded_right_after_retrieval_in_the_generation_path() -> None:
+    """Static check: the hand-off sits on the library path, after ``prepare``."""
+
+    import inspect
+
+    source = inspect.getsource(jobs.NativeRavenJobGenerationHandler._generate_answer)
+    prepare = source.index("self._library_context_assembler.prepare")
+    record = source.index("self._record_trace_retrieval_query(job, library_context)")
+    assert prepare < record

@@ -367,7 +367,10 @@ def test_no_exporter_or_loader_is_constructed_when_tracing_is_disabled_which_is_
 
 
 def test_the_process_environment_default_is_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("RAG_TRACE_EXPORT_ENABLED", "RAG_TRACE_ENDPOINT", "RAG_TRACE_REDACTION_MODE", "RAG_TRACE_PSEUDONYM_KEY_FILE"):
+    for name in (
+        "RAG_TRACE_EXPORT_ENABLED", "RAG_TRACE_ENDPOINT", "RAG_TRACE_REDACTION_MODE", "RAG_TRACE_PSEUDONYM_KEY_FILE",
+        "RAG_TRACE_CLOUD_FULL_TEXT", "LANGSMITH_ENDPOINT",
+    ):
         monkeypatch.delenv(name, raising=False)
     assert job_trace_sink_from_environment(loader_factory=None, exporter_factory=None) is NULL_JOB_TRACE_SINK
 
@@ -383,7 +386,7 @@ def _enabled_environ(tmp_path: Path) -> dict[str, str]:
 
 
 def test_enabling_tracing_without_an_approved_exporter_refuses_startup(tmp_path: Path) -> None:
-    with pytest.raises(TraceConfigurationRefused, match="pending decisions"):
+    with pytest.raises(TraceConfigurationRefused, match="no trace exporter backend"):
         job_trace_sink_from_environment(loader_factory=lambda: DictLoader({}), exporter_factory=None, environ=_enabled_environ(tmp_path))
     with pytest.raises(TraceConfigurationRefused, match="loader"):
         job_trace_sink_from_environment(
@@ -430,3 +433,345 @@ def test_module_exports_are_the_documented_seam() -> None:
         "NullTraceExporter", "TraceExporter", "build_job_trace", "job_trace_sink_from_environment",
         "running_job_trace_sink",
     }
+
+
+# ---------------------------------------------------------------------------
+# M8.1: per-stage spans from the in-process fact buffer
+# ---------------------------------------------------------------------------
+
+from scr.trace_export import (  # noqa: E402 - grouped with the M8.1 tests
+    INGESTION_CHUNK_TEXT_LIMIT,
+    MAX_INGESTION_CHUNK_SPANS,
+    NULL_INGESTION_TRACE_SINK,
+    BoundedIngestionTraceSink,
+    IngestionChunkFact,
+    IngestionTraceRecord,
+    JobTraceFactBuffer,
+    StageTimingFact,
+    build_ingestion_trace,
+    ingestion_trace_sink_from_environment,
+)
+import scr.operational_metrics as operational_metrics  # noqa: E402
+
+
+def _stage(name: str, start_ms: int, end_ms: int, outcome: str = "success") -> StageTimingFact:
+    return StageTimingFact(
+        stage=name, started_at=T0 + timedelta(milliseconds=start_ms), ended_at=T0 + timedelta(milliseconds=end_ms),
+        outcome=outcome,
+    )
+
+
+def staged_record(**overrides: object) -> JobTraceRecord:
+    base = record()
+    evidence = tuple(
+        EvidenceFact(
+            model_run_id=item.model_run_id, selected_rank=item.selected_rank, resource_id=item.resource_id,
+            version_id=item.version_id, page=item.page, library_scope=item.library_scope,
+            vector_score=item.vector_score, reranker_score=item.reranker_score, score_basis=item.score_basis,
+            cited=item.selected_rank == 1, chunk_index=item.selected_rank + 10, pages=(item.page or 0,),
+            chunk_text=f"{ANSWER} chunk {item.selected_rank}", text_origin="extraction_manifest",
+            source_title=FILE_NAME, source_name=FILE_NAME,
+        )
+        for item in base.evidence
+    )
+    values: dict[str, object] = dict(
+        evidence=evidence,
+        query_rewrite_status="rewrite_used",
+        search_query=f"rewritten {QUESTION}",
+        rewritten_query=f"rewritten {QUESTION}",
+        stage_timings=(
+            _stage("retrieval", 420, 950), _stage("embedding", 430, 520), _stage("qdrant_search", 530, 600),
+            _stage("rerank", 610, 900), _stage("neighbor_lookup", 905, 940), _stage("delivery", 3_100, 3_900),
+        ),
+    )
+    values.update(overrides)
+    from dataclasses import replace as _replace
+
+    return _replace(base, **values)  # type: ignore[arg-type]
+
+
+def test_observed_stages_become_children_and_evidence_moves_under_retrieval() -> None:
+    raw = build_job_trace(staged_record())
+    by_name: dict[str, list] = {}
+    for span in raw.spans:
+        by_name.setdefault(span.name, []).append(span)
+    root = raw.spans[0]
+    retrieval = by_name["retrieval"][0]
+    assert retrieval.parent_span_id == root.span_id
+    for name in ("embedding", "qdrant_search", "rerank", "neighbor_lookup"):
+        assert by_name[name][0].parent_span_id == retrieval.span_id, name
+    assert all(span.parent_span_id == retrieval.span_id for span in by_name["evidence"])
+    prompt = by_name["prompt_build"][0]
+    answer = next(span for span in by_name["model_run"] if span.attributes["invocation_kind"] == "answer")
+    assert prompt.parent_span_id == root.span_id
+    assert prompt.start == retrieval.end and prompt.end == answer.start
+    assert by_name["delivery"][0].attributes["duration_ms"] == 800
+    assert by_name["rerank"][0].attributes["duration_ms"] == 290
+
+
+def test_full_mode_carries_the_question_rewrite_chunks_prompt_and_answer() -> None:
+    trace = redactor(FULL).redact_trace(build_job_trace(staged_record()))
+    assert trace is not None
+    root = dict(trace.root.attributes)
+    assert root["search_query"] == f"rewritten {QUESTION}" and root["rewritten_query"] == f"rewritten {QUESTION}"
+    assert root["query_rewrite_status"] == "rewrite_used"
+    evidence = [span for span in trace.spans if span.name == "evidence"]
+    assert [span.attributes["cited"] for span in evidence] == [True, False]
+    assert evidence[0].attributes["chunk_text"] == f"{ANSWER} chunk 1"
+    assert evidence[0].attributes["source_title"] == FILE_NAME and evidence[0].attributes["chunk_index"] == 11
+    prompt = next(span for span in trace.spans if span.name == "prompt_build")
+    assert [dict(item) for item in prompt.attributes["prompt_messages"]][1]["content"] == ARABIC
+    assert prompt.attributes["prompt_message_count"] == 2
+
+
+def test_identifiers_only_drops_every_new_text_but_keeps_the_new_numbers() -> None:
+    trace = redactor().redact_trace(build_job_trace(staged_record()))
+    assert_no_student_bytes(trace)
+    assert trace is not None
+    evidence = [span for span in trace.spans if span.name == "evidence"]
+    assert evidence[0].attributes["cited"] is True and evidence[0].attributes["chunk_index"] == 11
+    assert "chunk_text" not in evidence[0].attributes and "source_title" not in evidence[0].attributes
+    assert {span.name for span in trace.spans} >= {"retrieval", "embedding", "qdrant_search", "rerank", "prompt_build", "delivery"}
+
+
+def test_without_observed_stages_the_tree_is_the_p11_tree() -> None:
+    names = [span.name for span in build_job_trace(record()).spans]
+    assert "retrieval" not in names and "delivery" not in names and "embedding" not in names
+    assert names.count("prompt_build") == 1
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = T0
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def test_the_fact_buffer_maps_safe_metric_events_to_stage_spans() -> None:
+    clock = _Clock()
+    buffer = JobTraceFactBuffer(clock=clock)
+    job_id = uuid4()
+    clock.now = T0 + timedelta(seconds=1)
+    buffer.observe_safe_event({"event": "stage_end", "stage": "query_embedding", "job_id": str(job_id), "duration_ms": 90, "outcome": "success"})
+    buffer.observe_safe_event({"event": "stage_failure", "stage": "rerank", "job_id": str(job_id), "duration_ms": 40, "outcome": "failure"})
+    buffer.observe_safe_event({"event": "stage_end", "stage": "job_delivery", "job_phase": "delivery_callback", "job_id": str(job_id), "duration_ms": 300})
+    clock.now = T0 + timedelta(seconds=2)
+    buffer.observe_safe_event({"event": "stage_end", "stage": "job_delivery", "job_phase": "delivery_receipt", "job_id": str(job_id), "duration_ms": 20})
+    # ignored: a begin event, an unknown stage, no job, a bad duration, another job's garbage
+    buffer.observe_safe_event({"event": "stage_begin", "stage": "rerank", "job_id": str(job_id), "duration_ms": 1})
+    buffer.observe_safe_event({"event": "stage_end", "stage": "sql_query", "job_id": str(job_id), "duration_ms": 1})
+    buffer.observe_safe_event({"event": "stage_end", "stage": "rerank", "duration_ms": 1})
+    buffer.observe_safe_event({"event": "stage_end", "stage": "rerank", "job_id": str(job_id), "duration_ms": -1})
+    buffer.observe_safe_event({"event": "stage_end", "stage": "rerank", "job_id": QUESTION, "duration_ms": 1})
+    buffer.observe_safe_event(None)  # type: ignore[arg-type]
+    buffer.record_retrieval_query(job_id, search_query=QUESTION, query_rewrite_status="deterministic_baseline")
+    facts = buffer.take(job_id)
+    assert facts is not None and buffer.take(job_id) is None
+    applied = facts.apply(record(job_id))
+    stages = {stage.stage: stage for stage in applied.stage_timings}
+    assert set(stages) == {"embedding", "rerank", "delivery"}
+    assert stages["rerank"].outcome == "failure"
+    assert stages["delivery"].started_at == T0 + timedelta(milliseconds=700)
+    assert stages["delivery"].ended_at == T0 + timedelta(seconds=2)
+    assert applied.search_query == QUESTION and applied.rewritten_query is None
+
+
+def test_the_fact_buffer_is_bounded_and_evicts_the_oldest_job() -> None:
+    buffer = JobTraceFactBuffer(max_jobs=3, max_stages_per_job=2)
+    jobs = [uuid4() for _ in range(5)]
+    for job_id in jobs:
+        for _ in range(10):
+            buffer.observe_safe_event({"event": "stage_end", "stage": "rerank", "job_id": str(job_id), "duration_ms": 5})
+    assert len(buffer) == 3
+    assert buffer.take(jobs[0]) is None and buffer.take(jobs[1]) is None
+    kept = buffer.take(jobs[4])
+    assert kept is not None and len(kept.stages) == 2
+
+
+def test_the_drain_merges_in_process_facts_into_the_loaded_record() -> None:
+    item = record()
+    exporter = RecordingExporter()
+    bounded = sink(DictLoader({item.job_id: item}), exporter, mode=FULL)
+    bounded.record_retrieval_query(item.job_id, search_query=f"{QUESTION} rewritten", query_rewrite_status="rewrite_used")
+    bounded.observe_safe_event({"event": "stage_end", "stage": "library_retrieval", "job_id": str(item.job_id), "duration_ms": 500})
+    bounded.submit_job_completed(item.job_id)
+    assert asyncio.run(bounded.drain_once()) == 1
+    trace = exporter.traces[0]
+    assert trace.root.attributes["rewritten_query"] == f"{QUESTION} rewritten"
+    assert any(span.name == "retrieval" for span in trace.spans)
+    assert len(bounded.facts) == 0, "facts are consumed with the trace"
+
+
+def test_the_running_sink_observes_metric_events_only_while_it_runs() -> None:
+    async def scenario() -> tuple[bool, bool]:
+        bounded = sink(DictLoader({}), RecordingExporter())
+        job_id = uuid4()
+        async with running_job_trace_sink(bounded):
+            registered = bounded.observe_safe_event in operational_metrics._event_observers
+            operational_metrics.observe_safe_event({"event": "stage_end", "stage": "rerank", "job_id": str(job_id), "duration_ms": 3})
+        removed = bounded.observe_safe_event not in operational_metrics._event_observers
+        facts = bounded.facts.take(job_id)
+        assert facts is not None and facts.stages[0].stage == "rerank"
+        return registered, removed
+
+    assert asyncio.run(scenario()) == (True, True)
+
+
+def test_a_failing_observer_never_reaches_the_metric_caller() -> None:
+    def explode(_payload):
+        raise RuntimeError("observer failure")
+
+    operational_metrics.add_safe_event_observer(explode)
+    try:
+        operational_metrics.observe_safe_event({"event": "stage_end", "stage": "rerank"})
+    finally:
+        operational_metrics.remove_safe_event_observer(explode)
+    assert explode not in operational_metrics._event_observers
+
+
+def test_the_null_sink_accepts_a_retrieval_query_and_keeps_nothing() -> None:
+    assert NULL_JOB_TRACE_SINK.record_retrieval_query(uuid4(), search_query=QUESTION, query_rewrite_status="rewrite_used") is None
+
+
+# ---------------------------------------------------------------------------
+# M8.1: library ingestion traces
+# ---------------------------------------------------------------------------
+
+
+def ingestion_record(**overrides: object) -> IngestionTraceRecord:
+    chunks = tuple(
+        IngestionChunkFact(index=index, text=(f"{ARABIC} {index} " * 400), characters=len(f"{ARABIC} {index} " * 400),
+                           token_count=200 + index, page=index + 1, pages=(index + 1,))
+        for index in range(3)
+    )
+    values: dict[str, object] = dict(
+        job_id=uuid4(), kind="index", resource_id=uuid4(), version_id=uuid4(), scope="private",
+        owner_user_id=STUDENT, index_profile="hybrid-v1", source_kind="file", source_name=FILE_NAME,
+        source_media_type="application/pdf", traceparent=TRACEPARENT, attempts=1,
+        started_at=T0, completed_at=T0 + timedelta(seconds=30), outcome="completed",
+        extracted_characters=9_000, chunk_count=3, chunks=chunks,
+        stages=(
+            _stage("extraction", 100, 4_000), _stage("embeddings", 4_100, 20_000),
+            _stage("qdrant_upsert", 20_100, 21_000), _stage("publish", 21_100, 21_500),
+        ),
+    )
+    values.update(overrides)
+    return IngestionTraceRecord(**values)  # type: ignore[arg-type]
+
+
+def test_an_ingestion_attempt_builds_one_tree_with_its_chunks() -> None:
+    item = ingestion_record()
+    raw = build_ingestion_trace(item)
+    assert raw.trace_id == "fedcba9876543210fedcba9876543210"
+    names = [span.name for span in raw.spans]
+    assert names == ["ingestion_job", "extraction", "chunking", "chunk", "chunk", "chunk", "embeddings", "qdrant_upsert", "publish"]
+    by_id = {span.span_id: span for span in raw.spans}
+    assert by_id[raw.spans[2].parent_span_id].name == "extraction"
+    assert all(by_id[span.parent_span_id].name == "chunking" for span in raw.spans if span.name == "chunk")
+    chunk = raw.spans[3].attributes
+    assert len(chunk["chunk_text"]) == INGESTION_CHUNK_TEXT_LIMIT
+    assert chunk["chunk_characters"] > INGESTION_CHUNK_TEXT_LIMIT and chunk["pages"] == (1,)
+    assert raw.spans[0].attributes["chunk_count"] == 3
+    # A retry gets its own span ids; a rebuild of the same attempt does not.
+    assert build_ingestion_trace(item).spans[0].span_id == raw.spans[0].span_id
+    assert build_ingestion_trace(ingestion_record(job_id=item.job_id, attempts=2)).spans[0].span_id != raw.spans[0].span_id
+
+
+def test_ingestion_full_mode_keeps_chunk_text_and_identifiers_only_keeps_none() -> None:
+    full = redactor(FULL).redact_trace(build_ingestion_trace(ingestion_record()))
+    assert full is not None
+    chunks = [span for span in full.spans if span.name == "chunk"]
+    assert len(chunks) == 3 and ARABIC in chunks[0].attributes["chunk_text"]
+    assert full.root.attributes["source_name"] == FILE_NAME
+    assert "student_pseudonym" in full.root.attributes and STUDENT not in str(full.root.attributes)
+    plain = redactor().redact_trace(build_ingestion_trace(ingestion_record()))
+    assert_no_student_bytes(plain)
+    assert plain is not None and [span.attributes["token_count"] for span in plain.spans if span.name == "chunk"] == [200, 201, 202]
+
+
+def test_a_failed_ingestion_attempt_is_traced_with_its_code() -> None:
+    trace = redactor().redact_trace(build_ingestion_trace(ingestion_record(
+        outcome="failed", failure_code="embedding_unavailable", stages=(_stage("extraction", 0, 10),),
+    )))
+    assert trace is not None
+    assert trace.root.attributes["ingestion_outcome"] == "failed"
+    assert trace.root.attributes["ingestion_failure_code"] == "embedding_unavailable"
+    assert [span.name for span in trace.spans].count("embeddings") == 0
+
+
+def test_chunk_spans_are_capped_but_the_count_is_not() -> None:
+    many = tuple(IngestionChunkFact(index=index, text="x", characters=1) for index in range(MAX_INGESTION_CHUNK_SPANS + 25))
+    raw = build_ingestion_trace(ingestion_record(chunks=many, chunk_count=len(many)))
+    assert sum(span.name == "chunk" for span in raw.spans) == MAX_INGESTION_CHUNK_SPANS
+    assert raw.spans[0].attributes["chunk_count"] == MAX_INGESTION_CHUNK_SPANS + 25
+
+
+class RecordingSyncExporter:
+    def __init__(self, *, explode: bool = False) -> None:
+        self.traces: list[RedactedTrace] = []
+        self.explode = explode
+        self.closed = False
+
+    def export_sync(self, trace: RedactedTrace) -> None:
+        if self.explode:
+            raise RuntimeError("langsmith is down")
+        self.traces.append(trace)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_the_ingestion_sink_drops_when_full_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    exporter = RecordingSyncExporter()
+    bounded = BoundedIngestionTraceSink(exporter=exporter, redactor=redactor(FULL), capacity=2)
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("submit_ingestion slept or waited")
+
+    monkeypatch.setattr(time, "sleep", forbidden)
+    assert bounded.submit_ingestion(ingestion_record()) is True
+    assert bounded.submit_ingestion(ingestion_record()) is True
+    for _ in range(100):
+        assert bounded.submit_ingestion(ingestion_record()) is False
+    assert bounded.submit_ingestion(QUESTION) is False  # type: ignore[arg-type]
+    assert bounded.counters.dropped_full == 100 and bounded.counters.dropped_invalid == 1
+    assert bounded.drain_once() == 2 and len(exporter.traces) == 2 and bounded.counters.exported == 2
+
+
+def test_a_dead_backend_is_counted_and_never_reaches_the_worker() -> None:
+    bounded = BoundedIngestionTraceSink(exporter=RecordingSyncExporter(explode=True), redactor=redactor(), capacity=4)
+    bounded.submit_ingestion(ingestion_record())
+    assert bounded.drain_once() == 1 and bounded.counters.failed == 1
+
+
+def test_the_ingestion_drain_thread_exports_and_stops() -> None:
+    exporter = RecordingSyncExporter()
+    bounded = BoundedIngestionTraceSink(exporter=exporter, redactor=redactor(), capacity=4, poll_seconds=0.01)
+    bounded.start()
+    bounded.submit_ingestion(ingestion_record())
+    deadline = time.monotonic() + 5
+    while not exporter.traces and time.monotonic() < deadline:
+        time.sleep(0.01)
+    bounded.close()
+    assert len(exporter.traces) == 1 and exporter.closed is True
+    assert bounded._thread is not None and not bounded._thread.is_alive()
+
+
+def test_ingestion_tracing_is_off_by_default_and_needs_an_exporter(tmp_path: Path) -> None:
+    called: list[str] = []
+
+    def factory(_settings):
+        called.append("exporter")
+        return RecordingSyncExporter()
+
+    assert ingestion_trace_sink_from_environment(exporter_factory=factory, environ={}) is NULL_INGESTION_TRACE_SINK
+    assert called == []
+    assert NULL_INGESTION_TRACE_SINK.submit_ingestion(ingestion_record()) is False
+    with pytest.raises(TraceConfigurationRefused, match="no trace exporter backend"):
+        ingestion_trace_sink_from_environment(exporter_factory=None, environ=_enabled_environ(tmp_path))
+    built = ingestion_trace_sink_from_environment(exporter_factory=factory, environ=_enabled_environ(tmp_path))
+    try:
+        assert isinstance(built, BoundedIngestionTraceSink) and called == ["exporter"]
+    finally:
+        built.close()

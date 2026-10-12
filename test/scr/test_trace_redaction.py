@@ -132,6 +132,12 @@ def hostile_attributes() -> dict[str, object]:
         "input_tokens": QUESTION, "latency_ms": ARABIC, "vector_score": FILE_NAME, "refused": QUESTION,
         "trace_id": QUESTION, "question_text": QUESTION, "answer_text": ANSWER,
         "prompt_messages": [{"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER}],
+        # M8.1 full-text keys -- dropped in identifiers_only like every text key
+        "search_query": QUESTION, "rewritten_query": ARABIC, "chunk_text": ANSWER, "source_title": FILE_NAME,
+        "source_media_type": FILE_NAME,
+        # M8.1 typed keys fed text -- dropped in both modes
+        "cited": QUESTION, "chunk_index": ARABIC, "pages": [QUESTION], "query_rewrite_status": QUESTION,
+        "index_profile": FILE_NAME, "ingestion_failure_code": ARABIC, "text_origin": QUESTION,
         # pseudonymised keys -- the raw value must never appear
         "student_user_id": STUDENT,
         "conversation_ref": (SITE, CHANNEL),
@@ -262,9 +268,19 @@ def test_full_mode_adds_only_the_closed_text_keys_and_still_pseudonymises_identi
         {"role": "user", "content": QUESTION}, {"role": "assistant", "content": ANSWER},
     ]
     raw, _ = serialised(trace)
-    for secret in (STUDENT, CHANNEL, MESSAGE_ID, FILE_NAME, SITE):
+    # Identity is never text, in any mode: it leaves only as a keyed pseudonym.
+    for secret in (STUDENT, CHANNEL, MESSAGE_ID, SITE):
         assert secret not in raw, secret
-    assert set(FULL_TEXT_FIELDS) == {"question_text", "answer_text", "prompt_messages"}
+    # A file name leaves only under the approved text keys (M8.1), never under
+    # an unknown or identifier key.
+    for span in trace.spans:
+        for key, value in span.attributes.items():
+            if isinstance(value, str) and FILE_NAME in value:
+                assert key in {"source_name", "source_title", "source_media_type"}, key
+    assert set(FULL_TEXT_FIELDS) == {
+        "question_text", "answer_text", "prompt_messages", "search_query", "rewritten_query", "chunk_text",
+        "source_title", "source_name", "source_media_type",
+    }
     assert set(FULL_TEXT_FIELDS).isdisjoint(IDENTIFIER_FIELDS)
 
 
@@ -365,7 +381,14 @@ def test_tracing_is_disabled_by_default_and_reads_no_key_file() -> None:
     [
         ({"RAG_TRACE_EXPORT_ENABLED": "yes"}, "RAG_TRACE_EXPORT_ENABLED"),
         ({"RAG_TRACE_REDACTION_MODE": "everything"}, "RAG_TRACE_REDACTION_MODE"),
-        ({"RAG_TRACE_EXPORT_ENABLED": "true"}, "RAG_TRACE_ENDPOINT"),
+        (
+            {
+                "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+                "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+            },
+            "same endpoint",
+        ),
+        ({"RAG_TRACE_CLOUD_FULL_TEXT": "true"}, "RAG_TRACE_CLOUD_FULL_TEXT"),
         ({"RAG_TRACE_ENDPOINT": "https://user:secret@traces.example.org"}, "credentials"),
         ({"RAG_TRACE_ENDPOINT": "https://traces.example.org/?token=abc"}, "query"),
         ({"RAG_TRACE_ENDPOINT": "ftp://traces.example.org"}, "http"),
@@ -559,7 +582,10 @@ def test_the_settings_dataclass_declares_no_field_that_could_carry_text() -> Non
     names = {item.name for item in dataclass_fields(TraceExportSettings)}
     assert names == {
         "enabled", "mode", "endpoint", "endpoint_class", "queue_capacity", "max_age_seconds", "pseudonym_key",
+        "cloud_full_text_approved",
     }
+    # The approval is a boolean: the settings never hold the literal itself.
+    assert TraceExportSettings.__dataclass_fields__["cloud_full_text_approved"].type in {"bool", bool}
     assert isinstance(UUID(int=1), UUID)
 
 
@@ -576,3 +602,201 @@ def test_the_public_logging_policy_view_drops_rather_than_placeholders() -> None
     assert redactor().redact_attributes({"job_id": FILE_NAME}) == {}, "... which is why the trace narrows it to a UUID"
     assert safe_field_value("question", QUESTION) is None
     assert safe_field_value(7, 7) is None  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# M8.1 (2026-10-12): the owner's explicit opt-in for full text on LangSmith cloud
+# ---------------------------------------------------------------------------
+
+APPROVAL = "student-text-to-langsmith-approved"
+
+
+def _cloud_full_environ(tmp_path: Path, **extra: str) -> dict[str, str]:
+    return {
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_REDACTION_MODE": "full",
+        "RAG_TRACE_ENDPOINT": "https://api.smith.langchain.com",
+        "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path), **extra,
+    }
+
+
+def test_the_approval_literal_is_the_one_in_the_code() -> None:
+    assert redaction.CLOUD_FULL_TEXT_APPROVAL == APPROVAL
+    assert redaction.ENV_CLOUD_FULL_TEXT == "RAG_TRACE_CLOUD_FULL_TEXT"
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["https://api.smith.langchain.com", "https://eu.api.smith.langchain.com", "https://traces.example.org"],
+)
+def test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal(endpoint: str, tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment(
+        _cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT=endpoint, RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL)
+    )
+    assert settings.mode == FULL and settings.endpoint_class == "cloud" and settings.cloud_full_text_approved is True
+    # The same configuration without the literal is the original refusal, unchanged.
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT=endpoint))
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "true", "1", "yes", "on", "TRUE", "approved", "student-text-to-langsmith-approved ",
+        " student-text-to-langsmith-approved", "Student-Text-To-LangSmith-Approved",
+        "student-text-to-langsmith-approve", "student-text-to-langsmith-approved\n", "\u200bstudent-text-to-langsmith-approved",
+    ],
+)
+def test_any_value_other_than_the_exact_literal_refuses_startup(value: str, tmp_path: Path) -> None:
+    with pytest.raises(TraceConfigurationRefused, match="RAG_TRACE_CLOUD_FULL_TEXT"):
+        TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_CLOUD_FULL_TEXT=value))
+    # Refused in every mode, enabled or not: a near miss is loud, never a quiet "no".
+    with pytest.raises(TraceConfigurationRefused, match="RAG_TRACE_CLOUD_FULL_TEXT"):
+        TraceExportSettings.from_environment({"RAG_TRACE_CLOUD_FULL_TEXT": value})
+
+
+def test_the_refusal_never_echoes_the_value_it_read(tmp_path: Path) -> None:
+    with pytest.raises(TraceConfigurationRefused) as refused:
+        TraceExportSettings.from_environment({"RAG_TRACE_CLOUD_FULL_TEXT": "S3cr3t-near-miss"})
+    assert "S3cr3t" not in str(refused.value)
+
+
+def test_an_empty_approval_is_no_approval(tmp_path: Path) -> None:
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_CLOUD_FULL_TEXT=""))
+
+
+def test_the_approval_is_not_needed_for_self_hosted_or_identifiers_only(tmp_path: Path) -> None:
+    self_hosted = TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_ENDPOINT="http://localhost:1984"))
+    assert self_hosted.endpoint_class == "self_hosted" and self_hosted.cloud_full_text_approved is False
+    identifiers = TraceExportSettings.from_environment(
+        _cloud_full_environ(tmp_path, RAG_TRACE_REDACTION_MODE="identifiers_only", RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL)
+    )
+    assert identifiers.mode == IDENTIFIERS_ONLY
+    # Approving cloud text does not widen identifiers_only: it still drops every text key.
+    trace = TraceRedactor.from_settings(identifiers).redact_trace(hostile_trace())
+    assert_no_student_bytes(trace)
+
+
+def test_the_approval_never_reaches_a_rendering(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment(_cloud_full_environ(tmp_path, RAG_TRACE_CLOUD_FULL_TEXT=APPROVAL))
+    assert APPROVAL not in repr(settings) and "cloud_full_text_approved=True" in repr(settings)
+
+
+def test_a_directly_built_settings_object_cannot_skip_the_approval() -> None:
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings(mode=FULL, endpoint="https://api.smith.langchain.com", endpoint_class="cloud")
+    with pytest.raises(TraceConfigurationRefused, match="RAG_TRACE_CLOUD_FULL_TEXT"):
+        TraceExportSettings(
+            mode=FULL, endpoint="https://api.smith.langchain.com", endpoint_class="cloud",
+            cloud_full_text_approved="yes",  # type: ignore[arg-type]
+        )
+    approved = TraceExportSettings(
+        mode=FULL, endpoint="https://api.smith.langchain.com", endpoint_class="cloud", cloud_full_text_approved=True,
+    )
+    assert approved.cloud_full_text_approved is True
+
+
+def test_accepting_any_value_as_approval_makes_the_refusal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Mutation check: a permissive approval parser must turn the refusal test red."""
+
+    monkeypatch.setattr(redaction, "_cloud_full_text_approval", lambda raw: bool(raw))
+    with pytest.raises(pytest.fail.Exception):
+        test_any_value_other_than_the_exact_literal_refuses_startup("true", tmp_path)
+
+
+def test_dropping_the_approval_condition_makes_the_no_literal_test_fail(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Mutation check: a settings object that ignores the approval flag must turn the test red."""
+
+    original = TraceExportSettings.__post_init__
+
+    def always_approved(self: TraceExportSettings) -> None:
+        object.__setattr__(self, "cloud_full_text_approved", True)
+        original(self)
+
+    monkeypatch.setattr(TraceExportSettings, "__post_init__", always_approved)
+    with pytest.raises(pytest.fail.Exception):
+        test_full_mode_on_a_cloud_endpoint_starts_only_with_the_exact_approval_literal(
+            "https://api.smith.langchain.com", tmp_path
+        )
+
+
+# ---------------------------------------------------------------------------
+# M8.1: endpoint resolution
+# ---------------------------------------------------------------------------
+
+
+def test_enabled_without_an_endpoint_uses_the_hosted_langsmith_default(tmp_path: Path) -> None:
+    settings = TraceExportSettings.from_environment({
+        "RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path),
+    })
+    assert settings.endpoint == "https://api.smith.langchain.com" and settings.endpoint_class == "cloud"
+    assert TraceExportSettings.from_environment({}).endpoint is None
+
+
+def test_langsmith_endpoint_is_the_fallback_and_must_agree_with_ours(tmp_path: Path) -> None:
+    base = {"RAG_TRACE_EXPORT_ENABLED": "true", "RAG_TRACE_PSEUDONYM_KEY_FILE": _key_file(tmp_path)}
+    eu = TraceExportSettings.from_environment({**base, "LANGSMITH_ENDPOINT": "https://eu.api.smith.langchain.com"})
+    assert eu.endpoint == "https://eu.api.smith.langchain.com" and eu.endpoint_class == "cloud"
+    same = TraceExportSettings.from_environment({
+        **base, "LANGSMITH_ENDPOINT": "http://localhost:1984/", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+    })
+    assert same.endpoint == "http://localhost:1984"
+    with pytest.raises(TraceConfigurationRefused, match="same endpoint"):
+        TraceExportSettings.from_environment({
+            **base, "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com", "RAG_TRACE_ENDPOINT": "http://localhost:1984",
+        })
+
+
+def test_full_mode_classifies_the_langsmith_endpoint_too(tmp_path: Path) -> None:
+    with pytest.raises(TraceConfigurationRefused, match="full"):
+        TraceExportSettings.from_environment({
+            "RAG_TRACE_REDACTION_MODE": "full", "LANGSMITH_ENDPOINT": "https://api.smith.langchain.com",
+        })
+
+
+# ---------------------------------------------------------------------------
+# M8.1: the widened vocabulary stays typed
+# ---------------------------------------------------------------------------
+
+
+def test_new_identifier_fields_carry_only_numbers_flags_and_closed_values() -> None:
+    result = redactor().redact_attributes({
+        "cited": True, "chunk_index": 4, "chunk_characters": 1999, "token_count": 120, "pages": (3, 4),
+        "query_rewrite_status": "rewrite_used", "index_profile": "hybrid-v1", "source_kind": "file",
+        "ingestion_kind": "reindex", "ingestion_outcome": "failed", "ingestion_failure_code": "qdrant_unavailable",
+        "text_origin": "extraction_manifest", "chunk_count": 12, "extracted_characters": 50_000,
+        "prompt_message_count": 3, "input_candidates": 40,
+    })
+    assert result == {
+        "cited": True, "chunk_index": 4, "chunk_characters": 1999, "token_count": 120, "pages": (3, 4),
+        "query_rewrite_status": "rewrite_used", "index_profile": "hybrid-v1", "source_kind": "file",
+        "ingestion_kind": "reindex", "ingestion_outcome": "failed", "ingestion_failure_code": "qdrant_unavailable",
+        "text_origin": "extraction_manifest", "chunk_count": 12, "extracted_characters": 50_000,
+        "prompt_message_count": 3, "input_candidates": 40,
+    }
+    assert redactor().redact_attributes({"pages": (1, -2)}) == {}
+    assert redactor().redact_attributes({"pages": tuple(range(300))}) == {}
+    assert redactor().redact_attributes({"pages": (True,)}) == {}
+
+
+def test_an_ingestion_root_is_accepted_and_a_chunk_cannot_be_a_root() -> None:
+    started = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    trace = redactor(FULL).redact_trace(RawTrace(TRACE_ID, (
+        RawSpan("ingestion_job", "1" * 16, None, started, started, {"chunk_count": 2, "source_name": FILE_NAME}),
+        RawSpan("chunking", "2" * 16, "1" * 16, started, started, {"chunk_count": 2}),
+        RawSpan("chunk", "3" * 16, "2" * 16, started, started, {"chunk_index": 0, "chunk_text": QUESTION}),
+    )))
+    assert trace is not None and [span.name for span in trace.spans] == ["ingestion_job", "chunking", "chunk"]
+    assert trace.spans[2].attributes["chunk_text"] == QUESTION
+    assert redactor().redact_trace(RawTrace(TRACE_ID, (RawSpan("chunk", "1" * 16, None, None, None, {}),))) is None
+    assert redaction.ROOT_SPAN_NAMES == frozenset({"job", "ingestion_job"})
+
+
+def test_the_new_mirrored_vocabularies_cover_their_sources() -> None:
+    import scr.DB.schemas.native_library as native_library
+    from scr.stores.documents.extraction import DocumentExtractionRejected
+
+    assert native_library._QUERY_STATUSES <= redaction._QUERY_STATUSES
+    assert DocumentExtractionRejected._SAFE_CODES <= redaction._INGESTION_FAILURE_CODES
+    worker_source = (Path(__file__).parents[2] / "scr" / "stores" / "library" / "worker.py").read_text(encoding="utf-8")
+    assert set(re.findall(r'failure_code="([a-z_]+)"', worker_source)) <= redaction._INGESTION_FAILURE_CODES

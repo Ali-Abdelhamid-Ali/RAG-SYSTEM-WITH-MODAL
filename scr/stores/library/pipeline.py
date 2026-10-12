@@ -12,7 +12,9 @@ publishes the point-format facts a reader must check (``dense_point_provenance``
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -523,7 +525,16 @@ class LibraryIndexPipeline:
         chunks: list[LibraryExtractedChunk],
         extraction_manifest: str,
         heartbeat=None,
+        stage_observer: Callable[[str, datetime, datetime], None] | None = None,
     ) -> tuple[str, list[LibraryVectorPoint]]:
+        """Embed and upsert one version.
+
+        ``stage_observer`` (M8.1, ingestion tracing) receives the wall-clock
+        interval of ``embeddings`` and ``qdrant_upsert``.  It is passed only
+        while tracing is enabled and must never raise.
+        """
+
+        embed_started = datetime.now(UTC)
         if context.index_profile == "dense-v1":
             vectors: list[list[float]] = self._embed_chunks(
                 chunks=chunks,
@@ -532,6 +543,7 @@ class LibraryIndexPipeline:
                 send_kwargs={},
                 heartbeat=heartbeat,
             )
+            _observe_stage(stage_observer, "embeddings", embed_started)
             collection_name, points = build_vector_points(
                 context=context,
                 chunks=chunks,
@@ -540,8 +552,10 @@ class LibraryIndexPipeline:
             )
             if heartbeat is not None:
                 heartbeat()
+            upsert_started = datetime.now(UTC)
             self._qdrant.provision()
             self._qdrant.upsert_verified(collection_name=collection_name, points=points, heartbeat=heartbeat)
+            _observe_stage(stage_observer, "qdrant_upsert", upsert_started)
             return collection_name, points
         if context.index_profile != HYBRID_INDEX_PROFILE:
             raise LibraryConflict("library index profile is unsupported")
@@ -556,14 +570,30 @@ class LibraryIndexPipeline:
             send_kwargs={"timeout_seconds": self._hybrid_embedding_timeout_seconds},
             heartbeat=heartbeat,
         )
+        _observe_stage(stage_observer, "embeddings", embed_started)
         collection_name, points = build_hybrid_vector_points(
             context=context, chunks=chunks, embeddings=embeddings, extraction_manifest=extraction_manifest,
         )
         if heartbeat is not None:
             heartbeat()
+        upsert_started = datetime.now(UTC)
         self._hybrid_qdrant.provision()
         self._hybrid_qdrant.upsert_verified(collection_name=collection_name, points=points, heartbeat=heartbeat)
+        _observe_stage(stage_observer, "qdrant_upsert", upsert_started)
         return collection_name, points
+
+
+def _observe_stage(
+    observer: Callable[[str, datetime, datetime], None] | None, stage: str, started: datetime,
+) -> None:
+    """Report one finished stage to a tracing observer; never let it fail indexing."""
+
+    if observer is None:
+        return
+    try:
+        observer(stage, started, datetime.now(UTC))
+    except Exception:
+        pass
 
 
 def _document_text(document: object) -> str:

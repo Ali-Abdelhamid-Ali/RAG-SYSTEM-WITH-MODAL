@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 from threading import BoundedSemaphore, Lock, Thread
+from types import MappingProxyType
 
 from prometheus_client import CollectorRegistry, Counter, Histogram, ProcessCollector, generate_latest
 
@@ -150,6 +151,33 @@ def shutdown_private_exporter():
 atexit.register(shutdown_private_exporter)
 
 
+#: In-process observers of the same safe events (M8.1: the trace sink's stage
+#: timings).  They receive a read-only view, never a label, and an observer
+#: failure is swallowed: telemetry must not make a request or a job fail.
+_event_observers: tuple = ()
+
+
+def add_safe_event_observer(observer):
+    global _event_observers
+    with _lock:
+        if observer not in _event_observers:
+            _event_observers = (*_event_observers, observer)
+
+
+def remove_safe_event_observer(observer):
+    global _event_observers
+    with _lock:
+        _event_observers = tuple(item for item in _event_observers if item != observer)
+
+
 def observe_safe_event(payload):
     if _metrics is not None:
         _metrics.observe(payload)
+    observers = _event_observers
+    if observers:
+        view = MappingProxyType(dict(payload))
+        for observer in observers:
+            try:
+                observer(view)
+            except Exception:
+                pass
