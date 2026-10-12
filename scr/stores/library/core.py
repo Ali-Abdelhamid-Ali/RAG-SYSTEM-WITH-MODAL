@@ -22,7 +22,7 @@ from .contracts import (
     SourceVersionDraft, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
     validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
-    is_lms_source_key, is_lms_course_ref,
+    is_lms_source_key, is_lms_course_ref, LMS_SOURCE_SYSTEM,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -104,9 +104,13 @@ class LibraryRepository:
             ).with_for_update()
         )
         if existing is not None:
-            if (existing.local_alias, existing.kind, existing.title, existing.parent_id, existing.course_ref, existing.course_source_id, existing.study_level, existing.semester_ref) != (
-                node.local_alias, node.kind, node.title, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
-            ):
+            # An LMS node's title follows the LMS (T11): a renamed lesson is
+            # the same lesson, and nothing a grant or a resource is bound to
+            # reads the title.  Every other importer's title stays identity.
+            lms_owned = node.source_system == LMS_SOURCE_SYSTEM
+            if (existing.local_alias, existing.kind, existing.parent_id, existing.course_ref, existing.course_source_id, existing.study_level, existing.semester_ref) != (
+                node.local_alias, node.kind, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
+            ) or (not lms_owned and existing.title != node.title):
                 raise LibraryConflict("academic source identity is immutable")
             # ``None`` in an LMS fact means "this importer does not speak for
             # the LMS" (``academic_snapshot`` builds nodes with none of them),
@@ -120,6 +124,7 @@ class LibraryRepository:
             # changes nothing a student, a grant or a resource is bound to.
             changed = False
             for field, value in (
+                ("title", node.title if lms_owned else None),
                 ("lms_course_ref", node.lms_course_ref), ("sort_order", node.sort_order),
                 ("source_modified", _naive_utc(node.source_modified)), ("source_digest", node.source_digest),
             ):
@@ -142,6 +147,59 @@ class LibraryRepository:
         self._session.flush()
         self._audit(actor, node_id=created.id, action="academic_node_imported")
         return created
+
+    def list_lms_nodes(self, *, actor: LibraryActor) -> tuple[RagLibraryNode, ...]:
+        """Every node the LMS catalogue importer owns, locked for this transaction.
+
+        The importer compares them with a complete catalogue to classify each
+        node as created, updated, unchanged, moved or missing.  Locking them
+        first keeps two concurrent imports from classifying the same rows.
+        """
+        self._require_moderator(actor)
+        return tuple(self._session.scalars(
+            select(RagLibraryNode).where(RagLibraryNode.source_system == LMS_SOURCE_SYSTEM)
+            .order_by(RagLibraryNode.id).with_for_update()
+        ))
+
+    def link_lms_course(
+        self, *, actor: LibraryActor, education_course_id: str, programs: tuple[str, ...], lms_course_ref: str,
+    ) -> tuple[int, int, int]:
+        """Bind ``lms_course_ref`` to the programme course nodes of one Education Course.
+
+        Decision ق-W: an LMS Course has one canonical node of its own; the
+        programme-scoped course nodes another importer created for the linked
+        Education ``Course`` keep their ``course_ref`` and only gain the LMS key,
+        so a student's programme grant reaches the LMS content.  A node is
+        matched by ``course_source_id`` (the Education Course name) and, when
+        ``programs`` is non-empty, by its programme (``source_context``).  The
+        key is identity: a node already bound to a different LMS Course is
+        counted as a conflict and left unchanged, never rebound.  Returns
+        ``(linked, unchanged, conflicts)``.
+        """
+        self._require_moderator(actor)
+        self._require_text(education_course_id, "education course", 255)
+        if not is_lms_course_ref(lms_course_ref):
+            raise LibraryConflict("LMS course reference is invalid")
+        statement = select(RagLibraryNode).where(
+            RagLibraryNode.kind == "course",
+            RagLibraryNode.source_system != LMS_SOURCE_SYSTEM,
+            RagLibraryNode.course_source_id == education_course_id,
+        )
+        if programs:
+            statement = statement.where(RagLibraryNode.source_context.in_(programs))
+        linked = unchanged = conflicts = 0
+        for node in self._session.scalars(statement.order_by(RagLibraryNode.id).with_for_update()):
+            if node.lms_course_ref is None:
+                node.lms_course_ref = lms_course_ref
+                linked += 1
+                self._audit(actor, node_id=node.id, action="lms_course_linked")
+            elif node.lms_course_ref == lms_course_ref:
+                unchanged += 1
+            else:
+                conflicts += 1
+        if linked:
+            self._session.flush()
+        return linked, unchanged, conflicts
 
     def create_resource(self, *, actor: LibraryActor, draft: ResourceDraft) -> RagLibraryResource:
         self._validate_draft(actor, draft)
