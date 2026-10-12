@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import time
 from hashlib import sha256
 from pathlib import Path
 
@@ -110,7 +111,8 @@ def test_markdown_with_embedded_html_strips_both_syntaxes():
         "",
         "Keep snake_case_name and 2*3*4 as written, and code *x*.",
         "",
-        "literal *code*",
+        # Fenced code is text: its markup is shown, not parsed.
+        "<b>literal *code*</b>",
     ]
 
 
@@ -291,3 +293,153 @@ def test_the_module_never_imports_a_network_client():
     roots = {name.split(".")[0] for name in imported}
 
     assert roots <= {"__future__", "html", "json", "re", "unicodedata", "dataclasses", "hashlib", "typing", "bs4"}
+
+
+# --------------------------------------------------------------------------
+# Review fixes (M13 T9 review, 2026-10-12)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "Visual acuity <CF at 1m in the right eye.\n\nNext paragraph.",
+            "Visual acuity <CF at 1m in the right eye.\n\nNext paragraph.",
+        ),
+        ("VA <HM in the left eye, <PL after trauma.\n\nPlan.", "VA <HM in the left eye, <PL after trauma.\n\nPlan."),
+        (
+            "IOP <21 mmHg and a<b, and x < y then <b>bold</b> stays.\n\nNext.",
+            "IOP <21 mmHg and a<b, and x < y then bold stays.\n\nNext.",
+        ),
+        ("values<Normal range here. More text here.", "values<Normal range here. More text here."),
+        (
+            "if IOP<normal then treat glaucoma.\n\nSecond para",
+            "if IOP<normal then treat glaucoma.\n\nSecond para",
+        ),
+        ("<placeholder> for the drug name, then text.", "<placeholder> for the drug name, then text."),
+        ("ضغط العين <٢١ ملم زئبق\n\nالفقرة التالية", "ضغط العين <٢١ ملم زئبق\n\nالفقرة التالية"),
+    ],
+)
+def test_a_less_than_sign_in_markdown_text_never_swallows_what_follows(body, expected):
+    assert lesson_body_to_text(body, "markdown").text == expected
+
+
+def test_known_tags_and_closed_comments_are_still_markup_in_markdown():
+    body = "a <span class='x'>b</span> <!-- hidden --> c <script>x()</script>\n\n<p>d</p>"
+
+    assert lesson_body_to_text(body, "markdown").text == "a b c\n\nd"
+
+
+def test_an_unterminated_comment_in_markdown_does_not_swallow_the_rest():
+    body = "before <!-- not closed\n\nafter"
+
+    assert lesson_body_to_text(body, "markdown").text == "before <!-- not closed\n\nafter"
+
+
+def test_code_in_markdown_is_text_including_its_angle_brackets():
+    body = "Use `a<b>c` inline.\n\n```\nif a<b and c>d:\n    <x>\n```\n\nafter <CF"
+
+    assert lesson_body_to_text(body, "markdown").text.splitlines() == [
+        "Use a<b>c inline.",
+        "",
+        "if a<b and c>d:",
+        "<x>",
+        "",
+        "after <CF",
+    ]
+
+
+def test_an_autolink_keeps_its_address():
+    body = "See <https://who.int/eye> or write to <clinic@example.org>."
+
+    assert lesson_body_to_text(body, "markdown").text == "See https://who.int/eye or write to clinic@example.org."
+
+
+def test_markdown_escapes_are_literal_characters_not_emphasis():
+    body = "Use \\*not emphasis\\* here, a \\_b\\_ c, \\<b> and \\# sign."
+
+    assert lesson_body_to_text(body, "markdown").text == "Use *not emphasis* here, a _b_ c, <b> and # sign."
+
+
+def test_a_long_url_glued_to_arabic_text_does_not_take_the_word_with_it():
+    body = "انظر https://example.com/" + "a" * 60 + "النص بعده"
+
+    assert lesson_body_to_text(body, "markdown").text == "انظر النص بعده"
+    assert lesson_body_to_text(f"<p>{body}</p>", "html").text == "انظر النص بعده"
+
+
+def test_table_separators_follow_the_written_cells():
+    body = (
+        "<table><tr><td></td><td>first</td><td></td><td>second</td></tr>"
+        "<tr><td><table><tr><td>a</td><td>b</td></tr><tr><td>x</td><td>y</td></tr></table></td><td>z</td></tr>"
+        "</table>"
+    )
+
+    assert lesson_body_to_text(body, "html").text.splitlines() == ["first | second", "a | b", "x | y", "z"]
+
+
+def test_empty_list_items_write_no_lone_marker():
+    body = "<ul><li></li><li>kept</li><li> <img src='/x.png'> </li></ul><ol><li></li><li>two</li></ol>"
+
+    assert lesson_body_to_text(body, "html").text.splitlines() == ["- kept", "", "2. two"]
+
+
+def test_editorjs_numeric_cells_and_text_items_are_kept_and_empty_items_dropped():
+    content = json.dumps({"blocks": [
+        {"type": "table", "data": {"content": [[1, "x"], ["a", 2.5], ["", ""], [True, "y"]]}},
+        {"type": "list", "data": {"items": [{"text": "t1"}, "", {"content": ""}, "z"]}},
+    ]})
+
+    assert lesson_body_to_text(content, "editorjs_text").text.splitlines() == [
+        "1 | x",
+        "a | 2.5",
+        "y",
+        "",
+        "- t1",
+        "- z",
+    ]
+
+
+def test_the_invisible_characters_are_written_as_escapes_in_the_source():
+    source = Path(html_text.__file__).read_text(encoding="utf-8")
+    invisible = set("\u00a0\u00ad\u061c\u200b\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff")
+
+    assert not invisible & set(source)
+    assert {ch for ch in invisible - {"\u00a0"} if html_text._INVISIBLE.fullmatch(ch)} == invisible - {"\u00a0"}
+    assert html_text._INVISIBLE.fullmatch("\u200c") is None and html_text._INVISIBLE.fullmatch("\u200d") is None
+
+
+def _at_the_limit(unit: str) -> str:
+    return (unit * (MAX_LESSON_BODY_BYTES // len(unit.encode("utf-8"))))[:MAX_LESSON_BODY_BYTES]
+
+
+# Each of these took more than 60 s (or 16 s for "[a](") before the review
+# fix; the bound is generous so a slow CI machine does not flake.
+@pytest.mark.parametrize(
+    ("unit", "body_format"),
+    [
+        ("[", "markdown"),
+        ("[a ", "markdown"),
+        ("[a](", "markdown"),
+        ("![", "markdown"),
+        ("_a ", "markdown"),
+        ("*a ", "markdown"),
+        ("**a ", "markdown"),
+        ("~~a ", "markdown"),
+        ("`a ", "markdown"),
+        ("<!-- ", "markdown"),
+        ("<CF ", "markdown"),
+        ("<b ", "markdown"),
+        ("\\* ", "markdown"),
+        ("<li>x</li>", "html"),
+    ],
+)
+def test_a_pathological_body_at_the_limit_is_linear(unit, body_format):
+    body = _at_the_limit(unit)
+    if unit == "<li>x</li>":
+        body = "<ol>" + _at_the_limit(unit)[: MAX_LESSON_BODY_BYTES - 10] + "</ol>"
+
+    started = time.perf_counter()
+    lesson_body_to_text(body, body_format)
+
+    assert time.perf_counter() - started < 5.0

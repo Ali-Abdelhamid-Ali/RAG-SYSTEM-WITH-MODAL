@@ -19,7 +19,15 @@ Properties the callers rely on:
   formatting controls (bidi embeddings and isolates, LRM/RLM/ALM, zero-width
   space, BOM, soft hyphen) are removed.  ZWJ and ZWNJ stay.
 * **Bounded.**  A body above ``MAX_LESSON_BODY_BYTES`` (512 KiB of UTF-8, the
-  limit of the LMS read contract) is refused before any parsing.
+  limit of the LMS read contract) is refused before any parsing, and every
+  pass below is linear in the body: no regular expression can rescan a line
+  from each unmatched opener, and ordered-list numbering is computed once per
+  list, so a pathological body at the limit costs time proportional to its
+  size, not its square (pinned by the mirror test).
+* **No silent loss in markdown.**  A ``<`` that does not open a known HTML
+  tag or comment (``VA <CF``, ``IOP<21``, ``a<b``) is text, not the start of a
+  tag that swallows the rest of the body; fenced and inline code is text too,
+  and an autolink ``<https://...>`` keeps its URL.
 * **Every lesson is indexed** (decision of 2026-10-12, overriding the 200-char
   threshold of plan ق5): ``build_lesson_notes_file`` returns ``None`` only
   when nothing visible is left, and a non-empty text of any length is staged.
@@ -150,7 +158,7 @@ def lesson_body_to_text(body: str, body_format: LessonBodyFormat) -> LessonText:
     elif body_format == "html":
         text = _html_to_text(body, keep_source_newlines=False)
     else:
-        text = _strip_markdown(_html_to_text(body, keep_source_newlines=True))
+        text = _strip_markdown(_html_to_text(_protect_markdown_text(body), keep_source_newlines=True))
     text = _normalize(text)
     data = text.encode("utf-8")
     return LessonText(text=text, digest=sha256(data).hexdigest(), char_count=len(text))
@@ -195,6 +203,7 @@ _LINE_TAGS = frozenset({"li", "tr", "dt", "dd"})
 _CELL_TAGS = frozenset({"td", "th"})
 _SKIPPED_NODES = (Comment, CData, Declaration, Doctype, ProcessingInstruction)
 _INLINE_WHITESPACE = re.compile(r"[^\S\n]+")
+_CELL_SEPARATOR = " | "
 _ANY_WHITESPACE = re.compile(r"\s+")
 
 
@@ -209,16 +218,32 @@ def _html_to_text(markup: str, *, keep_source_newlines: bool) -> str:
     soup = BeautifulSoup(markup, "html.parser")
     out: list[str] = []
     pending_break = 0
+    # A list marker or a cell separator is written only before the first
+    # visible text it belongs to, so an empty list item writes no lone "-"
+    # and an empty first cell writes no leading "|".
+    pending_prefix = ""
+    # One flag per open table row: has the row written visible text yet?
+    rows: list[bool] = []
+    ordinals: dict[int, dict[int, int]] = {}
 
     def emit(value: str) -> None:
-        nonlocal pending_break
+        nonlocal pending_break, pending_prefix
         if not value:
             return
-        if pending_break and not value.strip() and "\n" not in value:
+        visible = bool(value.strip())
+        if pending_break and not visible and "\n" not in value:
             return  # source indentation next to a block boundary means nothing
         if pending_break and out:
             out.append("\n" * pending_break)
+            if pending_prefix == _CELL_SEPARATOR:
+                pending_prefix = ""  # a separator never opens a line
         pending_break = 0
+        if visible:
+            if pending_prefix:
+                out.append(pending_prefix)
+                pending_prefix = ""
+            if rows:
+                rows[-1] = True
         out.append(value)
 
     def request_break(level: int) -> None:
@@ -252,6 +277,12 @@ def _html_to_text(markup: str, *, keep_source_newlines: bool) -> str:
                 request_break(block_level)
             elif name in _LINE_TAGS:
                 request_break(1)
+            if name == "li" and pending_prefix != _CELL_SEPARATOR:
+                pending_prefix = ""  # an item with no visible text writes nothing
+            if name == "tr" and rows:
+                had_text = rows.pop()
+                if had_text and rows:
+                    rows[-1] = True  # a table nested in a cell is that cell's text
             continue
         if name == "br":
             emit("\n")
@@ -266,9 +297,11 @@ def _html_to_text(markup: str, *, keep_source_newlines: bool) -> str:
         elif name in _LINE_TAGS:
             request_break(1)
             if name == "li":
-                emit(_list_marker(node))
-        elif name in _CELL_TAGS and node.find_previous_sibling(list(_CELL_TAGS)) is not None:
-            emit(" | ")
+                pending_prefix = _list_marker(node, ordinals)
+            elif name == "tr":
+                rows.append(False)
+        elif name in _CELL_TAGS:
+            pending_prefix = _CELL_SEPARATOR if rows and rows[-1] else ""
         child_pre = in_pre or name == "pre"
         child_item = in_item or name in _LINE_TAGS
         stack.append((node, False, in_pre, in_item))
@@ -276,13 +309,24 @@ def _html_to_text(markup: str, *, keep_source_newlines: bool) -> str:
     return "".join(out)
 
 
-def _list_marker(item: Tag) -> str:
+def _list_marker(item: Tag, ordinals: dict[int, dict[int, int]]) -> str:
+    """``N. `` inside an ``<ol>``, ``- `` otherwise.
+
+    The positions of one list's items are computed once, on its first item,
+    and kept in ``ordinals`` (keyed by ``id``, valid while the tree lives), so
+    numbering is linear in the list, not quadratic.
+    """
+
     parent = item.parent
     if isinstance(parent, Tag) and (parent.name or "").lower() == "ol":
-        position = 1
-        for sibling in item.find_previous_siblings("li"):
-            if sibling.parent is parent:
-                position += 1
+        positions = ordinals.get(id(parent))
+        if positions is None:
+            positions = {
+                id(child): index
+                for index, child in enumerate(parent.find_all("li", recursive=False), start=1)
+            }
+            ordinals[id(parent)] = positions
+        position = positions.get(id(item), 1)
         start = parent.get("start")
         if isinstance(start, str) and start.strip().isdigit() and len(start.strip()) <= 6:
             position += int(start.strip()) - 1
@@ -302,14 +346,101 @@ _BULLET = re.compile(r"^(\s*)[-*+]\s+(?:\[[ xX]\]\s+)?")
 _ORDERED = re.compile(r"^(\s*)(\d{1,9})[.)]\s+")
 _TABLE_SEPARATOR = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _REFERENCE_DEFINITION = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*\S+.*$")
-_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)|!\[([^\]]*)\]\[[^\]]*\]")
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)|\[([^\]]+)\]\[[^\]]*\]")
-_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
-_EMPHASIS_STAR = re.compile(r"(?<![\*\w])\*(?=\S)(.+?)(?<=\S)\*(?![\*\w])")
-_EMPHASIS_UNDERSCORE = re.compile(r"(?<![_\w])_(?=\S)(.+?)(?<=\S)_(?![_\w])")
-_STRIKE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
-_INLINE_CODE = re.compile(r"(`+)(.+?)\1")
-_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|>~])")
+# Every inline pattern below is linear: a repeated class excludes the
+# pattern's own closing delimiter (and the next opener), so a scan from an
+# unmatched opener stops at the next delimiter instead of the end of the line.
+# The cost is that a delimiter cannot nest inside its own span
+# (``[a [b] c](u)``, ``**a **b** c**``), which lessons do not need.
+_LINK_TEXT = r"[^\[\]\n]"
+_LINK_TARGET = r"\((?:[^()\n]|\([^()\n]*\))*\)"
+_IMAGE = re.compile(rf"!\[({_LINK_TEXT}*)\]{_LINK_TARGET}|!\[({_LINK_TEXT}*)\]\[{_LINK_TEXT}*\]")
+_LINK = re.compile(rf"\[({_LINK_TEXT}+)\]{_LINK_TARGET}|\[({_LINK_TEXT}+)\]\[{_LINK_TEXT}*\]")
+_STRONG = re.compile(r"\*\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*\*|__(?=[^\s_])([^_\n]+?)(?<=[^\s_])__")
+_EMPHASIS_STAR = re.compile(r"(?<![\*\w])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![\*\w])")
+_EMPHASIS_UNDERSCORE = re.compile(r"(?<![_\w])_(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![_\w])")
+_STRIKE = re.compile(r"~~(?=[^\s~])([^~\n]+?)(?<=[^\s~])~~")
+_INLINE_CODE = re.compile(r"(?<!`)(`+)([^`\n]+)\1(?!`)")
+_ESCAPE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|<>~])")
+_PLACEHOLDER = re.compile(r"\x00([ce])(\d+)\x00")
+
+# Raw HTML a markdown lesson may embed.  A ``<`` that does not open one of
+# these tags (or a comment, or an autolink) is escaped before the HTML parse,
+# because ``html.parser`` reads ``<CF at 1m ...`` as an unterminated tag and
+# drops everything after it.  The names are the walker's own sets plus the
+# common inline elements; an unknown name is text.
+_MARKDOWN_HTML_TAGS = frozenset({
+    "a", "abbr", "area", "b", "bdi", "bdo", "big", "center", "cite", "code",
+    "col", "colgroup", "data", "del", "dfn", "em", "fieldset", "font", "i",
+    "img", "ins", "kbd", "label", "legend", "map", "mark", "picture", "q",
+    "rp", "rt", "ruby", "s", "samp", "small", "span", "strike", "strong",
+    "sub", "sup", "time", "tt", "u", "var", "wbr", "br",
+}) | _DROPPED_TAGS | _PARAGRAPH_TAGS | _LINE_TAGS | _CELL_TAGS
+_TAG_NAMES = "|".join(sorted(_MARKDOWN_HTML_TAGS, key=lambda name: (-len(name), name)))
+# ``[^<>]*`` stops at the next ``<``, so each lookahead is bounded by the gap
+# to the next ``<`` and the pass stays linear.
+_RAW_TAG = re.compile(rf"/?(?:{_TAG_NAMES})(?:[\s/][^<>]*)?>", re.IGNORECASE)
+_AUTOLINK = re.compile(r"<((?:https?|ftp)://[^\s<>]*|mailto:[^\s<>]+|[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)>", re.IGNORECASE)
+_BARE_LT = re.compile(r"\\<|<")
+
+
+def _protect_markdown_text(body: str) -> str:
+    """Escape what ``html.parser`` would misread in a markdown body.
+
+    Fenced code is escaped whole; inline code spans are escaped whole; an
+    autolink becomes its bare address; a markdown-escaped ``\\<`` stays an
+    escaped ``<``; any other ``<`` is kept only when a known tag or a closed
+    comment starts there.
+    """
+
+    lines: list[str] = []
+    fence: str | None = None
+    for raw in body.split("\n"):
+        match = _FENCE.match(raw)
+        if fence is not None:
+            if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+                fence = None
+            lines.append(html.escape(raw, quote=False))
+            continue
+        if match:
+            fence = match.group(1)
+            lines.append(html.escape(raw, quote=False))
+            continue
+        lines.append(_protect_markdown_line(raw))
+    return "\n".join(lines)
+
+
+def _protect_markdown_line(line: str) -> str:
+    parts: list[str] = []
+    cursor = 0
+    for code in _INLINE_CODE.finditer(line):
+        parts.append(_escape_stray_lt(line[cursor:code.start()]))
+        parts.append(html.escape(code.group(0), quote=False))
+        cursor = code.end()
+    parts.append(_escape_stray_lt(line[cursor:]))
+    return "".join(parts)
+
+
+def _escape_stray_lt(text: str) -> str:
+    if "<" not in text:
+        return text
+    text = _AUTOLINK.sub(lambda m: html.escape(m.group(1), quote=False), text)
+    # One search, not one per ``<!--``: a comment is closed iff some ``-->``
+    # starts after its opener, i.e. iff the last one does.
+    last_comment_close = text.rfind("-->")
+
+    def keep_or_escape(match: re.Match[str]) -> str:
+        if match.group(0) != "<":
+            return "\\&lt;"  # markdown ``\<``: a literal ``<``
+        start = match.end()
+        if _RAW_TAG.match(text, start):
+            return "<"
+        # A comment is kept only when it is closed; html.parser would drop
+        # everything after an unterminated ``<!--``.
+        if text.startswith("!--", start) and last_comment_close >= start + 3:
+            return "<"
+        return "&lt;"
+
+    return _BARE_LT.sub(keep_or_escape, text)
 
 
 def _strip_markdown(text: str) -> str:
@@ -358,22 +489,34 @@ def _strip_markdown(text: str) -> str:
 
 
 def _inline_markdown(line: str) -> str:
-    code_spans: list[str] = []
+    # NUL never survives into this point (``lesson_body_to_text`` removes it
+    # from the body), so ``\x00c<n>\x00`` / ``\x00e<n>\x00`` are unambiguous.
+    kept: dict[str, list[str]] = {"c": [], "e": []}
 
-    def keep_code(match: re.Match[str]) -> str:
-        code_spans.append(match.group(2).strip())
-        return f"\x00{len(code_spans) - 1}\x00"
+    def keep(kind: str, value: str) -> str:
+        kept[kind].append(value)
+        return f"\x00{kind}{len(kept[kind]) - 1}\x00"
 
-    line = _INLINE_CODE.sub(keep_code, line)
+    line = _INLINE_CODE.sub(lambda m: keep("c", m.group(2).strip()), line)
+    # Escapes are taken out before emphasis, so ``\\*x\\*`` stays ``*x*``.
+    line = _ESCAPE.sub(lambda m: keep("e", m.group(1)), line)
     line = _IMAGE.sub(lambda m: f" {(m.group(1) or m.group(2) or '').strip()} ", line)
     line = _LINK.sub(lambda m: m.group(1) or m.group(2) or "", line)
     for _ in range(3):  # nested emphasis such as ***x***
-        line = _STRONG.sub(r"\2", line)
+        before = line
+        line = _STRONG.sub(lambda m: m.group(1) or m.group(2), line)
         line = _STRIKE.sub(r"\1", line)
         line = _EMPHASIS_STAR.sub(r"\1", line)
         line = _EMPHASIS_UNDERSCORE.sub(r"\1", line)
-    line = _ESCAPE.sub(r"\1", line)
-    return re.sub(r"\x00(\d+)\x00", lambda m: code_spans[int(m.group(1))], line)
+        if line == before:
+            break
+
+    def restore(match: re.Match[str]) -> str:
+        values = kept[match.group(1)]
+        index = int(match.group(2))
+        return values[index] if index < len(values) else ""
+
+    return _PLACEHOLDER.sub(restore, line)
 
 
 # --------------------------------------------------------------------------
@@ -425,7 +568,7 @@ def _editorjs_to_html(body: str) -> str:
         elif kind == "table":
             rows = data.get("content") if isinstance(data.get("content"), list) else []
             parts.append("<table>" + "".join(
-                "<tr>" + "".join(f"<td>{_s(cell)}</td>" for cell in row) + "</tr>"
+                "<tr>" + "".join(f"<td>{_cell(cell)}</td>" for cell in row) + "</tr>"
                 for row in rows if isinstance(row, list)
             ) + "</table>")
         elif kind == "code":
@@ -449,12 +592,21 @@ def _editorjs_list(items: object, style: object, *, depth: int) -> str:
             rendered.append(f"<li>{item}</li>")
         elif isinstance(item, dict):
             nested = _editorjs_list(item.get("items"), style, depth=depth + 1)
-            rendered.append(f"<li>{_s(item.get('content'))}{nested}</li>")
+            text = item.get("content") if isinstance(item.get("content"), str) else item.get("text")
+            rendered.append(f"<li>{_s(text)}{nested}</li>")
     return f"<{tag}>{''.join(rendered)}</{tag}>"
 
 
 def _s(value: object) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _cell(value: object) -> str:
+    """A table cell: its inline HTML, or a number written as text."""
+
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return html.escape(str(value), quote=False)
+    return _s(value)
 
 
 # --------------------------------------------------------------------------
@@ -463,16 +615,18 @@ def _s(value: object) -> str:
 #: Invisible formatting controls: bidi embeddings/overrides/isolates,
 #: LRM/RLM/ALM, zero-width space, word joiner, BOM, soft hyphen.  ZWJ/ZWNJ
 #: (U+200D/U+200C) shape Arabic-script text and are kept.
-_INVISIBLE = re.compile("[­؜​‎‏‪-‮⁠⁦-⁩﻿]")
+_INVISIBLE = re.compile("[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-_URL = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
+# ASCII only (RFC 3986 characters plus ``%``): a URL glued to Arabic text
+# ends where the Arabic starts, so dropping a long URL never takes a word.
+_URL = re.compile(r"(?:https?://|www\.)[A-Za-z0-9\-._~:/?#\[\]@!$&()*+,;=%]+", re.IGNORECASE)
 _BLANK_RUN = re.compile(r"\n{3,}")
 
 
 def _normalize(text: str) -> str:
     text = unicodedata.normalize("NFC", text)
     text = _INVISIBLE.sub("", text)
-    text = text.replace("\t", " ").replace(" ", " ")
+    text = text.replace("\t", " ").replace("\u00a0", " ")
     text = _CONTROL.sub("", text)
     text = _URL.sub(lambda m: m.group(0) if len(m.group(0)) <= MAX_KEPT_URL_CHARS else "", text)
     lines = [_INLINE_WHITESPACE.sub(" ", line).strip() for line in text.split("\n")]
