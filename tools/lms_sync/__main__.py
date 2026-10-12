@@ -4,24 +4,32 @@
   through the signed bridge reader (``FrappeLmsReader``).  No database, no
   GPU, no attachment download.  Prints an Arabic summary and the JSON plan
   (counts, bytes, an estimate of chunks and embedding time) and saves it.
-* ``run``     queues one full ``lms_sync`` job (``LmsSyncJobRequester``, no
-  debounce).  The library worker that runs it embeds every changed resource
-  on Modal, which bills GPU seconds, so it refuses without ``--yes``.
+* ``run``     queues one full ``lms_sync`` job, due now (a pending one is
+  merged into and brought forward).  The library worker that runs it embeds
+  every changed resource on Modal, which bills GPU seconds, so it refuses
+  without ``--yes``.  The job id is printed before the receipt is written.
 * ``status``  the current and the last finished ``lms_sync`` job, and the LMS
   resources by state (active / needs_review / failed / ...).
 * ``report``  per LMS resource: course, lesson, component, accepted and
   skipped pages with their reasons.  Three sample chunks per resource go to a
   0600 file only -- never to stdout or a log -- for human review (ق-K).
 
-Everything is saved under ``<repo>/.cache/lms-sync`` (0700; files 0600).
-Exit codes: 0 done; 2 refused or misconfigured, nothing done; 3 a read or the
-database failed.  Run it where the worker's environment is (the reader needs
-the bridge signing settings, the other commands the database settings).
+Everything is saved in one private directory (0700; files 0600):
+``--report-dir`` or ``RAVEN_LMS_SYNC_REPORT_DIR`` (absolute; the images set it
+to ``/var/lib/raven-lms-sync``, a volume), else ``<repo>/.cache/lms-sync``.
+Exit codes: 0 done; 2 refused, misconfigured or the report could not be
+written, no job queued; 3 a read or the database failed, no job queued;
+4 ``run`` queued the job (its id is on stdout) but could not write the
+receipt -- the worker will still run it and spend GPU.  Run it where the
+worker's environment is (``dc exec library-worker python -m tools.lms_sync``:
+the reader needs the bridge signing settings, the other commands the
+database settings).
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -37,6 +45,7 @@ from scr.stores.library.lms_sync import LmsSyncSettings
 from tools.lms_sync.operations import (
     DEFAULT_SECONDS_PER_CHUNK,
     REFERENCE_COLD_START_SECONDS,
+    REPORT_DIRECTORY_VARIABLE,
     PlanAssumptions,
     ReportDirectoryRefused,
     build_plan,
@@ -53,7 +62,11 @@ from tools.lms_sync.operations import (
 EXIT_OK = 0
 EXIT_REFUSED = 2
 EXIT_FAILED = 3
+#: ``run`` only: the job is queued (committed) but its receipt was not written.
+EXIT_QUEUED_UNRECORDED = 4
 
+#: Only the default report location hangs off it (``<repo>/.cache/lms-sync``).
+#: In the images ``/app`` is root-owned, so they set ``RAVEN_LMS_SYNC_REPORT_DIR``.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 RUN_WARNING_AR = (
@@ -87,19 +100,24 @@ def _positive(kind: type, maximum: float):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="python -m tools.lms_sync", description=__doc__.split("\n\n")[0])
+    common = _Parser(add_help=False)
+    common.add_argument(
+        "--report-dir", default=None,
+        help=f"absolute private (0700) report directory; default ${REPORT_DIRECTORY_VARIABLE}, else <repo>/.cache/lms-sync",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
-    plan = commands.add_parser("plan", help="read-only LMS inventory and estimate")
+    plan = commands.add_parser("plan", parents=[common], help="read-only LMS inventory and estimate")
     plan.add_argument("--catalogue-only", action="store_true", help="read the catalogue only, not each lesson")
     plan.add_argument("--seconds-per-chunk", type=_positive(float, 600), default=DEFAULT_SECONDS_PER_CHUNK)
     plan.add_argument("--binary-text-ratio", type=_positive(float, 1), default=PlanAssumptions.binary_text_ratio)
     plan.add_argument("--bytes-per-token", type=_positive(float, 64), default=PlanAssumptions.bytes_per_token)
     plan.add_argument("--cold-start-seconds", type=int, default=REFERENCE_COLD_START_SECONDS)
     plan.add_argument("--json", action="store_true", help="print the JSON plan only")
-    run = commands.add_parser("run", help="queue one full LMS sync (spends GPU through the worker)")
+    run = commands.add_parser("run", parents=[common], help="queue one full LMS sync (spends GPU through the worker)")
     run.add_argument("--yes", action="store_true", help="confirm the GPU spend")
-    status = commands.add_parser("status", help="current/last lms_sync job and resources by state")
+    status = commands.add_parser("status", parents=[common], help="current/last lms_sync job and resources by state")
     status.add_argument("--json", action="store_true", help="print the JSON status only")
-    commands.add_parser("report", help="per-resource pages report and a 0600 chunk sample file")
+    commands.add_parser("report", parents=[common], help="per-resource pages report and a 0600 chunk sample file")
     return parser
 
 
@@ -109,6 +127,11 @@ def _default_reader() -> Any:
 
 def _default_session_factory() -> Callable[[], Any]:
     return create_session_factory(DatabaseSettings.from_environment())
+
+
+def _write_failed(error: OSError | ValueError | ReportDirectoryRefused, directory: Path) -> str:
+    # A fixed text: the directory and the error class, never file contents.
+    return f"فشل: ما قدرتش أكتب في مجلد التقارير {directory} ({type(error).__name__})."
 
 
 def _stamp(now: datetime) -> str:
@@ -141,10 +164,19 @@ def main(
         print(RUN_WARNING_AR, file=err)
         print("مرفوض: run محتاج --yes صريح لأنه بيصرف GPU. ما اتحطش أي job.", file=err)
         return EXIT_REFUSED
+    variables = os.environ if environ is None else environ
+    requested_directory = arguments.report_dir or variables.get(REPORT_DIRECTORY_VARIABLE) or None
     try:
-        directory = prepare_report_directory(root)
+        directory = prepare_report_directory(root, directory=requested_directory)
     except ReportDirectoryRefused as error:
         print(f"مرفوض: {error}", file=err)
+        return EXIT_REFUSED
+    except OSError as error:
+        print(
+            f"مرفوض: ما قدرتش أجهّز مجلد التقارير ({type(error).__name__}). حدّد مجلد قابل للكتابة "
+            f"بـ--report-dir أو {REPORT_DIRECTORY_VARIABLE}. ما اتعملش أي حاجة.",
+            file=err,
+        )
         return EXIT_REFUSED
 
     if arguments.command == "plan":
@@ -173,53 +205,85 @@ def main(
             close = getattr(reader, "close", None)
             if callable(close):
                 close()
-        path = write_private_json(directory, f"plan-{_stamp(clock())}.json", plan)
+        try:
+            path = write_private_json(directory, f"plan-{_stamp(clock())}.json", plan)
+        except (OSError, ValueError, ReportDirectoryRefused) as error:
+            print(_write_failed(error, directory), file=err)
+            return EXIT_REFUSED
         if not arguments.json:
             print(plan_summary_ar(plan), file=out)
             print(f"- اتحفظ في: {path}", file=out)
         print(json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=1), file=out)
         return EXIT_OK
 
-    try:
-        if arguments.command == "run":
-            print(RUN_WARNING_AR, file=err)
-            try:
-                settings = LmsSyncSettings.from_environment(environ)
-            except RuntimeError as error:
-                print(f"مرفوض: {error}", file=err)
-                return EXIT_REFUSED
-            if not settings.enabled:
-                print("مرفوض: RAVEN_LMS_SYNC_ENABLED مش true، فمفيش worker هيشغّل الـjob. ما اتحطش أي job.", file=err)
-                return EXIT_REFUSED
+    if arguments.command == "run":
+        print(RUN_WARNING_AR, file=err)
+        try:
+            settings = LmsSyncSettings.from_environment(environ)
+        except RuntimeError as error:
+            print(f"مرفوض: {error}", file=err)
+            return EXIT_REFUSED
+        if not settings.enabled:
+            print("مرفوض: RAVEN_LMS_SYNC_ENABLED مش true، فمفيش worker هيشغّل الـjob. ما اتحطش أي job.", file=err)
+            return EXIT_REFUSED
+        # Only the database step is "nothing done" when it fails: once it
+        # returns, the job is committed and the worker will run it.
+        try:
             receipt = request_full_sync(make_sessions())
-            receipt["requested_at"] = clock().astimezone(UTC).isoformat()
+        except (RuntimeError, ValueError) as error:
+            print(f"مرفوض: إعدادات قاعدة البيانات ناقصة أو غلط: {error}. ما اتحطش أي job.", file=err)
+            return EXIT_REFUSED
+        except SQLAlchemyError as error:
+            print(f"فشل: قاعدة البيانات ({type(error).__name__}). ما اتحطش أي job.", file=err)
+            return EXIT_FAILED
+        job = receipt["job"]
+        print(f"اتحط job مزامنة كاملة: {job['id']} ({job['state']}).", file=out)
+        out.flush()
+        receipt["requested_at"] = clock().astimezone(UTC).isoformat()
+        try:
             path = write_private_json(directory, f"run-{_stamp(clock())}.json", receipt)
-            job = receipt["job"]
-            print(f"اتحط job مزامنة كاملة: {None if job is None else job['id']} ({None if job is None else job['state']}).", file=out)
-            print(f"- الإيصال: {path}", file=out)
-            print("- تابع بـ: python -m tools.lms_sync status", file=out)
-            return EXIT_OK
-        if arguments.command == "status":
-            status = collect_status(make_sessions())
-            path = write_private_json(directory, f"status-{_stamp(clock())}.json", status)
-            if not arguments.json:
-                print(status_summary_ar(status), file=out)
-                print(f"- اتحفظ في: {path}", file=out)
-            print(json.dumps(status, ensure_ascii=False, sort_keys=True, indent=1), file=out)
-            return EXIT_OK
-        # report
-        report, samples = collect_report(make_sessions())
-        stamp = _stamp(clock())
-        report_path = write_private_json(directory, f"report-{stamp}.json", report)
-        samples_path = write_private_json(directory, f"report-{stamp}-chunk-samples.json", samples)
-        print(report_summary_ar(report, report_path=report_path, samples_path=samples_path), file=out)
+        except (OSError, ValueError, ReportDirectoryRefused) as error:
+            print(_write_failed(error, directory), file=err)
+            print(
+                f"تنبيه: الـjob {job['id']} اتحط بالفعل والـworker هيشغّله ويصرف GPU؛ الإيصال بس هو اللي "
+                "ما اتكتبش. تابع بـ: python -m tools.lms_sync status",
+                file=err,
+            )
+            return EXIT_QUEUED_UNRECORDED
+        print(f"- الإيصال: {path}", file=out)
+        print("- تابع بـ: python -m tools.lms_sync status", file=out)
         return EXIT_OK
+
+    try:
+        if arguments.command == "status":
+            result: Any = collect_status(make_sessions())
+        else:
+            result = collect_report(make_sessions())
     except (RuntimeError, ValueError) as error:
         print(f"مرفوض: إعدادات قاعدة البيانات ناقصة أو غلط: {error}", file=err)
         return EXIT_REFUSED
     except SQLAlchemyError as error:
         print(f"فشل: قاعدة البيانات ({type(error).__name__}).", file=err)
         return EXIT_FAILED
+    stamp = _stamp(clock())
+    try:
+        if arguments.command == "status":
+            path = write_private_json(directory, f"status-{stamp}.json", result)
+        else:
+            report, samples = result
+            report_path = write_private_json(directory, f"report-{stamp}.json", report)
+            samples_path = write_private_json(directory, f"report-{stamp}-chunk-samples.json", samples)
+    except (OSError, ValueError, ReportDirectoryRefused) as error:
+        print(_write_failed(error, directory), file=err)
+        return EXIT_REFUSED
+    if arguments.command == "status":
+        if not arguments.json:
+            print(status_summary_ar(result), file=out)
+            print(f"- اتحفظ في: {path}", file=out)
+        print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=1), file=out)
+        return EXIT_OK
+    print(report_summary_ar(report, report_path=report_path, samples_path=samples_path), file=out)
+    return EXIT_OK
 
 
 if __name__ == "__main__":  # pragma: no cover - command-line entry

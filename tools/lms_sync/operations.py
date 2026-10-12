@@ -9,18 +9,29 @@ hand it a fake reader or a scratch database:
   never reaches the model gateway.  The chunk and embedding-time figures are
   **estimates** (see ``PlanAssumptions``), not measurements.
 * ``request_full_sync(session_factory)`` -- queues one full ``lms_sync`` job
-  through the same ``LmsSyncJobRequester`` the notify route uses, with no
-  debounce.  The worker that runs it spends GPU seconds on embedding.
+  through ``LibraryRepository.request_lms_sync`` (the call the notify route's
+  requester makes) and, in the same transaction, makes it due now: a pending
+  notice-debounced job it merges into is brought forward too.  It returns the
+  job that transaction wrote, so the receipt always names it even when the
+  worker claims it at once.  The worker that runs it spends GPU seconds on
+  embedding.
 * ``collect_status(session_factory)`` -- the current and the last finished
   ``lms_sync`` job, and the LMS resources counted by state.
 * ``collect_report(session_factory)`` -- per LMS resource: course, lesson,
   component, accepted and skipped pages with their closed reasons (from the
-  version's extraction manifest), plus at most ``SAMPLE_CHUNKS`` chunk texts
-  returned **separately**, for the 0600 sample file only.
+  latest version's extraction manifest), plus at most ``SAMPLE_CHUNKS`` chunk
+  texts returned **separately**, for the 0600 sample file only.  A refused
+  extraction (``extraction_needs_review``) stores no manifest -- the worker
+  hands its skipped pages to the trace only -- so the report says
+  ``"manifest": "not_recorded"`` for it rather than show an older version's
+  pages as the latest attempt; the serving version, when it is an older one,
+  is reported separately under ``serving_version``.
 
-Reports are written by ``write_private_json`` under ``<repo>/.cache/lms-sync``:
-a 0700 directory (created, never ``chmod``-ed when it already exists) and
-0600 files written atomically.
+Reports are written by ``write_private_json`` in one private directory: the
+operator's ``--report-dir`` or ``RAVEN_LMS_SYNC_REPORT_DIR`` (absolute; the
+images ship ``/var/lib/raven-lms-sync`` for it, on a volume), else
+``<repo>/.cache/lms-sync``.  It is a 0700 directory (created, never
+``chmod``-ed when it already exists) holding 0600 files written atomically.
 """
 from __future__ import annotations
 
@@ -40,18 +51,20 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryVersion
 from scr.helper import RAG_CHUNK_OVERLAP_TOKENS, RAG_CHUNK_TOKENS
 from scr.stores.documents.html_text import LessonBodyRejected, build_lesson_notes_file
 from scr.stores.library.contracts import LMS_SYNC_JOB_KIND
 from scr.stores.library.core import LibraryRepository, LmsResourceState
-from scr.stores.library.lms_sync import LmsSyncJobRequester, lms_sync_actor
+from scr.stores.library.lms_sync import lms_sync_actor
 
 __all__ = [
     "DEFAULT_SECONDS_PER_CHUNK",
     "MEASURED_CHARS_PER_CHUNK",
     "MEASURED_SECONDS_PER_CHUNK",
     "REFERENCE_COLD_START_SECONDS",
+    "REPORT_DIRECTORY_VARIABLE",
     "REPORT_SUBDIRECTORY",
     "SAMPLE_CHUNKS",
     "PlanAssumptions",
@@ -70,6 +83,9 @@ __all__ = [
 ]
 
 REPORT_SUBDIRECTORY = "lms-sync"
+#: An absolute report directory, set in the images to a 0700 volume
+#: (``/var/lib/raven-lms-sync``) because ``/app`` there is root-owned.
+REPORT_DIRECTORY_VARIABLE = "RAVEN_LMS_SYNC_REPORT_DIR"
 #: How many chunk texts per resource go to the sample file.
 SAMPLE_CHUNKS = 3
 #: Characters kept of one sampled chunk (the sample is for a human reader).
@@ -314,20 +330,32 @@ def plan_summary_ar(plan: Mapping[str, Any]) -> str:
 
 
 def request_full_sync(session_factory: Callable[[], Session]) -> dict[str, Any]:
-    """Queue one full sync now (no debounce) and return the pending job's facts."""
+    """Queue one full sync due now and return the facts of the job it wrote.
 
-    LmsSyncJobRequester(session_factory, debounce_seconds=0).request(None)
+    One transaction: ``request_lms_sync`` either creates the pending job
+    (due now) or merges a full scope into the one already pending, keeping
+    that job's ``available_at``; an operator's explicit request then brings
+    it forward to now, so a notice still waiting out its debounce does not
+    delay the run the operator asked for.  The facts are taken from that
+    same transaction, so a worker claiming the job right after the commit
+    cannot make the receipt lose it.
+    """
+
     session = session_factory()
     try:
-        job = session.scalar(
-            select(RagLibraryJob).where(
-                RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state == "pending",
-            ).order_by(RagLibraryJob.created_at.desc(), RagLibraryJob.id).limit(1)
-        )
-        return {"format": "lms-sync-run-v1", "job": None if job is None else _job_facts(job)}
-    finally:
+        job = LibraryRepository(session).request_lms_sync(targets=None, delay_seconds=0)
+        now = utc_now()
+        if job.available_at is None or job.available_at > now:
+            job.available_at = now
+        session.flush()
+        facts = _job_facts(job)
+        session.commit()
+    except BaseException:
         session.rollback()
+        raise
+    finally:
         session.close()
+    return {"format": "lms-sync-run-v1", "job": facts}
 
 
 # ---------------------------------------------------------------------------
@@ -519,9 +547,17 @@ def _sample(chunks: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def collect_report(session_factory: Callable[[], Session]) -> tuple[dict[str, Any], dict[str, Any]]:
     """``(report, samples)``: the report holds no chunk text; ``samples`` holds only that.
 
-    For each resource the version reported is the newest one that has a
-    manifest (the latest attempt, so a refused or partial extraction is what
-    the reviewer sees), else the active one.
+    For each resource the version reported is the latest one (the highest
+    version number, the latest attempt).  Its pages come from its extraction
+    manifest.  A refused extraction (``extraction_needs_review`` and the other
+    ``DocumentExtractionRejected`` codes) raises before the pipeline builds a
+    manifest, and the worker hands its skipped pages to the trace only, so for
+    that version the report says ``"manifest": "not_recorded"`` with a closed
+    ``manifest_reason`` and no pages: the per-page reasons of a refusal are not
+    stored anywhere the report can read.  An older version is never shown as
+    the latest attempt; when the serving (active) version is not the latest,
+    its page facts appear separately under ``serving_version``.  Samples come
+    from the latest version's manifest only.
     """
 
     states = _lms_states(session_factory)
@@ -552,10 +588,21 @@ def collect_report(session_factory: Callable[[], Session]) -> tuple[dict[str, An
         samples: dict[str, Any] = {}
         for state in states:
             ordered = sorted(versions.get(state.resource_id, []), key=lambda item: item.version_number, reverse=True)
-            chosen = next((version for version in ordered if version.extraction_manifest), None)
-            if chosen is None:
-                chosen = next((version for version in ordered if version.id == state.active_version_id), None)
+            chosen = next((version for version in ordered if version.id == state.latest_version_id), None)
+            if chosen is None and ordered:
+                chosen = ordered[0]
             facts, chunks = _manifest_facts(None if chosen is None else chosen.extraction_manifest)
+            if chosen is not None and facts["manifest"] is False:
+                facts = {"manifest": "not_recorded", "manifest_reason": _unrecorded_reason(state)}
+            serving = None
+            if chosen is not None and state.active_version_id is not None and state.active_version_id != chosen.id:
+                active = next((version for version in ordered if version.id == state.active_version_id), None)
+                if active is not None:
+                    serving_facts, _ = _manifest_facts(active.extraction_manifest)
+                    serving = {
+                        "id": str(active.id), "number": active.version_number, "state": active.state,
+                        **serving_facts,
+                    }
             items.append({
                 "resource_id": str(state.resource_id),
                 "course": course_titles.get(state.course_ref),
@@ -571,6 +618,7 @@ def collect_report(session_factory: Callable[[], Session]) -> tuple[dict[str, An
                     "active": chosen.id == state.active_version_id,
                 },
                 **facts,
+                "serving_version": serving,
             })
             sample = _sample(chunks)
             if sample:
@@ -595,10 +643,21 @@ def collect_report(session_factory: Callable[[], Session]) -> tuple[dict[str, An
             "skipped_reasons": dict(sorted(sum(
                 (Counter(item.get("skipped_reasons", {})) for item in items), Counter(),
             ).items())),
+            "pages_not_recorded": sum(1 for item in items if item["manifest"] == "not_recorded"),
             "sampled_resources": len(samples),
         },
     }
     return report, {"format": "lms-sync-chunk-samples-v1", "resources": samples}
+
+
+def _unrecorded_reason(state: LmsResourceState) -> str:
+    """Why the latest version has no manifest: a closed code, never a message."""
+
+    if state.latest_job_state == "failed" or state.latest_version_state == "failed":
+        return "extraction_refused" if state.latest_job_failure_code else "failed"
+    if state.latest_job_state in _ACTIVE_JOB_STATES:
+        return "in_progress"
+    return "none"
 
 
 def report_summary_ar(report: Mapping[str, Any], *, report_path: Path, samples_path: Path) -> str:
@@ -607,6 +666,7 @@ def report_summary_ar(report: Mapping[str, Any], *, report_path: Path, samples_p
         "تقرير مزامنة الـLMS (أرقام بس؛ النصوص في ملف العينات):",
         f"- الموارد: {totals['resources']} {totals['by_category']}",
         f"- الصفحات المقبولة: {totals['accepted_pages']}، والمتسابة: {totals['skipped_pages']} {totals['skipped_reasons']}",
+        f"- موارد آخر محاولة ليها ما اتسجلتش صفحاتها (استخراج اترفض أو لسه شغال): {totals['pages_not_recorded']}",
         f"- التقرير: {report_path}",
         f"- عينة الـchunks ({totals['sampled_resources']} مورد، 0600، للمراجعة البشرية): {samples_path}",
     ])
@@ -632,14 +692,28 @@ def _private_directory(directory: Path) -> None:
         )
 
 
-def prepare_report_directory(repo_root: Path) -> Path:
-    """``<repo>/.cache/lms-sync``, created 0700 when absent; never ``chmod``-ed when present."""
+def prepare_report_directory(repo_root: Path, *, directory: Path | str | None = None) -> Path:
+    """The private report directory, created 0700 when absent; never ``chmod``-ed when present.
 
+    ``directory`` (the operator's ``--report-dir`` or ``RAVEN_LMS_SYNC_REPORT_DIR``)
+    must be absolute and its parent must already exist; without it the
+    directory is ``<repo>/.cache/lms-sync``.  ``OSError`` (a read-only or
+    root-owned parent, a full disk) propagates for the caller to report.
+    """
+
+    if directory is not None and str(directory) != "":
+        target = Path(directory)
+        if not target.is_absolute():
+            raise ReportDirectoryRefused(f"{REPORT_DIRECTORY_VARIABLE} / --report-dir must be an absolute path")
+        if not target.parent.is_dir():
+            raise ReportDirectoryRefused(f"the parent of {target} must be an existing directory")
+        _private_directory(target)
+        return target
     cache = Path(repo_root) / ".cache"
     cache.mkdir(parents=True, exist_ok=True)
-    directory = cache / REPORT_SUBDIRECTORY
-    _private_directory(directory)
-    return directory
+    target = cache / REPORT_SUBDIRECTORY
+    _private_directory(target)
+    return target
 
 
 def write_private_json(directory: Path, name: str, payload: Mapping[str, Any]) -> Path:

@@ -565,12 +565,24 @@ dc logs --since 5m library-worker   # لو الـprincipal غلط أو ناقص 
 ### 11.3 التحميل الأول
 
 أول ما الـworker يقوم والمفتاح `true`، بيحط مزامنة كاملة في الطابور لوحده (مفيش مزامنة قبل كده)، وبعدين كل
-`RAG_LMS_SYNC_INTERVAL_SECONDS`. عشان تشغّل التحميل الأول بإيدك وتتابعه، استخدم `tools/lms_sync` (أداة بتتبني
-دلوقتي ضمن M13؛ الأوامر والـflags من `--help` بتاعها)، من جوه الـcontainer عشان تاخد نفس الإعدادات:
+`RAG_LMS_SYNC_INTERVAL_SECONDS`. عشان تشغّل التحميل الأول بإيدك وتتابعه، استخدم `tools/lms_sync` (جوه الـimage
+من M13)، من جوه الـcontainer عشان تاخد نفس الإعدادات:
 
 ```bash
-dc exec library-worker python -m tools.lms_sync --help
+dc exec library-worker python -m tools.lms_sync plan          # قراءة بس من الـLMS: أعداد وتقدير (من غير DB ولا GPU)
+dc exec library-worker python -m tools.lms_sync run --yes     # بيحط job مزامنة كاملة دلوقتي (بيصرف GPU عن طريق الـworker)
+dc exec library-worker python -m tools.lms_sync status        # الـjob الحالي وآخر job خلص، والموارد حسب الحالة
+dc exec library-worker python -m tools.lms_sync report        # الصفحات المقبولة والمتسابة لكل مورد + ملف عينات 0600
 ```
+
+- التقارير بتتكتب في `RAVEN_LMS_SYNC_REPORT_DIR` = `/var/lib/raven-lms-sync` (volume `rag-assistant-lms-sync-reports`،
+  0700 ملك appuser، ملفات 0600)، مش جوه `/app` (ملك root في الـimage). ملف `report-*-chunk-samples.json` فيه نص من
+  الـLMS للمراجعة البشرية بس: ما تطبعهوش في log ولا تنقله برّه السيرفر.
+- `run` من غير `--yes` بيرفض (exit 2). بعد ما الـjob يتحط، الـid بتاعه بيتطبع الأول؛ لو الإيصال ما اتكتبش بيرجع
+  exit 4، ومعناه إن الـjob **اتحط فعلًا** والـworker هيشغّله، فتابعه بـ`status` وما تعيدش `run`.
+- مورد `needs_review` (استخراج اترفض) بيظهر في `report` بـ`"manifest": "not_recorded"`: صفحات المحاولة المرفوضة
+  مش متسجلة في الـDB، فشوفها في trace الـ`ingestion_job` في LangSmith (§11.4). لو المورد ليه نسخة أقدم شغالة، صفحاتها
+  تحت `serving_version`.
 
 الكورسات الكبيرة بتاخد وقت (كل ملف بيتعمله index بـembedding على Modal، وده بيحاسب بالثانية، §9). اعمل التحميل
 الأول في وقت هادي، وبص على الـbudget في Modal قبله.

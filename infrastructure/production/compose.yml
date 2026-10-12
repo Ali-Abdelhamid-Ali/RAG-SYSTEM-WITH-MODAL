@@ -270,10 +270,15 @@ services:
       RAVEN_LIBRARY_JOB_POLL_SECONDS: "1"
       RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS: "660"
       RAVEN_LIBRARY_JOB_LEASE_SECONDS: "720"
+      # M13 T14: where `dc exec library-worker python -m tools.lms_sync`
+      # writes its reports and its 0600 chunk-sample file (RUNBOOK.md §11.3).
+      # The image creates it 0700 for appuser; the volume keeps it.
+      RAVEN_LMS_SYNC_REPORT_DIR: /var/lib/raven-lms-sync
     env_file: *app-env-files
     volumes:
       - rag-app-secrets:/run/rag-secrets:ro
       - rag-library-originals:/var/lib/raven-library/originals
+      - rag-lms-sync-reports:/var/lib/raven-lms-sync
     # Not read-only: OCR and PDF extraction use large temporary directories
     # that a memory-backed tmpfs would charge to this container's limit.
     mem_limit: 3g
@@ -640,6 +645,7 @@ volumes:
   rag-qdrant-data: {name: rag-assistant-qdrant-data}
   rag-qdrant-snapshots: {name: rag-assistant-qdrant-snapshots}
   rag-library-originals: {name: rag-assistant-library-originals}
+  rag-lms-sync-reports: {name: rag-assistant-lms-sync-reports}
   rag-app-secrets: {name: rag-assistant-app-secrets}
   rag-api-tls: {name: rag-assistant-api-tls}
   rag-gateway-secrets: {name: rag-assistant-gateway-secrets}
