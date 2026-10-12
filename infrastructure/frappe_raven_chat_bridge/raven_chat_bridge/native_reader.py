@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import frappe
 
 from .events import _authorized_thread_bot, _require_callback_request, _text
+from .lms_read import LmsEnrollmentBoundExceeded, enrolled_live_lms_courses
 from .service_auth import service_purpose
 
 _MAX_HISTORY = 100
@@ -274,7 +275,29 @@ def library_identity(*, owner_user_id: str) -> dict:
             limit=_MAX_IDENTITY_COURSES,
             label="course",
         )
-    return {
+    # ``LMS Enrollment`` courses (M13 T5), live ones only: an unpublished or
+    # upcoming course is one no student can open.  Additive: the API ignores
+    # an unknown key, so an older API keeps reading the fields above.
+    #
+    # Isolated on purpose (decision, B1 review): an LMS read that fails --
+    # an LMS without the ``upcoming`` column, a malformed course name, a
+    # database error -- omits ``lms_course_ids`` instead of failing the whole
+    # body, so the Education sources above stay available.  The absent key is
+    # the signal: the API grants no LMS source without the list, so this is
+    # still fail-closed for the LMS.  More enrolments than the bound is not a
+    # read failure but a broken contract, and refuses like every other list.
+    lms_course_ids: list[str] | None
+    try:
+        lms_course_ids = _bounded_values(
+            enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES),
+            limit=_MAX_IDENTITY_COURSES,
+            label="lms course",
+        )
+    except LmsEnrollmentBoundExceeded:
+        raise
+    except Exception:  # noqa: BLE001 -- see above; nothing is logged, by design
+        lms_course_ids = None
+    identity = {
         # Echoed byte-for-byte.  The caller compares this against the identity
         # it asked about, which is now the only structural check left after
         # the foreign key was dropped.
@@ -286,6 +309,9 @@ def library_identity(*, owner_user_id: str) -> dict:
         "program": program,
         "course_source_ids": course_source_ids,
     }
+    if lms_course_ids is not None:
+        identity["lms_course_ids"] = lms_course_ids
+    return identity
 
 
 def _user_is_enabled(owner: str) -> bool:

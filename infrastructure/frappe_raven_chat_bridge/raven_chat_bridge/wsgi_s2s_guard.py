@@ -1,7 +1,7 @@
 """Bound signed service-to-service request bodies before Frappe parses JSON.
 
 Frappe builds ``form_dict`` before bridge whitelisted methods and hooks run.  This
-WSGI wrapper is deliberately limited to the five bridge-only POST methods that
+WSGI wrapper is deliberately limited to the bridge-only POST methods that
 are authenticated with RFC 9421; ordinary Raven routes and uploads pass through
 unchanged.
 """
@@ -24,6 +24,11 @@ S2S_METHODS = frozenset(
         "raven_chat_bridge.native_reader.native_history_window",
         "raven_chat_bridge.native_reader.native_conversation",
         "raven_chat_bridge.native_reader.native_history_page",
+        # M13: the signed LMS reads.  Their bodies are a few hundred bytes;
+        # ``lms_file``'s bound is on its request, not on its binary answer.
+        "raven_chat_bridge.lms_read.lms_catalog",
+        "raven_chat_bridge.lms_read.lms_lesson_content",
+        "raven_chat_bridge.lms_read.lms_file",
     }
 )
 S2S_POST_PATHS = frozenset(
