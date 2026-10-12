@@ -395,6 +395,50 @@ def test_library_identity_refuses_more_lms_enrolments_than_its_bound(
         reader.library_identity(owner_user_id="student@example.invalid")
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        # An LMS without the ``upcoming`` column, or a database error.
+        RuntimeError("Unknown column 'upcoming' in 'field list'"),
+        # ``frappe.ValidationError`` from a course name outside the contract.
+        ValueError("Raven LMS name is invalid"),
+    ],
+)
+def test_an_lms_read_failure_omits_the_lms_courses_and_keeps_the_identity(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(reader, lms_enrollments=("anatomy-1",))
+    get_all = reader.frappe.get_all
+
+    def failing(doctype: str, **kwargs: object) -> list:
+        if doctype == "LMS Course":
+            raise failure
+        return get_all(doctype, **kwargs)
+
+    reader.frappe.get_all = failing
+    payload = reader.library_identity(owner_user_id="student@example.invalid")
+
+    # The Education sources stay; the absent key tells the API the LMS was
+    # unreadable, and the API grants no LMS source without the list.
+    assert payload == {
+        "owner_user_id": "student@example.invalid", "enabled": True,
+        "roles": ["Student"], "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
+    }
+
+
+def test_more_lms_enrolments_than_the_bound_is_still_a_refusal_not_an_omission(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(reader, lms_enrollments=tuple(f"course-{index:04d}" for index in range(513)))
+
+    from raven_chat_bridge.lms_read import LmsEnrollmentBoundExceeded
+
+    with pytest.raises(LmsEnrollmentBoundExceeded):
+        reader.library_identity(owner_user_id="student@example.invalid")
+
+
 def _identity_reader(monkeypatch: pytest.MonkeyPatch):
     reader = _reader(monkeypatch)
     reader.frappe.conf = {}

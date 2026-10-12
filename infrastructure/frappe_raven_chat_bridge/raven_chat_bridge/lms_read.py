@@ -32,22 +32,39 @@ What a student can see is what is readable
 * A course is live when ``published=1`` and ``upcoming`` is not set.  An
   upcoming course is listed in the LMS catalogue but no student can open it,
   so it is reported exactly like an unpublished one: its course node alone,
-  ``published=False``, so the API withdraws whatever it had indexed.
+  ``published=False``, so the API withdraws whatever it had indexed.  Such a
+  node carries its ``name`` as its title (a draft's title stays at the
+  university) and a digest over ``name`` and ``published`` only.
 * A chapter is listed only through its course's ``Chapter Reference`` row and
   a lesson only through its chapter's ``Lesson Reference`` row; the row's
   ``idx`` is ``sort_order`` and is inside the digest, because the LMS reorders
   with ``frappe.db.set_value`` on the child row and fires no doc event.  A
   lesson the LMS deleted the reference of first is not listed.  SCORM chapters
   and lessons carry no text and are not listed.
+* The body is ``content`` (EditorJS) whenever it has blocks, else the legacy
+  ``body``: the field the student sees, never both.
 * Attachments are the union the LMS itself resolves for a student: ``File``
   rows attached to the lesson's student fields (``content``, ``body``),
   EditorJS ``upload`` blocks, and ``/files/...``/``/private/files/...`` links
-  in ``content`` or ``body``.  A Desk sidebar attachment (no
-  ``attached_to_field``) and anything attached to ``instructor_content`` or
-  ``instructor_notes`` are the instructor's and are never listed; neither
-  instructor field is ever read.  Only pdf, pptx, docx and txt are listed
-  (decision ق-J: images and video are deferred); remote files, folders and
-  files over ``min(MAX_LMS_FILE_BYTES, the site's max_file_size)`` are not.
+  in the displayed field (HTML-unescaped, quoted values whole).  A Desk
+  sidebar attachment (no ``attached_to_field``) and anything attached to
+  ``instructor_content`` or ``instructor_notes`` are the instructor's and are
+  never listed, not even when the body links them; neither instructor field
+  is ever read.  Only pdf, pptx, docx and txt are listed (decision ق-J:
+  images and video are deferred), judged on both ``file_name`` and the
+  ``file_url`` the bytes come from; remote files, folders and files over
+  ``min(MAX_LMS_FILE_BYTES, the site's max_file_size)`` are not.
+
+Integrity of the bytes
+----------------------
+``lms_lesson_content`` fills ``LmsAttachment.digest`` (SHA-256 of the whole
+file) for the listed files, in ``file`` order, while a per-request hashing
+budget of ``MAX_LMS_FILE_BYTES`` lasts; the API checks the reassembled chunks
+against it, so a file rewritten between chunks is refused rather than indexed
+as a mix of two versions.  A file past the budget keeps ``digest=None`` and
+only its size is checked.  ``lms_file`` adds no per-chunk ``Content-Digest``
+header: a chunk digest would not detect that mix, and HTTPS
+already covers the transport (decision, B1 review).
 """
 
 from __future__ import annotations
@@ -59,7 +76,7 @@ import os
 import re
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import UTC, datetime
-from html import unescape
+from html import escape, unescape
 from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -119,7 +136,12 @@ _FILE_FIELDS = [
 _EDUCATION_LINK_FIELDS = ("lms_course", "custom_lms_course")
 _MAX_DIRECT_FILE_ROWS = 1_000
 _MAX_LINKED_LESSONS = 50
-_FILE_URL = re.compile(r"(?<![\w.~%-])(/(?:private/)?files/[^\s\"'<>()\[\]{}\\|^`]+)")
+# Bytes ``lms_lesson_content`` may hash per request for ``LmsAttachment.digest``
+# (one largest-allowed file): bounded work in a gunicorn worker on the
+# university's bench, while most lessons get a digest for every file.
+_DIGEST_BUDGET_BYTES = MAX_LMS_FILE_BYTES
+_FILE_URL = re.compile(r"(?<![\w.~%-])(/(?:private/)?files/[^\s\"'<>\[\]{}\\|^`]+)")
+_QUOTED_FILE_URL = re.compile(r"[\"'](/(?:private/)?files/[^\"'<>\n]+)[\"']")
 _HTML_BODY = re.compile(r"^\s*<(?:p|div|h[1-6]|ul|ol|table|section|article|span|br|figure|blockquote)\b", re.IGNORECASE)
 
 
@@ -170,7 +192,7 @@ def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
     encoded = body.encode("utf-8")
     if len(encoded) > MAX_LESSON_BODY_BYTES:
         raise frappe.ValidationError("Raven LMS lesson body exceeds its bound")
-    attachments = [public for public, _path in _lesson_attachments(row)]
+    attachments = [public for public, _path in _lesson_attachments(row, digests=True)]
     return {
         "contract_version": LMS_READ_CONTRACT_VERSION,
         "lesson": row["name"],
@@ -216,6 +238,11 @@ def lms_file(*, owner_user_id: str, file: str, offset: int, length: int) -> None
 # --- the identity extension (T5) ------------------------------------------
 
 
+class LmsEnrollmentBoundExceeded(frappe.ValidationError):
+    """More ``LMS Enrollment`` rows than the identity bound: a refusal, never omitted."""
+
+
+
 def enrolled_live_lms_courses(owner: str, *, limit: int) -> list[str]:
     """The live ``LMS Course`` names ``owner`` holds an ``LMS Enrollment`` in.
 
@@ -236,7 +263,7 @@ def enrolled_live_lms_courses(owner: str, *, limit: int) -> list[str]:
     if not isinstance(rows, list):
         raise frappe.ValidationError("Raven library identity lms course source is unavailable")
     if len(rows) > limit:
-        raise frappe.ValidationError("Raven library identity lms course count exceeds its bound")
+        raise LmsEnrollmentBoundExceeded("Raven library identity lms course count exceeds its bound")
     names = sorted({_name(value) for value in rows if value})
     live = _course_states(names)
     return [name for name in names if live.get(name) is True]
@@ -247,10 +274,13 @@ def enrolled_live_lms_courses(owner: str, *, limit: int) -> list[str]:
 
 def _require_lms_principal(owner_user_id) -> str:
     configured = frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)
+    # Both sides are checked against the ASCII-only pattern before any
+    # encoding, so a lone surrogate or any other odd claim is the same denial
+    # rather than a ``UnicodeEncodeError``.
     if (
         not _is_principal(configured)
-        or not isinstance(owner_user_id, str)
-        or not hmac.compare_digest(owner_user_id.encode("utf-8"), configured.encode("utf-8"))
+        or not _is_principal(owner_user_id)
+        or not hmac.compare_digest(owner_user_id.encode("ascii"), configured.encode("ascii"))
     ):
         _deny()
     _require_callback_request(
@@ -469,9 +499,17 @@ def _node(doctype, kind, row, *, parent, sort_order, published=None, education_c
         "education_course": education_course,
         "programs": list(programs),
     }
+    digested = node
+    if published is False:
+        # A course no student can open is listed only so the API withdraws it.
+        # Its title stays at the university (``name`` is the contract's
+        # fallback), and its digest covers only what the API acts on, so
+        # editing a draft is no change on our side.
+        node["title"] = node["name"]
+        digested = {key: node[key] for key in ("doctype", "name", "kind", "published")}
     # Every field, ``sort_order`` (the reference row's idx) included: a
     # reorder changes no ``modified`` anywhere, only the child row's idx.
-    canonical = json.dumps(node, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(digested, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     node["digest"] = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return node
 
@@ -555,13 +593,16 @@ def _lesson_body(row) -> tuple[str, str]:
     """Return ``(body_format, body)`` the way the LMS renders the lesson.
 
     The LMS editor writes EditorJS JSON to ``content``; ``body`` (Markdown) is
-    the legacy field it falls back to.  Unparseable ``content`` is no blocks,
-    like the LMS's own ``get_editorjs_blocks``.
+    the legacy field it falls back to.  ``content`` with at least one block is
+    what the student sees, even when no block carries text (a lesson made of
+    uploads, images or quizzes): its text is then empty and ``body`` is not
+    read.  Only empty or unparseable ``content`` (no blocks, like the LMS's
+    own ``get_editorjs_blocks``) falls back to ``body``.
     """
 
-    text = _editorjs_text(_editorjs_blocks(row.get("content")))
-    if text:
-        return "editorjs_text", text
+    blocks = _editorjs_blocks(row.get("content"))
+    if blocks:
+        return "editorjs_text", _editorjs_text(blocks)
     body = row.get("body")
     if not isinstance(body, str) or not body.strip():
         return "markdown", ""
@@ -628,8 +669,17 @@ def _inline_text(value) -> str:
 # --- attachments ----------------------------------------------------------
 
 
-def _lesson_attachments(row) -> list[tuple[dict, str]]:
-    """The lesson's indexable attachments as ``(LmsAttachment, disk path)``, by ``file``."""
+def _lesson_attachments(row, *, only: str | None = None, digests: bool = False) -> list[tuple[dict, str]]:
+    """The lesson's indexable attachments as ``(LmsAttachment, disk path)``, by ``file``.
+
+    ``only`` (``lms_file``) answers whether that one file is listed without
+    statting or opening the others: the answer is the same list filtered,
+    because the attachment-count bound is checked on the candidates first and
+    the full list is built only when they exceed it.  ``digests``
+    (``lms_lesson_content``) hashes the listed files in ``file`` order while
+    ``_DIGEST_BUDGET_BYTES`` lasts; a file past the budget has ``digest=None``
+    and the API checks its size only.
+    """
 
     lesson = row["name"]
     direct = frappe.get_all(
@@ -656,6 +706,9 @@ def _lesson_attachments(row) -> list[tuple[dict, str]]:
             candidates[file_row["name"]] = file_row
     for file_row in _linked_files(row):
         candidates.setdefault(file_row["name"], file_row)
+    if only is not None and len(candidates) <= MAX_LESSON_ATTACHMENTS:
+        attachment = _attachment(candidates[only]) if only in candidates else None
+        return [attachment] if attachment is not None else []
     attachments: list[tuple[dict, str]] = []
     for name in sorted(candidates):
         attachment = _attachment(candidates[name])
@@ -663,39 +716,124 @@ def _lesson_attachments(row) -> list[tuple[dict, str]]:
             attachments.append(attachment)
     if len(attachments) > MAX_LESSON_ATTACHMENTS:
         raise frappe.ValidationError("Raven LMS lesson attachment count exceeds its bound")
+    if only is not None:
+        return [item for item in attachments if item[0]["file"] == only]
+    if digests:
+        budget = _DIGEST_BUDGET_BYTES
+        for public, path in attachments:
+            if public["size"] <= budget:
+                digest = _sha256_file(path, public["size"])
+                if digest is not None:
+                    budget -= public["size"]
+                    public["digest"] = digest
     return attachments
 
 
-def _linked_files(row) -> list[dict]:
-    """``File`` rows behind ``upload`` blocks and ``/files`` links in ``content`` or ``body``.
+def _sha256_file(path: str, size: int) -> str | None:
+    """SHA-256 of the file, or ``None`` when it no longer has the listed size."""
 
-    ``file_url`` is not unique (Frappe dedupes identical content into one
-    URL), so each URL resolves to its smallest ``File.name``.
+    digest = hashlib.sha256()
+    read = 0
+    with open(path, "rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            read += len(chunk)
+            if read > size:
+                return None
+            digest.update(chunk)
+    return digest.hexdigest() if read == size else None
+
+
+def _linked_files(row) -> list[dict]:
+    """``File`` rows behind ``upload`` blocks and ``/files`` links in the displayed field.
+
+    Only the field the student sees is read: ``content`` when it has blocks,
+    else ``body`` (``_lesson_body``'s rule), so a link left in a hidden legacy
+    body lists nothing.  ``file_url`` is not unique (Frappe dedupes identical
+    content into one URL), so each URL resolves to its smallest ``File.name``
+    among the rows the instructor rule leaves: a row attached to a lesson as a
+    Desk sidebar attachment or to an instructor field is the instructor's, and
+    linking it in the body does not make it the student's.
     """
 
     urls: set[str] = set()
-    for block in _editorjs_blocks(row.get("content")):
-        data = block.get("data") if isinstance(block.get("data"), dict) else {}
-        if block.get("type") == "upload" and isinstance(data.get("file_url"), str):
-            urls.add(data["file_url"])
-    for field in _STUDENT_ATTACHMENT_FIELDS:
-        value = row.get(field)
-        if isinstance(value, str):
-            urls.update(match.rstrip(".,;:!?") for match in _FILE_URL.findall(value))
-    variants: dict[str, str] = {}
+    blocks = _editorjs_blocks(row.get("content"))
+    if blocks:
+        for block in blocks:
+            data = block.get("data") if isinstance(block.get("data"), dict) else {}
+            if block.get("type") == "upload" and isinstance(data.get("file_url"), str):
+                urls.add(data["file_url"])
+        # The decoded block strings, not the raw JSON: there a quoted
+        # ``href=\"...\"`` would end in a backslash.
+        for text in _strings(blocks, depth=0):
+            urls.update(_file_urls(text))
+    else:
+        urls.update(_file_urls(row.get("body")))
+    variants: set[str] = set()
     for url in urls:
-        if not _is_local_file_url(url):
-            continue
-        for variant in (url, unquote(url)):
-            variants.setdefault(variant, url)
+        for variant in (url, unquote(url), unescape(url)):
+            if _is_local_file_url(variant):
+                variants.add(variant)
     if not variants:
         return []
     by_url: dict[str, dict] = {}
     for file_row in map(_row, _get_all_in("File", "file_url", sorted(variants), fields=list(_FILE_FIELDS))):
         url, name = file_row.get("file_url"), file_row.get("name")
-        if url in variants and isinstance(name, str) and (url not in by_url or name < by_url[url]["name"]):
+        if url not in variants or not isinstance(name, str) or _is_instructor_file(file_row):
+            continue
+        if url not in by_url or name < by_url[url]["name"]:
             by_url[url] = file_row
     return list(by_url.values())
+
+
+def _is_instructor_file(file_row: dict) -> bool:
+    """The LMS's own fail-closed rule for a ``File`` attached to a lesson.
+
+    ``r.attached_to_field in INSTRUCTOR_FIELDS or not r.attached_to_field``:
+    a Desk sidebar attachment (no field) or one on ``instructor_content`` /
+    ``instructor_notes`` is never the student's.  Any other field is refused
+    too, exactly as the direct path admits only ``content`` and ``body``.
+    """
+
+    if file_row.get("attached_to_doctype") != "Course Lesson":
+        return False
+    field = file_row.get("attached_to_field")
+    return not field or field not in _STUDENT_ATTACHMENT_FIELDS
+
+
+def _strings(value, *, depth: int):
+    if depth > 32:
+        return
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item, depth=depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item, depth=depth + 1)
+
+
+def _file_urls(text) -> set[str]:
+    """Every local file URL a substring match like the LMS's ``LOCATE`` would find.
+
+    The text is HTML-unescaped first (``&amp;`` in an ``href``).  A quoted
+    value (``href="..."``, ``src='...'``, ``{{ PDF("...") }}``) runs to its
+    closing quote, so a name with spaces or parentheses is whole; a bare URL
+    (Markdown, plain text) stops at whitespace and loses trailing
+    punctuation and an unbalanced closing parenthesis.
+    """
+
+    if not isinstance(text, str) or not text:
+        return set()
+    found: set[str] = set()
+    for source in {text, unescape(text)}:
+        found.update(match.strip() for match in _QUOTED_FILE_URL.findall(source))
+        for match in _FILE_URL.findall(source):
+            url = match.rstrip(".,;:!?")
+            while url.endswith(")") and url.count(")") > url.count("("):
+                url = url[:-1].rstrip(".,;:!?")
+            found.add(url)
+    return {url for url in found if url}
 
 
 def _attachment(file_row: dict) -> tuple[dict, str] | None:
@@ -708,21 +846,25 @@ def _attachment(file_row: dict) -> tuple[dict, str] | None:
     file_name = _file_name(file_row.get("file_name"), url)
     if file_name is None:
         return None
+    # The bytes are the ones ``file_url`` names on disk, and ``file_name`` is
+    # an editable label: both must name the same allowed type, so a
+    # ``lecture.pdf`` label on ``/private/files/talk.mp4`` lists nothing.
+    extension = _extension(unquote(url).rsplit("/", 1)[-1])
+    if extension not in LMS_FILE_CONTENT_TYPES or _extension(file_name) != extension:
+        return None
     path = _file_path(name)
     if path is None:
         return None
     size = os.path.getsize(path)
     if not 1 <= size <= _file_cap():
         return None
-    extension = file_name.rpartition(".")[2].lower()
     return {
         "file": name,
         "file_name": file_name,
         "content_type": LMS_FILE_CONTENT_TYPES[extension],
         "size": size,
         "modified": _rfc3339(_utc(file_row.get("modified"))),
-        # Hashing up to 64 files of 50 MiB per lesson read would cost the
-        # bench more than the API's own check of the bytes it receives.
+        # Filled by ``lms_lesson_content`` within ``_DIGEST_BUDGET_BYTES``.
         "digest": None,
     }, path
 
@@ -741,6 +883,11 @@ def _file_name(value, url: str) -> str | None:
             # simply not indexable (decision ق-J).
             return None
     return None
+
+
+def _extension(name: str) -> str:
+    stem, dot, extension = name.rpartition(".")
+    return extension.lower() if dot and stem else ""
 
 
 def _is_local_file_url(url: str) -> bool:
@@ -768,35 +915,62 @@ def _authorized_file_path(name: str) -> str:
     if not isinstance(rows, list) or len(rows) != 1 or _row(rows[0]).get("name") != name:
         _deny()
     file_row = _row(rows[0])
-    for lesson in _candidate_lessons(file_row):
-        try:
-            row, _chapter, _course = _readable_lesson(lesson)
-        except frappe.PermissionError:
+    url = file_row.get("file_url")
+    if _is_instructor_file(file_row) or not isinstance(url, str) or not _is_local_file_url(url):
+        # Neither attached to a student field nor servable as a link: the
+        # lesson-content rule would never list it, so no lesson is read.
+        _deny()
+    tried: set[str] = set()
+    # The lesson the file is attached to answers almost every request with
+    # one indexed read; only an unattached (linked) file needs the scan.
+    attached = file_row.get("attached_to_name") if file_row.get("attached_to_doctype") == "Course Lesson" else None
+    if _is_name(attached):
+        tried.add(attached)
+        path = _listed_path(attached, name)
+        if path is not None:
+            return path
+    lessons, truncated = _linking_lessons(url)
+    for lesson in lessons:
+        if lesson in tried:
             continue
-        for public, path in _lesson_attachments(row):
-            if public["file"] == name:
-                return path
+        path = _listed_path(lesson, name)
+        if path is not None:
+            return path
+    if truncated:
+        # More lessons link the file than one request reads, and none of the
+        # ones read lists it.  Refused loudly: a silent denial would hide a
+        # file a published lesson may well show.
+        raise frappe.ValidationError("Raven LMS linked lesson count exceeds its bound")
     _deny()
 
 
-def _candidate_lessons(file_row: dict) -> list[str]:
-    lessons: set[str] = set()
-    if (
-        file_row.get("attached_to_doctype") == "Course Lesson"
-        and file_row.get("attached_to_field") in _STUDENT_ATTACHMENT_FIELDS
-        and _is_name(file_row.get("attached_to_name"))
-    ):
-        lessons.add(file_row["attached_to_name"])
-    url = file_row.get("file_url")
-    if isinstance(url, str) and _is_local_file_url(url):
-        patterns = sorted({_like(url), _like(_quoted(url))})
-        or_filters = [[field, "like", pattern] for field in _STUDENT_ATTACHMENT_FIELDS for pattern in patterns]
-        found = frappe.get_all(
-            "Course Lesson", or_filters=or_filters, pluck="name", order_by="name asc", limit=_MAX_LINKED_LESSONS
-        )
-        if isinstance(found, list):
-            lessons.update(value for value in found if _is_name(value))
-    return sorted(lessons)
+def _listed_path(lesson: str, name: str) -> str | None:
+    try:
+        row, _chapter, _course = _readable_lesson(lesson)
+    except frappe.PermissionError:
+        return None
+    listed = _lesson_attachments(row, only=name)
+    return listed[0][1] if listed else None
+
+
+def _linking_lessons(url: str) -> tuple[list[str], bool]:
+    """Lessons whose student fields contain ``url`` (``LIKE``, as the LMS's ``LOCATE``).
+
+    At most ``_MAX_LINKED_LESSONS`` names, and whether more exist.  The
+    patterns are the spellings ``_file_urls`` resolves back to ``url``: as
+    stored, percent-encoded, and HTML-escaped (``&amp;`` in an ``href``), so
+    every file ``lms_lesson_content`` lists through a link is found here.
+    """
+
+    patterns = sorted({_like(variant) for variant in (url, _quoted(url), escape(url, quote=False))})
+    or_filters = [[field, "like", pattern] for field in _STUDENT_ATTACHMENT_FIELDS for pattern in patterns]
+    found = frappe.get_all(
+        "Course Lesson", or_filters=or_filters, pluck="name", order_by="name asc", limit=_MAX_LINKED_LESSONS + 1
+    )
+    if not isinstance(found, list):
+        raise frappe.ValidationError("Raven LMS source is unavailable")
+    names = [value for value in found if _is_name(value)]
+    return names[:_MAX_LINKED_LESSONS], len(found) > _MAX_LINKED_LESSONS
 
 
 def _quoted(url: str) -> str:

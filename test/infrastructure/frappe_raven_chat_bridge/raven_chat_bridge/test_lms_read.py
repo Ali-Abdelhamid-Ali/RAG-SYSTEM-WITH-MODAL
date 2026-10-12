@@ -12,6 +12,7 @@ contract's ``x-lms-model-only-invariants`` require.
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib
 import inspect
 import json
@@ -278,6 +279,14 @@ EDITORJS = json.dumps({
         {"type": "table", "data": {"content": [["Part", "Note"], ["Neck", "fracture risk"]]}},
         {"type": "image", "data": {"file": {"url": "/files/photo.png"}}},
         {"type": "upload", "data": {"file_url": "/files/handout.txt", "file_type": "TXT"}},
+        # Links the LMS finds with ``LOCATE``: an encoded href, an escaped name
+        # with spaces and parentheses, and two files that are the instructor's
+        # however they are linked.
+        {"type": "paragraph", "data": {"text": (
+            'See <a href="/private/files/linked%20deck.pptx">the deck</a>, '
+            '<a href="/private/files/Lecture 1 (final) &amp; notes.pdf">lecture 1</a>, '
+            '<a href="/private/files/desk.docx">desk</a> and [teacher](/private/files/teacher.pdf).'
+        )}},
     ]
 })
 
@@ -303,7 +312,8 @@ def _university(site: Site) -> None:
     site.add(
         "Course Lesson", name="0001 Femur", title="Femur", chapter="0001 Bones", course="anatomy-1",
         is_scorm_package=0, content=EDITORJS,
-        body='Legacy. See [slides](/private/files/linked%20deck.pptx) and {{ PDF("/files/missing.pdf") }}.',
+        # Hidden behind ``content``: neither its text nor its links are read.
+        body='Legacy. See [old](/private/files/legacy.pdf) and {{ PDF("/files/missing.pdf") }}.',
         instructor_content="SECRET instructor text", instructor_notes="SECRET notes",
     )
     site.add(
@@ -326,6 +336,10 @@ def _university(site: Site) -> None:
     site.file("FILE-desk", "/private/files/desk.docx", b"desk", file_name="desk.docx", attached_to_field=None, **attached)
     site.file("FILE-teacher", "/private/files/teacher.pdf", b"teacher", file_name="teacher.pdf", attached_to_field="instructor_content", **attached)
     site.file("FILE-linked", "/private/files/linked deck.pptx", b"PK pptx deck", file_name="linked deck.pptx")
+    site.file(
+        "FILE-lecture", "/private/files/Lecture 1 (final) & notes.pdf", b"%PDF lecture", file_name="Lecture 1 (final) & notes.pdf",
+    )
+    site.file("FILE-legacy", "/private/files/legacy.pdf", b"%PDF legacy", file_name="legacy.pdf")
     # ``file_url`` is not unique: Frappe dedupes identical content into one URL.
     site.file("FILE-handout-b", "/files/handout.txt", b"handout text", file_name="handout.txt")
     site.file("FILE-handout-a", "/files/handout.txt", None, file_name="handout.txt")
@@ -362,6 +376,9 @@ def _pages(lms, **kwargs) -> list[dict]:
         (PRINCIPAL, "other-sync@service.invalid", set()),
         (PRINCIPAL, PRINCIPAL + " ", set()),
         (PRINCIPAL, None, set()),
+        # A lone surrogate cannot be encoded: still the same denial, not a 500.
+        (PRINCIPAL, "\ud800", set()),
+        (PRINCIPAL, "lms-sync\ud800@service.invalid", set()),
         (PRINCIPAL, PRINCIPAL, {PRINCIPAL}),
     ],
 )
@@ -540,21 +557,31 @@ def test_lesson_content_is_the_student_body_and_the_student_attachments(lms, sit
     assert content["body_format"] == "editorjs_text"
     assert content["body_html"] == (
         "Femur anatomy\n\nThe femur is the longest bone.\nIt articulates & bears weight.\n\n"
-        "- Head\n  - Fovea\n- Shaft\n\nPart | Note\nNeck | fracture risk"
+        "- Head\n  - Fovea\n- Shaft\n\nPart | Note\nNeck | fracture risk\n\n"
+        "See the deck, lecture 1, desk and [teacher](/private/files/teacher.pdf)."
     )
     assert "SECRET" not in json.dumps(content)
     lesson_reads = [call for doctype, call in site.calls if doctype == "Course Lesson"]
     assert all("instructor_content" not in (call["fields"] or ()) for call in lesson_reads)
     assert all("instructor_notes" not in (call["fields"] or ()) for call in lesson_reads)
     # Attached to the student field, an upload block (deduped URL -> smallest
-    # name) and a link in the legacy body.  Not: the Desk sidebar attachment,
-    # the instructor's file, the image, the video, the remote file, the link
-    # to a File that does not exist.
+    # name) and two links in ``content``.  Not: the Desk sidebar attachment
+    # and the instructor's file (both linked in ``content`` too), the image,
+    # the video, the remote file, the link in the hidden legacy body, the
+    # link to a File that does not exist.
     assert [(item["file"], item["file_name"], item["content_type"], item["size"]) for item in content["attachments"]] == [
         ("FILE-handout-a", "handout.txt", "text/plain", len(b"handout text")),
+        ("FILE-lecture", "Lecture 1 (final) & notes.pdf", "application/pdf", len(b"%PDF lecture")),
         ("FILE-linked", "linked deck.pptx", lms.LMS_FILE_CONTENT_TYPES["pptx"], len(b"PK pptx deck")),
         ("FILE-slides", "slides.pdf", "application/pdf", len(b"%PDF-1.7 slides" * 100)),
     ]
+    # Every file fits the hashing budget, so every digest is the real one.
+    assert {item["file"]: item["digest"] for item in content["attachments"]} == {
+        "FILE-handout-a": hashlib.sha256(b"handout text").hexdigest(),
+        "FILE-lecture": hashlib.sha256(b"%PDF lecture").hexdigest(),
+        "FILE-linked": hashlib.sha256(b"PK pptx deck").hexdigest(),
+        "FILE-slides": hashlib.sha256(b"%PDF-1.7 slides" * 100).hexdigest(),
+    }
 
 
 def test_the_legacy_markdown_body_is_used_when_editorjs_has_no_text(lms, site) -> None:
@@ -626,11 +653,16 @@ def test_lms_file_serves_a_linked_attachment_by_its_listed_file(lms, site) -> No
     assert lms.frappe.local.response["filecontent"] == b"pptx "
     lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-handout-a", offset=0, length=100)
     assert lms.frappe.local.response["filecontent"] == b"handout text"
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-lecture", offset=0, length=100)
+    assert lms.frappe.local.response["filecontent"] == b"%PDF lecture"
 
 
 @pytest.mark.parametrize(
     "name",
-    ["FILE-desk", "FILE-teacher", "FILE-photo", "FILE-video", "FILE-remote", "FILE-soon", "FILE-handout-b", "FILE-none"],
+    [
+        "FILE-desk", "FILE-teacher", "FILE-photo", "FILE-video", "FILE-remote", "FILE-soon", "FILE-handout-b",
+        "FILE-legacy", "FILE-none",
+    ],
 )
 def test_lms_file_refuses_anything_lms_lesson_content_does_not_list(lms, site, name) -> None:
     _university(site)
@@ -732,3 +764,119 @@ def test_scanning_crosses_read_batches_past_rows_no_student_can_see(lms, site, m
     pages = _pages(lms)
     assert [item["name"] for page in pages for item in page["items"]] == [item["name"] for item in whole["items"]]
     assert all(len(page["items"]) == 2 for page in pages[:-1])
+
+
+# --- review fixes (B1) ----------------------------------------------------
+
+
+def _attach(site: Site, lesson: str, name: str, url: str, content: bytes | None, **row) -> None:
+    site.file(name, url, content, attached_to_doctype="Course Lesson", attached_to_name=lesson, **row)
+
+
+def test_a_lesson_attachment_of_the_instructor_stays_hidden_when_the_body_links_it(lms, site) -> None:
+    """A Desk or instructor ``File`` linked in the displayed body is still the instructor's."""
+
+    _university(site)
+    tibia = next(row for row in site.tables["Course Lesson"] if row["name"] == "0002 Tibia")
+    tibia["body"] = "See [desk](/private/files/desk.docx) and {{ PDF(\"/private/files/teacher.pdf\") }}."
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
+    assert content["attachments"] == []
+    for name in ("FILE-desk", "FILE-teacher"):
+        with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
+            lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1)
+    # The same URL behind an unattached ``File`` is the student's: the dedupe
+    # survivor is picked among the rows the instructor rule leaves.
+    site.file("FILE-desk-z", "/private/files/desk.docx", None, file_name="desk.docx")
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
+    assert [item["file"] for item in content["attachments"]] == ["FILE-desk-z"]
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-desk-z", offset=0, length=4)
+    assert lms.frappe.local.response["filecontent"] == b"desk"
+
+
+def test_editorjs_content_without_text_is_still_the_displayed_body(lms, site) -> None:
+    _university(site)
+    tibia = next(row for row in site.tables["Course Lesson"] if row["name"] == "0002 Tibia")
+    tibia["content"] = json.dumps({"blocks": [
+        {"type": "upload", "data": {"file_url": "/files/handout.txt", "file_type": "TXT"}},
+        {"type": "image", "data": {"file": {"url": "/files/photo.png"}}},
+    ]})
+    tibia["body"] = "Hidden legacy text, see [old](/private/files/legacy.pdf)."
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
+    _conforms(content, "LmsLessonContent")
+    assert (content["body_format"], content["body_html"]) == ("editorjs_text", "")
+    assert [item["file"] for item in content["attachments"]] == ["FILE-handout-a"]
+    # Empty blocks fall back to the legacy body, links included.
+    tibia["content"] = json.dumps({"blocks": []})
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
+    assert (content["body_format"], content["body_html"]) == ("markdown", tibia["body"])
+    assert [item["file"] for item in content["attachments"]] == ["FILE-legacy"]
+
+
+@pytest.mark.parametrize(
+    ("file_name", "url"),
+    [("lecture.pdf", "/private/files/lecture.mp4"), ("lecture.pdf", "/private/files/lecture.docx"), ("notes", "/private/files/notes.png")],
+)
+def test_the_listed_type_is_the_type_of_the_bytes_on_disk(lms, site, file_name, url) -> None:
+    _university(site)
+    _attach(site, "0002 Tibia", "FILE-relabelled", url, b"not what the label says", file_name=file_name, attached_to_field="content")
+    assert lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")["attachments"] == []
+    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-relabelled", offset=0, length=1)
+
+
+def test_a_draft_course_node_carries_neither_its_title_nor_its_edits(lms, site) -> None:
+    _university(site)
+    before = {item["name"]: item for item in _pages(lms)[0]["items"]}
+    assert (before["draft-1"]["title"], before["soon-1"]["title"]) == ("draft-1", "soon-1")
+    rendered = json.dumps(_pages(lms))
+    assert "Draft" not in rendered.replace("draft-1", "") and "Coming soon" not in rendered
+    for row in site.tables["LMS Course"]:
+        if row["name"] in {"draft-1", "soon-1", "anatomy-1"}:
+            row["title"] = row["title"] + " v2"
+            row["modified"] = datetime(2026, 10, 2, 9, 0, 0)
+    after = {item["name"]: item for item in _pages(lms)[0]["items"]}
+    assert after["draft-1"]["digest"] == before["draft-1"]["digest"]
+    assert after["soon-1"]["digest"] == before["soon-1"]["digest"]
+    assert after["anatomy-1"]["digest"] != before["anatomy-1"]["digest"]
+    # Publishing it is a change the API sees.
+    next(row for row in site.tables["LMS Course"] if row["name"] == "draft-1")["published"] = 1
+    published = {item["name"]: item for item in _pages(lms)[0]["items"]}["draft-1"]
+    assert (published["title"], published["published"]) == ("Draft v2", True)
+    assert published["digest"] != before["draft-1"]["digest"]
+
+
+def test_the_attachment_digest_stops_at_the_hashing_budget(lms, site, monkeypatch) -> None:
+    _university(site)
+    monkeypatch.setattr(lms, "_DIGEST_BUDGET_BYTES", len(b"handout text") + len(b"%PDF lecture") + len(b"PK pptx deck"))
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
+    _conforms(content, "LmsLessonContent")
+    digests = {item["file"]: item["digest"] for item in content["attachments"]}
+    assert digests["FILE-slides"] is None
+    assert digests["FILE-linked"] == hashlib.sha256(b"PK pptx deck").hexdigest()
+
+
+def test_lms_file_reads_only_the_attached_lesson_and_only_the_requested_file(lms, site) -> None:
+    _university(site)
+    opened: list[str] = []
+    get_doc = site.get_doc
+    lms.frappe.get_doc = lambda doctype, name: opened.append(name) or get_doc(doctype, name)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1)
+    # No LIKE scan of every lesson, and no other attachment statted.
+    assert not [call for doctype, call in site.calls if doctype == "Course Lesson" and call["or_filters"]]
+    assert opened == ["FILE-slides"]
+
+
+def test_a_file_linked_from_more_lessons_than_one_request_reads_is_refused_loudly(lms, site, monkeypatch) -> None:
+    _university(site)
+    monkeypatch.setattr(lms, "_MAX_LINKED_LESSONS", 2)
+    for index in range(3):
+        site.add(
+            "Course Lesson", name=f"0000 Draft link {index}", title="Draft", chapter="0005 Draft", course="draft-1",
+            is_scorm_package=0, body="[deck](/private/files/linked%20deck.pptx)",
+        )
+    with pytest.raises(ValueError, match="linked lesson count exceeds its bound"):
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=1)
+    # Within the bound, the readable lesson is found and served.
+    monkeypatch.setattr(lms, "_MAX_LINKED_LESSONS", 4)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=2)
+    assert lms.frappe.local.response["filecontent"] == b"PK"
