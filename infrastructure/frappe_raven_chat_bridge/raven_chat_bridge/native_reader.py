@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import frappe
 
 from .events import _authorized_thread_bot, _require_callback_request, _text
+from .lms_read import enrolled_live_lms_courses
 from .service_auth import service_purpose
 
 _MAX_HISTORY = 100
@@ -274,6 +275,14 @@ def library_identity(*, owner_user_id: str) -> dict:
             limit=_MAX_IDENTITY_COURSES,
             label="course",
         )
+    # ``LMS Enrollment`` courses (M13 T5), live ones only: an unpublished or
+    # upcoming course is one no student can open.  Additive: the API ignores
+    # an unknown key, so an older API keeps reading the fields above.
+    lms_course_ids = _bounded_values(
+        enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES),
+        limit=_MAX_IDENTITY_COURSES,
+        label="lms course",
+    )
     return {
         # Echoed byte-for-byte.  The caller compares this against the identity
         # it asked about, which is now the only structural check left after
@@ -285,6 +294,7 @@ def library_identity(*, owner_user_id: str) -> dict:
         "roles": roles,
         "program": program,
         "course_source_ids": course_source_ids,
+        "lms_course_ids": lms_course_ids,
     }
 
 

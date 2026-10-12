@@ -114,10 +114,22 @@ def _identity_site(
     students: tuple[str, ...] = ("STUD-1",),
     enrollments: tuple[dict, ...] = ({"name": "ENR-1", "program": "MBBS"},),
     courses: tuple[str, ...] = ("ANAT-101", "PHYS-101"),
+    lms_enrollments: tuple[str, ...] = (),
+    lms_courses: tuple[dict, ...] = (),
+    lms_installed: bool = True,
 ) -> dict:
     """Install a Frappe ORM stub; no bench, no database, no network."""
 
     seen: dict[str, list] = {"get_value": [], "get_all": []}
+
+    def exists(doctype: str, name: object) -> object:
+        if doctype == "DocType" and name == "LMS Enrollment":
+            return name if lms_installed else None
+        raise AssertionError(f"unexpected exists for {doctype}")
+
+    def lms_course_rows(kwargs: dict) -> list:
+        wanted = set(kwargs["filters"]["name"][1])
+        return [dict(row) for row in lms_courses if row["name"] in wanted]
 
     def get_value(doctype: str, name: object, field: str) -> object:
         seen["get_value"].append((doctype, name, field))
@@ -127,14 +139,17 @@ def _identity_site(
 
     def get_all(doctype: str, **kwargs: object) -> list:
         seen["get_all"].append((doctype, kwargs))
+        if doctype == "LMS Course":
+            return lms_course_rows(kwargs)
         return {
             "Has Role": list(roles),
             "Student": list(students),
             "Program Enrollment": [dict(row) for row in enrollments],
             "Program Enrollment Course": list(courses),
+            "LMS Enrollment": list(lms_enrollments),
         }[doctype]
 
-    reader.frappe.db = types.SimpleNamespace(get_value=get_value)
+    reader.frappe.db = types.SimpleNamespace(get_value=get_value, exists=exists)
     reader.frappe.get_all = get_all
     return seen
 
@@ -196,6 +211,7 @@ def test_library_identity_response_matches_the_client_contract_and_echoes_the_ow
         "roles": ["LMS Student", "Student"],
         "program": "MBBS",
         "course_source_ids": ["ANAT-101", "PHYS-101"],
+        "lms_course_ids": [],
     }
     # Our canonical reference format and `rag_library_nodes` stay on our side.
     assert "course_ref" not in payload
@@ -210,7 +226,7 @@ def test_library_identity_response_matches_the_client_contract_and_echoes_the_ow
     assert enrollment["order_by"] == "enrollment_date desc, creation desc"
     assert enrollment["limit_page_length"] == 1
     assert {name for name, _ in seen["get_all"]} == {
-        "Has Role", "Student", "Program Enrollment", "Program Enrollment Course",
+        "Has Role", "Student", "Program Enrollment", "Program Enrollment Course", "LMS Enrollment",
     }
     assert seen["get_value"] == [("User", "علي@example.invalid", "enabled")]
 
@@ -269,7 +285,7 @@ def test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment(
 
     assert payload == {
         "owner_user_id": "moderator@example.invalid", "enabled": True,
-        "roles": ["Moderator"], "program": None, "course_source_ids": [],
+        "roles": ["Moderator"], "program": None, "course_source_ids": [], "lms_course_ids": [],
     }
 
 
@@ -326,3 +342,60 @@ def test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors(
     assert all("qz7" not in message for message in raised)
     assert all(identity.strip() not in record.getMessage() for record in caplog.records)
     assert not [record for record in caplog.records if record.name.startswith("raven_chat_bridge")]
+
+
+# --- M13 T5: LMS Enrollment courses, live ones only -----------------------
+
+
+def test_library_identity_adds_the_live_lms_courses_the_user_is_enrolled_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    seen = _identity_site(
+        reader,
+        lms_enrollments=("surgery-1", "anatomy-1", "draft-1", "soon-1", "anatomy-1", "gone-1"),
+        lms_courses=(
+            {"name": "anatomy-1", "published": 1, "upcoming": 0},
+            {"name": "surgery-1", "published": 1, "upcoming": None},
+            {"name": "draft-1", "published": 0, "upcoming": 0},
+            # Listed in the LMS catalogue as "coming soon"; no student can open it.
+            {"name": "soon-1", "published": 1, "upcoming": 1},
+        ),
+    )
+
+    payload = reader.library_identity(owner_user_id="student@example.invalid")
+
+    assert payload["lms_course_ids"] == ["anatomy-1", "surgery-1"]
+    enrollment = next(kwargs for name, kwargs in seen["get_all"] if name == "LMS Enrollment")
+    assert enrollment["filters"] == {"member": "student@example.invalid"}
+    assert enrollment["limit"] == 513
+
+    from scr.integrations.lms_contract import LmsIdentityExtension
+
+    LmsIdentityExtension.model_validate({"lms_course_ids": payload["lms_course_ids"]})
+
+
+def test_library_identity_reports_no_lms_courses_on_a_site_without_the_lms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    seen = _identity_site(reader, lms_installed=False, lms_enrollments=("anatomy-1",))
+
+    assert reader.library_identity(owner_user_id="student@example.invalid")["lms_course_ids"] == []
+    assert "LMS Enrollment" not in {name for name, _ in seen["get_all"]}
+
+
+def test_library_identity_refuses_more_lms_enrolments_than_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reader = _identity_reader(monkeypatch)
+    _identity_site(reader, lms_enrollments=tuple(f"course-{index:04d}" for index in range(513)))
+
+    with pytest.raises(ValueError, match="lms course count exceeds its bound"):
+        reader.library_identity(owner_user_id="student@example.invalid")
+
+
+def _identity_reader(monkeypatch: pytest.MonkeyPatch):
+    reader = _reader(monkeypatch)
+    reader.frappe.conf = {}
+    return reader
