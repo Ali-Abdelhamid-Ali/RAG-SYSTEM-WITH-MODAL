@@ -62,16 +62,45 @@ def test_a_bad_setting_refuses_to_start() -> None:
         )
 
 
+ENABLED = {"RAVEN_LMS_SYNC_ENABLED": "true"}
+
+
 def test_the_requester_is_installed_only_with_the_library_runtime() -> None:
     session_factory = lambda: None  # noqa: E731 - a stand-in; the requester is not called here
     mounted = SimpleNamespace(state=SimpleNamespace(rag_library_runtime=object(), raven_chat_session_factory=session_factory))
-    app_module.install_lms_sync_requester(mounted)
+    app_module.install_lms_sync_requester(mounted, environ=ENABLED)
     assert isinstance(mounted.state.lms_sync_requester, LmsSyncJobRequester)
     assert callable(mounted.state.lms_sync_requester.request)
 
     unmounted = SimpleNamespace(state=SimpleNamespace(rag_library_runtime=None, raven_chat_session_factory=session_factory))
-    app_module.install_lms_sync_requester(unmounted)
+    app_module.install_lms_sync_requester(unmounted, environ=ENABLED)
     assert unmounted.state.lms_sync_requester is None
+
+
+@pytest.mark.parametrize("environ", [{}, {"RAVEN_LMS_SYNC_ENABLED": "false"}])
+def test_a_disabled_sync_installs_no_requester_even_with_the_library_runtime(environ) -> None:
+    """No worker claims ``lms_sync`` while the sync is off, so the route must not accept a notice."""
+
+    state = SimpleNamespace(rag_library_runtime=object(), raven_chat_session_factory=lambda: None)
+    app_module.install_lms_sync_requester(SimpleNamespace(state=state), environ=environ)
+    assert state.lms_sync_requester is None
+
+
+def test_the_requester_reads_the_process_environment_by_default(monkeypatch) -> None:
+    state = SimpleNamespace(rag_library_runtime=object(), raven_chat_session_factory=lambda: None)
+    monkeypatch.delenv("RAVEN_LMS_SYNC_ENABLED", raising=False)
+    app_module.install_lms_sync_requester(SimpleNamespace(state=state))
+    assert state.lms_sync_requester is None
+    monkeypatch.setenv("RAVEN_LMS_SYNC_ENABLED", "true")
+    app_module.install_lms_sync_requester(SimpleNamespace(state=state))
+    assert isinstance(state.lms_sync_requester, LmsSyncJobRequester)
+
+
+def test_a_malformed_switch_refuses_api_startup_without_echoing_it() -> None:
+    state = SimpleNamespace(rag_library_runtime=object(), raven_chat_session_factory=lambda: None)
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_ENABLED") as raised:
+        app_module.install_lms_sync_requester(SimpleNamespace(state=state), environ={"RAVEN_LMS_SYNC_ENABLED": "sure"})
+    assert "sure" not in str(raised.value)
 
 
 def test_the_run_mode_starts_the_ordinary_worker_with_the_lms_factory(monkeypatch) -> None:

@@ -192,7 +192,7 @@ _INGESTION_FAILURE_CODES = frozenset({
     # M13 T12: an LMS file with too little readable text, and the LMS sync
     # job's own failure codes (``scr/stores/library/lms_sync.py``).
     "extraction_needs_review", "lms_reader_unavailable", "lms_reader_rejected", "lms_catalogue_rejected",
-    "lms_lesson_rejected", "lms_file_rejected",
+    "lms_lesson_rejected", "lms_file_rejected", "lms_catalogue_suspicious",
 })
 # M13 T12: why a page of an LMS file was left out
 # (``scr.stores.documents.extraction.LMS_PAGE_SKIP_REASONS``; pinned equal by
@@ -207,6 +207,7 @@ LMS_PAGE_SKIP_REASONS = (
 LMS_SYNC_FAILURE_CODES = (
     "lesson_body_rejected", "lms_lesson_rejected", "lms_lesson_mismatch", "lms_file_rejected",
     "lms_file_invalid", "lms_invalid_source_key", "lms_source_conflict", "lms_withdrawal_pending",
+    "lms_index_retry_exhausted",
 )
 _TEXT_ORIGINS = frozenset({"extraction_manifest", "unavailable"})
 _TRACE_FAILURE_KINDS = frozenset({

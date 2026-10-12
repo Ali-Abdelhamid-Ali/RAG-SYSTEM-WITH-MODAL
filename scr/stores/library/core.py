@@ -68,6 +68,19 @@ def _merged_lms_sync_targets(first: str | None, second: str | None) -> str | Non
     return None if merged is None else merged.to_json()
 
 
+def _original_streak(versions: list[RagLibraryVersion]) -> int:
+    """Consecutive versions, newest first, that share the newest version's original digest."""
+    ordered = sorted(versions, key=lambda version: version.version_number, reverse=True)
+    if not ordered or ordered[0].original_digest is None:
+        return 0
+    streak = 0
+    for version in ordered:
+        if version.original_digest != ordered[0].original_digest:
+            break
+        streak += 1
+    return streak
+
+
 def _naive_utc(value: datetime | None) -> datetime | None:
     """Store an LMS timestamp as the naive UTC value every library column holds.
 
@@ -103,6 +116,10 @@ class LmsResourceState:
     latest_version_state: str | None
     latest_job_state: str | None
     latest_job_failure_code: str | None
+    #: How many versions in a row, ending with the latest, hold the latest
+    #: version's original bytes (``original_digest``): the sync's bound on
+    #: re-staging an unchanged source after a retryable failure.
+    latest_original_streak: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +432,7 @@ class LibraryRepository:
             return ()
         ids = [resource.id for resource in resources]
         latest: dict[UUID, RagLibraryVersion] = {}
+        by_resource: dict[UUID, list[RagLibraryVersion]] = {}
         profiles: dict[UUID, str] = {}
         active_ids = {resource.active_version_id for resource in resources if resource.active_version_id is not None}
         for start in range(0, len(ids), 500):
@@ -423,6 +441,7 @@ class LibraryRepository:
             )):
                 if version.id in active_ids:
                     profiles[version.id] = version.index_profile
+                by_resource.setdefault(version.resource_id, []).append(version)
                 current = latest.get(version.resource_id)
                 if current is None or version.version_number > current.version_number:
                     latest[version.resource_id] = version
@@ -448,6 +467,7 @@ class LibraryRepository:
                 latest_version_state=None if version is None else version.state,
                 latest_job_state=None if job is None else job.state,
                 latest_job_failure_code=None if job is None else job.failure_code,
+                latest_original_streak=_original_streak(by_resource.get(resource.id, [])),
             ))
         return tuple(states)
 
@@ -455,6 +475,12 @@ class LibraryRepository:
         """Persist an immutable source reference without extracting it in HTTP."""
         resource = self._resource_locked(resource_id)
         self._require_resource_writer(actor, resource)
+        if resource.lms_source_key is not None and actor.owner_user_id != LMS_SYNC_APPROVER:
+            # M13 T12 (decision ق-D): an LMS-mirrored resource's content comes
+            # from the LMS only.  Its versions are extracted tolerantly and
+            # published by the verified index alone, so a hand-uploaded
+            # replacement must never become one of them.
+            raise LibraryConflict("LMS resource content is replaced by the LMS sync only")
         self._require_index_profile(index_profile)
         self._validate_idempotency(idempotency_key=idempotency_key, request_digest=request_digest)
         if idempotency_key is not None:
@@ -847,6 +873,8 @@ class LibraryRepository:
             lms_owned = (
                 resource.scope == "public" and resource.lms_source_key is not None
                 and resource.publication_state not in {"deletion_pending", "deleted"}
+                and version.created_by_user_id == LMS_SYNC_APPROVER
+                and not self._lms_unpublished_by_moderator(resource)
             )
             if resource.scope == "private" or lms_owned:
                 superseded = None
@@ -1406,8 +1434,24 @@ class LibraryRepository:
             resource_title=resource.title if resource.scope == "public" else None,
             lesson_title=self._lesson_title(resource.lesson_ref), course_title=self._course_title(resource.course_ref),
             # Decision ق-K: only LMS-mirrored content is extracted tolerantly.
-            extraction_policy="lms_tolerant" if resource.lms_source_key is not None else "strict",
+            extraction_policy=(
+                "lms_tolerant"
+                if resource.lms_source_key is not None and version.created_by_user_id == LMS_SYNC_APPROVER
+                else "strict"
+            ),
         )
+
+    def _lms_unpublished_by_moderator(self, resource: RagLibraryResource) -> bool:
+        """A draft LMS resource that was published before was unpublished by a moderator.
+
+        That decision outlives LMS edits: a new LMS version of it waits for a
+        moderator (it stays ``ready``) instead of re-publishing by itself.
+        """
+        if resource.publication_state != "draft" or resource.active_version_id is not None:
+            return False
+        return self._session.scalar(select(RagLibraryVersion.id).where(
+            RagLibraryVersion.resource_id == resource.id, RagLibraryVersion.approved_at.is_not(None),
+        ).limit(1)) is not None
 
     def _lesson_title(self, lesson_ref: str | None) -> str | None:
         """Display title of the lesson a resource is placed under, if any."""

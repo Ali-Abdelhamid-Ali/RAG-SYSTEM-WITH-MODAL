@@ -50,6 +50,12 @@ x-native-runtime: &native-runtime
   MODEL_GATEWAY_URL: http://raven-isolated-gateway:8000
   MODEL_GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set the isolated API gateway key}
   MEDMO_SERVED_MODEL_NAME: ${RAVEN_ISOLATED_MEDMO_MODEL:-medmo-8b-fp8}
+  # M13 T12: the LMS sync switch.  Shared by the API (it installs the notice
+  # requester only when true, so the notify route never accepts a job no
+  # worker runs) and the library worker (it claims lms_sync jobs and queues
+  # the periodic reconciliation only when true).  Off by default.
+  RAVEN_LMS_SYNC_ENABLED: ${RAVEN_ISOLATED_LMS_SYNC_ENABLED:-false}
+  RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAVEN_ISOLATED_LMS_SYNC_INTERVAL_SECONDS:-3600}
 
 x-native-image: &native-image
   image: raven-isolated-api:latest
@@ -173,7 +179,12 @@ services:
   raven-library-worker:
     <<: *native-image
     profiles: ["library"]
-    command: ["python", "-m", "scr.stores.library.worker"]
+    # M13 T12: the LMS-capable run mode of scr.stores.library.worker.  With
+    # RAVEN_LMS_SYNC_ENABLED=false (the default) it is that same worker with
+    # no sync; with true it also runs lms_sync jobs through the signed bridge
+    # reader (RAVEN_LMS_SYNC_PRINCIPAL below must then be set, or the worker
+    # refuses to start).
+    command: ["python", "-m", "scr.integrations.lms_sync_app"]
     # M8.1: ingestion traces (one per index job, chunks included).  Optional
     # and gitignored, like the dispatcher's; see infrastructure/raven_isolated/LANGSMITH.md.
     env_file: &langsmith-env
@@ -187,6 +198,7 @@ services:
       RAVEN_LIBRARY_JOB_POLL_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_POLL_SECONDS:-1}
       RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_EMBEDDING_TIMEOUT_SECONDS:-660}
       RAVEN_LIBRARY_JOB_LEASE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_LEASE_SECONDS:-720}
+      RAVEN_LMS_SYNC_PRINCIPAL: ${RAVEN_ISOLATED_LMS_SYNC_PRINCIPAL:-}
       # Identity for the library path is resolved over one signed HTTP call to
       # the bridge; nothing here reads Frappe's database.  The URL is
       # validated at startup -- it must be exactly the whitelisted method

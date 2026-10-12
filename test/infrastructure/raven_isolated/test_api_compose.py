@@ -25,6 +25,7 @@ from scr.integrations.raven_job_service import RavenJobRuntimeSettings
 from scr.integrations.streaming.contracts import RavenStreamSettings
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.stores.library.worker import LibraryWorkerRuntimeSettings
+from scr.stores.library.lms_sync import LmsSyncSettings
 
 
 _ISOLATED = Path(__file__).parents[3] / "infrastructure" / "raven_isolated"
@@ -195,3 +196,17 @@ def test_langsmith_is_wired_only_through_an_optional_gitignored_env_file() -> No
 def test_the_langsmith_env_file_is_gitignored() -> None:
     gitignore = (_ISOLATED.parents[1] / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "*.runtime.env" in gitignore
+
+
+def test_the_library_worker_runs_the_lms_capable_mode_and_shares_the_switch_with_the_api() -> None:
+    """M13 T12: the worker entrypoint that can run lms_sync, gated by one variable both services read."""
+
+    payload = _api_payload()
+    worker = payload["services"]["raven-library-worker"]
+    assert worker["command"] == ["python", "-m", "scr.integrations.lms_sync_app"]
+    runtime = payload["x-native-runtime"]
+    assert payload["services"]["raven-isolated-api"]["environment"] == runtime
+    assert runtime["RAVEN_LMS_SYNC_ENABLED"] == "${RAVEN_ISOLATED_LMS_SYNC_ENABLED:-false}"
+    settings = LmsSyncSettings.from_environment(_rendered_environment(runtime))
+    assert settings == LmsSyncSettings(enabled=False, interval_seconds=3600)
+    assert "RAVEN_LMS_SYNC_PRINCIPAL" in worker["environment"]

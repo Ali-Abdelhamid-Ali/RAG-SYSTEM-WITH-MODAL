@@ -7,7 +7,12 @@ inside the library worker, under the worker's lease fence, one at a time:
    (``import_lms_catalog``, T11) with the sync's system moderator actor;
 2. withdraw (``request_resource_deletion``) every resource placed under a
    node the importer lists in ``withdraw`` -- a lesson, chapter or course the
-   LMS no longer lists, moved, or unpublished;
+   LMS no longer lists, moved, or unpublished.  A circuit breaker refuses
+   the whole run (``lms_catalogue_suspicious``) when the catalogue is empty
+   while LMS resources exist, or when it would withdraw more than
+   ``LMS_SYNC_MASS_WITHDRAWAL_FLOOR`` resources and more than
+   ``LMS_SYNC_MAX_WITHDRAWAL_FRACTION`` of the live ones, unless an operator
+   confirms it;
 3. for every lesson in scope, read its body and attachments and work out the
    resources it should have: ``notes`` (the body as ``notes.txt``, T9, when
    ``build_lesson_notes_file`` leaves any text -- every lesson is indexed,
@@ -83,6 +88,9 @@ from .storage import LibraryOriginalStore
 __all__ = [
     "LMS_SYNC_FAILURE_CODES",
     "LMS_SYNC_INDEX_PROFILE",
+    "LMS_SYNC_MASS_WITHDRAWAL_FLOOR",
+    "LMS_SYNC_MAX_RESTAGES",
+    "LMS_SYNC_MAX_WITHDRAWAL_FRACTION",
     "LMS_SYNC_NOTICE_DEBOUNCE_SECONDS",
     "LmsAttachmentLike",
     "LmsLessonContentLike",
@@ -113,15 +121,32 @@ LMS_SYNC_FAILURE_CODES = frozenset({
     "lms_invalid_source_key",
     "lms_source_conflict",
     "lms_withdrawal_pending",
+    "lms_index_retry_exhausted",
 })
 # The last attempt of a staged version failed for one of these reasons: the
 # source did not change, but a new attempt may succeed, so the next sync
 # stages it again.  Every other failure (an extraction refusal, a contract
 # violation, ``extraction_needs_review``) waits for the LMS content to change.
+# The retry is bounded by ``LMS_SYNC_MAX_RESTAGES``: a "toxic" file whose
+# attempts keep killing the worker (``lease_budget_exhausted``) is not staged
+# again on every periodic sync.
 _RETRYABLE_INDEX_FAILURES = frozenset({
     "embedding_unavailable", "qdrant_unavailable", "extraction_unavailable", "gateway_backpressure",
     "paid_budget_unavailable", "lease_budget_exhausted", "attempt_budget_exhausted", "cleanup_unavailable",
 })
+#: At most this many consecutive versions of the same original bytes are staged
+#: for one LMS resource (the first attempt plus the retries).  After that the
+#: failure is reported as ``lms_index_retry_exhausted`` and the resource waits
+#: for its LMS content to change.
+LMS_SYNC_MAX_RESTAGES = 3
+#: Circuit breaker before a mass withdrawal (a bridge whose principal lost a
+#: role, or an LMS that answers an empty catalogue, must not empty the library).
+#: A run that would withdraw more than ``FLOOR`` resources *and* more than this
+#: fraction of the live LMS resources is refused as ``lms_catalogue_suspicious``,
+#: as is an empty catalogue while live LMS resources exist, unless the operator
+#: confirms it (``confirm_mass_withdrawal``).
+LMS_SYNC_MAX_WITHDRAWAL_FRACTION = 0.2
+LMS_SYNC_MASS_WITHDRAWAL_FLOOR = 10
 _COMPONENT_BY_TYPE: dict[str, tuple[str, str]] = {
     # content type -> (component, stored original suffix)
     "application/pdf": ("slides", ".pdf"),
@@ -377,11 +402,15 @@ def _attachment_digest(attachment: LmsAttachmentLike) -> str:
 
     The bridge often has no byte digest (B1: ``digest`` is null), so the
     listing -- name, file name, type, size and ``modified`` -- is hashed
-    instead; any edit of the file in Frappe changes ``modified``.
+    instead; any edit of the file in Frappe changes ``modified``.  With a byte
+    digest the file name is still part of the key: it is the resource's title
+    (and the public ``resource_title`` of its points), so a renamed file with
+    the same bytes is staged again and its title follows the LMS.
     """
 
     if attachment.digest is not None:
-        return attachment.digest
+        keyed = json.dumps([attachment.digest, attachment.file_name], ensure_ascii=False, separators=(",", ":"))
+        return sha256(keyed.encode("utf-8")).hexdigest()
     listing = json.dumps(
         [attachment.file, attachment.file_name, attachment.content_type, attachment.size, attachment.modified.isoformat()],
         ensure_ascii=False, separators=(",", ":"),
@@ -416,28 +445,53 @@ class LmsSyncService:
 
     # -- public entry points ------------------------------------------------
 
-    def run_full_sync(self, *, heartbeat: Callable[[], None] | None = None) -> LmsSyncReport:
-        """Re-read the whole catalogue and every lesson."""
+    def run_full_sync(
+        self, *, heartbeat: Callable[[], None] | None = None, confirm_mass_withdrawal: bool = False,
+    ) -> LmsSyncReport:
+        """Re-read the whole catalogue and every lesson.
 
-        return self.run(None, heartbeat=heartbeat)
+        ``confirm_mass_withdrawal`` is the operator's explicit confirmation
+        that a withdrawal the circuit breaker refuses is intended (for a tool
+        run by hand; the worker never passes it).
+        """
+
+        return self.run(None, heartbeat=heartbeat, confirm_mass_withdrawal=confirm_mass_withdrawal)
 
     def sync_lessons(self, names: Iterable[str], *, heartbeat: Callable[[], None] | None = None) -> LmsSyncReport:
         """Re-read the catalogue and only the named lessons."""
 
         return self.run(LmsSyncTargets(lessons=frozenset(names)), heartbeat=heartbeat)
 
-    def run(self, targets: LmsSyncTargets | None, *, heartbeat: Callable[[], None] | None = None) -> LmsSyncReport:
+    def run(
+        self, targets: LmsSyncTargets | None, *, heartbeat: Callable[[], None] | None = None,
+        confirm_mass_withdrawal: bool = False,
+    ) -> LmsSyncReport:
         beat = heartbeat or (lambda: None)
         pages = self._read_catalogue(beat)
+        courses, chapters, lessons = _catalogue_maps(pages)
+        if not courses and not confirm_mass_withdrawal and any(_is_live(state) for state in self._states().values()):
+            # A complete but empty catalogue is far more likely a bridge fault
+            # (a principal that lost its role) than an LMS with no course:
+            # refuse before the import records every node as missing.
+            raise LmsSyncRejected("the LMS catalogue is empty while LMS resources exist", code="lms_catalogue_suspicious")
         summary = _transaction(
             self._session_factory,
             lambda repository: import_lms_catalog(repository=repository, actor=self._actor, pages=pages),
         )
         assert isinstance(summary, LmsImportSummary)
-        courses, chapters, lessons = _catalogue_maps(pages)
         counters = _Counters()
         states = self._states()
-        self._withdraw_nodes(summary.withdraw, states, counters)
+        withdrawals = self._node_withdrawals(summary.withdraw, states)
+        live = sum(1 for state in states.values() if _is_live(state))
+        if not confirm_mass_withdrawal and (
+            len(withdrawals) > LMS_SYNC_MASS_WITHDRAWAL_FLOOR
+            and len(withdrawals) > live * LMS_SYNC_MAX_WITHDRAWAL_FRACTION
+        ):
+            raise LmsSyncRejected(
+                "the LMS catalogue would withdraw too much of the library at once", code="lms_catalogue_suspicious",
+            )
+        for state in withdrawals:
+            self._withdraw(state, counters)
         blocked = {(node.kind, node.name) for node in (*summary.moved, *summary.orphaned, *summary.withdraw)}
 
         def placed(name: str) -> bool:
@@ -605,9 +659,17 @@ class LmsSyncService:
             failed_retryably = (
                 state.latest_job_state == "failed" and state.latest_job_failure_code in _RETRYABLE_INDEX_FAILURES
             ) or (state.latest_job_state == "cancelled" and state.latest_version_id != state.active_version_id)
-            if state.source_digest == item.digest and not failed_retryably:
-                counters.unchanged += 1
-                return
+            # A resource with no version at all was created by a run that
+            # failed before its version was staged (the resource is written
+            # in its own transaction): its recorded digest proves nothing.
+            never_staged = state.latest_version_id is None
+            if state.source_digest == item.digest and not never_staged:
+                if not failed_retryably:
+                    counters.unchanged += 1
+                    return
+                if state.latest_original_streak >= LMS_SYNC_MAX_RESTAGES:
+                    counters.fail("lms_index_retry_exhausted")
+                    return
         try:
             content = item.fetch()
         except LmsSyncRejected:
@@ -694,17 +756,20 @@ class LmsSyncService:
         counters.withdrawn_ids.add(state.resource_id)
         counters.withdrawn += 1
 
-    def _withdraw_nodes(
-        self, nodes: Sequence[LmsNodeRef], states: dict[str, LmsResourceState], counters: _Counters,
-    ) -> None:
+    @staticmethod
+    def _node_withdrawals(nodes: Sequence[LmsNodeRef], states: dict[str, LmsResourceState]) -> list[LmsResourceState]:
+        """The live resources placed under the withdrawn nodes, each once, in a stable order."""
+
+        selected: dict[UUID, LmsResourceState] = {}
         for node in nodes:
             for state in states.values():
-                if (
+                if _is_live(state) and (
                     (node.kind == "course" and state.course_ref == canonical_lms_course_ref(node.name))
                     or (node.kind == "chapter" and state.chapter_ref == node.local_alias)
                     or (node.kind == "lesson" and state.lesson_ref == node.local_alias)
                 ):
-                    self._withdraw(state, counters)
+                    selected.setdefault(state.resource_id, state)
+        return list(selected.values())
 
     def _reindex_retitled(
         self, retitled: Sequence[LmsNodeRef], *, lesson_titles: dict[str, str], states: dict[str, LmsResourceState],
@@ -749,6 +814,10 @@ class LmsSyncService:
                 counters.fail("lms_source_conflict")
                 continue
             counters.reindexed += 1
+
+
+def _is_live(state: LmsResourceState) -> bool:
+    return state.publication_state not in {"deletion_pending", "deleted"}
 
 
 def _catalogue_maps(pages: Sequence[LmsCatalogPageLike]):

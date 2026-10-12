@@ -660,3 +660,12 @@ def test_the_runbook_writes_database_url_before_handing_the_password_file_to_mar
     chown = _BASH_BLOCKS.index("sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password")
     assert _BASH_BLOCKS.index("gen > files/mariadb-app-password") < write < chown
     assert "$(env_value RAG_DB_USER)" in _BASH_BLOCKS and "$(env_value RAG_DB_NAME)" in _BASH_BLOCKS
+
+
+def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follows() -> None:
+    """M13 T12: ``scr.integrations.lms_sync_app`` is the worker plus the opt-in LMS sync."""
+
+    definition = _SERVICES["library-worker"]
+    assert definition["command"] == ["python", "-m", "scr.integrations.lms_sync_app"]
+    probe = definition["healthcheck"]["test"][-1]
+    assert "b'scr.integrations.lms_sync_app'" in probe and "scr.stores.library.worker" not in probe

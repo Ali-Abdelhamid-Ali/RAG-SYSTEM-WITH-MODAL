@@ -19,7 +19,13 @@ both and owns no behaviour of its own.
   without the sync.
 * ``install_lms_sync_requester`` -- for the API: puts the notice requester on
   ``app.state.lms_sync_requester``, the attribute the notify route (T13)
-  reads.  It is ``None`` while the library runtime is not mounted.
+  reads.  It is ``None`` while the library runtime is not mounted or while
+  ``RAVEN_LMS_SYNC_ENABLED`` is not ``true``: no worker would ever run the
+  job a notice queues, so the route refuses it explicitly instead of
+  accepting work that never happens.  The API and the worker read the same
+  variable (``infrastructure/raven_isolated/api.compose.yml`` and
+  ``infrastructure/production/compose.yml`` give both the same value, and both
+  run the worker through ``main`` below).
 """
 from __future__ import annotations
 
@@ -56,12 +62,17 @@ def build_lms_sync(
     return service, settings.interval_seconds
 
 
-def install_lms_sync_requester(app: object) -> None:
-    """Expose the debounced sync requester to the notify route, or ``None``."""
+def install_lms_sync_requester(app: object, *, environ: Mapping[str, str] | None = None) -> None:
+    """Expose the debounced sync requester to the notify route, or ``None``.
+
+    ``RAVEN_LMS_SYNC_ENABLED`` is parsed strictly, as the worker parses it: a
+    malformed value refuses API startup rather than silently disabling.
+    """
 
     state = app.state  # type: ignore[attr-defined]
     session_factory = getattr(state, "raven_chat_session_factory", None)
-    if getattr(state, "rag_library_runtime", None) is None or not callable(session_factory):
+    enabled = LmsSyncSettings.from_environment(environ).enabled
+    if not enabled or getattr(state, "rag_library_runtime", None) is None or not callable(session_factory):
         state.lms_sync_requester = None
         return
     state.lms_sync_requester = LmsSyncJobRequester(session_factory)

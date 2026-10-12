@@ -12,9 +12,11 @@ import re
 import selectors
 import signal
 import shutil
+import struct
 import subprocess
 import tempfile
 import unicodedata
+import zlib
 from collections import Counter
 from dataclasses import dataclass
 from math import isfinite
@@ -1456,7 +1458,14 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
     resource limits as the strict loader.  A page the gate cannot confirm, a
     page with no text layer (no OCR, decision ق-J), a page the parser cannot
     read, and a page ``page_readability_issue`` refuses are each left out with
-    their reason.  The resource limits still refuse the whole file.
+    their reason.  The resource limits still refuse the whole file: a parser
+    limit (``LimitReachedError``, a decompression bomb), ``RecursionError``
+    and ``MemoryError`` on any page are ``extraction_resource_limit`` for the
+    file, and a missing capability (``DocumentExtractionUnavailable``) is
+    never mistaken for an unreadable page.  Only the known per-page parse
+    errors (``PyPdfError`` and the plain value/lookup/decode errors pypdf
+    raises on a malformed page) leave a page out; anything else fails the
+    file as it would in the strict loader.
     """
 
     quality_deadline = monotonic() + PDF_QUALITY_TIMEOUT_SECONDS
@@ -1464,6 +1473,7 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
     _require_regular_bounded_file(path)
     try:
         from pypdf import PdfReader
+        from pypdf.errors import LimitReachedError, PyPdfError
 
         reader = PdfReader(str(path))
         page_count = len(reader.pages)
@@ -1471,6 +1481,10 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
         raise DocumentExtractionRejected("PDF could not be read safely", code="extraction_invalid_document") from error
     if not page_count or page_count > MAX_PDF_PAGES:
         raise DocumentExtractionRejected("PDF exceeds MAX_PDF_PAGES", code="extraction_resource_limit")
+    page_parse_errors = (
+        PyPdfError, KeyError, IndexError, ValueError, TypeError, AttributeError, ZeroDivisionError,
+        struct.error, zlib.error,
+    )
     extracted: list[str] = []
     skipped: dict[int, str] = {}
     total = 0
@@ -1483,7 +1497,15 @@ def load_pdf_documents_tolerant(source: str) -> TolerantExtraction:
             if error.code != "extraction_quality_uncertain":
                 raise
             skipped[index], text = "quality_uncertain", ""
-        except Exception:
+        except DocumentExtractionUnavailable:
+            raise
+        except (LimitReachedError, RecursionError, MemoryError) as error:
+            # Before the per-page catch below: ``LimitReachedError`` is a
+            # ``PyPdfError``.  A hostile file is refused whole, never parsed on.
+            raise DocumentExtractionRejected(
+                "PDF page exceeds a parser resource limit", code="extraction_resource_limit",
+            ) from error
+        except page_parse_errors:
             skipped[index], text = "unreadable_page", ""
         if text:
             total += len(text)

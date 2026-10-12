@@ -171,6 +171,68 @@ def test_the_strict_pdf_loader_an_upload_uses_is_unchanged(tmp_path, no_ocr) -> 
     assert all(not hasattr(document, "skipped") for document in documents)
 
 
+def _failing_second_page(monkeypatch, error: BaseException) -> None:
+    """Make pypdf raise ``error`` while extracting page 1 (and only page 1)."""
+
+    from pypdf import PageObject
+
+    original = PageObject.extract_text
+    calls = {"count": 0}
+
+    def extract_text(self, *args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise error
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(PageObject, "extract_text", extract_text)
+
+
+def _limit_reached() -> BaseException:
+    from pypdf.errors import LimitReachedError
+
+    return LimitReachedError("decompression limit reached")
+
+
+@pytest.mark.parametrize("error_factory", [_limit_reached, lambda: RecursionError("deep"), lambda: MemoryError()])
+def test_a_parser_resource_limit_on_one_page_refuses_the_whole_tolerant_pdf(tmp_path, no_ocr, monkeypatch, error_factory) -> None:
+    source = _write(tmp_path, "bomb.pdf", pdf_bytes([GOOD, GOOD_2, GOOD]))
+    _failing_second_page(monkeypatch, error_factory())
+
+    with pytest.raises(DocumentExtractionRejected) as raised:
+        load_pdf_documents_tolerant(source)
+
+    assert raised.value.code == "extraction_resource_limit"
+
+
+def _pdf_read_error() -> BaseException:
+    from pypdf.errors import PdfReadError
+
+    return PdfReadError("bad xref in page")
+
+
+@pytest.mark.parametrize("error_factory", [_pdf_read_error, lambda: KeyError("/Contents"), lambda: ValueError("bad")])
+def test_a_known_page_parse_error_leaves_out_only_that_page(tmp_path, no_ocr, monkeypatch, error_factory) -> None:
+    source = _write(tmp_path, "broken-page.pdf", pdf_bytes([GOOD, GOOD_2, GOOD]))
+    _failing_second_page(monkeypatch, error_factory())
+
+    loaded = load_pdf_documents_tolerant(source)
+
+    assert [document.metadata["page"] for document in loaded.documents] == [0, 2]
+    assert [(item.page, item.reason) for item in loaded.skipped] == [(1, "unreadable_page")]
+
+
+@pytest.mark.parametrize("error", [
+    DocumentExtractionUnavailable("Arabic parser unavailable"), RuntimeError("not a page parse error"),
+])
+def test_an_unexpected_page_error_is_not_swallowed_as_an_unreadable_page(tmp_path, no_ocr, monkeypatch, error) -> None:
+    source = _write(tmp_path, "odd.pdf", pdf_bytes([GOOD, GOOD_2, GOOD]))
+    _failing_second_page(monkeypatch, error)
+
+    with pytest.raises(type(error)):
+        load_pdf_documents_tolerant(source)
+
+
 def test_an_uncertain_arabic_page_is_left_out_by_the_tolerant_pdf_loader_only(tmp_path, monkeypatch) -> None:
     source = _write(tmp_path, "mixed.pdf", pdf_bytes([GOOD, GOOD_2]))
     monkeypatch.setattr(

@@ -46,7 +46,10 @@ from scr.stores.library.lms_sync import (
     LMS_SYNC_FAILURE_CODES,
     LmsAttachmentLike,
     LmsLessonContentLike,
+    LMS_SYNC_MASS_WITHDRAWAL_FLOOR,
+    LMS_SYNC_MAX_RESTAGES,
     LmsSyncJobRequester,
+    LmsSyncRejected,
     LmsSyncService,
     LmsSyncSettings,
     lms_sync_actor,
@@ -143,6 +146,10 @@ class FakeLms:
         self.files = {"F-1": _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD, GOOD_2]))}
         self.reads: list[tuple[str, str]] = []
         self.unavailable = False
+        #: The bridge answers a complete catalogue with no item at all.
+        self.empty = False
+        #: The bridge reports a byte digest for every attachment (B1 may).
+        self.byte_digests = False
 
     def _node(self, kind: str, name: str, parent: str | None, title: str, order: int) -> LmsNode:
         published = self.published if kind == "course" else None
@@ -157,6 +164,9 @@ class FakeLms:
         if self.unavailable:
             raise TimeoutError("bridge is down")
         self.reads.append(("catalogue", COURSE))
+        if self.empty:
+            yield LmsCatalogPage(contract_version="lms-read-v1", items=(), next_cursor=None)
+            return
         items = [self._node("course", COURSE, None, self.course_title, 0)]
         if self.published:
             items += [self._node("chapter", name, COURSE, title, index) for index, (name, title) in enumerate(self.chapters.items())]
@@ -174,7 +184,8 @@ class FakeLms:
             attachments=tuple(
                 LmsAttachment(
                     file=name, file_name=self.files[name].file_name, content_type=self.files[name].content_type,
-                    size=len(self.files[name].content), modified=self.files[name].modified, digest=None,
+                    size=len(self.files[name].content), modified=self.files[name].modified,
+                    digest=sha256(self.files[name].content).hexdigest() if self.byte_digests else None,
                 )
                 for name in item.files
             ),
@@ -653,3 +664,186 @@ def test_every_report_failure_code_is_closed(env) -> None:
     report = env.service.run_full_sync()
     assert dict(report.failure_codes) == {"lms_file_invalid": 1}
     assert set(dict(report.failure_codes)) <= LMS_SYNC_FAILURE_CODES
+
+
+# --------------------------------------------------------------------------
+# Review fixes (M13 T12)
+# --------------------------------------------------------------------------
+
+MODERATOR = LibraryActor("moderator@example.invalid", frozenset({"moderator"}), frozenset())
+
+
+def test_a_resource_left_without_a_version_by_a_failed_run_is_staged_by_the_next_one(env, monkeypatch) -> None:
+    """The resource is committed before its original and version: a crash in between must not hide it."""
+
+    original_write = env.originals.write_academic_original
+    calls = {"count": 0}
+
+    def failing_write(**kwargs):
+        calls["count"] += 1
+        if kwargs["filename"].endswith(".pdf"):
+            raise OSError("disk full")
+        return original_write(**kwargs)
+
+    monkeypatch.setattr(env.originals, "write_academic_original", failing_write)
+    with pytest.raises(OSError):
+        env.service.run_full_sync()
+    slides = _resources(env)["File:F-1"]
+    assert _versions(env, slides.id) == [] and slides.source_digest is not None
+    monkeypatch.setattr(env.originals, "write_academic_original", original_write)
+
+    report = env.service.run_full_sync()
+    _drain(env, worker=env.plain_worker)
+
+    assert report.staged >= 1
+    slides = _resources(env)["File:F-1"]
+    (version,) = _versions(env, slides.id)
+    assert slides.publication_state == "published" and slides.active_version_id == version.id
+
+
+def test_a_version_that_keeps_failing_retryably_is_restaged_a_bounded_number_of_times(env) -> None:
+    def fail_latest_slides_job() -> None:
+        slides = _resources(env)["File:F-1"]
+        latest = _versions(env, slides.id)[-1]
+        with env.factory.begin() as session:
+            session.execute(
+                text(
+                    "UPDATE rag_library_jobs SET state = 'failed', failure_code = 'lease_budget_exhausted', "
+                    "lease_expires_at = NULL WHERE version_id = :version AND kind = 'index'"
+                ),
+                {"version": latest.id},
+            )
+
+    env.service.run_full_sync()
+    for _ in range(LMS_SYNC_MAX_RESTAGES - 1):
+        fail_latest_slides_job()
+        report = env.service.run_full_sync()
+        assert report.staged == 1
+    fail_latest_slides_job()
+    for _ in range(2):
+        report = env.service.run_full_sync()
+        assert report.staged == 0 and dict(report.failure_codes) == {"lms_index_retry_exhausted": 1}
+
+    slides = _resources(env)["File:F-1"]
+    assert len(_versions(env, slides.id)) == LMS_SYNC_MAX_RESTAGES
+    # A content change is a new source: it is staged again.
+    env.lms.files["F-1"] = _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD_2, GOOD]), modified=MODIFIED + timedelta(days=1))
+    assert env.service.run_full_sync().staged == 1
+
+
+def test_a_renamed_attachment_with_a_byte_digest_is_restaged_with_its_new_title(env) -> None:
+    env.lms.byte_digests = True
+    _queue(env)
+    _drain(env)
+    assert env.service.run_full_sync().staged == 0  # the same bytes and name: nothing to do
+
+    env.lms.files["F-1"].file_name = "Cranial nerve II.pdf"
+    _queue(env)
+    _drain(env)
+
+    slides = _resources(env)["File:F-1"]
+    assert slides.title == "Cranial nerve II.pdf" and slides.publication_state == "published"
+    versions = _versions(env, slides.id)
+    assert [version.state for version in versions] == ["deleted", "active"]
+    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Cranial nerve II.pdf"}
+
+
+def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource(env) -> None:
+    _queue(env)
+    _drain(env)
+    slides = _resources(env)["File:F-1"]
+    content = pdf_bytes([GOOD])
+    relative, digest = env.originals.write_academic_original(
+        resource_id=slides.id, version_id=uuid4(), filename="manual.pdf", content=content,
+    )
+    with env.factory.begin() as session:
+        with pytest.raises(LibraryConflict, match="LMS sync only"):
+            LibraryRepository(session).stage_source_version(
+                actor=MODERATOR, resource_id=slides.id, index_profile="hybrid-v1",
+                draft=SourceVersionDraft(relative, digest, "manual.pdf", PDF),
+            )
+    assert len(_versions(env, slides.id)) == 1
+
+
+def test_a_version_the_sync_did_not_create_is_extracted_strictly_and_not_published_by_itself(env) -> None:
+    env.service.run_full_sync()
+    slides = _resources(env)["File:F-1"]
+    (version,) = _versions(env, slides.id)
+    # A row written before the stage guard (or by any other path) is not the
+    # LMS sync's: neither tolerant extraction nor ق-D publication applies.
+    with env.factory.begin() as session:
+        session.execute(
+            text("UPDATE rag_library_versions SET created_by_user_id = :who WHERE id = :id"),
+            {"who": MODERATOR.owner_user_id, "id": version.id},
+        )
+        repository = LibraryRepository(session)
+        job = session.scalars(select(RagLibraryJob).where(RagLibraryJob.version_id == version.id)).one()
+        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job.id}))
+        assert repository.get_claimed_index_context(job_id=claim.id, lease_fence=claim.lease_fence).extraction_policy == "strict"
+        repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=True)
+        session.execute(text("UPDATE rag_library_jobs SET available_at = :now WHERE id = :id"), {"now": utc_now(), "id": job.id})
+    _drain(env, worker=env.plain_worker)
+
+    slides = _resources(env)["File:F-1"]
+    (version,) = _versions(env, slides.id)
+    assert version.state == "ready" and version.approved_by_user_id is None
+    assert slides.publication_state == "draft" and slides.active_version_id is None
+    assert _resources(env)["Course Lesson:l1:body"].publication_state == "published"
+
+
+def test_a_resource_a_moderator_unpublished_is_not_republished_by_an_lms_edit(env) -> None:
+    _queue(env)
+    _drain(env)
+    notes = _resources(env)["Course Lesson:l1:body"]
+    with env.factory.begin() as session:
+        LibraryRepository(session).unpublish_resource(actor=MODERATOR, resource_id=notes.id)
+    env.lms.lessons["l1"].body = "<p>The optic nerve is the second cranial nerve and leaves the orbit through the optic canal.</p>"
+
+    _queue(env, LmsSyncTargets(lessons=frozenset({"l1"})))
+    _drain(env)
+
+    notes = _resources(env)["Course Lesson:l1:body"]
+    versions = _versions(env, notes.id)
+    assert notes.publication_state == "draft" and notes.active_version_id is None
+    assert versions[-1].state == "ready" and versions[-1].approved_by_user_id is None
+    # Untouched resources are still published by the sync as before.
+    assert _resources(env)["File:F-1"].publication_state == "published"
+
+
+def test_an_empty_catalogue_withdraws_nothing_and_fails_the_sync_job(env) -> None:
+    _queue(env)
+    _drain(env)
+    env.lms.empty = True
+
+    with pytest.raises(LmsSyncRejected) as raised:
+        env.service.run_full_sync()
+    assert raised.value.code == "lms_catalogue_suspicious"
+    _queue(env)
+    result = env.worker.run_once()
+
+    assert (result.outcome, result.kind) == ("failed", "lms_sync")
+    assert _sync_jobs(env)[-1].failure_code == "lms_catalogue_suspicious"
+    assert {resource.publication_state for resource in _resources(env).values()} == {"published"}
+
+    report = env.service.run_full_sync(confirm_mass_withdrawal=True)
+    assert report.withdrawn == 3
+
+
+def test_a_catalogue_that_would_withdraw_most_of_the_library_is_refused_unless_confirmed(env) -> None:
+    count = LMS_SYNC_MASS_WITHDRAWAL_FLOOR + 2
+    env.lms.chapters["ch3"] = "Extra"
+    for index in range(count):
+        env.lms.lessons[f"x{index}"] = _Lesson("ch3", f"Extra lesson {index}", f"<p>{GOOD} {index}</p>", order=index)
+    env.service.run_full_sync()
+    assert len(_resources(env)) == count + 3
+    del env.lms.chapters["ch3"]
+    for index in range(count):
+        del env.lms.lessons[f"x{index}"]
+
+    with pytest.raises(LmsSyncRejected) as raised:
+        env.service.run_full_sync()
+    assert raised.value.code == "lms_catalogue_suspicious"
+    assert {resource.publication_state for resource in _resources(env).values()} == {"draft"}
+
+    report = env.service.run_full_sync(confirm_mass_withdrawal=True)
+    assert report.withdrawn == count
