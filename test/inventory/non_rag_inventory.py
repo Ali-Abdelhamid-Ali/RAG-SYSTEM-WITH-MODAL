@@ -2592,6 +2592,10 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/DB/models/rag_library.py": "library",
     "scr/DB/schemas/native_library.py": "library",
     "scr/stores/documents/extraction.py": "library",
+    # M13 T9: LMS lesson body (markdown/HTML/EditorJS) -> notes.txt text.
+    # Lesson-content logic for the library's LMS sync and ``library_api``,
+    # beside ``extraction.py``; it imports only stdlib and ``bs4``.
+    "scr/stores/documents/html_text.py": "library",
     "scr/stores/documents/pdf_quality_policy.py": "library",
     "scr/stores/documents/semantic_chunker.py": "library",
     "scr/stores/library/__init__.py": "library",
