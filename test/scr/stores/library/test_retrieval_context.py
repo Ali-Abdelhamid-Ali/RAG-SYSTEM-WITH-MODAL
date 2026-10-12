@@ -2995,3 +2995,108 @@ def test_v6_titles_are_untrusted_data_that_cannot_close_the_block_or_add_a_label
     assert header["book"] == hostile and header["lesson"] == "[S7] الشبكية"
     # Arabic is sent as UTF-8, not as six-byte \\uXXXX escapes.
     assert "الشبكية" in user
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: the «📚 المصادر» line the server prints under a cited answer
+# ---------------------------------------------------------------------------
+
+
+def _source_line(**payload_extra: object) -> str:
+    from scr.stores.library.retrieval_context import cited_source_line
+
+    _candidate_, _hit_, decision = _display_decision(**payload_extra)
+    return cited_source_line(decision.sources[0])
+
+
+def test_the_source_line_names_book_lesson_and_human_page_range() -> None:
+    assert _source_line(
+        payload_version=2, source_name="guyton-ch58.pdf", resource_title="Guyton Physiology",
+        lesson_title="The Retina", component="document", page=None, pages=[43, 44],
+    ) == "[S1] 📕 Guyton Physiology — The Retina — ص 44–45"
+    # One page; and a book whose lesson title is its own title is not repeated.
+    assert _source_line(
+        payload_version=2, source_name="atlas.pdf", resource_title="Atlas", lesson_title="Atlas", page=6, pages=[6],
+    ) == "[S1] 📕 Atlas — ص 7"
+    # Pages that are not consecutive are listed as ranges.
+    assert _source_line(source_name="book.pdf", page=None, pages=[0, 1, 2, 9]) == "[S1] 📕 book.pdf — ص 1–3، 10"
+
+
+def test_the_source_line_numbers_pptx_slides_and_gives_notes_no_page() -> None:
+    assert _source_line(
+        payload_version=2, source_name="Lecture-3.pptx", resource_title="Retina lecture", component="slides",
+        page=6, pages=[6],
+    ) == "[S1] 📑 Retina lecture — شريحة 7"
+    assert _source_line(
+        payload_version=2, source_name="Lecture-3.pptx", resource_title="Retina lecture", component="slides",
+        page=None, pages=[6, 7],
+    ) == "[S1] 📑 Retina lecture — شرائح 7–8"
+    # Lesson notes: the lecture's name, no page -- whatever the payload says.
+    assert _source_line(
+        payload_version=2, source_name=None, resource_title="Lesson 4 notes", lesson_title="Cardiac cycle",
+        component="notes", page=0, pages=[0],
+    ) == "[S1] 📝 Lesson 4 notes — Cardiac cycle"
+    # A version-1 point with neither a title nor a page.
+    assert _source_line(page=_ABSENT) == "[S1] 📕 مصدر"
+
+
+def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
+    from dataclasses import replace
+
+    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER, strip_cited_sources_block
+    from scr.stores.library.retrieval_context import apply_cited_sources_block
+
+    _candidate_, _hit_, decision = _display_decision(
+        payload_version=2, source_name="a.pdf", resource_title="Book A", page=3, pages=[3],
+    )
+    first = decision.sources[0]
+    sources = (first, replace(first, label="S2", resource_title="Book B"), replace(first, label="S3", resource_title="Book C"))
+    answered = apply_cited_sources_block("Light [S3] and [S1].", sources=sources, cited_labels=("S3", "S1"))
+    assert answered == (
+        "Light [S3] and [S1].\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Book A — ص 4\n[S3] 📕 Book C — ص 4"
+    )
+    # No cited label, no block; a block already there is replaced, never doubled.
+    assert apply_cited_sources_block("Plain.", sources=sources, cited_labels=()) == "Plain."
+    assert apply_cited_sources_block(answered, sources=sources, cited_labels=("S2",)).endswith(
+        CITED_SOURCES_HEADER + "\n[S2] 📕 Book B — ص 4"
+    )
+    assert strip_cited_sources_block(answered) == "Light [S3] and [S1]."
+    # A label the prompt never carried is a defect, not a line.
+    with pytest.raises(LibraryConflict):
+        apply_cited_sources_block("Light [S9].", sources=sources, cited_labels=("S9",))
+
+
+def test_a_book_selection_reaches_management_by_id_and_only_when_present() -> None:
+    from uuid import UUID
+
+    from scr.stores.library.retrieval_context import LibraryCourseSelection
+
+    book = uuid4()
+
+    class _Recording(_Management):
+        def __init__(self) -> None:
+            super().__init__([], [])
+            self.calls: list[dict] = []
+
+        def acquire_search_candidates(self, **kwargs):
+            self.calls.append(kwargs)
+            return []
+
+    management = _Recording()
+    service = AuthorizedLibraryRetrievalService(management=management, search=_Search([]))
+    actor = LibraryActor("student", frozenset(), frozenset({"course/a", "course/b"}))
+    service.retrieve(
+        actor=actor,
+        selection=LibrarySelection("", course_selections=(
+            LibraryCourseSelection("course/a", public_resource_ids=frozenset({book})),
+            LibraryCourseSelection("course/b", chapter_refs=frozenset({"chapter/b"})),
+        )),
+        query="What does the retina do?",
+    )
+    by_course = {call["course_ref"]: call for call in management.calls}
+    assert by_course["course/a"]["public_resource_ids"] == frozenset({book})
+    assert isinstance(next(iter(by_course["course/a"]["public_resource_ids"])), UUID)
+    # A chapter selection never names the new argument (older ports keep working).
+    assert "public_resource_ids" not in by_course["course/b"]
+    with pytest.raises(LibraryConflict):
+        LibraryCourseSelection("course/a", public_resource_ids=frozenset({"not-a-uuid"}))

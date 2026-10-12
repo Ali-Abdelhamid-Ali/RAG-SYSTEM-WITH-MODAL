@@ -34,9 +34,12 @@ from scr.prompt_budget import (
 
 from .contracts import LMS_RESOURCE_COMPONENTS, LibraryAccessDenied, LibraryConflict
 from scr.DB.schemas.native_library import (
+    CITED_SOURCES_HEADER,
     OUTSIDE_SOURCES_DECLARATIONS,
     OUTSIDE_SOURCES_SEPARATOR,
     NativeLibrarySelection,
+    append_cited_sources_block,
+    strip_cited_sources_block,
     strip_outside_sources_declarations,
 )
 from .management import LibrarySearchCandidate
@@ -184,6 +187,7 @@ class LibrarySearchManagement(Protocol):
         chapter_refs: frozenset[str],
         private_resource_ids: frozenset[UUID],
         lease_seconds: int = 180,
+        public_resource_ids: frozenset[UUID] = frozenset(),
     ) -> list[LibrarySearchCandidate]: ...
 
     def release_search_candidate(self, *, lease_id: UUID, holder: str) -> None: ...
@@ -735,6 +739,7 @@ class NativeLibraryContextAssembler:
                         course_selections=tuple(LibraryCourseSelection(
                             course_ref=entry.course_ref, chapter_refs=frozenset(entry.chapter_refs),
                             private_resource_ids=frozenset(UUID(value) for value in entry.private_resource_ids),
+                            public_resource_ids=frozenset(UUID(value) for value in entry.public_resource_ids),
                         ) for entry in selection.course_selections),
                     ),
                     sources=(), threshold_status="not_applicable", no_context=True,
@@ -778,6 +783,7 @@ class NativeLibraryContextAssembler:
                 course_selections=tuple(LibraryCourseSelection(
                     course_ref=entry.course_ref, chapter_refs=frozenset(entry.chapter_refs),
                     private_resource_ids=frozenset(UUID(value) for value in entry.private_resource_ids),
+                    public_resource_ids=frozenset(UUID(value) for value in entry.public_resource_ids),
                 ) for entry in selection.course_selections),
             ),
             query=query,
@@ -864,16 +870,24 @@ class LibraryCourseSelection:
     course_ref: str
     chapter_refs: frozenset[str] = frozenset()
     private_resource_ids: frozenset[UUID] = frozenset()
+    # M13 T20: published books chosen by id (``/كتب``).
+    public_resource_ids: frozenset[UUID] = frozenset()
 
     def __post_init__(self) -> None:
         if not isinstance(self.course_ref, str) or not self.course_ref.strip() or len(self.course_ref) > 255:
             raise LibraryConflict("library course selection is invalid")
-        if len(self.chapter_refs) > _MAX_SELECTIONS or len(self.private_resource_ids) > _MAX_SELECTIONS:
+        if (
+            len(self.chapter_refs) > _MAX_SELECTIONS
+            or len(self.private_resource_ids) > _MAX_SELECTIONS
+            or len(self.public_resource_ids) > _MAX_SELECTIONS
+        ):
             raise LibraryConflict("library source selection is too large")
         if any(not isinstance(value, str) or not value.strip() or len(value) > 255 for value in self.chapter_refs):
             raise LibraryConflict("library chapter selection is invalid")
         if any(not isinstance(value, UUID) for value in self.private_resource_ids):
             raise LibraryConflict("library private source selection is invalid")
+        if any(not isinstance(value, UUID) for value in self.public_resource_ids):
+            raise LibraryConflict("library public source selection is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1223,10 +1237,16 @@ class AuthorizedLibraryRetrievalService:
             # global search limit and postprocessor then apply to the union,
             # never as a hidden quota per course.
             for entry in selection.course_entries:
+                # Books chosen by id (M13 T20) are named only when present, so
+                # a management port that predates them keeps working for every
+                # chapter or private selection.
+                book_arguments = (
+                    {"public_resource_ids": entry.public_resource_ids} if entry.public_resource_ids else {}
+                )
                 candidates.extend(self._management.acquire_search_candidates(
                     actor=actor, course_ref=entry.course_ref, holder=lease_holder,
                     chapter_refs=entry.chapter_refs, private_resource_ids=entry.private_resource_ids,
-                    lease_seconds=effective_lease_seconds,
+                    lease_seconds=effective_lease_seconds, **book_arguments,
                 ))
             search_kwargs = {
                 "query": query.strip(),
@@ -1704,6 +1724,75 @@ def source_page_unit(*, source_name: str | None, component: str | None) -> Liter
     if (source_name or "").lower().endswith(_SLIDE_FILE_SUFFIXES):
         return "slides"
     return "pages"
+
+
+# M13 T20: how the server-built source line names each kind of source.
+_SOURCE_LINE_ICONS: dict[str | None, str] = {"pages": "📕", "slides": "📑", None: "📝"}
+_SOURCE_LINE_UNIT_NAMES: dict[str, tuple[str, str]] = {"pages": ("ص", "ص"), "slides": ("شريحة", "شرائح")}
+_SOURCE_LINE_DASH = " — "
+
+
+def _display_page_ranges(pages: Iterable[int]) -> tuple[str, bool]:
+    """Human (1-based) page numbers as ``44–45، 50``, and whether there are several."""
+
+    numbers = sorted({page + _DISPLAY_PAGE_BASE for page in pages})
+    ranges: list[str] = []
+    start = previous = numbers[0]
+    for number in (*numbers[1:], None):
+        if number is not None and number == previous + 1:
+            previous = number
+            continue
+        ranges.append(str(start) if start == previous else f"{start}–{previous}")
+        if number is not None:
+            start = previous = number
+    return "، ".join(ranges), len(numbers) > 1
+
+
+def cited_source_line(source: LibrarySource) -> str:
+    """One line of the «📚 المصادر» block for one cited source (M13 T20).
+
+    ``[S1] 📕 <book> — <lesson> — ص 44–45`` for a book or a PDF lecture,
+    ``[S2] 📑 <lecture> — شريحة 7`` for a PPTX, ``[S3] 📝 <lecture>`` for
+    lesson notes, which have no page.  Every value comes from the stored
+    source metadata, numbered by the same rule as the prompt header
+    (``source_page_unit``, 1-based), so the student reads the page the
+    server knows, never one the model wrote.
+    """
+
+    unit = source_page_unit(source_name=source.source_name, component=source.component)
+    book = source.resource_title or source.source_name or "مصدر"
+    parts = [_header_title(book)]
+    if source.lesson_title and source.lesson_title != book:
+        parts.append(_header_title(source.lesson_title))
+    pages = source.pages if source.pages else ((source.page,) if source.page is not None else ())
+    if unit is not None and pages:
+        numbers, several = _display_page_ranges(pages)
+        one, many = _SOURCE_LINE_UNIT_NAMES[unit]
+        parts.append(f"{many if several else one} {numbers}")
+    return f"[{source.label}] {_SOURCE_LINE_ICONS[unit]} {_SOURCE_LINE_DASH.join(parts)}"
+
+
+def apply_cited_sources_block(
+    answer: str, *, sources: Sequence[LibrarySource], cited_labels: Iterable[str],
+) -> str:
+    """Append the «📚 المصادر» block for exactly the displayed cited labels.
+
+    ``cited_labels`` is M5.8's ``displayed_cited_labels``: only a source the
+    delivered text actually cites gets a line, in prompt order (``S1``,
+    ``S2``, ...).  No cited label, no block: an answer outside the sources
+    never has one.  A block already closing ``answer`` is removed first, so
+    the result carries exactly one, built here.
+    """
+
+    if not isinstance(answer, str):
+        raise LibraryConflict("cited-sources answer is invalid")
+    cited = frozenset(cited_labels)
+    sent = {source.label for source in sources}
+    if not cited <= sent:
+        raise LibraryConflict("cited-sources label was never sent")
+    body = strip_cited_sources_block(answer)
+    lines = tuple(cited_source_line(source) for source in sources if source.label in cited)
+    return append_cited_sources_block(body, lines)
 
 
 def _header_title(value: str) -> str:

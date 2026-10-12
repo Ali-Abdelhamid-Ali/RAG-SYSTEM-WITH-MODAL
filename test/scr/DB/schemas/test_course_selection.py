@@ -80,3 +80,87 @@ def test_titles_are_single_line_and_bounded() -> None:
     with pytest.raises(ValueError):
         display_title(" \n ")
     assert CourseMenuEntry(LMS_A, "a\x00b").title == "a b"
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: chosen books (the version-2 document)
+# ---------------------------------------------------------------------------
+
+
+def test_a_state_without_books_is_still_written_in_the_version_1_shape() -> None:
+    from scr.DB.schemas.course_selection import COURSE_SELECTION_FORMAT_V2
+
+    state = CourseSelectionState(menu=(CourseMenuEntry(LMS_A, "A"),), selected=(LMS_A,))
+    assert json.loads(state.canonical_json)["format"] == COURSE_SELECTION_FORMAT
+    assert COURSE_SELECTION_FORMAT_V2 not in state.canonical_json
+    assert not state.has_book_data and state.has_menu
+
+
+def test_books_round_trip_in_the_version_2_document() -> None:
+    from scr.DB.schemas.course_selection import COURSE_SELECTION_FORMAT_V2, BookMenuEntry
+
+    state = CourseSelectionState(
+        menu=(CourseMenuEntry(LMS_A, "A"),),
+        selected=(LMS_A,),
+        book_menu=(BookMenuEntry("book-1", "أطلس القلب", LMS_A), BookMenuEntry("book-2", "Valves", LMS_A)),
+        books=("book-2",),
+        numbers_for="books",
+    )
+    stored = state.canonical_json
+    assert json.loads(stored) == {
+        "format": COURSE_SELECTION_FORMAT_V2,
+        "menu": [{"ref": LMS_A, "title": "A"}],
+        "selected": [LMS_A],
+        "book_menu": [
+            {"course": LMS_A, "ref": "book-1", "title": "أطلس القلب"},
+            {"course": LMS_A, "ref": "book-2", "title": "Valves"},
+        ],
+        "books": ["book-2"],
+        "numbers_for": "books",
+    }
+    assert CourseSelectionState.from_json(stored) == state
+    assert state.book_title_for("book-1") == "أطلس القلب" and state.has_menu
+    # A book list shown with nothing chosen is still state to keep.
+    assert CourseSelectionState(book_menu=state.book_menu, numbers_for="books").canonical_json is not None
+
+
+@pytest.mark.parametrize("payload", [
+    # v1 format with v2 keys, and v2 format without them.
+    {"format": COURSE_SELECTION_FORMAT, "menu": [], "selected": [], "book_menu": [], "books": [], "numbers_for": "books"},
+    {"format": "assistant-course-selection-v2", "menu": [], "selected": []},
+    {"format": "assistant-course-selection-v2", "menu": [], "selected": [], "book_menu": [{"ref": "b"}],
+     "books": [], "numbers_for": "books"},
+    {"format": "assistant-course-selection-v2", "menu": [], "selected": [], "book_menu": [],
+     "books": [], "numbers_for": "chapters"},
+    {"format": "assistant-course-selection-v2", "menu": [], "selected": [], "book_menu": [],
+     "books": ["b", "b"], "numbers_for": "books"},
+])
+def test_a_malformed_version_2_document_is_refused(payload: dict) -> None:
+    with pytest.raises(ValueError):
+        CourseSelectionState.from_json(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True))
+
+
+def test_book_bounds_are_refused_and_a_full_document_fits_the_column() -> None:
+    from scr.DB.schemas.course_selection import (
+        MAX_DOCUMENT_BYTES,
+        MAX_MENU_BOOKS,
+        MAX_SELECTED_BOOKS,
+        BookMenuEntry,
+    )
+
+    with pytest.raises(ValueError, match="too many selected books"):
+        CourseSelectionState(books=tuple(f"book-{index}" for index in range(MAX_SELECTED_BOOKS + 1)))
+    with pytest.raises(ValueError, match="book menu is too long"):
+        CourseSelectionState(book_menu=tuple(BookMenuEntry(f"b{i}", "T", LMS_A) for i in range(MAX_MENU_BOOKS + 1)))
+    # Forty courses and fifty books with the longest Arabic titles still fit.
+    largest = CourseSelectionState(
+        menu=tuple(CourseMenuEntry("lms-course/" + f"{index:064x}", "ق" * 500) for index in range(MAX_MENU_COURSES)),
+        selected=tuple("lms-course/" + f"{index:064x}" for index in range(MAX_SELECTED_COURSES)),
+        book_menu=tuple(
+            BookMenuEntry(f"{index:08x}-0000-0000-0000-000000000000", "ك" * 500, "lms-course/" + "f" * 64)
+            for index in range(MAX_MENU_BOOKS)
+        ),
+        books=tuple(f"{index:08x}-0000-0000-0000-000000000000" for index in range(MAX_SELECTED_BOOKS)),
+        numbers_for="books",
+    )
+    assert len(largest.canonical_json.encode("utf-8")) <= MAX_DOCUMENT_BYTES < 65_535

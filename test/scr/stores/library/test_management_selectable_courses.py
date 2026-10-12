@@ -211,3 +211,155 @@ def test_a_plan_over_the_chapter_bound_builds_nothing(factory) -> None:
     plan = service.plan_whole_course_selection(actor=student, course_keys=(PHARMACOLOGY, PHYSIOLOGY))
     assert plan.over_limit is True and plan.course_selections == ()
     assert {course.ref for course in plan.kept} == {PHARMACOLOGY, PHYSIOLOGY}
+
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: books chosen by id
+# ---------------------------------------------------------------------------
+
+
+def _book(session, ref: str, chapter: str | None, title: str, *, published: bool = True, active: bool = True):
+    digest = sha256(uuid4().bytes).hexdigest()
+    resource = RagLibraryResource(
+        scope="public", owner_user_id=None, course_ref=ref, chapter_ref=chapter, title=title,
+        created_by_user_id="moderator", publication_state="published" if published else "draft",
+    )
+    session.add(resource)
+    session.flush()
+    version = RagLibraryVersion(
+        resource_id=resource.id, version_number=1, state="active", text_digest=digest, indexed_text_digest=digest,
+        index_verified_at=datetime.now(UTC).replace(tzinfo=None), original_retention="academic_ephemeral",
+        created_by_user_id="moderator",
+    )
+    session.add(version)
+    session.flush()
+    if active:
+        resource.active_version_id = version.id
+    return resource.id
+
+
+def _books(factory) -> dict[str, object]:
+    _seed(factory)
+    with factory.begin() as session:
+        return {
+            "atlas": _book(session, ANATOMY, "chapter:anat-1", "Netter Atlas"),
+            "gray": _book(session, PROGRAMME_ANATOMY, "chapter:programme-notes", "Gray's Anatomy"),
+            "katzung": _book(session, PHARMACOLOGY, "chapter:phar-1", "Katzung"),
+            "guyton": _book(session, PHYSIOLOGY, "chapter:phys-1", "Guyton"),
+            "draft": _book(session, PHARMACOLOGY, "chapter:phar-1", "Draft book", published=False),
+            "inactive": _book(session, PHARMACOLOGY, "chapter:phar-1", "Inactive book", active=False),
+        }
+
+
+STUDENT = LibraryActor("student", frozenset(), frozenset({ANATOMY, PROGRAMME_ANATOMY, PHARMACOLOGY}))
+
+
+def test_the_book_menu_lists_retrievable_books_of_offered_course_keys_only(factory) -> None:
+    from scr.stores.library.management import SelectableBook
+
+    books = _books(factory)
+    service = LibraryManagementService(factory)
+    listed = service.list_selectable_books(actor=STUDENT, course_keys=(PHARMACOLOGY, ANATOMY, PHYSIOLOGY))
+    titles = [book.title for book in listed]
+    # Course title order (Pharmacology, then علم التشريح), then book title; the
+    # unpublished and inactive books, the seed's "Lecture" rows aside, are absent.
+    assert "Draft book" not in titles and "Inactive book" not in titles and "Guyton" not in titles
+    katzung = next(book for book in listed if book.ref == str(books["katzung"]))
+    assert katzung == SelectableBook(str(books["katzung"]), "Katzung", PHARMACOLOGY, PHARMACOLOGY, "Pharmacology")
+    gray = next(book for book in listed if book.ref == str(books["gray"]))
+    # A programme course listed under its LMS key carries that key.
+    assert (gray.course_key, gray.course_ref, gray.course_title) == (ANATOMY, PROGRAMME_ANATOMY, "علم التشريح")
+    assert [book.course_key for book in listed] == sorted(
+        (book.course_key for book in listed), key=lambda key: 0 if key == PHARMACOLOGY else 1,
+    )
+    # Only the keys asked for.
+    only = service.list_selectable_books(actor=STUDENT, course_keys=(PHARMACOLOGY,))
+    assert {book.course_ref for book in only} == {PHARMACOLOGY}
+    # Not enrolled: nothing, whatever key is asked for.
+    outsider = LibraryActor("outsider", frozenset(), frozenset())
+    assert service.list_selectable_books(actor=outsider, course_keys=(PHARMACOLOGY,)) == ()
+
+
+def test_a_book_plan_groups_by_course_and_drops_books_the_student_may_not_read(factory) -> None:
+    books = _books(factory)
+    service = LibraryManagementService(factory)
+    wanted = (str(books["katzung"]), str(books["atlas"]), str(books["gray"]), str(books["guyton"]),
+              str(books["draft"]), "not-a-uuid")
+    plan = service.plan_book_selection(actor=STUDENT, book_refs=wanted)
+    assert [book.ref for book in plan.kept] == [str(books["katzung"]), str(books["atlas"]), str(books["gray"])]
+    # Physiology is not an enrolled course; the draft is unpublished.
+    assert plan.dropped_refs == (str(books["guyton"]), str(books["draft"]), "not-a-uuid")
+    assert plan.over_limit is False
+    assert set(plan.course_selections) == {
+        NativeLibraryCourseSelection.from_values(course_ref=PHARMACOLOGY, public_resource_ids=[books["katzung"]]),
+        NativeLibraryCourseSelection.from_values(course_ref=ANATOMY, public_resource_ids=[books["atlas"]]),
+        NativeLibraryCourseSelection.from_values(course_ref=PROGRAMME_ANATOMY, public_resource_ids=[books["gray"]]),
+    }
+    selection = service.validate_native_raven_multi_selection(actor=STUDENT, course_selections=plan.course_selections)
+    assert set(selection.public_resource_ids) == {str(books[key]) for key in ("katzung", "atlas", "gray")}
+
+
+def test_a_book_of_a_course_the_student_is_not_enrolled_in_is_refused(factory) -> None:
+    from scr.stores.library.contracts import LibraryAccessDenied
+
+    books = _books(factory)
+    service = LibraryManagementService(factory)
+    # Physiology: published and indexed, but not one of the student's courses.
+    with pytest.raises(LibraryAccessDenied):
+        service.validate_native_raven_selection(
+            actor=STUDENT, course_ref=PHYSIOLOGY, chapter_refs=(), private_resource_ids=(),
+            public_resource_ids=(books["guyton"],),
+        )
+    # An enrolled course cannot smuggle another course's book.
+    with pytest.raises(LibraryAccessDenied):
+        service.validate_native_raven_selection(
+            actor=STUDENT, course_ref=PHARMACOLOGY, chapter_refs=(), private_resource_ids=(),
+            public_resource_ids=(books["guyton"],),
+        )
+    for refused in ("draft", "inactive"):
+        with pytest.raises(LibraryAccessDenied):
+            service.validate_native_raven_selection(
+                actor=STUDENT, course_ref=PHARMACOLOGY, chapter_refs=(), private_resource_ids=(),
+                public_resource_ids=(books[refused],),
+            )
+    accepted = service.validate_native_raven_selection(
+        actor=STUDENT, course_ref=PHARMACOLOGY, chapter_refs=(), private_resource_ids=(),
+        public_resource_ids=(books["katzung"],),
+    )
+    assert accepted.course_entries == (
+        NativeLibraryCourseSelection.from_values(course_ref=PHARMACOLOGY, public_resource_ids=[books["katzung"]]),
+    )
+
+
+def test_search_candidates_are_exactly_the_chosen_books(factory) -> None:
+    from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
+
+    books = _books(factory)
+    service = LibraryManagementService(factory)
+    # ``chapter:phar-1`` also holds the seed's "Lecture"; only the book is searched.
+    candidates = service.acquire_search_candidates(
+        actor=STUDENT, course_ref=PHARMACOLOGY, holder="t20", chapter_refs=frozenset(),
+        private_resource_ids=frozenset(), public_resource_ids=frozenset({books["katzung"]}),
+    )
+    assert [(candidate.resource_id, candidate.scope) for candidate in candidates] == [(books["katzung"], "public")]
+    for candidate in candidates:
+        service.release_search_candidate(lease_id=candidate.lease.id, holder="t20")
+    # The whole chapter, by contrast, holds both.
+    chapter = service.acquire_search_candidates(
+        actor=STUDENT, course_ref=PHARMACOLOGY, holder="t20-chapter", chapter_refs=frozenset({"chapter:phar-1"}),
+        private_resource_ids=frozenset(),
+    )
+    assert books["katzung"] in {candidate.resource_id for candidate in chapter} and len(chapter) == 2
+    for refused in (books["draft"], books["guyton"], uuid4()):
+        with pytest.raises(LibraryAccessDenied):
+            service.acquire_search_candidates(
+                actor=STUDENT, course_ref=PHARMACOLOGY, holder="t20", chapter_refs=frozenset(),
+                private_resource_ids=frozenset(), public_resource_ids=frozenset({refused}),
+            )
+    # A chosen book that lost its active version refuses instead of vanishing.
+    with pytest.raises(LibraryConflict):
+        service.acquire_search_candidates(
+            actor=STUDENT, course_ref=PHARMACOLOGY, holder="t20", chapter_refs=frozenset(),
+            private_resource_ids=frozenset(), public_resource_ids=frozenset({books["inactive"]}),
+        )

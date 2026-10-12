@@ -211,3 +211,139 @@ def test_a_question_whose_course_was_withdrawn_is_not_answered() -> None:
     assert commands._DROPPED_ALL in alone.text and alone.state.selected == () and alone.clear_library_binding is True
     large = unavailable_selection_turn(state, dropped_refs=(), over_limit=True)
     assert large.text == commands._SELECTION_TOO_LARGE and large.state is None
+
+
+# ---------------------------------------------------------------------------
+# M13 T20: books
+# ---------------------------------------------------------------------------
+
+from scr.DB.schemas.course_selection import BookMenuEntry  # noqa: E402
+from scr.integrations.assistant_commands import book_scope, needs_books  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Book:
+    ref: str
+    title: str
+    course_key: str
+    course_title: str
+
+
+BOOKS = (
+    Book("book-1", "Gray's Anatomy", ANATOMY, "علم التشريح"),
+    Book("book-2", "Netter Atlas", ANATOMY, "علم التشريح"),
+    Book("book-3", "Guyton Physiology", PHYSIOLOGY, "Physiology"),
+)
+BOOK_MENU = tuple(BookMenuEntry(book.ref, book.title, book.course_key) for book in BOOKS)
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("/كتب", AssistantCommand("books")),
+    ("/الكتب", AssistantCommand("books")),
+    ("/books", AssistantCommand("books")),
+    ("/كتب 1 3 4", AssistantCommand("book_select", (1, 3, 4))),
+    ("/كتب ١، ٣", AssistantCommand("book_select", (1, 3))),
+    ("/books 2", AssistantCommand("book_select", (2,))),
+    ("/كتب 1 2 3 4 5 6 7 8 9 10", AssistantCommand("book_select", tuple(range(1, 11)))),
+    ("/كتب أطلس", AssistantCommand("book_select", ())),
+])
+def test_every_spelling_of_a_book_command_parses(text: str, expected: AssistantCommand) -> None:
+    assert parse_assistant_command(text) == expected
+
+
+def test_book_scope_is_the_chosen_courses_or_every_offered_one() -> None:
+    assert book_scope(CourseSelectionState(), OFFERED) == (ANATOMY, PHYSIOLOGY, PHARMACOLOGY)
+    assert book_scope(CourseSelectionState(menu=MENU, selected=(PHYSIOLOGY,)), OFFERED) == (PHYSIOLOGY,)
+    # A chosen course no longer offered falls back to every offered course.
+    assert book_scope(CourseSelectionState(menu=MENU, selected=(ANATOMY,)), OFFERED[1:]) == (PHYSIOLOGY, PHARMACOLOGY)
+    assert needs_books(AssistantCommand("books"), CourseSelectionState())
+    assert needs_books(AssistantCommand("select", (1,), bare=True), CourseSelectionState(book_menu=BOOK_MENU, numbers_for="books"))
+    assert not needs_books(AssistantCommand("select", (1,), bare=True), CourseSelectionState(menu=MENU))
+    assert not needs_books(AssistantCommand("clear"), CourseSelectionState())
+
+
+def test_books_lists_numbered_books_with_their_course_and_points_bare_numbers_at_them() -> None:
+    turn = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(menu=MENU), OFFERED, BOOKS)
+    assert commands._BOOKS_HEADER in turn.text and commands._BOOKS_FOOTER in turn.text
+    assert "1. Gray's Anatomy (علم التشريح)" in turn.text and "3. Guyton Physiology (Physiology)" in turn.text
+    assert turn.state == CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, numbers_for="books")
+    # Books of one course only: no course name on each line.
+    single = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), OFFERED, BOOKS[:2])
+    assert "1. Gray's Anatomy\n" in single.text and "(علم التشريح)" not in single.text
+    none = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), OFFERED, ())
+    assert none.text == commands._NO_BOOKS and none.state.numbers_for == "courses"
+    nothing = execute_assistant_command(AssistantCommand("books"), CourseSelectionState(), (), ())
+    assert commands._NO_COURSES in nothing.text
+
+
+def test_several_books_are_chosen_by_number_or_by_bare_numbers_after_the_list() -> None:
+    listed = CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, numbers_for="books")
+    turn = execute_assistant_command(AssistantCommand("book_select", (3, 1)), listed, OFFERED, BOOKS)
+    assert turn.state.books == ("book-3", "book-1") and turn.clear_library_binding is False
+    assert commands._BOOKS_CHOSEN in turn.text and "• Guyton Physiology" in turn.text and commands._ASK in turn.text
+    bare = execute_assistant_command(AssistantCommand("select", (2,), bare=True), listed, OFFERED, BOOKS)
+    assert bare.state.books == ("book-2",)
+    shown = execute_assistant_command(AssistantCommand("show"), turn.state, OFFERED, BOOKS)
+    assert commands._SHOW_BOOKS in shown.text and "• Gray's Anatomy" in shown.text
+    assert commands._SHOW_NONE not in shown.text
+    marked = execute_assistant_command(AssistantCommand("books"), turn.state, OFFERED, BOOKS)
+    assert "1. Gray's Anatomy (علم التشريح)  ✓" in marked.text and "2. Netter Atlas (علم التشريح)\n" in marked.text
+
+
+def test_a_book_choice_needs_a_list_numbers_in_range_and_available_books() -> None:
+    listed = CourseSelectionState(book_menu=BOOK_MENU, numbers_for="books")
+    assert execute_assistant_command(AssistantCommand("book_select", (1,)), CourseSelectionState(), OFFERED, BOOKS).text == commands._NEED_BOOK_MENU
+    usage = execute_assistant_command(AssistantCommand("book_select", ()), listed, OFFERED, BOOKS)
+    assert usage.text == commands._BOOK_USAGE and usage.state is None
+    out = execute_assistant_command(AssistantCommand("book_select", (2, 7)), listed, OFFERED, BOOKS)
+    assert "7" in out.text and out.state is None
+    gone = execute_assistant_command(AssistantCommand("book_select", (3,)), listed, OFFERED, BOOKS[:2])
+    assert "«Guyton Physiology»" in gone.text and gone.state is None
+
+
+def test_choosing_courses_drops_books_and_clear_drops_both() -> None:
+    chosen = CourseSelectionState(menu=MENU, book_menu=BOOK_MENU, books=("book-1",), numbers_for="books")
+    turn = execute_assistant_command(AssistantCommand("select", (2,)), chosen, OFFERED)
+    assert turn.state.selected == (PHYSIOLOGY,) and turn.state.books == () and turn.state.numbers_for == "courses"
+    assert turn.clear_library_binding is False
+    cleared = execute_assistant_command(AssistantCommand("clear"), chosen, OFFERED)
+    assert cleared.text == commands._CLEARED and cleared.state.books == () and cleared.clear_library_binding is True
+    # /مواد points bare numbers back at the course list but keeps the chosen books.
+    listed = execute_assistant_command(AssistantCommand("list"), chosen, OFFERED, BOOKS)
+    assert listed.state.numbers_for == "courses" and listed.state.books == ("book-1",)
+
+
+def test_a_withdrawn_book_is_dropped_and_named() -> None:
+    chosen = CourseSelectionState(book_menu=BOOK_MENU, books=("book-1", "book-3"), numbers_for="books")
+    shown = execute_assistant_command(AssistantCommand("show"), chosen, OFFERED, BOOKS[:2])
+    assert "«Guyton Physiology»" in shown.text and shown.state.books == ("book-1",)
+    assert shown.clear_library_binding is False
+    last = execute_assistant_command(
+        AssistantCommand("show"), CourseSelectionState(book_menu=BOOK_MENU, books=("book-3",)), OFFERED, BOOKS[:2],
+    )
+    assert last.state.books == () and last.clear_library_binding is True
+
+
+def test_a_question_whose_book_was_withdrawn_is_not_answered() -> None:
+    chosen = CourseSelectionState(book_menu=BOOK_MENU, books=("book-1", "book-3"), numbers_for="books")
+    turn = unavailable_selection_turn(chosen, dropped_refs=(), over_limit=False, dropped_books=("book-3",))
+    assert "«Guyton Physiology»" in turn.text and "• Gray's Anatomy" in turn.text and commands._RESEND in turn.text
+    assert turn.state.books == ("book-1",) and turn.clear_library_binding is False
+    alone = unavailable_selection_turn(
+        CourseSelectionState(book_menu=BOOK_MENU, books=("book-3",)), dropped_refs=(), over_limit=False,
+        dropped_books=("book-3",),
+    )
+    assert commands._DROPPED_ALL in alone.text and alone.clear_library_binding is True
+    # Books dropped while courses stay chosen: the courses answer again.
+    with_course = unavailable_selection_turn(
+        CourseSelectionState(menu=MENU, selected=(ANATOMY,), book_menu=BOOK_MENU, books=("book-3",)),
+        dropped_refs=(), over_limit=False, dropped_books=("book-3",),
+    )
+    assert "• علم التشريح" in with_course.text and with_course.clear_library_binding is False
+
+
+def test_the_book_bounds_restate_the_native_selection_bound() -> None:
+    from scr.DB.schemas.course_selection import MAX_SELECTED_BOOKS
+    from scr.stores.library import management
+
+    assert MAX_SELECTED_BOOKS == management.MAX_SELECTABLE_BOOKS == native_library._MAX_SELECTION_ITEMS

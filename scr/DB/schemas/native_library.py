@@ -113,7 +113,11 @@ def strip_outside_sources_declarations(text: str) -> str:
 
 
 def outside_sources_declared(content: str) -> bool:
-    """True when ``content`` is one fixed declaration, the separator and an answer."""
+    """True when ``content`` is one fixed declaration, the separator and an answer.
+
+    An answer declared outside the sources cites nothing, so it never carries
+    the server's cited-sources block (M13 T20) either.
+    """
 
     if not isinstance(content, str):
         return False
@@ -121,8 +125,63 @@ def outside_sources_declared(content: str) -> bool:
         prefix = declaration + OUTSIDE_SOURCES_SEPARATOR
         if content.startswith(prefix):
             body = content[len(prefix):]
-            return bool(body.strip()) and strip_outside_sources_declarations(body) == body
+            return (
+                bool(body.strip())
+                and strip_outside_sources_declarations(body) == body
+                and strip_cited_sources_block(body) == body
+            )
     return False
+
+
+# M13 T20 (decision ق-G): the block the service appends under a library
+# answer that cites at least one source -- one line per *displayed* cited
+# label (M5.8), with the book, lesson and page or slide numbers read from the
+# source metadata, never from the model.  It is part of the stored and
+# delivered text (no Raven patch), and it is removed again before that text
+# is ever used as conversation history, so it never reaches a later prompt
+# or summary.  Declared here, beside the outside-sources declaration it
+# mirrors, so the renderer (``retrieval_context``), the worker and the
+# repository read one value.
+CITED_SOURCES_SEPARATOR = "\n\n"
+CITED_SOURCES_HEADER = "📚 المصادر:"
+_CITED_SOURCES_OPENING = CITED_SOURCES_SEPARATOR + CITED_SOURCES_HEADER + "\n"
+_CITED_SOURCE_LINE = re.compile(r"\[S[1-9][0-9]?\] \S[^\n]*")
+
+
+def strip_cited_sources_block(text: str) -> str:
+    """Remove every cited-sources block that closes ``text`` (M13 T20).
+
+    Only a block of the exact server shape counts: the separator, the
+    header, then nothing but ``[S<n>] ...`` lines to the end of the text.
+    The model never sees a block (history is stripped), but a copy it wrote
+    anyway is removed before the service appends its own, so an answer
+    always ends with at most one block, built from the metadata.  Text with
+    no closing block is returned unchanged (byte for byte).
+    """
+
+    if not isinstance(text, str):
+        raise ValueError("cited-sources answer text is invalid")
+    remainder = text
+    while True:
+        index = remainder.rfind(_CITED_SOURCES_OPENING)
+        if index < 0:
+            return remainder
+        lines = remainder[index + len(_CITED_SOURCES_OPENING):].split("\n")
+        if not lines or not all(_CITED_SOURCE_LINE.fullmatch(line) for line in lines):
+            return remainder
+        remainder = remainder[:index]
+
+
+def append_cited_sources_block(answer: str, lines: tuple[str, ...]) -> str:
+    """``answer``, then the separator, the header and ``lines``; no lines: unchanged."""
+
+    if not isinstance(answer, str) or not isinstance(lines, tuple):
+        raise ValueError("cited-sources block is invalid")
+    if not lines:
+        return answer
+    if not all(isinstance(line, str) and _CITED_SOURCE_LINE.fullmatch(line) for line in lines):
+        raise ValueError("cited-sources block line is invalid")
+    return answer + _CITED_SOURCES_OPENING + "\n".join(lines)
 
 
 def _course_ref(value: str) -> str:
@@ -184,31 +243,56 @@ def _image_from_payload(value: object) -> NativeImageAttachmentReference:
 
 @dataclass(frozen=True, slots=True)
 class NativeLibraryCourseSelection:
-    """One bounded course entry in a v2 native-library snapshot."""
+    """One bounded course entry in a v2 native-library snapshot.
+
+    ``public_resource_ids`` (M13 T20) names published course books by id: a
+    student who picked books with ``/كتب`` answers from exactly those, not
+    from whole chapters.  The key appears in the canonical payload only when
+    it is non-empty, so every snapshot stored before T20 keeps its JSON and
+    its digest byte for byte.
+    """
 
     course_ref: str
     chapter_refs: tuple[str, ...] = ()
     private_resource_ids: tuple[str, ...] = ()
+    public_resource_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "course_ref", _course_ref(self.course_ref))
         object.__setattr__(self, "chapter_refs", _chapter_aliases(self.chapter_refs, name="chapter_refs"))
         object.__setattr__(self, "private_resource_ids", _resource_ids(self.private_resource_ids, name="private_resource_ids"))
+        object.__setattr__(self, "public_resource_ids", _resource_ids(self.public_resource_ids, name="public_resource_ids"))
+        if set(self.private_resource_ids) & set(self.public_resource_ids):
+            raise ValueError("a library resource cannot be both private and public")
 
     @classmethod
     def from_values(
         cls, *, course_ref: str, chapter_refs: tuple[str, ...] | list[str] = (),
         private_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
+        public_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
     ) -> "NativeLibraryCourseSelection":
-        return cls(course_ref, _chapter_aliases(chapter_refs, name="chapter_refs"), _resource_ids(private_resource_ids, name="private_resource_ids"))
+        return cls(
+            course_ref, _chapter_aliases(chapter_refs, name="chapter_refs"),
+            _resource_ids(private_resource_ids, name="private_resource_ids"),
+            _resource_ids(public_resource_ids, name="public_resource_ids"),
+        )
+
+    @property
+    def item_count(self) -> int:
+        """Source entries this course contributes to the fifty-item bound."""
+
+        return len(self.chapter_refs) + len(self.private_resource_ids) + len(self.public_resource_ids)
 
     @property
     def canonical_payload(self) -> dict[str, object]:
-        return {
+        payload: dict[str, object] = {
             "chapter_refs": list(self.chapter_refs),
             "course_ref": self.course_ref,
             "private_resource_ids": list(self.private_resource_ids),
         }
+        if self.public_resource_ids:
+            payload["public_resource_ids"] = list(self.public_resource_ids)
+        return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,7 +321,7 @@ class NativeLibrarySelection:
             ordered = tuple(sorted(self.course_selections, key=lambda value: value.course_ref))
             if len({value.course_ref for value in ordered}) != len(ordered):
                 raise ValueError("course_selections must not repeat a course")
-            if sum(len(value.chapter_refs) + len(value.private_resource_ids) for value in ordered) > _MAX_SELECTION_ITEMS:
+            if sum(value.item_count for value in ordered) > _MAX_SELECTION_ITEMS:
                 raise ValueError(f"course_selections must contain at most {_MAX_SELECTION_ITEMS} source entries")
             # v2 has one unambiguous representation.  Do not let a caller
             # smuggle duplicate legacy fields into its durable digest.
@@ -284,6 +368,12 @@ class NativeLibrarySelection:
         if self.course_selections:
             return self.course_selections
         return (NativeLibraryCourseSelection(self.course_ref, self.chapter_refs, self.private_resource_ids),)
+
+    @property
+    def public_resource_ids(self) -> tuple[str, ...]:
+        """Every book chosen by id (M13 T20), across all course entries, sorted."""
+
+        return tuple(sorted({value for entry in self.course_entries for value in entry.public_resource_ids}))
 
     @property
     def scope_canonical_json(self) -> str:

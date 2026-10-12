@@ -60,7 +60,11 @@ from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenN
 from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
-from scr.integrations.library_api import resolve_native_library_selection, resolve_saved_course_selection
+from scr.integrations.library_api import (
+    resolve_native_library_selection,
+    resolve_saved_book_selection,
+    resolve_saved_course_selection,
+)
 from scr.integrations.service_auth import (
     require_claims,
     require_service_request,
@@ -2130,8 +2134,16 @@ async def mounted_raven_job(
                     channel_id=source.conversation_channel_id,
                 ))
             command = parse_assistant_command(source.content)
-            if command is not None and (not command.bare or (saved is not None and saved.menu)):
+            if command is not None and (not command.bare or (saved is not None and saved.has_menu)):
                 assistant_turn = True
+            elif saved is not None and saved.books:
+                # M13 T20: chosen books narrow the chosen courses -- the
+                # question answers from exactly those books.
+                library_selection = await resolve_saved_book_selection(
+                    request, owner_user_id=source.owner_user_id,
+                    book_refs=saved.books, images=await selected_images(),
+                )
+                assistant_turn = library_selection is None
             elif saved is not None and saved.selected:
                 library_selection = await resolve_saved_course_selection(
                     request, owner_user_id=source.owner_user_id,
