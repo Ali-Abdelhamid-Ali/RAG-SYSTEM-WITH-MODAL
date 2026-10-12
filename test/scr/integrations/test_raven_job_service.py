@@ -4051,6 +4051,36 @@ def test_native_runtime_policy_evidence_preserves_the_legacy_shape_when_local_qu
     assert "local_query" not in jobs.native_library_runtime_policy_evidence()
 
 
+def test_native_runtime_policy_evidence_binds_the_bare_question_rerank_construction(monkeypatch) -> None:
+    """M9.7: an enabled reranker's receipt names how its query is built.
+
+    Raw reranker scores depend on the query text, so a frozen evaluation
+    receipt must change when the construction changes; the evaluation
+    entrypoint refuses a rerank section without it.
+    """
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_ENABLED", raising=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_NEIGHBORS_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_DIVERSITY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_REWRITE_ENABLED", "false")
+
+    policy = jobs.native_library_runtime_policy_evidence()
+
+    assert policy["rerank"] == {
+        "enabled": True, "timeout_seconds": 20.0, "query_construction": "bare-question-v1",
+    }
+    assert jobs.RERANK_QUERY_CONSTRUCTION == "bare-question-v1"
+    assert _normalize_runtime_policy(policy)["rerank"]["query_construction"] == "bare-question-v1"
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "false")
+    assert jobs.native_library_runtime_policy_evidence()["rerank"] == {"enabled": False}
+
+
 def test_native_library_rejects_dense_cutoff_for_rrf_hybrid_results(monkeypatch) -> None:
     """An RRF ordering value is not a cosine similarity threshold."""
     import types

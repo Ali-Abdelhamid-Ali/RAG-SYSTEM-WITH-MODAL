@@ -558,6 +558,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 capture_status=prepared.decision.capture_status,
                 capture_candidates=prepared.decision.capture_candidates,
                 capture_query_sha256=prepared.decision.capture_query_sha256,
+                capture_rerank_query_sha256=prepared.decision.capture_rerank_query_sha256,
                 capture_embedding_revision=prepared.decision.capture_embedding_revision,
                 capture_reranker_revision=prepared.decision.capture_reranker_revision,
             )
@@ -576,6 +577,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
             capture_status=prepared.decision.capture_status,
             capture_candidates=prepared.decision.capture_candidates,
             capture_query_sha256=prepared.decision.capture_query_sha256,
+            capture_rerank_query_sha256=prepared.decision.capture_rerank_query_sha256,
             capture_embedding_revision=prepared.decision.capture_embedding_revision,
             capture_reranker_revision=prepared.decision.capture_reranker_revision,
         )

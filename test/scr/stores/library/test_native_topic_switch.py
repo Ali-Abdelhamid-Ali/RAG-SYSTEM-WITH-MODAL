@@ -9,6 +9,7 @@ import pytest
 
 from scr.stores.library.retrieval_context import (
     QueryRewritePolicy,
+    build_native_rerank_query,
     build_native_retrieval_query,
     select_native_retrieval_query,
 )
@@ -42,6 +43,8 @@ OLD_TURN = (("user", WHO_QUESTION), ("assistant", WHO_ANSWER))
 ])
 def test_standalone_new_intent_is_not_outvoted_by_prior_who_question(question):
     assert build_native_retrieval_query(question=question, prior_messages=OLD_TURN) == f"user: {question}"
+    # M9.7: the topic switch reaches the reranker too, as the bare question.
+    assert build_native_rerank_query(question=question, prior_messages=OLD_TURN) == question
 
 
 def test_repeating_current_arabic_request_does_not_amplify_previous_wrong_answer():
@@ -50,6 +53,7 @@ def test_repeating_current_arabic_request_does_not_amplify_previous_wrong_answer
     assert query == f"user: {ARABIC_EXAM}"
     assert query.count(ARABIC_EXAM) == 1
     assert "billion" not in query
+    assert build_native_rerank_query(question=ARABIC_EXAM, prior_messages=history) == ARABIC_EXAM
 
 
 @pytest.mark.parametrize("question", [
@@ -65,6 +69,11 @@ def test_real_referential_followup_retains_nearest_user_topic_without_assistant_
     assert WHO_QUESTION not in query
     assert "FALSE_CLAIM" not in query
     assert "incurable" not in query
+    # M9.7: the reranker reads the same user anchor, unlabelled, then the question.
+    rerank = build_native_rerank_query(question=question, prior_messages=history)
+    assert rerank == f"{topic}\n{question}"
+    assert "user:" not in rerank and "prior_user_topic:" not in rerank
+    assert WHO_QUESTION not in rerank and "FALSE_CLAIM" not in rerank
 
 
 def test_referential_chain_skips_prior_reference_only_questions_and_repeated_current_turn():
@@ -83,6 +92,7 @@ def test_orphan_reference_never_promotes_an_assistant_answer_to_authoritative_se
     question = "What causes it?"
     query = build_native_retrieval_query(question=question, prior_messages=(("assistant", WHO_ANSWER),))
     assert query == f"user: {question}"
+    assert build_native_rerank_query(question=question, prior_messages=(("assistant", WHO_ANSWER),)) == question
 
 
 def test_followup_anchor_is_bounded_without_clipping_the_current_question():
@@ -92,6 +102,9 @@ def test_followup_anchor_is_bounded_without_clipping_the_current_question():
     assert query.endswith(f"user: {question}")
     assert "Explain myopia" in query
     assert len(query) <= 320
+    rerank = build_native_rerank_query(question=question, prior_messages=(("user", topic),))
+    assert rerank.endswith(f"\n{question}") and rerank.startswith("Explain myopia")
+    assert len(rerank) <= 256 + 1 + len(question)
 
 
 def test_standalone_topic_switch_does_not_spend_optional_rewrite_call():
@@ -103,6 +116,7 @@ def test_standalone_topic_switch_does_not_spend_optional_rewrite_call():
     assert query == f"user: {ARABIC_EXAM}"
     assert status == "deterministic_baseline"
     rewriter.rewrite.assert_not_called()
+    assert build_native_rerank_query(question=ARABIC_EXAM, prior_messages=OLD_TURN) == ARABIC_EXAM
 
 
 def test_failed_optional_rewrite_keeps_bounded_user_anchor_and_current_question():

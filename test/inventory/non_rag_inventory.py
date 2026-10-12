@@ -925,6 +925,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_cli_early_return_has_no_cache_or_dispatch",
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_mode_refuses_partial_or_combined_arguments_before_reading_anything",
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_capture_bindings_must_be_unique_case_id_path_pairs",
+        "test/tools/test_evaluate_chunk_reranking.py::test_runtime_parity_replay_reranks_on_the_bare_question_construction",
     ),
     "tools/setup_langgraph_memory.py:main": (
         "test/tools/test_setup_langgraph_memory.py::test_default_mode_only_verifies_and_never_installs",
@@ -1400,6 +1401,32 @@ AUTHORED_BEHAVIOR_TESTS.update({
     ),
     "scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare": (
         "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used",
+        "test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker",
+    ),
+    # M9.7 (MVP-2.3): the reranker reads the student's bare question.
+    "scr/stores/library/retrieval_context.py:build_native_rerank_query": (
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_bounds_and_validation",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_keeps_the_question_once_at_the_bound",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_refuses_invalid_input",
+        "test/scr/stores/library/test_native_topic_switch.py::test_standalone_new_intent_is_not_outvoted_by_prior_who_question",
+        "test/scr/stores/library/test_native_topic_switch.py::test_real_referential_followup_retains_nearest_user_topic_without_assistant_claims",
+    ),
+    "scr/stores/library/retrieval_context.py:AuthorizedLibraryRetrievalService.retrieve": (
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_refuses_an_invalid_rerank_query_before_any_lease",
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_without_a_rerank_query_reranks_the_search_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_capture_binds_the_search_query_and_the_reranker_query_separately",
+    ),
+    "tools/evaluate_semantic_chunking.py:evaluation_rerank_query": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels",
+    ),
+    "tools/evaluate_semantic_chunking.py:load_signed_retrieval_rerank_capture": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_binds_runtime_query_revisions_and_candidate_identity",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v1_is_refused_as_predating_bare_question_reranking",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v2_without_a_rerank_query_hash_is_refused",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_refuses_a_rerank_query_hash_that_does_not_match_the_runtime",
     ),
     "scr/integrations/raven_job_service.py:_native_answer_decision": (
         "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_for_outside_sources",

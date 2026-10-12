@@ -14,7 +14,7 @@ import json
 import math
 from pathlib import Path
 
-from tools.evaluate_semantic_chunking import CACHE, ROOT, _QUERY_MODES, case_slice_metrics, evaluation_query, load_signed_retrieval_rerank_capture, signed_capture_summary
+from tools.evaluate_semantic_chunking import CACHE, ROOT, RERANK_QUERY_CONSTRUCTION, _QUERY_MODES, case_slice_metrics, evaluation_query, evaluation_rerank_query, load_signed_retrieval_rerank_capture, signed_capture_summary
 
 
 def _metrics(rows):
@@ -97,7 +97,8 @@ def propose_calibration(*, dataset_path: Path, evidence_path: Path, captures: di
     dataset_raw, evidence_raw = _bounded_input(dataset_path), _bounded_input(evidence_path)
     dataset_sha = sha256(dataset_raw).hexdigest()
     positive, negative = validate_development_evidence(evidence_raw,
-        {"development_dataset_sha256": dataset_sha}, dataset_bytes=dataset_raw)
+        {"development_dataset_sha256": dataset_sha, "rerank_query_construction": RERANK_QUERY_CONSTRUCTION},
+        dataset_bytes=dataset_raw)
     dataset, evidence = _strict_json(dataset_raw), _strict_json(evidence_raw)
     observed = {case["id"]: case for case in evidence["cases"]}
     if set(captures) != set(observed):
@@ -111,9 +112,15 @@ def propose_calibration(*, dataset_path: Path, evidence_path: Path, captures: di
             raise ValueError("calibration requires known development questions, never validation")
         capture_raw = _bounded_input(captures[case_id])
         _strict_json(capture_raw)  # reject duplicate keys before shared structural validation
-        capture = load_signed_retrieval_rerank_capture(captures[case_id], query=evaluation_query(question, mode="runtime_parity"))
+        capture = load_signed_retrieval_rerank_capture(
+            captures[case_id], query=evaluation_query(question, mode="runtime_parity"),
+            rerank_query=evaluation_rerank_query(question, mode="runtime_parity"),
+        )
         if case["prompt_sha256"] != capture.query_sha256:
             raise ValueError("calibration query hash does not match capture")
+        # The scores are only meaningful for the text the reranker read (M9.7).
+        if observed[case_id]["rerank_prompt_sha256"] != capture.rerank_query_sha256:
+            raise ValueError("calibration rerank query hash does not match capture")
         scored = {(row["resource_id"], row["version_id"], row["chunk_index"]): row for row in observed[case_id]["candidates"]}
         if len(capture.candidates) != len(scored):
             raise ValueError("calibration capture candidate set differs from evidence")
@@ -133,6 +140,7 @@ def propose_calibration(*, dataset_path: Path, evidence_path: Path, captures: di
         "capture_sha256_by_case": capture_hashes, "chunk_policy_sha256": expected_policy_sha256,
         "extraction_manifest_sha256": sorted(manifests), "embedding_revision": evidence["embedding_revision"],
         "model_revision": evidence["model_revision"], "transform": "sigmoid-v1",
+        "rerank_query_construction": RERANK_QUERY_CONSTRUCTION,
         "positive_count": len(positive), "negative_count": len(negative)}
     if positive and negative and max(negative) < min(positive):
         # Choosing the positive boundary avoids rounding a midpoint down onto
@@ -207,7 +215,10 @@ def main():
             question = questions_by_id[args.capture_question_id]
         except KeyError:
             parser.error("--capture-question-id is not a frozen source-anchored question")
-        capture = load_signed_retrieval_rerank_capture(Path(args.signed_capture), query=evaluation_query(question, mode="runtime_parity"))
+        capture = load_signed_retrieval_rerank_capture(
+            Path(args.signed_capture), query=evaluation_query(question, mode="runtime_parity"),
+            rerank_query=evaluation_rerank_query(question, mode="runtime_parity"),
+        )
         print(json.dumps(signed_capture_summary(capture), sort_keys=True), flush=True)
         return
     # Historical replay alone depends on the selected-policy cache.  A signed
@@ -238,7 +249,11 @@ def main():
         texts = [chunk["metadata"].get("retrieval_text", chunk["text"]) for chunk in chunks]
         rows = []
         for question in questions:
-            query = evaluation_query(question, mode=args.query_mode)
+            # The reranker reads the bare-question construction (M9.7).  In
+            # ``historical_raw`` this is the historical key text unchanged; in
+            # ``runtime_parity`` the cache keys change, so a replay fails closed
+            # ("reranker cache is incomplete") until scores are re-captured.
+            query = evaluation_rerank_query(question, mode=args.query_mode)
             body = {"model": "bge-reranker-v2-m3", "query": query, "documents": texts}
             values = _cached_rerank(cache, body)
             order = sorted(values, key=lambda item: (-item["relevance_score"], item["index"]))

@@ -301,6 +301,47 @@ def test_capture_uses_one_request_local_reranker_revision() -> None:
     assert decision.capture_status == "not_captured_missing_embedding_revision"
     assert decision.capture_reranker_revision == "a" * 40
     assert decision.capture_candidates[0].raw_reranker_score == 0.3
+    # With no explicit reranker query, the reranker scored the search query.
+    assert decision.capture_query_sha256 == sha256(b"question").hexdigest()
+    assert decision.capture_rerank_query_sha256 == sha256(b"question").hexdigest()
+
+
+def test_capture_binds_the_search_query_and_the_reranker_query_separately() -> None:
+    """M9.7: the capture hashes what each stage actually read."""
+    candidate = _candidate()
+    source = _hit(candidate)
+    rerank_queries: list[str] = []
+
+    @dataclass(frozen=True)
+    class Result:
+        scores: tuple[float, ...]
+        model_revision: str
+
+    class Reranker:
+        def score(self, *_args):
+            raise AssertionError("capture must use the provenance-bearing single request")
+
+        def score_with_provenance(self, query, documents):
+            rerank_queries.append(query)
+            return Result((0.3,), "a" * 40)
+
+    management = _Management([candidate], [])
+    management.hits = [source]
+    search = _Search([source])
+    decision = AuthorizedLibraryRetrievalService(
+        management=management, search=search,
+        post_processor=BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+        )),
+    ).retrieve(actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})),
+        query="  user: ما وظيفة الشبكية؟ ", rerank_query=" ما وظيفة الشبكية؟  ", capture_retrieval=True)
+
+    assert search.kwargs["query"] == "user: ما وظيفة الشبكية؟"
+    assert rerank_queries == ["ما وظيفة الشبكية؟"]
+    assert decision.capture_query_sha256 == sha256("user: ما وظيفة الشبكية؟".encode()).hexdigest()
+    assert decision.capture_rerank_query_sha256 == sha256("ما وظيفة الشبكية؟".encode()).hexdigest()
+    assert decision.capture_query_sha256 != decision.capture_rerank_query_sha256
 
 
 def test_reranker_duplicate_point_ids_fail_closed_before_score_mapping() -> None:
@@ -1819,3 +1860,268 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     monkeypatch.setattr(module, "_outside_sources_instructions", lambda language: original(language) + " extra")
     changed_instruction = module.source_grounded_prompt_contract_evidence()
     assert changed_instruction["prompt_contract_sha256"] != before["prompt_contract_sha256"]
+
+
+
+# ---------------------------------------------------------------------------
+# M9.7 (MVP-2.3): the reranker reads the student's bare question.  The search
+# (embedding/Qdrant) query keeps its ``user:`` / ``prior_user_topic:`` labels;
+# the cross-encoder never sees them.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingReranker:
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def score(self, query, documents):
+        self.queries.append(query)
+        return [0.5 for _ in documents]
+
+    def score_with_provenance(self, query, documents):
+        raise AssertionError("the student path never captures")
+
+
+class _RecordingSearch:
+    def __init__(self, hits) -> None:
+        self.hits = hits
+        self.queries: list[str] = []
+
+    def search(self, **kwargs):
+        self.queries.append(kwargs["query"])
+        return self.hits
+
+
+def _native_rerank_fixture(*, rewriter=None, rewrite_policy=None):
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    native_selection = NativeLibrarySelection.from_values(
+        course_ref="course/" + "a" * 64, chapter_refs=["chapter:verified"],
+    )
+    base = _candidate()
+    candidate = LibrarySearchCandidate(
+        resource_id=base.resource_id, version_id=base.version_id,
+        course_ref=native_selection.course_ref, chapter_ref="chapter:verified", scope="public", lease=base.lease,
+    )
+    text = "Myopia is a refractive error of the eye."
+    hit = LibrarySearchHit(
+        id=uuid4(), score=0.9, collection_name="university_materials",
+        payload={
+            "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
+            "course_ref": native_selection.course_ref, "chapter_ref": "chapter:verified",
+            "chunk_index": 0, "page": 1, "text": text, "text_digest": sha256(text.encode("utf-8")).hexdigest(),
+        },
+    )
+
+    class Resolver:
+        def resolve_native_actor(self, **_kwargs):
+            return LibraryActor("student", frozenset(), frozenset({native_selection.course_ref}))
+
+    search = _RecordingSearch([hit])
+    reranker = _RecordingReranker()
+    assembler = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(
+            management=_Management([candidate], []), search=search,
+            post_processor=BoundedRetrievalPostProcessor(reranker=reranker, policy=RetrievalPostProcessingPolicy(
+                rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+            )),
+        ),
+        policy=RetrievalPolicy(max_context_tokens=2_000),
+        query_rewriter=rewriter,
+        query_rewrite_policy=rewrite_policy,
+    )
+
+    def prepare(question, prior_messages):
+        return assembler.prepare(
+            owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+            selection_json=native_selection.canonical_json, selection_digest=native_selection.digest,
+            selection_version=1, question=question, prior_messages=prior_messages,
+        )
+
+    return prepare, search, reranker
+
+
+def test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("ما وظيفة الشبكية؟", (("user", "أنا طالب طب."), ("assistant", "تم.")))
+
+    assert search.queries == ["user: ما وظيفة الشبكية؟"]
+    assert reranker.queries == ["ما وظيفة الشبكية؟"]
+    assert all("user:" not in query and "prior_user_topic:" not in query for query in reranker.queries)
+    # The prepared query is still the search query (the job's evidence).
+    assert prepared.query == "user: ما وظيفة الشبكية؟"
+    assert prepared.decision.post_processing_status == "reranked"
+
+
+def test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
+
+    assert search.queries == ["prior_user_topic: Tell me about myopia.\nuser: What causes this?"]
+    assert reranker.queries == ["Tell me about myopia.\nWhat causes this?"]
+    assert prepared.query_rewrite_status == "deterministic_baseline"
+
+
+class _FixedRewriter:
+    def __init__(self, result) -> None:
+        self.result = result
+
+    def rewrite(self, *, question, prior_messages):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.mark.parametrize(("rewriter", "status", "search_query", "rerank_query"), [
+    (_FixedRewriter("  myopia causes  "), "rewrite_used", "myopia causes", "myopia causes"),
+    (
+        _FixedRewriter(RuntimeError("rewrite failed")), "rewrite_fallback",
+        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
+        "Tell me about myopia.\nWhat causes this?",
+    ),
+    (
+        None, "rewrite_unavailable_fallback",
+        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
+        "Tell me about myopia.\nWhat causes this?",
+    ),
+], ids=["rewrite_used", "rewrite_fallback", "rewrite_unavailable_fallback"])
+def test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used(
+    rewriter, status: str, search_query: str, rerank_query: str,
+) -> None:
+    prepare, search, reranker = _native_rerank_fixture(
+        rewriter=rewriter, rewrite_policy=QueryRewritePolicy(enabled=True),
+    )
+
+    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
+
+    assert prepared.query_rewrite_status == status
+    assert search.queries == [search_query]
+    assert reranker.queries == [rerank_query]
+
+
+def test_a_clarification_reaches_neither_search_nor_the_reranker() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("What are its causes?", ())
+
+    assert prepared.terminal_outcome == "clarification"
+    assert search.queries == [] and reranker.queries == []
+
+
+def test_build_native_rerank_query_bounds_and_validation() -> None:
+    from scr.stores.library.retrieval_context import (
+        RERANK_QUERY_CONSTRUCTION,
+        build_native_rerank_query,
+        build_native_retrieval_query,
+    )
+
+    assert RERANK_QUERY_CONSTRUCTION == "bare-question-v1"
+    # A standalone question, with or without history, is the bare question.
+    assert build_native_rerank_query(question="  What is myopia?  ", prior_messages=()) == "What is myopia?"
+    assert build_native_rerank_query(
+        question="ما وظيفة الشبكية؟", prior_messages=(("user", "أنا طالب طب."),),
+    ) == "ما وظيفة الشبكية؟"
+    # An assistant answer never enters, even before a follow-up.
+    assert build_native_rerank_query(
+        question="What causes this?", prior_messages=(("assistant", "Myopia is wrong text."),),
+    ) == "What causes this?"
+    # The rewrite is used as given, stripped.
+    assert build_native_rerank_query(
+        question="What causes this?", prior_messages=(("user", "Tell me about myopia."),),
+        rewritten_query="  myopia causes ",
+    ) == "myopia causes"
+    # Constructed on its own, not by trimming the search query.
+    follow_up = dict(question="What causes this?", prior_messages=(("user", "Tell me about myopia."),))
+    assert build_native_rerank_query(**follow_up) != build_native_retrieval_query(**follow_up)
+
+
+@pytest.mark.parametrize("length", [1_994, 1_999, 2_000])
+def test_build_native_rerank_query_keeps_the_question_once_at_the_bound(length: int) -> None:
+    from scr.stores.library.retrieval_context import build_native_rerank_query
+
+    question = "q" * (length - len(" this")) + " this"
+    assert len(question) == length
+    result = build_native_rerank_query(question=question, prior_messages=(("user", "سياق " * 300),))
+    assert len(result) <= 2_000
+    assert result.count(question) == 1
+    assert result.endswith(question)
+    assert "user:" not in result and "prior_user_topic:" not in result
+    # Exact output, not only its shape: below the bound the anchor is kept,
+    # truncated to the room left after the question and its separator; at
+    # 1 999 that room is zero, so the bare question is returned (never a
+    # lone "\n" + question).
+    expected = {
+        1_994: "سياق " + "\n" + question,  # 2 000 - 1 994 - 1 = 5 characters of anchor
+        1_999: question,
+        2_000: question,
+    }[length]
+    assert result == expected
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(question="", prior_messages=()),
+    dict(question="   ", prior_messages=()),
+    dict(question=None, prior_messages=()),
+    dict(question=7, prior_messages=()),
+    dict(question="q" * 2_001, prior_messages=()),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query=""),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="   "),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="x" * 2_001),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="myopia\x00causes"),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query=7),
+])
+def test_build_native_rerank_query_refuses_invalid_input(kwargs) -> None:
+    from scr.stores.library.retrieval_context import build_native_rerank_query
+
+    with pytest.raises(LibraryConflict) as raised:
+        build_native_rerank_query(**kwargs)
+    # Refusals never carry student text.
+    assert "Myopia" not in str(raised.value) and "Why" not in str(raised.value)
+
+
+@pytest.mark.parametrize("rerank_query", ["", "  ", "x" * 2_001, 123])
+def test_retrieve_refuses_an_invalid_rerank_query_before_any_lease(rerank_query) -> None:
+    candidate = _candidate()
+    calls: list[str] = []
+
+    class Management(_Management):
+        def acquire_search_candidates(self, **kwargs):
+            calls.append("acquire")
+            return super().acquire_search_candidates(**kwargs)
+
+    class Actor:
+        @property
+        def owner_user_id(self):
+            calls.append("actor")
+            return "student"
+
+    with pytest.raises(LibraryConflict, match="library rerank query is invalid"):
+        AuthorizedLibraryRetrievalService(
+            management=Management([candidate], []), search=_Search([_hit(candidate)]),
+            post_processor=BoundedRetrievalPostProcessor(reranker=_RecordingReranker()),
+        ).retrieve(
+            actor=Actor(), selection=LibrarySelection("course/a", frozenset({"chapter/a"})),
+            query="user: question", rerank_query=rerank_query,
+        )
+    assert calls == []
+
+
+def test_retrieve_without_a_rerank_query_reranks_the_search_query() -> None:
+    candidate = _candidate()
+    reranker = _RecordingReranker()
+    search = _RecordingSearch([_hit(candidate)])
+    AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=search,
+        post_processor=BoundedRetrievalPostProcessor(reranker=reranker, policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+        )),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="  Explain anatomy  ",
+    )
+    assert search.queries == ["Explain anatomy"]
+    assert reranker.queries == ["Explain anatomy"]

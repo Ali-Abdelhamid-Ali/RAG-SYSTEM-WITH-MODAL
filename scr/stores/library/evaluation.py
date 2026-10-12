@@ -199,6 +199,8 @@ class RetrievalEvaluationExecution:
     capture_query_sha256: str | None = None
     capture_embedding_revision: str | None = None
     capture_reranker_revision: str | None = None
+    # The text the reranker scored (M9.7); differs from the search query.
+    capture_rerank_query_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
