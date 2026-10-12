@@ -15,6 +15,6 @@ setup(
         "websockets>=10,<17",
         "http-message-signatures>=2.0.1,<3.0",
         "requests>=2.31,<3.0",
-        "redis>=5,<7",
+        "redis>=5,<8",
     ],
 )

@@ -1148,3 +1148,39 @@ def test_a_broken_outside_sources_terminal_is_dropped(monkeypatch: pytest.Monkey
     valid = {"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"}
     assert events._safe_terminal_answer_metadata(valid) is not None
     assert events._safe_terminal_answer_metadata(valid | broken) is None
+
+
+@pytest.mark.parametrize("enabled", [None, 0, False, ""])
+def test_the_reconcile_cron_returns_at_once_while_the_bridge_is_off(
+    monkeypatch: pytest.MonkeyPatch, enabled: object
+) -> None:
+    """A disabled bridge (or one ``after_migrate`` switched off) never raises
+    every five minutes and never reads Raven messages or enqueues a job."""
+
+    events = _events(monkeypatch, user="Administrator")
+    if enabled is not None:
+        events.frappe.conf["raven_chat_bridge_enabled"] = enabled
+
+    def _must_not_run(*_args, **_kwargs):
+        raise AssertionError("a disabled bridge must not touch the schema, messages or queue")
+
+    monkeypatch.setattr(events, "require_message_handoff_custom_fields", _must_not_run)
+    events.frappe.get_all = _must_not_run
+    events.frappe.enqueue = _must_not_run
+
+    assert events.reconcile_pending_handoffs() is None
+
+
+def test_the_reconcile_cron_still_fails_closed_on_missing_fields_while_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _events(monkeypatch, user="Administrator")
+    events.frappe.conf["raven_chat_bridge_enabled"] = 1
+
+    def _missing() -> None:
+        raise ValueError("Raven Message rag_chat_handoff_state field is missing or invalid")
+
+    monkeypatch.setattr(events, "require_message_handoff_custom_fields", _missing)
+
+    with pytest.raises(ValueError, match="missing or invalid"):
+        events.reconcile_pending_handoffs()

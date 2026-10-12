@@ -898,7 +898,14 @@ def reconcile_pending_handoffs() -> None:
     Only bridge-marked pending messages are considered.  The normal ownership
     and source checks run again before each enqueue, so this does not inspect
     or route ordinary human Raven conversations.
+
+    A disabled bridge does nothing here, before any schema check: the job is
+    registered on every site the app is installed on, and with the bridge off
+    (or switched off by ``after_migrate`` after a provisioning error) it must
+    neither raise every five minutes nor send anything to the API.
     """
+    if not _feature_enabled():
+        return
     require_message_handoff_custom_fields()
     fields = ["name", "owner", "text", HANDOFF_CHANNEL_FIELD, HANDOFF_SOURCE_REVISION_FIELD]
     candidates = frappe.get_all(

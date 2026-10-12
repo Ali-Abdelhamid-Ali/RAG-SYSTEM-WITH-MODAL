@@ -312,6 +312,8 @@ if [ ! -f .isolated-raven-bridge-ready ]; then
   bench --site "$site" set-config raven_chat_stream_control_socket "/home/frappe/frappe-bench/sites/$site/private/raven-stream.sock"
   bench --site "$site" set-config raven_chat_stream_auth_ttl_seconds "$raven_stream_auth_ttl_seconds"
   bench --site "$site" set-config raven_chat_bridge_local_model medmo-8b-fp8
+  # Before install-app, so after_install already creates the patch-only state.
+  bench --site "$site" set-config --parse raven_chat_bridge_patch_features True
 
   if ! bench --site "$site" list-apps | awk '{print $1}' | grep -qxF raven_chat_bridge; then
     disk_gate "synthetic bridge installation"
@@ -352,6 +354,7 @@ bridge_python_files=(
   raven_chat_bridge/stream_relay.py
   raven_chat_bridge/timing.py
   raven_chat_bridge/ui_actions.py
+  raven_chat_bridge/raven_chat_bridge/__init__.py
 )
 bridge_source_changed=0
 for bridge_file in "${bridge_python_files[@]}"; do
@@ -376,8 +379,17 @@ fi
 # the app was first installed.  Verify/repair that idempotent schema on every
 # isolated startup, including the ready-marker recovery path, so a stale site
 # fails during bootstrap rather than when a student submits a message.
+#
+# This bench applies the Raven patches, so it opts in to the patch-only
+# selection fields and message actions (off by default, decision ق-O).
+# ``after_migrate`` never raises -- on a university site a provisioning error
+# disables the bridge instead of failing their migrate -- so the strict
+# ``provision_lifecycle_schema`` runs after it to keep this bootstrap
+# fail-fast.
 if grep -qxF raven_chat_bridge sites/apps.txt; then
+  bench --site "$site" set-config --parse raven_chat_bridge_patch_features True
   bench --site "$site" execute raven_chat_bridge.provisioning.after_migrate
+  bench --site "$site" execute raven_chat_bridge.provisioning.provision_lifecycle_schema
 fi
 
 # A container restart can leave the relay's known Unix socket in the named
