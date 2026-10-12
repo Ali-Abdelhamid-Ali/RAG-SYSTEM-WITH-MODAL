@@ -25,17 +25,18 @@
 #     RAG_SECRETS_DIR (mode 0600, outside any checkout): env files for the
 #     values the code reads from the environment, Compose secrets for files.
 #
-# KNOWN BLOCKER (code, not this file): the API and the dispatcher refuse
-# RAG_LIBRARY_ENABLED=true unless RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated
-# (scr/integrations/library_access.py `initialize_isolated_library_runtime`,
-# scr/integrations/raven_job_service.py `compose_native_library_context`).
-# Until that gate accepts `production`, the api and the dispatcher raise at
-# startup and crash-loop (restart: unless-stopped), so the stack does not
-# start.  The fix is that code task -- never `isolated`, never the insecure
-# same-host HTTP switch, never RAG_LIBRARY_ENABLED=false.  RUNBOOK.md §0 lists
-# it (O1); §2.7 gates `up -d` on it (`o1_closed`); and
-# test/infrastructure/production/test_compose.py pins it with a strict xfail
-# that XPASSes, and so fails, the moment the gate accepts this environment.
+# Library gate: the API and the dispatcher mount the library under
+# RAVEN_SERVICE_AUTH_ENVIRONMENT=production only with everything this file sets
+# below -- RAVEN_SERVICE_AUTH_MODE=signed, the authority, keyring and replay
+# Redis, RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP "false", and HTTPS
+# for both bridge URLs (scr/integrations/library_access.py
+# `require_library_deployment_environment`, shared by
+# `initialize_isolated_library_runtime` and raven_job_service.py
+# `compose_native_library_context`; B5 closed the former blocker O1).  Never
+# work around a refusal with `isolated`, the insecure same-host HTTP switch or
+# RAG_LIBRARY_ENABLED=false.  test/infrastructure/production/test_compose.py
+# probes the gate with this file's values, and RUNBOOK.md §2.7 refuses `up -d`
+# on a release older than that gate (`library_gate_ready`).
 name: rag-assistant
 
 # ---------------------------------------------------------------------------

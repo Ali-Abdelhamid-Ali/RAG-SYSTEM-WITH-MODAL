@@ -22,6 +22,7 @@ from scr.integrations.library_access import (
     LibraryIdentityUnavailable,
     RavenLibraryIdentityResolver,
     initialize_isolated_library_runtime,
+    require_library_deployment_environment,
 )
 from scr.shared.service_auth import ServiceAuthSettings
 from scr.stores.library.contracts import canonical_course_ref
@@ -347,15 +348,128 @@ def test_library_runtime_requires_an_explicit_isolated_storage_root(
     assert isinstance(runtime.identity_resolver, RavenLibraryIdentityResolver)
 
 
-def test_library_runtime_rejects_a_non_isolated_or_unspecified_root(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    app = _app()
-    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
-    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "production")
+_IDENTITY_URL = "https://raven.example.invalid/api/method/raven_chat_bridge.native_reader.library_identity"
+_CALLBACK_URL = "https://raven.example.invalid/api/method/raven_chat_bridge.events.deliver_job_result"
 
-    with pytest.raises(RuntimeError, match="isolated"):
+
+def _signed_production_environment(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    """A complete signed production library deployment (synthetic values only)."""
+
+    _library_environment(monkeypatch, tmp_path)
+    for name, value in {
+        "RAVEN_SERVICE_AUTH_ENVIRONMENT": "production",
+        "RAVEN_SERVICE_AUTH_MODE": "signed",
+        "RAVEN_SERVICE_AUTH_AUTHORITY": "rag-api.example.invalid:8443",
+        "RAVEN_SERVICE_AUTH_KEYRING_FILE": "/run/rag-secrets/api-runtime.json",
+        "RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL": "redis://auth-replay:6379/0",
+        "RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP": "false",
+        "RAVEN_BRIDGE_CALLBACK_URL": _CALLBACK_URL,
+        "RAVEN_LIBRARY_IDENTITY_URL": _IDENTITY_URL,
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_the_gate_accepts_a_complete_signed_production_deployment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _signed_production_environment(monkeypatch, tmp_path)
+    assert require_library_deployment_environment() == "production"
+    # An absent plain-HTTP switch is as good as the literal "false".
+    monkeypatch.delenv("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP")
+    assert require_library_deployment_environment() == "production"
+
+
+def test_the_gate_still_accepts_isolated_with_nothing_else_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    # Unchanged isolated behaviour: no production precondition applies to it,
+    # including the private plain-HTTP bridge transport.
+    _signed_production_environment(monkeypatch, tmp_path)
+    for name in (
+        "RAVEN_SERVICE_AUTH_MODE",
+        "RAVEN_SERVICE_AUTH_AUTHORITY",
+        "RAVEN_SERVICE_AUTH_KEYRING_FILE",
+        "RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL",
+        "RAVEN_BRIDGE_CALLBACK_URL",
+    ):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "true")
+    monkeypatch.setenv(
+        "RAVEN_LIBRARY_IDENTITY_URL",
+        "http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity",
+    )
+    assert require_library_deployment_environment() == "isolated"
+
+
+@pytest.mark.parametrize("environment", ["", "development", "staging", "Isolated-ish"])
+def test_the_gate_refuses_any_environment_but_isolated_or_production(
+    environment: str, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _signed_production_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", environment)
+    with pytest.raises(RuntimeError, match="isolated or signed production deployment"):
+        require_library_deployment_environment()
+    with pytest.raises(RuntimeError, match="isolated or signed production deployment"):
+        initialize_isolated_library_runtime(_app())
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "message"),
+    [
+        ("RAVEN_SERVICE_AUTH_MODE", None, "RAVEN_SERVICE_AUTH_MODE"),
+        ("RAVEN_SERVICE_AUTH_MODE", "development", "RAVEN_SERVICE_AUTH_MODE=signed"),
+        ("RAVEN_SERVICE_AUTH_MODE", "unsigned", "RAVEN_SERVICE_AUTH_MODE=signed"),
+        ("RAVEN_SERVICE_AUTH_AUTHORITY", None, "RAVEN_SERVICE_AUTH_AUTHORITY"),
+        ("RAVEN_SERVICE_AUTH_KEYRING_FILE", None, "RAVEN_SERVICE_AUTH_KEYRING_FILE"),
+        ("RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL", " ", "RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL"),
+        ("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "true", "ALLOW_INSECURE_SAME_HOST_HTTP"),
+        ("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "yes", "ALLOW_INSECURE_SAME_HOST_HTTP"),
+        ("RAVEN_BRIDGE_CALLBACK_URL", None, "RAVEN_BRIDGE_CALLBACK_URL"),
+        (
+            "RAVEN_BRIDGE_CALLBACK_URL",
+            "http://raven-bridge:8000/api/method/raven_chat_bridge.events.deliver_job_result",
+            "HTTPS RAVEN_BRIDGE_CALLBACK_URL",
+        ),
+        ("RAVEN_LIBRARY_IDENTITY_URL", None, "RAVEN_LIBRARY_IDENTITY_URL"),
+        (
+            "RAVEN_LIBRARY_IDENTITY_URL",
+            "http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity",
+            "HTTPS RAVEN_LIBRARY_IDENTITY_URL",
+        ),
+    ],
+)
+def test_the_gate_refuses_production_without_every_signed_precondition(
+    name: str, value: str | None, message: str, monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _signed_production_environment(monkeypatch, tmp_path)
+    if value is None:
+        monkeypatch.delenv(name)
+    else:
+        monkeypatch.setenv(name, value)
+    with pytest.raises(RuntimeError, match=message):
+        require_library_deployment_environment()
+    # The API mounts nothing, before any root, session or identity work.
+    app = _app()
+    with pytest.raises(RuntimeError, match=message):
         initialize_isolated_library_runtime(app)
+    assert getattr(app.state, "rag_library_runtime", None) is None
+
+
+def test_the_dispatcher_shares_the_same_gate(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    _signed_production_environment(monkeypatch, tmp_path)
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_MODE", "development")
+    with pytest.raises(RuntimeError, match="RAVEN_SERVICE_AUTH_MODE=signed"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "development")
+    with pytest.raises(RuntimeError, match="isolated or signed production deployment"):
+        jobs.compose_native_library_context(
+            session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+        )
 
 
 def test_library_runtime_refuses_to_mount_without_a_configured_identity_source(

@@ -635,8 +635,67 @@ def _cache_seconds(value: str) -> float:
     return parsed
 
 
+# Every name a signed production library deployment must set explicitly.  The
+# service-auth defaults (mode ``signed``, environment ``production``) are not
+# accepted as a substitute: the library is mounted only by an explicit choice.
+_PRODUCTION_REQUIRED_SETTINGS = (
+    "RAVEN_SERVICE_AUTH_MODE",
+    "RAVEN_SERVICE_AUTH_AUTHORITY",
+    "RAVEN_SERVICE_AUTH_KEYRING_FILE",
+    "RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL",
+    "RAVEN_BRIDGE_CALLBACK_URL",
+    "RAVEN_LIBRARY_IDENTITY_URL",
+)
+
+
+def require_library_deployment_environment() -> str:
+    """Refuse a library runtime outside an isolated or signed production deployment.
+
+    The one gate shared by the API (``initialize_isolated_library_runtime``)
+    and the dispatcher (``compose_native_library_context``), so the two
+    processes can never disagree about where the library may mount.
+
+    ``isolated`` is accepted exactly as before.  ``production`` is accepted
+    only with every guarantee the isolated stack gets from its own transport,
+    stated here instead of assumed: explicit signed service auth, no
+    same-host plain-HTTP allowance, and HTTPS for both outbound bridge calls
+    (the result callback and the identity method).  ``development`` and any
+    other value are refused.  No value is ever echoed into the message.
+    """
+
+    environment = os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower()
+    if environment == "isolated":
+        return environment
+    if environment != "production":
+        raise RuntimeError(
+            "RAG library runtime is limited to an explicitly isolated or signed production deployment"
+        )
+    missing = [name for name in _PRODUCTION_REQUIRED_SETTINGS if not os.getenv(name, "").strip()]
+    if missing:
+        raise RuntimeError(
+            "RAG library runtime in production requires " + ", ".join(missing)
+        )
+    if os.getenv("RAVEN_SERVICE_AUTH_MODE", "").strip().lower() != "signed":
+        raise RuntimeError("RAG library runtime in production requires RAVEN_SERVICE_AUTH_MODE=signed")
+    # Stricter than the service-auth parser, which reads anything but "true"
+    # as off: in production only an absent value or the literal "false" is
+    # accepted, so a typo can never be mistaken for a decision.
+    allow_http = os.getenv("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "").strip().lower()
+    if allow_http not in {"", "false"}:
+        raise RuntimeError(
+            "RAG library runtime in production refuses RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP"
+        )
+    for name in ("RAVEN_BRIDGE_CALLBACK_URL", "RAVEN_LIBRARY_IDENTITY_URL"):
+        parsed = urlsplit(os.getenv(name, "").strip())
+        # The private ``http://raven-bridge`` exception both clients allow is
+        # an isolated-stack transport; production has no such service.
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise RuntimeError(f"RAG library runtime in production requires an HTTPS {name}")
+    return environment
+
+
 def initialize_isolated_library_runtime(app: Any) -> IsolatedLibraryRuntime | None:
-    """Install library ports only for an explicit isolated storage deployment.
+    """Install library ports only for an explicit isolated or signed production deployment.
 
     The ordinary Raven app continues without a library runtime unless this
     dedicated flag and original-store root are configured.  That avoids a
@@ -649,8 +708,7 @@ def initialize_isolated_library_runtime(app: Any) -> IsolatedLibraryRuntime | No
     if not library_runtime_enabled_from_environment():
         app.state.rag_library_runtime = None
         return None
-    if os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower() != "isolated":
-        raise RuntimeError("RAG library runtime is limited to an explicitly isolated deployment")
+    require_library_deployment_environment()
     root_value = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
     root = Path(root_value)
     if not root_value or not root.is_absolute() or not root.is_dir():

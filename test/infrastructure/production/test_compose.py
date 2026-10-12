@@ -16,10 +16,10 @@ it) and prove, without Docker, a network or any runtime env file:
   no plain-HTTP allowance, no ``raven.localhost``), checked through the
   gateway's own settings validator as well;
 * no secret value is written in the Compose file or the tracked examples;
-* the API and dispatcher environment passes the delivery validator, and the
-  known blocker O1 (the library gate accepts only ``isolated``) is pinned by a
-  strict xfail, so fixing the gate fails this file until RUNBOOK.md §0 and its
-  preflight are updated;
+* the API and dispatcher environment passes the delivery validator and the
+  library gate (``require_library_deployment_environment``, B5, which closed
+  O1), and RUNBOOK.md's ``library_gate_ready`` preflight greps for the gate
+  the code really has;
 * RUNBOOK.md's commands match the code and the Compose file: the Alembic
   version table, no hard-coded database name or API port, a DOCKER-USER rule
   that cannot drop the bench's replies, host-protection rules that come first,
@@ -407,8 +407,9 @@ def _probe_the_library_gate(service: str, monkeypatch: pytest.MonkeyPatch, tmp_p
 
 @pytest.mark.parametrize("service", ["api", "dispatcher"])
 def test_the_gate_probe_is_not_vacuous(service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    # Control for the xfail below: with the one value the gate accepts today,
-    # the probe reaches the step after it.  Only the environment differs.
+    # Control for the production test below: with ``isolated`` the probe
+    # reaches the step after the gate too, so a probe that never reached it
+    # (a broken stub, a moved first step) cannot pass either test vacuously.
     real_setenv = monkeypatch.setenv
 
     def setenv(name: str, value: str, prepend: str | None = None) -> None:
@@ -421,15 +422,6 @@ def test_the_gate_probe_is_not_vacuous(service: str, monkeypatch: pytest.MonkeyP
         _probe_the_library_gate(service, monkeypatch, tmp_path)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RuntimeError,
-    reason=(
-        "O1 (RUNBOOK.md §0): the library gate in library_access.py and raven_job_service.py accepts only "
-        "RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated, so the production api and dispatcher crash-loop.  When this "
-        "XPASSes, remove O1, the §0 warning and the o1_closed preflight (§2.7, §4, §6), and this marker."
-    ),
-)
 @pytest.mark.parametrize("service", ["api", "dispatcher"])
 def test_the_library_gate_accepts_this_production_environment(
     service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -438,22 +430,49 @@ def test_the_library_gate_accepts_this_production_environment(
         _probe_the_library_gate(service, monkeypatch, tmp_path)
 
 
-def test_the_runbook_preflight_greps_the_gate_messages_the_code_raises() -> None:
-    # o1_closed (§2.7) refuses `up -d` while these strings are in the code.  If
-    # the code rewords them without fixing the gate, the preflight would pass
-    # silently; so each string must be one the gate still raises.
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("RAVEN_SERVICE_AUTH_MODE", "development"),
+        ("RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP", "true"),
+        ("RAVEN_SERVICE_AUTH_ENVIRONMENT", "development"),
+    ],
+)
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_library_gate_refuses_this_environment_weakened(
+    service: str, name: str, value: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The same probe, one value weakened: the gate stops it before the next step,
+    # so the production test above passes because of what this file sets.
+    real_setenv = monkeypatch.setenv
+
+    def setenv(variable: str, setting: str, prepend: str | None = None) -> None:
+        real_setenv(variable, value if variable == name else setting, prepend)
+
+    monkeypatch.setattr(monkeypatch, "setenv", setenv)
+    with pytest.raises(RuntimeError):
+        _probe_the_library_gate(service, monkeypatch, tmp_path)
+
+
+def test_the_runbook_preflight_greps_for_the_gate_the_code_has() -> None:
+    # library_gate_ready (§2.7) refuses `up -d` on a release older than the
+    # production library gate.  If the code renamed the gate, the preflight
+    # would refuse a good release; so each probe must be text the code has.
     probes = {
-        "library_access.py": "limited to an explicitly isolated deployment",
-        "raven_job_service.py": "requires explicit isolated configuration",
+        "library_access.py": "def require_library_deployment_environment",
+        "raven_job_service.py": "require_library_deployment_environment()",
     }
-    for module, message in probes.items():
-        assert f"grep -q '{message}' \"$s/{module}\"" in _RUNBOOK, module
-        assert message in (_ROOT / "scr" / "integrations" / module).read_text(encoding="utf-8"), module
-    assert "o1_closed && dc up -d" in _BASH_BLOCKS
-    # A bare whole-stack `up -d` would start the crash-looping services anyway.
+    for module, needle in probes.items():
+        assert f"grep -q '{needle}' \"$s/{module}\"" in _RUNBOOK, module
+        assert needle in (_ROOT / "scr" / "integrations" / module).read_text(encoding="utf-8"), module
+    assert "library_gate_ready && dc up -d" in _BASH_BLOCKS
+    # A bare whole-stack `up -d` would skip the preflight.
     assert re.search(r"^dc up -d\s*(#|$)", _BASH_BLOCKS, re.MULTILINE) is None
     # The upgrade (§4) and the rollback (§6) steps go through the same preflight.
-    assert _RUNBOOK.count("`o1_closed && dc up -d` (§2.7)") == 2
+    assert _RUNBOOK.count("`library_gate_ready && dc up -d` (§2.7)") == 2
+    # The closed blocker's crash-loop warning and its old preflight are gone.
+    assert "o1_closed" not in _RUNBOOK
+    assert "| O1 |" not in _RUNBOOK
 
 
 def test_the_runbook_reads_the_alembic_version_table_the_migrations_write() -> None:
