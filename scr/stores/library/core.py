@@ -7,7 +7,8 @@ from hashlib import sha256
 import json
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from scr.DB.models.rag_library import (
@@ -22,7 +23,7 @@ from .contracts import (
     SourceVersionDraft, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
     validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
-    is_lms_source_key, is_lms_course_ref, LMS_SOURCE_SYSTEM,
+    is_lms_source_key, is_lms_course_ref, LMS_SOURCE_SYSTEM, ACADEMIC_SNAPSHOT_SOURCE_SYSTEM,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -105,8 +106,14 @@ class LibraryRepository:
         )
         if existing is not None:
             # An LMS node's title follows the LMS (T11): a renamed lesson is
-            # the same lesson, and nothing a grant or a resource is bound to
-            # reads the title.  Every other importer's title stays identity.
+            # the same lesson, and no grant, placement or authorization
+            # decision reads the title.  It is not inert, though: the claimed
+            # index context copies ``_lesson_title``/``_course_title`` into
+            # the Qdrant payload and the prompt, so chunks indexed before a
+            # rename keep the old title until they are reindexed.  The
+            # importer reports every renamed node (``LmsImportSummary.retitled``)
+            # so the sync (T12) can decide that reindex.  Every other
+            # importer's title stays identity.
             lms_owned = node.source_system == LMS_SOURCE_SYSTEM
             if (existing.local_alias, existing.kind, existing.parent_id, existing.course_ref, existing.course_source_id, existing.study_level, existing.semester_ref) != (
                 node.local_alias, node.kind, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
@@ -143,8 +150,17 @@ class LibraryRepository:
             study_level=node.study_level, semester_ref=node.semester_ref, sort_order=node.sort_order,
             source_modified=_naive_utc(node.source_modified), source_digest=node.source_digest, lms_course_ref=node.lms_course_ref,
         )
-        self._session.add(created)
-        self._session.flush()
+        # The lookups above lock only rows that already exist, so two
+        # transactions importing the same new node both reach this insert; the
+        # unique source identity and alias keys let one win.  The loser gets a
+        # ``LibraryConflict`` (its transaction stays usable: the savepoint is
+        # rolled back), never a raw ``IntegrityError``.
+        try:
+            with self._session.begin_nested():
+                self._session.add(created)
+                self._session.flush()
+        except IntegrityError as error:
+            raise LibraryConflict("academic node was imported concurrently") from error
         self._audit(actor, node_id=created.id, action="academic_node_imported")
         return created
 
@@ -152,8 +168,13 @@ class LibraryRepository:
         """Every node the LMS catalogue importer owns, locked for this transaction.
 
         The importer compares them with a complete catalogue to classify each
-        node as created, updated, unchanged, moved or missing.  Locking them
-        first keeps two concurrent imports from classifying the same rows.
+        node as created, updated, unchanged, moved or missing.  ``FOR UPDATE``
+        serialises two imports only over rows that already exist: on an empty
+        tree (or for nodes new to both) they both classify a node as new and
+        race on the insert, and ``import_academic_node`` turns the loser's
+        duplicate key into a ``LibraryConflict``, so its whole import is
+        rolled back and retried, never half-applied.  The ``lms_sync`` job is
+        expected to run one at a time; this is the backstop, not the design.
         """
         self._require_moderator(actor)
         return tuple(self._session.scalars(
@@ -163,31 +184,40 @@ class LibraryRepository:
 
     def link_lms_course(
         self, *, actor: LibraryActor, education_course_id: str, programs: tuple[str, ...], lms_course_ref: str,
-    ) -> tuple[int, int, int]:
+    ) -> tuple[int, int, tuple[str, ...]]:
         """Bind ``lms_course_ref`` to the programme course nodes of one Education Course.
 
         Decision ق-W: an LMS Course has one canonical node of its own; the
-        programme-scoped course nodes another importer created for the linked
-        Education ``Course`` keep their ``course_ref`` and only gain the LMS key,
-        so a student's programme grant reaches the LMS content.  A node is
-        matched by ``course_source_id`` (the Education Course name) and, when
-        ``programs`` is non-empty, by its programme (``source_context``).  The
-        key is identity: a node already bound to a different LMS Course is
-        counted as a conflict and left unchanged, never rebound.  Returns
-        ``(linked, unchanged, conflicts)``.
+        programme-scoped course nodes the academic snapshot importer
+        (``source_system == ACADEMIC_SNAPSHOT_SOURCE_SYSTEM``) created for the
+        linked Education ``Course`` keep their ``course_ref`` and only gain the
+        LMS key, so a student's programme grant reaches the LMS content.  A node
+        is matched by ``course_source_id`` (the Education Course name) **and**
+        by its programme (``source_context`` in ``programs``).  An empty
+        ``programs`` binds nothing: it is read as "no programme", never as
+        "every programme", because a wider match would widen what students of
+        unrelated programmes may read; the importer reports such a course.
+
+        The key is identity: a node already bound to a different LMS Course is
+        a conflict and left unchanged, never rebound.  There is no unlink here
+        (that needs a decision with an audit trail); the importer reports
+        stale links instead.  Returns ``(linked, unchanged, conflicts)`` where
+        ``conflicts`` are the ``local_alias`` of the conflicting nodes.
         """
         self._require_moderator(actor)
         self._require_text(education_course_id, "education course", 255)
         if not is_lms_course_ref(lms_course_ref):
             raise LibraryConflict("LMS course reference is invalid")
+        if not programs:
+            return 0, 0, ()
         statement = select(RagLibraryNode).where(
             RagLibraryNode.kind == "course",
-            RagLibraryNode.source_system != LMS_SOURCE_SYSTEM,
+            RagLibraryNode.source_system == ACADEMIC_SNAPSHOT_SOURCE_SYSTEM,
             RagLibraryNode.course_source_id == education_course_id,
+            RagLibraryNode.source_context.in_(programs),
         )
-        if programs:
-            statement = statement.where(RagLibraryNode.source_context.in_(programs))
-        linked = unchanged = conflicts = 0
+        linked = unchanged = 0
+        conflicts: list[str] = []
         for node in self._session.scalars(statement.order_by(RagLibraryNode.id).with_for_update()):
             if node.lms_course_ref is None:
                 node.lms_course_ref = lms_course_ref
@@ -196,10 +226,25 @@ class LibraryRepository:
             elif node.lms_course_ref == lms_course_ref:
                 unchanged += 1
             else:
-                conflicts += 1
+                conflicts.append(node.local_alias)
         if linked:
             self._session.flush()
-        return linked, unchanged, conflicts
+        return linked, unchanged, tuple(sorted(conflicts))
+
+    def list_lms_linked_course_nodes(self, *, actor: LibraryActor) -> tuple[RagLibraryNode, ...]:
+        """Every non-LMS course node that carries an LMS key, locked for this transaction.
+
+        The LMS importer checks each binding against the complete catalogue and
+        reports the ones the LMS no longer backs (``stale_education_links``).
+        """
+        self._require_moderator(actor)
+        return tuple(self._session.scalars(
+            select(RagLibraryNode).where(
+                RagLibraryNode.kind == "course",
+                RagLibraryNode.source_system != LMS_SOURCE_SYSTEM,
+                RagLibraryNode.lms_course_ref.is_not(None),
+            ).order_by(RagLibraryNode.id).with_for_update()
+        ))
 
     def create_resource(self, *, actor: LibraryActor, draft: ResourceDraft) -> RagLibraryResource:
         self._validate_draft(actor, draft)
@@ -1047,15 +1092,19 @@ class LibraryRepository:
     def _course_title(self, course_ref: str) -> str | None:
         """Display title of a resource's course, by programme or LMS key.
 
-        A programme-scoped ``course_ref`` names one course node; an LMS key
-        (``lms-course/...``) may be carried by one course node per programme
-        that lists the course, all with the LMS title, so the first by id is
-        as good as any.  Display only: never an authorization input.
+        A programme-scoped ``course_ref`` names one course node.  An LMS key
+        (``lms-course/...``) is the ``course_ref`` of exactly one canonical LMS
+        course node (decision ق-W) and is also carried, as ``lms_course_ref``,
+        by every programme course node linked to it, each with its own
+        programme title.  The node whose own ``course_ref`` is the key always
+        wins, so the title is the LMS title and the same for every job; the
+        ``id`` tie-break only orders programme nodes when no canonical node
+        exists.  Display only: never an authorization input.
         """
         node = self._session.scalar(select(RagLibraryNode).where(
             RagLibraryNode.kind == "course",
             or_(RagLibraryNode.course_ref == course_ref, RagLibraryNode.lms_course_ref == course_ref),
-        ).order_by(RagLibraryNode.id).limit(1))
+        ).order_by(case((RagLibraryNode.course_ref == course_ref, 0), else_=1), RagLibraryNode.id).limit(1))
         return None if node is None else (node.display_title or node.title)
 
     def get_claimed_cleanup_context(self, *, job_id: UUID, lease_fence: int) -> ClaimedCleanupContext:

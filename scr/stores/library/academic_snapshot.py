@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Iterable, Mapping
 
-from .contracts import AcademicNodeInput, LibraryConflict, canonical_course_ref
+from .contracts import ACADEMIC_SNAPSHOT_SOURCE_SYSTEM, AcademicNodeInput, LibraryConflict, canonical_course_ref
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +27,7 @@ def _alias(kind: str, *parts: str) -> str:
     return f"{kind}:{sha256('\x1f'.join(parts).encode()).hexdigest()}"
 
 
-def build_academic_nodes(rows: Iterable[Mapping[str, object]], *, source_system: str = "motc") -> AcademicSnapshotResult:
+def build_academic_nodes(rows: Iterable[Mapping[str, object]], *, source_system: str = ACADEMIC_SNAPSHOT_SOURCE_SYSTEM) -> AcademicSnapshotResult:
     """Build Program→level→semester→course→chapter nodes from exported rows.
 
     Required row fields: ``program_id``, ``program_title``,
@@ -120,6 +120,16 @@ def build_motc_academic_snapshot(
     attached only through an exact Course ``lms_course`` or explicit
     ``custom_lms_course`` value; neither a course name nor a program year is
     used as a substitute for a missing source link.
+
+    **Superseded for chapters by decision ق-W (M13).**  This adapter hangs an
+    LMS ``Course Chapter`` below the course node of *every* programme that
+    lists the course (``chapter_context`` per programme).  Since ق-W, LMS
+    chapters and lessons live once, below the canonical LMS course node that
+    ``lms_import.import_lms_catalog`` owns, and the programme course nodes only
+    gain its ``lms_course_ref``.  Running this adapter with ``course_chapters``
+    beside the LMS importer would show every chapter twice in a student's
+    tree.  It has no live caller; a future one must pass no chapters (or the
+    chapter rows must be dropped from it) before it runs next to the LMS sync.
     """
     titles = {
         _field(row, "name"): _optional(row.get("program_name")) or _field(row, "name")
@@ -179,7 +189,7 @@ def build_motc_academic_snapshot(
                 "chapter_title": _optional(chapter.get("title")) or _field(chapter, "name"),
                 "parent_curriculum_row_id": curriculum_id,
             })
-    tree = build_academic_nodes(flattened, source_system="motc")
+    tree = build_academic_nodes(flattened, source_system=ACADEMIC_SNAPSHOT_SOURCE_SYSTEM)
     return MotcAcademicSnapshotResult(tree.nodes, tuple(sorted(set((*tree.missing_parent_source_ids, *missing)))))
 
 

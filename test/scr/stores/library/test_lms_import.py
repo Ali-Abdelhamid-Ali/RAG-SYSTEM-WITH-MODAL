@@ -20,10 +20,12 @@ from scr.integrations.lms_contract import LmsCatalogPage, LmsNode
 from scr.stores.library.academic_import import import_academic_snapshot
 from scr.stores.library.academic_snapshot import build_academic_nodes
 from scr.stores.library.contracts import (
+    AcademicNodeInput,
     LibraryAccessDenied,
     LibraryActor,
     LibraryConflict,
     ResourceDraft,
+    canonical_course_ref,
     canonical_lms_course_ref,
 )
 from scr.stores.library.core import LibraryRepository
@@ -246,6 +248,10 @@ def test_an_unpublished_course_is_kept_and_its_old_chapters_and_lessons_are_miss
     assert summary.course == LmsKindCounts(updated=1)
     assert (summary.chapter, summary.lesson) == (LmsKindCounts(missing=2), LmsKindCounts(missing=3))
     assert [node.kind for node in summary.missing] == ["chapter", "chapter", "lesson", "lesson", "lesson"]
+    # The stored course itself is withdrawn with everything below it.
+    assert [(node.kind, node.name) for node in summary.withdraw] == [
+        ("course", "anatomy"), ("chapter", "ch1"), ("chapter", "ch2"), ("lesson", "l1"), ("lesson", "l2"), ("lesson", "l3"),
+    ]
 
 
 def test_a_moved_lesson_keeps_its_placement_and_is_reported(session) -> None:
@@ -255,6 +261,8 @@ def test_a_moved_lesson_keeps_its_placement_and_is_reported(session) -> None:
     assert summary.moved == (LmsNodeRef("lesson", "l1", lms_node_alias("lesson", "l1")),)
     assert summary.lesson == LmsKindCounts(unchanged=2)
     assert summary.missing == ()
+    # Still under its old chapter, so its resources must be withdrawn.
+    assert summary.withdraw == summary.moved
     assert _snapshot(_lms_rows(session)) == before
 
 
@@ -273,6 +281,7 @@ def test_a_moved_chapter_blocks_its_lessons_and_a_listed_orphan_is_skipped(sessi
     assert [ref.name for ref in summary.moved] == ["ch2", "l3"]
     assert summary.orphaned == (LmsNodeRef("lesson", "l9", lms_node_alias("lesson", "l9")),)
     assert summary.missing == ()
+    assert [(ref.kind, ref.name) for ref in summary.withdraw] == [("chapter", "ch2"), ("lesson", "l3")]
     rows = _lms_rows(session)
     assert rows[("chapter", "ch2")].parent_id == rows[("course", "anatomy")].id
     assert ("lesson", "l9") not in rows
@@ -294,7 +303,8 @@ def test_a_course_shared_by_two_programmes_is_one_node_and_links_both_programme_
     course_refs = {program: row.course_ref for program, row in programme_courses.items()}
 
     summary = _import(session, _tree(education_course="ANAT-101", programs=("MBBCh", "Dentistry")))
-    assert (summary.education_linked, summary.education_link_unchanged, summary.education_link_conflicts) == (2, 0, 0)
+    assert (summary.education_linked, summary.education_link_unchanged, summary.education_link_conflicts) == (2, 0, ())
+    assert summary.stale_education_links == ()
     assert session.scalar(select(func.count()).select_from(RagLibraryNode).where(
         RagLibraryNode.kind == "course", RagLibraryNode.lms_course_ref == ANATOMY, RagLibraryNode.source_system == "lms",
     )) == 1
@@ -311,8 +321,16 @@ def test_a_course_shared_by_two_programmes_is_one_node_and_links_both_programme_
     assert {program: row.course_ref for program, row in linked.items()} == course_refs
 
     again = _import(session, _tree(education_course="ANAT-101", programs=()))
-    # No programme filter: the third programme gains the key, the two keep it.
-    assert (again.education_linked, again.education_link_unchanged, again.education_link_conflicts) == (1, 2, 0)
+    # No programme is "no programme", never "every programme": nothing is
+    # linked, the course is reported, and the two links it no longer backs
+    # are stale.
+    assert (again.education_linked, again.education_link_unchanged, again.education_link_conflicts) == (0, 0, ())
+    assert again.unscoped_education_courses == (LmsNodeRef("course", "anatomy", lms_node_alias("course", "anatomy")),)
+    assert again.stale_education_links == tuple(sorted(
+        programme_courses[program].local_alias for program in ("MBBCh", "Dentistry")
+    ))
+    assert session.scalar(select(RagLibraryNode.lms_course_ref).where(
+        RagLibraryNode.id == programme_courses["Pharmacy"].id)) is None
 
 
 def test_a_programme_course_bound_to_another_lms_course_is_a_conflict_and_is_not_rebound(session) -> None:
@@ -321,10 +339,13 @@ def test_a_programme_course_bound_to_another_lms_course_is_a_conflict_and_is_not
              "course_title": "Anatomy", "study_level": 1, "semester_ref": "S1"}]
     import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
     session.commit()
-    _import(session, [_node("course", "old-anatomy", education_course="ANAT-101")])
-    summary = _import(session, _tree(education_course="ANAT-101"))
-    assert (summary.education_linked, summary.education_link_conflicts) == (0, 1)
+    _import(session, [_node("course", "old-anatomy", education_course="ANAT-101", programs=("MBBCh",))])
+    summary = _import(session, _tree(education_course="ANAT-101", programs=("MBBCh",)))
     programme = session.scalar(select(RagLibraryNode).where(RagLibraryNode.source_system == "motc", RagLibraryNode.kind == "course"))
+    # The conflicting node is named, not only counted; and since the
+    # catalogue no longer lists ``old-anatomy``, its link is stale too.
+    assert (summary.education_linked, summary.education_link_conflicts) == (0, (programme.local_alias,))
+    assert summary.stale_education_links == (programme.local_alias,)
     assert programme.lms_course_ref == canonical_lms_course_ref("old-anatomy")
 
 
@@ -350,6 +371,167 @@ def test_a_chapter_listed_under_an_unpublished_course_is_orphaned_not_imported(s
     assert summary.orphaned == (LmsNodeRef("chapter", "ch1", lms_node_alias("chapter", "ch1")),)
     assert summary.chapter == LmsKindCounts()
     assert ("chapter", "ch1") not in _lms_rows(session)
+    # First seen unpublished: no course node either.
+    assert summary.course == LmsKindCounts()
+    assert summary.unpublished_courses == (LmsNodeRef("course", "anatomy", lms_node_alias("course", "anatomy")),)
+    assert _lms_rows(session) == {}
+    assert summary.withdraw == ()
+
+
+def test_a_stored_chapter_listed_under_its_now_unpublished_course_is_missing_and_withdrawn(session) -> None:
+    _import(session, _tree())
+    summary = _import(session, [
+        _node("course", "anatomy", published=False), _node("chapter", "ch1", "anatomy", order=1),
+        _node("lesson", "l1", "ch1", order=1),
+    ])
+    ch1, l1 = LmsNodeRef("chapter", "ch1", lms_node_alias("chapter", "ch1")), LmsNodeRef("lesson", "l1", lms_node_alias("lesson", "l1"))
+    assert summary.orphaned == (ch1, l1)
+    assert ch1 in summary.missing and l1 in summary.missing
+    assert {ch1, l1} <= set(summary.withdraw)
+    assert (summary.chapter, summary.lesson) == (LmsKindCounts(missing=2), LmsKindCounts(missing=3))
+
+
+def test_a_stored_lesson_listed_below_an_unlisted_chapter_is_missing(session) -> None:
+    _import(session, _tree())
+    items = [node for node in _tree() if not (node.kind == "chapter" and node.name == "ch2")]
+    summary = _import(session, items)
+    l3 = LmsNodeRef("lesson", "l3", lms_node_alias("lesson", "l3"))
+    assert summary.orphaned == (l3,)
+    assert [(node.kind, node.name) for node in summary.missing] == [("chapter", "ch2"), ("lesson", "l3")]
+    assert summary.withdraw == summary.missing
+
+
+def test_a_course_first_seen_unpublished_creates_nothing_and_links_no_programme(session) -> None:
+    repository = LibraryRepository(session)
+    rows = [{"program_id": "MBBCh", "program_title": "Medicine", "curriculum_row_id": "PC-1", "course_id": "ANAT-101",
+             "course_title": "Anatomy", "study_level": 1, "semester_ref": "S1"}]
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
+    session.commit()
+    summary = _import(session, [_node("course", "anatomy", published=False, education_course="ANAT-101", programs=("MBBCh",))])
+    assert (summary.education_linked, summary.education_link_unchanged, summary.education_link_conflicts) == (0, 0, ())
+    assert summary.course == LmsKindCounts()
+    assert _lms_rows(session) == {}
+    programme = session.scalar(select(RagLibraryNode).where(RagLibraryNode.source_system == "motc", RagLibraryNode.kind == "course"))
+    assert programme.lms_course_ref is None
+
+
+def test_a_stored_course_that_is_unpublished_keeps_its_node_links_nothing_new_and_its_links_go_stale(session) -> None:
+    repository = LibraryRepository(session)
+    rows = [
+        {"program_id": program, "program_title": program, "curriculum_row_id": f"PC-{program}", "course_id": "ANAT-101",
+         "course_title": "Anatomy", "study_level": 1, "semester_ref": "S1"}
+        for program in ("MBBCh", "Dentistry")
+    ]
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
+    session.commit()
+    _import(session, _tree(education_course="ANAT-101", programs=("MBBCh",)))
+    summary = _import(session, [_node("course", "anatomy", published=False, education_course="ANAT-101", programs=("MBBCh", "Dentistry"))])
+    assert summary.education_linked == 0
+    programmes = {row.source_context: row for row in session.scalars(select(RagLibraryNode).where(
+        RagLibraryNode.source_system == "motc", RagLibraryNode.kind == "course"))}
+    assert programmes["Dentistry"].lms_course_ref is None
+    assert summary.stale_education_links == (programmes["MBBCh"].local_alias,)
+    assert ("course", "anatomy") in _lms_rows(session)
+
+
+def test_a_link_goes_stale_when_the_lms_course_drops_the_programme_or_the_education_course(session) -> None:
+    repository = LibraryRepository(session)
+    rows = [
+        {"program_id": program, "program_title": program, "curriculum_row_id": f"PC-{program}", "course_id": "ANAT-101",
+         "course_title": "Anatomy", "study_level": 1, "semester_ref": "S1"}
+        for program in ("MBBCh", "Dentistry")
+    ]
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
+    session.commit()
+    first = _import(session, _tree(education_course="ANAT-101", programs=("MBBCh", "Dentistry")))
+    assert (first.education_linked, first.stale_education_links) == (2, ())
+    programmes = {row.source_context: row.local_alias for row in session.scalars(select(RagLibraryNode).where(
+        RagLibraryNode.source_system == "motc", RagLibraryNode.kind == "course"))}
+    dropped = _import(session, _tree(education_course="ANAT-101", programs=("MBBCh",)))
+    assert (dropped.education_link_unchanged, dropped.stale_education_links) == (1, (programmes["Dentistry"],))
+    other = _import(session, _tree(education_course="ANAT-999", programs=("MBBCh", "Dentistry")))
+    assert other.stale_education_links == tuple(sorted(programmes.values()))
+    gone = _import(session, [])
+    assert gone.stale_education_links == tuple(sorted(programmes.values()))
+
+
+def test_link_lms_course_matches_only_academic_snapshot_programme_courses(session) -> None:
+    repository = LibraryRepository(session)
+    rows = [{"program_id": "MBBCh", "program_title": "Medicine", "curriculum_row_id": "PC-1", "course_id": "ANAT-101",
+             "course_title": "Anatomy", "study_level": 1, "semester_ref": "S1"}]
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
+    # Another importer's course node for the same Education Course and programme.
+    repository.import_academic_node(actor=MODERATOR, node=AcademicNodeInput(
+        source_system="local", source_id="ANAT-101", local_alias="local:course:anat-101", kind="course",
+        title="Anatomy (local)", source_context="MBBCh", course_ref=canonical_course_ref("local", 1, "S1", "ANAT-101"), course_source_id="ANAT-101",
+    ))
+    session.commit()
+    assert repository.link_lms_course(actor=MODERATOR, education_course_id="ANAT-101", programs=(), lms_course_ref=ANATOMY) == (0, 0, ())
+    assert repository.link_lms_course(actor=MODERATOR, education_course_id="ANAT-101", programs=("MBBCh",), lms_course_ref=ANATOMY) == (1, 0, ())
+    session.commit()
+    refs = {row.source_system: row.lms_course_ref for row in session.scalars(select(RagLibraryNode).where(RagLibraryNode.kind == "course"))}
+    assert refs == {"motc": ANATOMY, "local": None}
+
+
+def test_a_renamed_node_is_reported_retitled_and_an_order_change_is_not(session) -> None:
+    _import(session, _tree())
+    items = [
+        _node("course", "anatomy", title="Human Anatomy"),
+        _node("chapter", "ch1", "anatomy", order=5), _node("chapter", "ch2", "anatomy", order=2),
+        _node("lesson", "l1", "ch1", order=1, title="Upper limb"), _node("lesson", "l2", "ch1", order=2),
+        _node("lesson", "l3", "ch2", order=1),
+    ]
+    summary = _import(session, items)
+    assert [(ref.kind, ref.name) for ref in summary.retitled] == [("course", "anatomy"), ("lesson", "l1")]
+    assert summary.chapter == LmsKindCounts(updated=1, unchanged=1)
+    assert _import(session, items).retitled == ()
+
+
+def test_the_course_title_of_an_lms_key_is_the_canonical_lms_title(session) -> None:
+    repository = LibraryRepository(session)
+    rows = [
+        {"program_id": program, "program_title": program, "curriculum_row_id": f"PC-{program}", "course_id": "ANAT-101",
+         "course_title": f"Anatomy for {program}", "study_level": 1, "semester_ref": "S1"}
+        for program in ("MBBCh", "Dentistry")
+    ]
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes)
+    session.commit()
+    _import(session, _tree(education_course="ANAT-101", programs=("MBBCh", "Dentistry"), title="LMS Anatomy"))
+    repository = LibraryRepository(session)
+    assert {repository._course_title(ANATOMY) for _ in range(3)} == {"LMS Anatomy"}
+    programme = session.scalar(select(RagLibraryNode).where(
+        RagLibraryNode.source_system == "motc", RagLibraryNode.source_context == "Dentistry", RagLibraryNode.kind == "course"))
+    assert repository._course_title(programme.course_ref) == "Anatomy for Dentistry"
+
+
+def test_a_concurrent_insert_of_the_same_new_node_is_a_library_conflict(session, migrated_native_schema, monkeypatch) -> None:
+    """Both imports pass the existence check on a node new to both; the loser must get ``LibraryConflict``.
+
+    READ COMMITTED, as production (``scr/DB/database.py``): ``FOR UPDATE`` on
+    rows that do not exist yet takes no gap lock, so the two inserts race.
+    """
+    session = Session(migrated_native_schema.execution_options(isolation_level="READ COMMITTED"))
+    repository = LibraryRepository(session)
+    real_add = session.add
+    raced = []
+
+    def add(instance, *args, **kwargs):
+        if isinstance(instance, RagLibraryNode) and not raced:
+            raced.append(True)
+            with Session(migrated_native_schema) as other:
+                import_lms_catalog(repository=LibraryRepository(other), actor=MODERATOR, pages=_pages([_node("course", "anatomy")]))
+                other.commit()
+        return real_add(instance, *args, **kwargs)
+
+    monkeypatch.setattr(session, "add", add)
+    with pytest.raises(LibraryConflict, match="concurrently"):
+        import_lms_catalog(repository=repository, actor=MODERATOR, pages=_pages([_node("course", "anatomy")]))
+    # The savepoint was rolled back: the transaction is still usable.
+    try:
+        assert session.scalar(select(func.count()).select_from(RagLibraryNode).where(RagLibraryNode.source_system == "lms")) == 1
+    finally:
+        session.rollback()
+        session.close()
 
 
 def test_modified_timestamps_are_compared_in_utc(session) -> None:
