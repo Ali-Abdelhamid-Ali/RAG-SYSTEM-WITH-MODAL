@@ -13,6 +13,7 @@ from hashlib import sha256
 from html import unescape
 import logging
 import re
+import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import frappe
@@ -29,6 +30,13 @@ _MAX_HISTORY = 100
 _MAX_IDENTITY_LENGTH = 140
 _MAX_IDENTITY_ROLES = 64
 _MAX_IDENTITY_COURSES = 512
+# The dropped-name warning (B1b) fires on every identity read while a bad
+# ``LMS Enrollment`` row exists, i.e. on almost every question.  It is logged
+# once per distinct count per worker process per interval instead, so the
+# university's bench logs carry the signal without the noise.
+_DROPPED_WARNING_INTERVAL_SECONDS = 3600.0
+_DROPPED_WARNING_MAX_TRACKED = 64
+_dropped_warning_last: dict[int, float] = {}
 _MAX_NATIVE_IMAGE_BYTES = 10 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 
@@ -303,7 +311,7 @@ def library_identity(*, owner_user_id: str) -> dict:
     except Exception:  # noqa: BLE001 -- see above; nothing is logged, by design
         lms_course_ids = None
     else:
-        if dropped_lms_courses:
+        if dropped_lms_courses and _dropped_warning_due(dropped_lms_courses):
             _logger().warning(
                 "raven_library_identity_lms_course_ids_dropped count=%d", dropped_lms_courses
             )
@@ -322,6 +330,23 @@ def library_identity(*, owner_user_id: str) -> dict:
     if lms_course_ids is not None:
         identity["lms_course_ids"] = lms_course_ids
     return identity
+
+
+def _dropped_warning_due(count: int, *, now: float | None = None) -> bool:
+    """True when the dropped-name warning for ``count`` should be logged now.
+
+    Process-local and keyed only by the count (never an identity), so a
+    change in how many names are dropped is still reported at once.
+    """
+
+    moment = time.monotonic() if now is None else now
+    last = _dropped_warning_last.get(count)
+    if last is not None and moment - last < _DROPPED_WARNING_INTERVAL_SECONDS:
+        return False
+    if count not in _dropped_warning_last and len(_dropped_warning_last) >= _DROPPED_WARNING_MAX_TRACKED:
+        _dropped_warning_last.clear()
+    _dropped_warning_last[count] = moment
+    return True
 
 
 def _logger() -> logging.Logger:

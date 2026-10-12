@@ -587,6 +587,44 @@ def test_a_name_outside_the_contract_is_dropped_and_counted_without_the_name(
     assert "qz7" not in rendered and "student" not in rendered and "a" * 141 not in rendered
 
 
+def test_the_dropped_count_warning_is_rate_limited_per_count_and_interval(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """B1b review: one bad ``LMS Enrollment`` row must not log on every question."""
+
+    reader = _identity_reader(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(reader.time, "monotonic", lambda: clock[0])
+
+    def ask(enrollments: tuple[str, ...]) -> list[tuple]:
+        _identity_site(reader, lms_enrollments=enrollments, lms_courses=())
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG):
+            payload = reader.library_identity(owner_user_id="student@example.invalid")
+        assert payload["lms_course_ids"] == []
+        return [record.args for record in caplog.records if record.name.startswith("raven_chat_bridge")]
+
+    assert ask(("x\u2066y",)) == [(1,)]
+    # The same count again inside the interval: the answer is unchanged, the log is quiet.
+    clock[0] += reader._DROPPED_WARNING_INTERVAL_SECONDS - 1
+    assert ask(("x\u2066y",)) == []
+    # A different count is new information and is reported at once.
+    assert ask(("x\u2066y", " lead")) == [(2,)]
+    # Once the interval has passed, the original count is reported again.
+    clock[0] += 1
+    assert ask(("x\u2066y",)) == [(1,)]
+
+
+def test_the_dropped_warning_memory_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    reader = _reader(monkeypatch)
+    for count in range(1, reader._DROPPED_WARNING_MAX_TRACKED + 1):
+        assert reader._dropped_warning_due(count, now=0.0)
+    assert len(reader._dropped_warning_last) == reader._DROPPED_WARNING_MAX_TRACKED
+    assert not reader._dropped_warning_due(1, now=1.0)
+    assert reader._dropped_warning_due(reader._DROPPED_WARNING_MAX_TRACKED + 1, now=1.0)
+    assert len(reader._dropped_warning_last) == 1
+
+
 def test_only_names_outside_the_contract_leave_an_empty_list_not_an_omission(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
