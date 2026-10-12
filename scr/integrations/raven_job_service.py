@@ -62,6 +62,7 @@ from scr.integrations.assistant_commands import (
     LIBRARY_UNAVAILABLE,
     SELECTION_UNRESOLVED,
     AssistantTurn,
+    book_refs_to_check,
     book_scope,
     execute_assistant_command,
     needs_books,
@@ -1465,6 +1466,13 @@ class NativeRavenJobGenerationHandler:
                         ),
                         allow_visual_observation=(library_context.prompt is None and selected_image is not None),
                     )
+                    if strip_cited_sources_block(structured.text) != structured.text:
+                        # M13 T20: a copy of the server's «📚 المصادر» block
+                        # closing the text.  The parser counted its ``[S#]``
+                        # lines as inline markers, and the structured text is
+                        # never rewritten (streamed and stored text stay
+                        # byte-identical), so the output breaks the contract.
+                        raise AnswerContractError("structured answer text closes with a cited-sources block")
                 except AnswerContractError:
                     if delta_buffer is not None:
                         await delta_buffer.close()
@@ -1488,8 +1496,10 @@ class NativeRavenJobGenerationHandler:
                 # an answer that does cite) is removed before the rule below;
                 # a reply that is nothing but a copy is an empty answer.
                 # M13 T20: likewise a copy of the server's «📚 المصادر» block
-                # closing the reply; its ``[S#]`` lines must never count as
-                # citations, and the service appends its own block below.
+                # closing a free-text reply; its ``[S#]`` lines must never
+                # count as citations, and the service appends its own block
+                # below.  (A structured text closing with one has already
+                # failed above, so this is a no-op for it.)
                 answer = strip_outside_sources_declarations(strip_cited_sources_block(answer))
             if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
                 if delta_buffer is not None:
@@ -2159,16 +2169,28 @@ class NativeRavenJobGenerationHandler:
                 partial(self._course_catalog.selectable_courses, owner_user_id=job.owner_user_id)
             )
             books = None
+            still_available: tuple[Any, ...] = ()
             if needs_books(command, state):
                 # M13 T20: ``/كتب``, a book choice, ``/مادتي`` -- the books
                 # of the chosen (or every offered) course, read fresh.
                 list_books = getattr(self._course_catalog, "selectable_books", None)
-                if not callable(list_books):
+                plan_books = getattr(self._course_catalog, "plan_book_selection", None)
+                if not callable(list_books) or not callable(plan_books):
                     return AssistantTurn(LIBRARY_UNAVAILABLE)
                 books = await anyio.to_thread.run_sync(partial(
                     list_books, owner_user_id=job.owner_user_id, course_keys=book_scope(state, offered),
                 ))
-            return execute_assistant_command(command, state, offered, books)
+                # The menu is cut to fifty lines; whether a chosen (or
+                # previously listed) book is still available is read without
+                # that cut, so a newly published book never pushes a chosen
+                # one out of the choice.
+                check = book_refs_to_check(state)
+                if check:
+                    plan = await anyio.to_thread.run_sync(partial(
+                        plan_books, owner_user_id=job.owner_user_id, book_refs=check,
+                    ))
+                    still_available = tuple(plan.kept)
+            return execute_assistant_command(command, state, offered, books, still_available)
         if not marked:
             return None
         if state.books:

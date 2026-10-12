@@ -39,7 +39,7 @@ or anything the student typed.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 COURSE_SELECTION_FORMAT = "assistant-course-selection-v1"
 #: M13 T20: the same document with chosen books.
@@ -55,8 +55,14 @@ MAX_REF_CHARACTERS = 255
 #: each book is one of a native selection's fifty source entries.
 MAX_MENU_BOOKS = 50
 MAX_SELECTED_BOOKS = 50
-#: The column is ``TEXT`` (65,535 bytes on MariaDB); the bounds above -- forty
-#: courses and fifty books with 200-character titles -- stay below this.
+#: The column is ``TEXT`` (65,535 bytes on MariaDB).  The bounds above do
+#: *not* keep a document below this on their own: a 200-character title is up
+#: to 800 UTF-8 bytes (stored with ``ensure_ascii=False``) and a ref up to 255,
+#: so the worst case is about 43 KB of course menu (40 x ~1,080), 67 KB of book
+#: menu (50 x ~1,345), 2 KB of chosen courses and 13 KB of chosen books --
+#: about 125 KB.  :func:`fit_document` is what keeps a stored document within
+#: this limit: it trims the menu snapshots, never a choice.  The choices alone
+#: (8 + 50 refs of at most 258 bytes each, about 15 KB) always fit.
 MAX_DOCUMENT_BYTES = 60_000
 NUMBERS_FOR = ("courses", "books")
 
@@ -178,6 +184,19 @@ class CourseSelectionState:
     def canonical_json(self) -> str | None:
         """The stored document, or ``None`` (SQL NULL) for an empty state."""
 
+        value = self._document()
+        if value is not None and len(value.encode("utf-8")) > MAX_DOCUMENT_BYTES:
+            raise ValueError("course selection document is too large")
+        return value
+
+    @property
+    def fits(self) -> bool:
+        """Whether :attr:`canonical_json` is within ``MAX_DOCUMENT_BYTES``."""
+
+        value = self._document()
+        return value is None or len(value.encode("utf-8")) <= MAX_DOCUMENT_BYTES
+
+    def _document(self) -> str | None:
         if self.empty:
             return None
         payload: dict[str, object] = {
@@ -194,10 +213,7 @@ class CourseSelectionState:
                 "books": list(self.books),
                 "numbers_for": self.numbers_for,
             })
-        value = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-        if len(value.encode("utf-8")) > MAX_DOCUMENT_BYTES:
-            raise ValueError("course selection document is too large")
-        return value
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
     @classmethod
     def from_json(cls, value: str | None) -> "CourseSelectionState":
@@ -241,3 +257,30 @@ class CourseSelectionState:
         if state.canonical_json != value:
             raise ValueError("course selection document is not canonical")
         return state
+
+
+def fit_document(state: CourseSelectionState) -> CourseSelectionState:
+    """``state``, with its menu snapshots trimmed until the document fits.
+
+    The list a bare number refers to now (``numbers_for``) is the one the
+    student reads; the other is a stale snapshot, so it goes first, whole.
+    Then the current list loses lines from its end -- the caller renders the
+    list from the returned state, so the numbers shown always match the
+    numbers stored.  The choices (``selected``, ``books``) are never trimmed;
+    on their own they always fit.  A state that already fits is returned as
+    the same object.
+    """
+
+    if state.fits:
+        return state
+    if state.numbers_for == "books":
+        state = replace(state, menu=())
+    else:
+        state = replace(state, book_menu=())
+    field = "book_menu" if state.numbers_for == "books" else "menu"
+    while not state.fits and getattr(state, field):
+        state = replace(state, **{field: getattr(state, field)[:-1]})
+    if not state.fits:
+        raise ValueError("course selection choices are too large")
+    return state
+

@@ -47,6 +47,7 @@ from scr.DB.schemas.course_selection import (
     CourseMenuEntry,
     CourseSelectionState,
     display_title,
+    fit_document,
 )
 
 ASSISTANT_COMMAND_ANSWER_REASON = "assistant_command"
@@ -154,7 +155,9 @@ def parse_assistant_command(text: str) -> AssistantCommand | None:
         return None
     match = _COMMAND.fullmatch(normalized)
     if match is None:
-        numbers = _numbers(normalized)
+        # Bare numbers may refer to the book list (up to fifty); the course
+        # bound (eight) is applied when they turn out to mean courses.
+        numbers = _numbers(normalized, limit=MAX_SELECTED_BOOKS)
         return AssistantCommand("select", numbers, bare=True) if numbers else None
     kind = _WORDS.get(match.group(1))
     if kind is None:
@@ -265,7 +268,7 @@ def _transition(state: CourseSelectionState, *, menu=None, selected: tuple[str, 
     next question opens a new material epoch through the scope digest.
     """
 
-    new = replace(state, menu=state.menu if menu is None else menu, selected=selected, **changes)
+    new = fit_document(replace(state, menu=state.menu if menu is None else menu, selected=selected, **changes))
     return new, _has_material(state) and not _has_material(new)
 
 
@@ -283,11 +286,26 @@ def book_scope(state: CourseSelectionState, offered: Sequence[OfferedCourse]) ->
 
 
 def needs_books(command: AssistantCommand, state: CourseSelectionState) -> bool:
-    """Whether answering ``command`` reads the offered books."""
+    """Whether answering ``command`` reads the offered books.
+
+    When it does, the dispatcher also reads which chosen books are still
+    available (:func:`book_refs_to_check`), without the menu's cut.
+    """
 
     return command.kind in {"books", "book_select", "show"} or (
         command.kind == "select" and command.bare and state.numbers_for == "books"
     ) or (command.kind == "list" and bool(state.books))
+
+
+def book_refs_to_check(state: CourseSelectionState) -> tuple[str, ...]:
+    """The books whose availability a book command needs, beyond the menu.
+
+    The chosen books and every line of the last book menu.  Whether one of
+    them is still available is read without the fifty-line cut of the menu
+    (a newly published book must not push a chosen one out of the choice).
+    """
+
+    return tuple(dict.fromkeys((*state.books, *(entry.ref for entry in state.book_menu))))
 
 
 def _book_lines(state: CourseSelectionState, refs: Sequence[str], available: dict[str, OfferedBook]) -> str:
@@ -327,6 +345,7 @@ def execute_assistant_command(
     state: CourseSelectionState,
     offered: Sequence[OfferedCourse],
     books: Sequence[OfferedBook] | None = None,
+    still_available_books: Sequence[OfferedBook] = (),
 ) -> AssistantTurn:
     """Answer one command from the stored state and what is selectable now.
 
@@ -334,14 +353,18 @@ def execute_assistant_command(
     (enrolment ended, content withdrawn) and says so.  ``books`` (M13 T20) are
     the books the library offers now for :func:`book_scope`; ``None`` means
     they were not read (a course command), and the chosen books are then
-    kept as they are.
+    kept as they are.  ``books`` may be cut to the menu's length; whether a
+    chosen book is still available is read from ``books`` together with
+    ``still_available_books`` -- the books of :func:`book_refs_to_check` the
+    library still offers, read without any cut.
     """
 
     available = {course.ref: course for course in offered}
     kept, dropped = _prune(state, available)
     notice = _dropped_lines(state, dropped)
     if books is not None:
-        available_books = {book.ref: book for book in books}
+        available_books = {book.ref: book for book in still_available_books}
+        available_books.update((book.ref, book) for book in books)
         kept_books = tuple(ref for ref in state.books if ref in available_books)
         dropped_books = tuple(ref for ref in state.books if ref not in available_books)
         notice = "\n".join(part for part in (notice, _dropped_book_lines(state, dropped_books)) if part)
@@ -358,15 +381,18 @@ def execute_assistant_command(
             new, clear = _transition(state, selected=kept, book_menu=(), books=(), numbers_for="courses")
             return AssistantTurn(_join(notice, _NO_BOOKS), new, clear)
         book_menu = tuple(BookMenuEntry(book.ref, display_title(book.title), book.course_key) for book in shown)
+        new, clear = _transition(
+            state, selected=kept, book_menu=book_menu, books=state_kept_books, numbers_for="books",
+        )
+        # The stored menu may be shorter than ``shown`` (``fit_document``):
+        # the lines are rendered from what is stored, so numbers match.
+        shown = shown[:len(new.book_menu)]
         several_courses = len({book.course_key for book in shown}) > 1
         lines = "\n".join(
             f"{index}. {entry.title}"
             + (f" ({display_title(book.course_title)})" if several_courses and book.course_title else "")
             + (_LIST_CHOSEN_MARK if entry.ref in state_kept_books else "")
-            for index, (entry, book) in enumerate(zip(book_menu, shown, strict=True), start=1)
-        )
-        new, clear = _transition(
-            state, selected=kept, book_menu=book_menu, books=state_kept_books, numbers_for="books",
+            for index, (entry, book) in enumerate(zip(new.book_menu, shown, strict=True), start=1)
         )
         return AssistantTurn(_join(notice, _BOOKS_HEADER + "\n" + lines, _BOOKS_FOOTER), new, clear)
     if command.kind == "book_select" or (command.kind == "select" and command.bare and state.numbers_for == "books"):
@@ -377,11 +403,12 @@ def execute_assistant_command(
             return AssistantTurn(_join(notice, _NO_COURSES), new, clear)
         shown = tuple(offered)[:MAX_MENU_COURSES]
         menu = tuple(CourseMenuEntry(course.ref, display_title(course.title)) for course in shown)
+        new, clear = _transition(state, menu=menu, selected=kept, books=state_kept_books, numbers_for="courses")
+        # Rendered from the stored (possibly trimmed) menu, so numbers match.
         lines = "\n".join(
             f"{index}. {entry.title}{_LIST_CHOSEN_MARK if entry.ref in kept else ''}"
-            for index, entry in enumerate(menu, start=1)
+            for index, entry in enumerate(new.menu, start=1)
         )
-        new, clear = _transition(state, menu=menu, selected=kept, books=state_kept_books, numbers_for="courses")
         return AssistantTurn(_join(notice, _LIST_HEADER + "\n" + lines, _LIST_FOOTER), new, clear)
     if command.kind == "show":
         new, clear = _transition(state, selected=kept, books=state_kept_books)
@@ -394,13 +421,16 @@ def execute_assistant_command(
         ) if state_kept_books else ""
         return AssistantTurn(_join(notice, courses, chosen_books), new, clear)
     if command.kind == "clear":
-        new = replace(state, selected=(), books=())
+        new = fit_document(replace(state, selected=(), books=()))
         return AssistantTurn(_CLEARED if _has_material(state) else _CLEARED_NOTHING, new, True)
     # select
     if not state.menu:
         return AssistantTurn(_NEED_MENU)
     if not command.numbers:
         return AssistantTurn(_USAGE)
+    if len(command.numbers) > MAX_SELECTED_COURSES:
+        # Bare numbers are parsed up to the book bound; courses take eight.
+        return AssistantTurn(_TOO_MANY.format(courses=MAX_SELECTED_COURSE_REFS, chapters=MAX_SELECTED_CHAPTERS))
     missing = [number for number in command.numbers if not 1 <= number <= len(state.menu)]
     if missing:
         return AssistantTurn(_OUT_OF_RANGE.format(numbers="، ".join(str(number) for number in missing)))

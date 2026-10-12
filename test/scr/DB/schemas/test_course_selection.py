@@ -152,7 +152,8 @@ def test_book_bounds_are_refused_and_a_full_document_fits_the_column() -> None:
         CourseSelectionState(books=tuple(f"book-{index}" for index in range(MAX_SELECTED_BOOKS + 1)))
     with pytest.raises(ValueError, match="book menu is too long"):
         CourseSelectionState(book_menu=tuple(BookMenuEntry(f"b{i}", "T", LMS_A) for i in range(MAX_MENU_BOOKS + 1)))
-    # Forty courses and fifty books with the longest Arabic titles still fit.
+    # Forty courses and fifty books with the longest Arabic titles still fit
+    # when the refs are the real ones (LMS keys and UUIDs).
     largest = CourseSelectionState(
         menu=tuple(CourseMenuEntry("lms-course/" + f"{index:064x}", "ق" * 500) for index in range(MAX_MENU_COURSES)),
         selected=tuple("lms-course/" + f"{index:064x}" for index in range(MAX_SELECTED_COURSES)),
@@ -164,3 +165,51 @@ def test_book_bounds_are_refused_and_a_full_document_fits_the_column() -> None:
         numbers_for="books",
     )
     assert len(largest.canonical_json.encode("utf-8")) <= MAX_DOCUMENT_BYTES < 65_535
+
+
+def test_the_worst_case_document_does_not_fit_and_fit_document_trims_menus_only() -> None:
+    """Review fix: 200 four-byte characters per title and 255-character refs.
+
+    Such a document is about 125 KB, past ``MAX_DOCUMENT_BYTES`` and the
+    ``TEXT`` column.  ``fit_document`` drops the stale menu, then trims the
+    current one from its end; the choices are never touched.
+    """
+    from dataclasses import replace
+
+    from scr.DB.schemas.course_selection import (
+        MAX_DOCUMENT_BYTES,
+        MAX_MENU_BOOKS,
+        MAX_REF_CHARACTERS,
+        MAX_SELECTED_BOOKS,
+        BookMenuEntry,
+        fit_document,
+    )
+
+    title = "𝔄" * MAX_TITLE_CHARACTERS
+
+    def ref(prefix: str, index: int) -> str:
+        return (prefix + f"{index:05d}").rjust(MAX_REF_CHARACTERS, "x")
+
+    worst = CourseSelectionState(
+        menu=tuple(CourseMenuEntry(ref("c", index), title) for index in range(MAX_MENU_COURSES)),
+        selected=tuple(ref("c", index) for index in range(MAX_SELECTED_COURSES)),
+        book_menu=tuple(BookMenuEntry(ref("b", index), title, ref("c", 0)) for index in range(MAX_MENU_BOOKS)),
+        books=tuple(ref("b", index) for index in range(MAX_SELECTED_BOOKS)),
+        numbers_for="books",
+    )
+    assert not worst.fits
+    with pytest.raises(ValueError, match="too large"):
+        worst.canonical_json
+    fitted = fit_document(worst)
+    assert fitted.fits and len(fitted.canonical_json.encode("utf-8")) <= MAX_DOCUMENT_BYTES < 65_535
+    assert fitted.selected == worst.selected and fitted.books == worst.books
+    assert fitted.menu == () and 0 < len(fitted.book_menu) < MAX_MENU_BOOKS
+    assert fitted.book_menu == worst.book_menu[:len(fitted.book_menu)]
+    # One more line would not fit: the trim is the least needed.
+    assert not replace(fitted, book_menu=worst.book_menu[:len(fitted.book_menu) + 1]).fits
+    assert CourseSelectionState.from_json(fitted.canonical_json) == fitted
+    # The course list: the stale book menu goes first, and the course menu then fits whole.
+    courses_now = fit_document(replace(worst, numbers_for="courses"))
+    assert courses_now.book_menu == () and courses_now.menu == worst.menu and courses_now.fits
+    # A state that fits is returned as is.
+    assert fit_document(fitted) is fitted

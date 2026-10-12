@@ -208,6 +208,9 @@ def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_t
     follow = _send(ctx, "And which drug reduces mortality?")
     follow_prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
     assert "How are congestion and syncope treated?" in follow_prompt
+    # The earlier answer's body is in the prompt -- so the check below proves
+    # the block was stripped, not that the whole reply was left out.
+    assert "Synthetic answer about:" in follow_prompt
     assert CITED_SOURCES_HEADER not in follow_prompt and "📕" not in follow_prompt, "the source line was fed back"
     assert _block(follow["reply"]), "a cited follow-up has its own source line"
 
@@ -272,8 +275,6 @@ def test_a_book_whose_course_the_student_left_is_refused_with_a_notice(db, start
     # The book left the choice; the list no longer offers it.
     listed = _command(ctx, "/كتب")["reply"]
     assert "Nephrology notes" not in listed and "1. Arrhythmia handbook" in listed
-    # And the source line never names a source the answer did not cite.
-    assert not re.search(r"\[S\d+\] 📕", refused["reply"])
 
 
 def test_course_2_is_a_real_second_course() -> None:

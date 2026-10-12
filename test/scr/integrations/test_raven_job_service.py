@@ -5838,3 +5838,154 @@ def test_history_drops_the_cited_sources_block_of_replies_only() -> None:
     assert stripped[0] is question and stripped[2] is plain
     assert stripped[1] == Item("assistant", "Loop diuretics [S1].")
     assert isinstance(_without_cited_sources_blocks([reply]), list)
+
+
+# ---------------------------------------------------------------------------
+# M13 T20 review fixes
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("body", ["Light without any marker.", "Light [S2]."])
+def test_a_structured_text_closing_with_a_copied_sources_block_fails_terminally(monkeypatch, body) -> None:
+    """The parser counts the ``[S#]`` lines of a copied «📚 المصادر» block as inline markers.
+
+    The structured text is never rewritten, so stripping the copy after the
+    parse would display a label the delivered text never marks.  Such output
+    breaks the contract: terminal failure, nothing persisted or recorded.
+    """
+    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
+
+    text = body + "\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas — ص 4"
+    import json
+
+    raw = json.dumps({"kind": "answer", "text": text, "citations": ["S1", "S2"] if "S2" in body else ["S1"]})
+    repo_calls: list = []
+
+    persisted, recorded, _sources = _run_two_source_answer(
+        monkeypatch, raw=raw, structured=True, repo_calls=repo_calls,
+    )
+
+    assert persisted == [] and recorded == []
+    assert [method for method, _kwargs in repo_calls] == ["mark_generation_started", "fail_generation_terminal"]
+    assert repo_calls[1][1]["failure_kind"] == "invalid_structured_answer_output"
+
+
+def test_a_free_text_copy_of_the_sources_block_never_counts_as_a_citation(monkeypatch) -> None:
+    """Free text is rewritten: the copy is removed before citations are read."""
+    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    raw = "Light without any marker.\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Atlas — ص 4"
+    persisted, recorded, _sources = _run_two_source_answer(monkeypatch, raw=raw, structured=False)
+
+    assert persisted[0]["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nLight without any marker."
+    assert recorded[0]["cited_labels"] == ()
+    assert persisted[0]["answer_decision"].outcome == "outside_sources"
+
+
+def test_the_summary_transcript_never_carries_a_reply_sources_block(monkeypatch) -> None:
+    """M13 T20 (4): «📚 المصادر» is delivered text, but never summarized."""
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_chat_service as service
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.schemas.native_library import CITED_SOURCES_HEADER
+    from scr.integrations.raven_job_contract import deterministic_job_id
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+
+    now = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+
+    def source(message_id: str, role: str, content: str, revision: int, offset: int) -> VerifiedRavenSource:
+        return VerifiedRavenSource(
+            owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+            conversation_channel_id="channel-a", message_channel_id="channel-a", source_title=None,
+            channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+            message_id=message_id, content=content, message_created_at=now + timedelta(seconds=offset),
+            role=role, source_key="a" * 64, source_revision=revision,
+        )
+
+    question = source("question-1", "user", "How are loop diuretics used?", 1, 0)
+    answer = source(
+        "reply-1", "assistant",
+        "Loop diuretics relieve congestion [S1].\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Heart failure atlas — ص 4",
+        0, 1,
+    )
+
+    class History:
+        def resolve_verified_message(self, *, message_id, **_kwargs):
+            return question if message_id == question.message_id else answer
+
+        def history_through_source(self, **_kwargs):
+            return (question, answer)
+
+    class Lease:
+        async def assert_held(self):
+            return None
+
+        async def release(self):
+            return None
+
+    class Leases:
+        async def acquire(self, **_kwargs):
+            return Lease()
+
+    monkeypatch.setattr(jobs, "_native_summary_prefix", lambda records, **_kwargs: tuple(records))
+    transcripts: list = []
+
+    async def summarize(_llm, *, transcript, **_kwargs):
+        transcripts.append(transcript)
+        return ("A concise durable summary.", 12)
+
+    monkeypatch.setattr(service, "summarize_records_with_telemetry", summarize)
+    chat = SimpleNamespace(
+        _leases=Leases(), _llm=object(),
+        _settings=SimpleNamespace(
+            request_timeout_seconds=60, history_limit=20, summary_char_budget=7_000, summary_max_tokens=128,
+            medmo_model="medmo-test",
+            # Compaction due, so the summary call itself runs (§5.14).
+            memory_token_budget=1,
+        ),
+    )
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None, chat_service=chat, history_provider=History(),
+        native_store_factory=lambda: SimpleNamespace(),
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(
+        summary=None, summary_watermark_message_id=None, summary_version=0, facts=()
+    )
+    completed: list = []
+
+    async def repo_call(method: str, **_kwargs):
+        return None
+
+    async def native_call(method: str, **kwargs):
+        if method == "load_native_answer_context":
+            assert kwargs["job_id"] == deterministic_job_id("raven.localhost", "channel-a", "question-1", 1)
+            return SimpleNamespace(
+                owner_user_id="student-a", site="raven.localhost", channel_id="channel-a",
+                question_message_id="question-1", source_revision=1, question=question.content,
+                raven_reply_message_id="reply-1",
+            )
+        if method == "complete_native_summary_if_fenced":
+            completed.append(kwargs)
+            return None
+        raise AssertionError(method)
+
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="summary", question=question.content,
+        question_digest=question.question_digest, question_message_id=question.message_id,
+        owner_user_id="student-a", site="raven.localhost",
+        channel_id="channel-a", source_revision=1, lease_fence=1, summary_coalesce_version=0,
+    )
+    asyncio.run(handler._generate_auxiliary(job))
+
+    assert len(transcripts) == 1 and completed and completed[0]["watermark_message_id"] == "reply-1"
+    contents = [message.content for message in transcripts[0]]
+    # The answer body is summarized; its block is not.
+    assert "Loop diuretics relieve congestion [S1]." in contents
+    assert all(CITED_SOURCES_HEADER not in content and "📕" not in content for content in contents), contents
