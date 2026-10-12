@@ -390,3 +390,107 @@ def test_an_out_of_range_cache_ttl_is_a_configuration_error(
 
     with pytest.raises(RuntimeError, match="CACHE_SECONDS"):
         RavenLibraryIdentitySettings.from_environment(service_auth_settings=_signed_settings())
+
+
+# --- M13, T5: ``lms_course_ids`` (the bridge's LMS Enrollment courses) -------
+
+
+def test_a_bridge_older_than_t5_omits_lms_course_ids_and_reads_as_no_lms_enrolment() -> None:
+    assert "lms_course_ids" not in _BODY
+
+    evidence = _client(_ok()).fetch(_OWNER)
+
+    assert evidence.lms_course_ids == frozenset()
+    assert evidence.course_source_ids == frozenset({"anatomy-101"})
+
+
+def test_lms_course_ids_are_parsed_when_the_bridge_sends_them() -> None:
+    body = {**_BODY, "course_source_ids": [], "program": None, "lms_course_ids": ["OPH-101", "طب العيون"]}
+
+    evidence = _client(_ok(body)).fetch(_OWNER)
+
+    assert evidence.lms_course_ids == frozenset({"OPH-101", "طب العيون"})
+    assert evidence.course_source_ids == frozenset()
+
+
+def test_an_explicit_null_lms_course_ids_is_a_broken_contract_not_an_old_bridge() -> None:
+    with pytest.raises(LibraryIdentityUnavailable):
+        _client(_ok({**_BODY, "lms_course_ids": None})).fetch(_OWNER)
+
+
+# Invisible and control characters are built with ``chr`` so the corpus is
+# exactly what it says whatever an editor does to escapes.
+_NBSP, _ZWSP, _SHY, _RLO, _BOM, _LRI, _NEL = (chr(code) for code in (0xA0, 0x200B, 0xAD, 0x202E, 0xFEFF, 0x2066, 0x85))
+_LMS_ID_CORPUS: list[object] = [
+    [],
+    ["OPH-101"],
+    ["a"],
+    ["x" * 140],
+    ["x" * 141],
+    ["طب الأسنان السريري"],
+    ["inner space ok"],
+    ["OPH-101", "OPH-101"],
+    ["OPH-101", "OPH-102"],
+    [f"c{index}" for index in range(512)],
+    [f"c{index}" for index in range(513)],
+    [""],
+    [" OPH"],
+    ["OPH "],
+    ["OPH" + _NBSP],
+    ["\tOPH"],
+    ["OP\nH"],
+    ["OPH\n"],
+    ["OP" + _ZWSP + "H"],
+    ["OP" + _SHY + "H"],
+    ["OP" + _RLO + "H"],
+    [_BOM + "OPH"],
+    ["OP" + _LRI + "H"],
+    ["OP" + chr(0x7F) + "H"],
+    ["OP" + _NEL + "H"],
+    [None],
+    [7],
+    [["OPH"]],
+    "OPH-101",
+    None,
+    7,
+    {"OPH-101": True},
+]
+
+
+@pytest.mark.parametrize("value", _LMS_ID_CORPUS, ids=[str(index) for index in range(len(_LMS_ID_CORPUS))])
+def test_lms_course_ids_accept_exactly_what_the_lms_identity_extension_accepts(value: object) -> None:
+    """The parser mirrors ``LmsIdentityExtension`` (``library`` may not import ``raven``).
+
+    Every value the contract model refuses is refused here as an unavailable
+    identity source -- the bridge broke its contract -- and every value it
+    accepts is accepted with the same names.
+    """
+
+    from pydantic import ValidationError
+
+    from scr.integrations.lms_contract import LmsIdentityExtension
+
+    try:
+        expected = frozenset(LmsIdentityExtension.model_validate({"lms_course_ids": value}).lms_course_ids)
+    except ValidationError:
+        expected = None
+    if isinstance(value, dict):
+        # Pydantic would iterate a mapping into its keys; JSON never carries
+        # a mapping where a list belongs, and the parser refuses it.
+        expected = None
+
+    body = {**_BODY, "lms_course_ids": value}
+    if expected is None:
+        with pytest.raises(LibraryIdentityUnavailable):
+            _client(_ok(body)).fetch(_OWNER)
+    else:
+        assert _client(_ok(body)).fetch(_OWNER).lms_course_ids == expected
+
+
+def test_the_lms_course_id_mirror_has_the_contract_pattern_and_bounds() -> None:
+    import scr.integrations.library_access as access
+    from scr.integrations import lms_contract
+
+    assert access._LMS_NAME_PATTERN == lms_contract._TEXT_PATTERN
+    assert access._MAX_LMS_NAME_LENGTH == lms_contract.MAX_LMS_NAME_LENGTH
+    assert access._MAX_LMS_COURSE_IDS == lms_contract.MAX_LMS_COURSE_IDS

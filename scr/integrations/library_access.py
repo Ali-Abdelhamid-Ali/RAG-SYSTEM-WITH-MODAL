@@ -23,6 +23,14 @@ What replaces it:
   canonical reference rule (``canonical_course_ref``).  Pushing that into
   Raven would make Raven depend on our schema and our reference format; it
   stays here.
+* **LMS enrolments grant too (M13, T5, decision ق-W).**  The bridge adds the
+  student's ``LMS Enrollment`` courses as ``lms_course_ids``.  A student's
+  courses are the union of (1) the programme courses above, (2) the
+  ``lms_course_ref`` those programme course nodes are linked to, and (3)
+  ``canonical_lms_course_ref(name)`` for every enrolled LMS Course that has
+  its canonical node here (``kind='course'``, ``source_system='lms'``).  An
+  enrolled LMS Course with no node grants nothing and denies nothing.  A
+  bridge older than T5 omits the key, which reads as no LMS enrolment.
 
 Failure policy: deny, never default
 -----------------------------------
@@ -56,6 +64,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -80,7 +89,14 @@ from scr.shared.service_auth import (
     legacy_development_mode_enabled,
     sign_service_request,
 )
-from scr.stores.library.contracts import LibraryActor, LibraryConflict, LibraryError, canonical_course_ref
+from scr.stores.library.contracts import (
+    LibraryActor,
+    LibraryConflict,
+    LibraryError,
+    canonical_course_ref,
+    canonical_lms_course_ref,
+    is_lms_course_ref,
+)
 from scr.stores.library.storage import LibraryOriginalStore
 
 
@@ -112,6 +128,9 @@ _OWNED_IDENTITY_COLUMNS: dict[str, frozenset[str]] = {
             "course_source_id",
             "study_level",
             "semester_ref",
+            "source_system",
+            "source_id",
+            "lms_course_ref",
         }
     ),
 }
@@ -123,6 +142,24 @@ _STUDENT_ROLES = frozenset({"Student", "LMS Student"})
 _MAX_ROLES = 64
 _MAX_COURSES = 512
 _MAX_CACHE_ENTRIES = 512
+
+# ``source_system`` of the one canonical node per LMS Course (decision ق-W).
+_LMS_SOURCE_SYSTEM = "lms"
+
+# ``lms_course_ids`` is held to ``scr.integrations.lms_contract.
+# LmsIdentityExtension`` (``LmsName`` items, at most ``MAX_LMS_COURSE_IDS``,
+# none repeated).  That model lives in the ``raven`` slice and this module in
+# ``library``; importing it would add a sibling import the boundary ratchet
+# counts, so the rule is mirrored here and
+# ``test_library_identity_client.py`` pins the mirror to the model -- the
+# pattern text and bounds by equality, the behaviour on a shared corpus.
+_MAX_LMS_COURSE_IDS = 512
+_MAX_LMS_NAME_LENGTH = 140
+_LMS_NAME_CONTROL = (
+    r"\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+)
+_LMS_NAME_PATTERN = rf"^[^\s{_LMS_NAME_CONTROL}](?:[^{_LMS_NAME_CONTROL}]*[^\s{_LMS_NAME_CONTROL}])?$"
+_LMS_NAME = re.compile(_LMS_NAME_PATTERN)
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,6 +177,8 @@ class LibraryIdentityEvidence:
 
     ``course_source_ids`` are Raven's own course identifiers.  They are mapped
     to ``course_ref`` values locally, against our own catalogue.
+    ``lms_course_ids`` are the ``LMS Course`` names of the student's ``LMS
+    Enrollment`` rows; empty when the bridge predates them.
     """
 
     owner_user_id: str
@@ -147,6 +186,7 @@ class LibraryIdentityEvidence:
     roles: frozenset[str]
     program: str | None
     course_source_ids: frozenset[str]
+    lms_course_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -367,11 +407,19 @@ class RavenLibraryIdentityResolver:
                     )
                 if not _STUDENT_ROLES & evidence.roles:
                     raise LibraryIdentityDenied("library student role is unavailable")
-                if not evidence.course_source_ids:
+                if not evidence.course_source_ids and not evidence.lms_course_ids:
                     raise LibraryIdentityDenied("library enrollment is unavailable")
-                program = _component(evidence.program, "program")
-                refs = self._allowed_course_refs(
-                    session, program=program, course_source_ids=evidence.course_source_ids
+                refs: set[str] = set()
+                if evidence.course_source_ids:
+                    # A programme course only means something inside its
+                    # programme, so a missing programme is still invalid
+                    # evidence; an LMS-only student needs none.
+                    program = _component(evidence.program, "program")
+                    refs |= self._allowed_course_refs(
+                        session, program=program, course_source_ids=evidence.course_source_ids
+                    )
+                refs |= self._lms_enrolled_course_refs(
+                    session, lms_course_ids=evidence.lms_course_ids
                 )
                 if not refs:
                     raise LibraryIdentityDenied("library course access is unavailable")
@@ -418,12 +466,16 @@ class RavenLibraryIdentityResolver:
         placeholders = ", ".join(f":{name}" for name in names)
         rows = _all(
             session,
-            "SELECT course_ref, source_context, course_source_id, study_level, semester_ref "
+            "SELECT course_ref, source_context, course_source_id, study_level, semester_ref, "
+            "lms_course_ref "
             "FROM rag_library_nodes WHERE kind = 'course' AND source_context = :program "
             f"AND course_source_id IN ({placeholders})",
             {**names, "program": program},
         )
         matched: dict[str, list[str]] = {course_id: [] for course_id in enrolled_course_ids}
+        # The LMS Course each programme course is linked to (ق-W): content
+        # bound once to the LMS Course is that programme course's content too.
+        linked_lms_refs: set[str] = set()
         for row in rows:
             source_course_id = row.get("course_source_id")
             course_ref = row.get("course_ref")
@@ -437,10 +489,54 @@ class RavenLibraryIdentityResolver:
                 raise LibraryIdentityUnavailable("library curriculum source is invalid") from error
             if not isinstance(course_ref, str) or course_ref != expected_ref:
                 raise LibraryIdentityUnavailable("library curriculum source is invalid")
+            linked = row.get("lms_course_ref")
+            if linked is not None:
+                if not is_lms_course_ref(linked):
+                    raise LibraryIdentityUnavailable("library curriculum source is invalid")
+                linked_lms_refs.add(linked)
             matched[source_course_id].append(course_ref)
         if any(len(refs) != 1 for refs in matched.values()):
             raise LibraryIdentityDenied("library curriculum access is unavailable")
-        return {refs[0] for refs in matched.values()}
+        return {refs[0] for refs in matched.values()} | linked_lms_refs
+
+    @staticmethod
+    def _lms_enrolled_course_refs(session: Any, *, lms_course_ids: frozenset[str]) -> set[str]:
+        """The canonical refs of the enrolled LMS Courses that have a node here.
+
+        An enrolment in an LMS Course we have not imported grants nothing and
+        denies nothing: the course simply has no library content yet.  A row
+        that contradicts the canonical rule (ق-W: ``course_ref`` equals
+        ``lms_course_ref`` equals ``canonical_lms_course_ref(source_id)``) is
+        a broken catalogue, not a missing one, and fails closed.
+        """
+
+        if not lms_course_ids:
+            return set()
+        try:
+            expected = {canonical_lms_course_ref(name): name for name in lms_course_ids}
+        except LibraryConflict as error:
+            raise LibraryIdentityUnavailable("library LMS enrolment source is invalid") from error
+        names = {f"lms_{index}": value for index, value in enumerate(sorted(expected))}
+        placeholders = ", ".join(f":{name}" for name in names)
+        rows = _all(
+            session,
+            "SELECT course_ref, source_id, lms_course_ref FROM rag_library_nodes "
+            "WHERE kind = 'course' AND source_system = :source_system "
+            f"AND lms_course_ref IN ({placeholders})",
+            {**names, "source_system": _LMS_SOURCE_SYSTEM},
+        )
+        granted: set[str] = set()
+        for row in rows:
+            lms_ref = row.get("lms_course_ref")
+            if (
+                not isinstance(lms_ref, str)
+                or lms_ref not in expected
+                or row.get("source_id") != expected[lms_ref]
+                or row.get("course_ref") != lms_ref
+            ):
+                raise LibraryIdentityUnavailable("library LMS catalogue source is invalid")
+            granted.add(lms_ref)
+        return granted
 
     @staticmethod
     def _all_imported_course_refs(session: Any) -> set[str]:
@@ -473,6 +569,11 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
     raw_roles = payload.get("roles")
     program = payload.get("program")
     raw_courses = payload.get("course_source_ids")
+    # A bridge older than T5 sends no ``lms_course_ids``: no LMS enrolment.
+    # A bridge that sends the key is held to the contract, ``null`` included.
+    lms_courses = (
+        _lms_course_ids(payload["lms_course_ids"]) if "lms_course_ids" in payload else frozenset()
+    )
     if (
         not isinstance(enabled, bool)
         or not isinstance(raw_roles, list)
@@ -496,7 +597,26 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
         roles=roles,
         program=program,
         course_source_ids=courses,
+        lms_course_ids=lms_courses,
     )
+
+
+def _lms_course_ids(value: Any) -> frozenset[str]:
+    """``LmsIdentityExtension.lms_course_ids``, mirrored (see the constants)."""
+
+    if not isinstance(value, list) or len(value) > _MAX_LMS_COURSE_IDS:
+        raise LibraryIdentityUnavailable("library LMS enrolment source is invalid")
+    for item in value:
+        if (
+            not isinstance(item, str)
+            or not 1 <= len(item) <= _MAX_LMS_NAME_LENGTH
+            or _LMS_NAME.fullmatch(item) is None
+        ):
+            raise LibraryIdentityUnavailable("library LMS enrolment source is invalid")
+    names = frozenset(value)
+    if len(names) != len(value):
+        raise LibraryIdentityUnavailable("library LMS enrolment source is invalid")
+    return names
 
 
 def _all(session: Any, statement: str, values: dict[str, Any]) -> list[dict[str, Any]]:
