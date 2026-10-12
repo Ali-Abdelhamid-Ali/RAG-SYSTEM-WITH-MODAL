@@ -35,6 +35,7 @@ from scr.stores.library.contracts import (
     LibraryNotFound,
     ResourceDraft,
     SourceVersionDraft,
+    canonical_lms_course_ref,
 )
 from scr.stores.documents.safe_web import SafeWebFetchError, validate_public_url
 from scr.stores.library.core import LibraryRepository
@@ -194,6 +195,40 @@ async def resolve_saved_course_selection(
         return None
     except Exception as error:
         raise library_error_http(error) from error
+
+
+async def resolve_lms_course_preselection(request: Request, *, owner_user_id: str, lms_course: str) -> str:
+    """The course-menu key of one LMS Course this student may pick (M13 T16).
+
+    The LMS course button (``raven_chat_bridge.lms_entry``) asks for the
+    course whose page the student opened.  The answer is the same key a
+    ``/مادة`` command stores (``SelectableCourse.ref``): the LMS course key
+    ``canonical_lms_course_ref(lms_course)``, offered only when the course is
+    in the student's fresh grants *and* holds retrievable content
+    (``list_selectable_courses``).  Raises the canonical errors: 422 for a
+    name no LMS Course can have, 403 when the student holds no grant for it,
+    409 when it is granted but has nothing indexed yet, and the actor
+    resolution's own 503 (no runtime, identity outage) or 403 (identity
+    denied).  The question that later uses the key is authorized again by
+    ``resolve_saved_course_selection``; this check only refuses a choice that
+    could never be honoured.
+    """
+
+    try:
+        key = canonical_lms_course_ref(lms_course)
+    except LibraryConflict as error:
+        raise HTTPException(status_code=422, detail="invalid_lms_course") from error
+    resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+    service = LibraryManagementService(resolved.runtime.session_factory)
+    try:
+        offered = await run_in_threadpool(service.list_selectable_courses, actor=resolved.actor)
+    except Exception as error:
+        raise library_error_http(error) from error
+    if key in {course.ref for course in offered}:
+        return key
+    if key in resolved.actor.allowed_course_refs:
+        raise HTTPException(status_code=409, detail="course_not_selectable")
+    raise HTTPException(status_code=403, detail="course_not_allowed")
 
 
 def configured_ingestion_index_profile() -> str:

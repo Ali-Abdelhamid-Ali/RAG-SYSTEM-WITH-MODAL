@@ -709,6 +709,43 @@ def load_native_course_selection(
     )
 
 
+def inherit_native_course_selection(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, parent_channel_id: str,
+) -> Any:
+    """The thread's chosen courses, seeded from its parent DM (M13 T16).
+
+    Acceptance calls this instead of :func:`load_native_course_selection` for
+    the root message of an AI thread (the one message whose verified source
+    channel is the parent DM).  A course the LMS button chose for the DM is
+    copied into a thread that never stored a choice; see
+    ``RagChatJobRepository.inherit_course_selection``.
+    """
+
+    return RagChatJobNativeStore(session_factory).inherit_course_selection(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+        parent_channel_id=parent_channel_id,
+    )
+
+
+def preselect_native_course(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, course_key: str,
+) -> Any:
+    """Store one chosen course for a conversation (M13 T16, the LMS button).
+
+    ``course_key`` must already be proven selectable for the owner
+    (``library_api.resolve_lms_course_preselection``).
+    """
+
+    return RagChatJobNativeStore(session_factory).preselect_course(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+        course_key=course_key,
+    )
+
+
 def _native_history_for_selection_epoch(
     sources: tuple[Any, ...], *, current_source: Any, epoch_message_ids: frozenset[str],
 ) -> tuple[Any, ...]:

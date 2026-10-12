@@ -957,6 +957,9 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         "/v1/admin/identity-retirements": "admin",
         "/v1/chats/{chat_id}": "chat-metadata",
         "/v1/chats/{chat_id}/events": "chat-metadata",
+        # M13 T16: the LMS course button's selection, under the same chat
+        # policy (``_route_policy``'s ``/v1/chats/`` case, owner and channel).
+        "/v1/chats/{chat_id}/library-selection": "chat-metadata",
         "/v1/chats/{chat_id}/memory/facts": "chat-metadata",
         "/v1/chats/{chat_id}/memory/facts/{fact_id}": "chat-metadata",
         "/v1/chats/{chat_id}/messages": "chat-metadata",

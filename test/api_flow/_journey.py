@@ -1051,6 +1051,75 @@ def chat_events(ctx: JourneyContext) -> None:
         assert "chat_events" not in set(inspect(session.connection()).get_table_names())
 
 
+LMS_COURSE_A = "api-flow-lms-cardiology"
+DM_A_LMS = "dm-api-flow-a-lms"
+THREAD_A_LMS = "thread-api-flow-a-lms"
+QUESTION_A_LMS = "Which drug class reduces mortality in heart failure?"
+
+
+@step("PUT", "/v1/chats/{chat_id}/library-selection")
+def chat_library_selection(ctx: JourneyContext) -> None:
+    """M13 T16: the LMS course button chooses that course for the assistant DM.
+
+    The bridge (``lms_entry.open_assistant``) signs this for the student
+    and the DM it just opened.  The next question the student sends there
+    opens a Raven AI thread, and the thread starts from the chosen course.
+    """
+
+    from sqlalchemy import text
+
+    from scr.stores.library.contracts import canonical_lms_course_ref
+
+    if DM_A_LMS not in ctx.bridge.channels:
+        ctx.bridge.add_channel(DM_A_LMS, owner=h.STUDENT_A)
+    path = chat_path(ctx, DM_A_LMS, "/library-selection")
+    body = {"lms_course": LMS_COURSE_A}
+    # No bridge credential: the gate refuses before the body is read.
+    refused(ctx, ctx.api.call("PUT", path, json_body=body), 401)
+    # A body no LMS Course name can be, or with anything else in it.
+    for bad in ({"lms_course": " padded"}, {"lms_course": "x" * 141}, {**body, "owner_user_id": h.STUDENT_B}):
+        refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=bad), 422)
+    if not ctx.library:
+        refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body), 503, detail="library_not_configured")
+        return
+    # An LMS course the student holds no grant for.
+    refused(ctx, meta(ctx, "PUT", path, channel=DM_A_LMS, json_body={"lms_course": "api-flow-lms-not-enrolled"}),
+            403, detail="course_not_allowed")
+    # The programme course A is enrolled in is linked to the LMS course (what
+    # the LMS importer's ``link_lms_course`` records), so the course menu
+    # offers it under the LMS key.
+    lms_ref = canonical_lms_course_ref(LMS_COURSE_A)
+    with ctx.api.app.state.raven_chat_session_factory() as session, session.begin():
+        session.execute(text(
+            "UPDATE rag_library_nodes SET lms_course_ref = :lms WHERE kind = 'course' AND course_ref = :course"
+        ), {"lms": lms_ref, "course": h.COURSE_REF})
+    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body)) == {"status": "selected"}
+    # Idempotent; a signed channel claim that is not this chat's is not found.
+    assert ok(meta(ctx, "PUT", path, channel=DM_A_LMS, json_body=body)) == {"status": "selected"}
+    refused(ctx, meta(ctx, "PUT", path, channel=CHANNEL_A, json_body=body), 404)
+    # The student's next message in the DM opens an AI thread; it is answered
+    # from the chosen course although the no-patch bridge sends no selection.
+    if THREAD_A_LMS not in ctx.bridge.channels:
+        ctx.bridge.add_thread(THREAD_A_LMS, owner=h.STUDENT_A, parent=DM_A_LMS)
+    question = ctx.bridge.post(THREAD_A_LMS, QUESTION_A_LMS)
+    payload = job_body(ctx, owner=h.STUDENT_A, channel=THREAD_A_LMS, message_id=question.message_id,
+                       question=QUESTION_A_LMS, selection=False)
+    accepted = ok(jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=THREAD_A_LMS), 202)
+    ctx.api.settle()
+    delivered = {item["job_id"] for item in ctx.bridge.deliveries}
+    assert accepted["job_id"] in delivered, "the thread's answer was never delivered"
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        selection = session.execute(text("SELECT rag_library_selection_json FROM rag_chat_jobs WHERE id = :id"),
+                                    {"id": accepted["job_id"]}).scalar_one()
+        state = session.execute(text(
+            "SELECT rag_library_course_selection FROM user_memory_facts WHERE record_type = 'conversation_state' "
+            "AND raven_channel_id = :channel AND user_id = :owner"
+        ), {"channel": THREAD_A_LMS, "owner": h.STUDENT_A}).scalar_one()
+    assert selection is not None, "the thread question was not scoped to the chosen course"
+    assert {entry["course_ref"] for entry in json.loads(selection)["courses"]} == {h.COURSE_REF}
+    assert json.loads(state)["selected"] == [lms_ref] and json.loads(state)["menu"] == []
+
+
 # ---------------------------------------------------------------------------
 # 6 . Administrator authorities -- removed in M8.2 (2026-10-12)
 # ---------------------------------------------------------------------------

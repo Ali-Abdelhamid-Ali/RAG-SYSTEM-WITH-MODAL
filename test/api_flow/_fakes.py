@@ -700,6 +700,9 @@ class RavenChannel:
     bot: str
     created_at: datetime
     messages: list[RavenMessage] = field(default_factory=list)
+    # A Raven AI thread opened from the student's assistant DM (the no-patch
+    # MVP): its first message is the thread's root and lives in ``parent``.
+    parent: str | None = None
 
 
 def _iso(value: datetime) -> str:
@@ -744,6 +747,14 @@ class FakeRavenBridge:
     def add_channel(self, channel_id: str, *, owner: str) -> RavenChannel:
         channel = RavenChannel(channel_id=channel_id, owner=owner, bot="raven-assistant-bot", created_at=self.tick())
         self.channels[channel_id] = channel
+        return channel
+
+    def add_thread(self, channel_id: str, *, owner: str, parent: str) -> RavenChannel:
+        """An AI thread of ``parent`` (an existing DM of the same owner)."""
+
+        assert self.channels[parent].owner == owner
+        channel = self.add_channel(channel_id, owner=owner)
+        channel.parent = parent
         return channel
 
     def post(self, channel_id: str, content: str, *, role: str = "user", message_id: str | None = None) -> RavenMessage:
@@ -804,7 +815,13 @@ class FakeRavenBridge:
             "owner_user_id": channel.owner,
             "assigned_bot_id": channel.bot,
             "conversation_channel_id": channel.channel_id,
-            "message_channel_id": channel.channel_id,
+            # The real resolver reports a thread's root message in the parent
+            # DM it was sent to (``native_reader._payload``).
+            "message_channel_id": (
+                channel.parent
+                if channel.parent is not None and channel.messages and message is channel.messages[0]
+                else channel.channel_id
+            ),
             "source_title": None,
             "channel_created_at": _iso(channel.created_at),
             "channel_last_activity_at": _iso(last) if last else None,
