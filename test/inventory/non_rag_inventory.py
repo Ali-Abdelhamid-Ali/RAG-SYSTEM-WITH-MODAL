@@ -318,6 +318,36 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.record_native_library_retrieval_results": (
         "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance",
         "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_cross_page_provenance_round_trips_replays_and_rejects_changed_spans",
+        # M5.8: ``cited`` marks only the labels the delivered answer cites.
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_invalid_cited_labels_write_no_row",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_required_with_no_default",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository._validated_cited_labels": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_a_duplicate_free_subset_of_the_sent_labels",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_a_source_label_must_equal_its_rank_label",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations_for_reply": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    # These run the real recorder body; the worker tests below stub it out.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_native_library_retrieval": (
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_unchanged",
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_requires_the_cited_labels",
+    ),
+    # M5.8: the worker chooses the cited labels it hands the recorder.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._generate_answer": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_prompt_persists_only_valid_final_citations_and_records_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_records_exactly_its_declared_citations_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_free_text_answer_records_exactly_the_labels_it_shows_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_displays_only_declared_labels_its_text_marks",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_declaring_citations_without_any_inline_marker_displays_none",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting",
     ),
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
     "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.create_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
@@ -352,6 +382,8 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_uses_one_mariadb_metadata_query_and_current_head",
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head",
         "test/scr/integrations/test_raven_persistence.py::test_readiness_checks_the_native_contract_whatever_the_flag_says",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_rejects_every_head_without_the_cited_column",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_requires_the_cited_column_at_the_current_head",
     ),
     "scr/controllers/basecontroller.py:DomainError": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:BadRequest": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",

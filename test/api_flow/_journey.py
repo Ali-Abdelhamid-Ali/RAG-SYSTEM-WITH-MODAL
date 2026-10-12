@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable
@@ -27,6 +28,7 @@ import httpx
 
 from scr.shared.service_auth import ServicePurpose
 
+from . import _fakes
 from . import _harness as h
 
 Step = Callable[["JourneyContext"], None]
@@ -603,6 +605,7 @@ def ask_question(ctx: JourneyContext) -> None:
         refused(ctx, jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=CHANNEL_A), 403, 404)
         refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"]),
                           owner=h.STUDENT_A, channel=CHANNEL_A), 404)
+    requests_before = len(ctx.gateway.chat_requests)
     response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
     accepted = ok(response, 202)
     exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
@@ -628,6 +631,15 @@ def ask_question(ctx: JourneyContext) -> None:
     ctx.ids["reply_a"] = str(delivered["reply_message_id"])
     ctx.ids["reply_text_a"] = delivered["reply"]
     if ctx.library:
+        # The labels of the sources actually sent in A's answer prompt.  B's
+        # plain-chat job and the title/summary completions carry none.
+        labelled = [
+            _fakes.source_labels(request.get("messages") or [])
+            for request in ctx.gateway.chat_requests[requests_before:]
+        ]
+        labelled = [labels for labels in labelled if labels]
+        assert len(labelled) == 1, f"expected exactly one labelled answer prompt, saw {len(labelled)}"
+        ctx.ids["sent_labels_a"] = sorted(set(labelled[0]), key=lambda label: int(label[1:]))
         # The prompt actually sent to the model held only authorized evidence.
         prompt = json.dumps([r for r in ctx.gateway.chat_requests if r.get("request_id")], ensure_ascii=False)
         assert "BRAVO-SEVEN" not in prompt, "student B's private note reached A's model prompt"
@@ -744,6 +756,15 @@ def job_citations(ctx: JourneyContext) -> None:
     assert "Heart failure guideline" not in other.text
 
 
+_CITED_MARKER = re.compile(r"\[(S[1-9][0-9]*)\]")
+
+
+def _cited_markers(reply_text: str) -> set[str]:
+    """The ``[S#]`` labels the delivered reply text actually cites."""
+
+    return set(_CITED_MARKER.findall(reply_text))
+
+
 def _check_citations(ctx: JourneyContext, result: dict) -> None:
     citations = result["citations"]
     if not ctx.library:
@@ -752,6 +773,25 @@ def _check_citations(ctx: JourneyContext, result: dict) -> None:
     assert result["state"] == "available" and citations, result
     labels = [item["label"] for item in citations]
     assert len(set(labels)) == len(labels) and all(label[:1] == "S" and label[1:].isdigit() for label in labels), labels
+    # The displayed sources are exactly the ones the delivered answer cites
+    # (M5.8): equality with the reply's markers, never merely a subset, and
+    # never a label that was not sent.  Retrieved-but-uncited sources stay in
+    # ``retrieval_results`` for audit (``_retrieved_resources``) and are not
+    # shown.  The equality is the worker's, not the fake's: free text records
+    # the markers left after grouped lists whose labels were all sent are
+    # normalized and unknown labels stripped (a range such as ``[S2-S4]`` is
+    # medical notation and is never a citation); structured records the
+    # declared labels the text also marks inline, and its parser refuses any
+    # inline marker, canonical or grouped, naming an undeclared label.
+    # The fake here always marks every declared label, so the edge cases --
+    # repeated, grouped, ranges, declared-but-unmarked -- are pinned in
+    # ``test_50_answer_quality.py``, not by this step.
+    sent = set(ctx.ids["sent_labels_a"])
+    assert set(labels) == _cited_markers(ctx.ids["reply_text_a"]), (labels, ctx.ids["reply_text_a"])
+    assert set(labels) <= sent, (labels, sent)
+    if len(sent) >= 2:
+        assert len(citations) < len(sent), "a retrieved source the answer did not cite was displayed"
+    assert all(item["rank"] == int(item["label"][1:]) for item in citations), "a citation was renumbered"
     for item in citations:
         # The Raven bridge accepts exactly these key sets and drops the whole
         # citation response on any other (events.py ``library_citations``).
@@ -788,6 +828,8 @@ def reply_relevance(ctx: JourneyContext) -> None:
         assert result["sources"] == []
         return
     assert result["state"] == "available" and result["sources"]
+    # Relevance follows the displayed citations: only the cited sources.
+    assert {source["label"] for source in result["sources"]} == _cited_markers(ctx.ids["reply_text_a"])
     for source in result["sources"]:
         exact_keys(source, {"label"}, optional={"reranker_score", "reranker_relevance", "reranker_relevance_transform"})
         if "reranker_relevance" in source:

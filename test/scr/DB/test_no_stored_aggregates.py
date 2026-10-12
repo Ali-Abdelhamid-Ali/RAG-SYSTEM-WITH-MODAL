@@ -85,7 +85,9 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "time": ("recorded_at",),
         "measurement": ("raven_source_revision", "rag_library_page", "selected_rank", "vector_score", "sparse_score",
                         "fused_rank_score", "reranker_score"),
-        "state": ("rag_library_scope",),
+        # ``cited`` is a per-row flag: did THIS delivered answer cite THIS
+        # candidate's label.  It is not a count or a rate over answers.
+        "state": ("rag_library_scope", "cited"),
         "configuration": ("provider", "score_basis", "collection_policy_version"),
         "content": ("rag_library_pages_json", "rag_library_source_spans_json"),
     },

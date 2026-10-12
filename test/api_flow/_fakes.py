@@ -511,6 +511,30 @@ class ChatScript:
 
     mode: str = "echo"  # echo | structured | fixed | cite_unsent | http_500
     fixed_text: str | None = None
+    # Which of the labels actually sent in the prompt the answer cites:
+    # ``"first"`` (the default, in both answer profiles), ``"last"``, ``"all"``,
+    # ``"none"`` or an explicit tuple of labels, cited exactly as given.  A completion
+    # whose prompt carried no source (a title or a summary) never cites.
+    cite: str | tuple[str, ...] = "first"
+    # The inline marker text the answer carries instead of one ``[S#]`` per
+    # chosen label, e.g. ``"[S1, S2]"`` or, in the structured profile, fewer
+    # markers than the declared ``citations``.  ``None`` keeps the default.
+    inline: str | None = None
+
+    def chosen_labels(self, sent: list[str]) -> list[str]:
+        if not sent:
+            return []
+        if self.cite == "first":
+            return sent[:1]
+        if self.cite == "last":
+            return sent[-1:]
+        if self.cite == "all":
+            return list(sent)
+        if self.cite == "none":
+            return []
+        if isinstance(self.cite, tuple):
+            return list(self.cite)
+        raise AssertionError(f"unknown cite script {self.cite!r}")
 
 
 class FakeGateway:
@@ -600,14 +624,19 @@ class FakeGateway:
             text = self.script.fixed_text
         else:
             text = f"Synthetic answer about: {question[-120:]}"
+        chosen = self.script.chosen_labels(labels)
+        markers = "".join(f"[{label}]" for label in chosen)
+        if self.script.inline is not None and chosen:
+            markers = self.script.inline
         if structured:
             if self.script.mode == "cite_unsent":
                 return json.dumps({"kind": "answer", "text": "Fabricated [S99]", "citations": ["S99"]})
-            if labels:
-                first = labels[0]
-                return json.dumps({"kind": "answer", "text": f"{text} [{first}]", "citations": [first]}, ensure_ascii=False)
+            if chosen:
+                return json.dumps(
+                    {"kind": "answer", "text": f"{text} {markers}", "citations": chosen}, ensure_ascii=False,
+                )
             return json.dumps({"kind": "insufficient_sources", "text": "The selected sources do not cover this.", "citations": []})
-        return text
+        return f"{text} {markers}" if markers else text
 
     def _chat(self, payload: dict[str, Any]) -> FakeResponse:
         if self.script.mode == "http_500":

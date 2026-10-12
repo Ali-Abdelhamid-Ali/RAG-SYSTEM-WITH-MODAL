@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..external_user import ERP_USER_NAME
@@ -62,6 +62,10 @@ class RetrievalResult(Base):
     reranker_score: Mapped[float | None] = mapped_column(Float(), nullable=True)
     score_basis: Mapped[str | None] = mapped_column(String(32), nullable=True)
     collection_policy_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # True only when the delivered answer cited this candidate's label
+    # ``[S<selected_rank>]``.  Uncited candidates stay recorded for audit and
+    # are never displayed as citations.
+    cited: Mapped[bool] = mapped_column(Boolean(), nullable=False, default=False, server_default=text("0"))
     recorded_at: Mapped[datetime] = mapped_column(
         UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp()
     )

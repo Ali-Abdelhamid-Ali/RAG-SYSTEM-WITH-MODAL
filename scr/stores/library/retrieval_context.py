@@ -69,6 +69,14 @@ QUERY_SEARCH_PROFILES = (SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL)
 _MAX_QUERY_CHARS = 2_000
 _MAX_SELECTIONS = 50
 _CITATION = re.compile(r"\[S(\d+)\]")
+# A bracket holding a list of plain labels, e.g. ``[S1, S2]``, ``[S1، S2]`` or
+# ``[ S2 ]``.  Models emit these grouped forms often; ``_CITATION`` only sees
+# the canonical ``[S1]``.  Every label inside must carry its ``S``: ``[S1, 2]``
+# is not a label list.  A range such as ``[S2-S4]`` is deliberately not a label
+# list either: in medical text ``S1``..``S5`` are also sacral roots and heart
+# sounds, and ``S2-S4`` is exactly how that notation is written.
+_GROUPED_CITATION = re.compile(r"\[\s*(S\d+(?:\s*[,،;؛]\s*S\d+)*)\s*\]")
+_GROUPED_CITATION_ITEM = re.compile(r"S(\d+)")
 _ARABIC = re.compile(r"[\u0600-\u06ff]")
 # This version names the exact system contract assembled below.  Keep earlier
 # values readable in persisted metadata; new source-grounded generations must
@@ -1406,6 +1414,45 @@ def no_context_response(*, language: str) -> str:
     if language == "ar":
         return "لا أجد هذا الموضوع في المصادر المختارة. حدّد المادة أو الفصل أو أضف مصدرًا مناسبًا."
     return "I could not find this in the selected sources. Please choose a course, chapter, or relevant source."
+
+
+def normalize_citation_markers(answer: str, *, sent_labels: Iterable[str]) -> str:
+    """Rewrite a grouped label list whose labels were all sent to ``[S1][S2]``.
+
+    ``validate_answer_citations`` and ``strip_unknown_citations`` recognise only
+    ``[S<n>]``.  Without this step a reply reading ``[S1, S2]`` would cite
+    nothing, and a student would see markers with no source under them.
+    Applied to the text that is delivered, so the delivered markers and the
+    recorded cited labels stay equal.
+
+    The rewrite is conservative because ``S<n>`` is also medical notation
+    (sacral roots, heart sounds), and a rewritten bracket both changes the
+    delivered text and becomes a displayed citation:
+
+    * a range such as ``[S2-S4]`` is never expanded and never counts;
+    * a list is rewritten only when every label in it was sent in the prompt;
+      one unsent label leaves the whole bracket exactly as written, and none of
+      it counts;
+    * a number with a leading zero (``S01``) is never a sent label, so it too
+      leaves the whole bracket as written.
+    """
+
+    if not isinstance(answer, str):
+        raise LibraryConflict("answer citation text is invalid")
+    if isinstance(sent_labels, str):
+        raise LibraryConflict("sent source labels are invalid")
+    sent = frozenset(sent_labels)
+    if not all(isinstance(label, str) for label in sent):
+        raise LibraryConflict("sent source labels are invalid")
+
+    def _rewrite(match: re.Match[str]) -> str:
+        digits = _GROUPED_CITATION_ITEM.findall(match.group(1))
+        labels = [f"S{number}" for number in digits]
+        if any(number.startswith("0") for number in digits) or not all(label in sent for label in labels):
+            return match.group(0)
+        return "".join(f"[{label}]" for label in labels)
+
+    return _GROUPED_CITATION.sub(_rewrite, answer)
 
 
 def validate_answer_citations(answer: str, sources: Sequence[LibrarySource]) -> CitationValidation:

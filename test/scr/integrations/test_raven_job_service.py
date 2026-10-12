@@ -2525,6 +2525,373 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
             "none", "raven-native-library-answer-v4",
     )
     assert recorded[0]["sources"] == (library_source,)
+    # Only the label the delivered answer still cites is marked cited; the
+    # unknown ``[S99]`` was stripped before the answer was persisted.
+    assert recorded[0]["cited_labels"] == ("S1",)
+
+
+def test_structured_answer_records_exactly_its_declared_citations_as_cited(monkeypatch) -> None:
+    """Two sources sent, the structured answer cites ``S2``: only ``S2`` is cited."""
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
+    )
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="structured-cited", content="What is the retina?", message_created_at=now,
+        role="user", source_key="e" * 64, source_revision=1,
+    )
+    library_sources = tuple(
+        LibrarySource(
+            label=f"S{rank}", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
+            chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
+            text=f"Retina fact {rank}.",
+        )
+        for rank in (1, 2)
+    )
+    prompt = SourceGroundedPrompt(
+        messages=(("system", "source policy"), ("user", source.content)), sources=library_sources,
+        max_answer_tokens=512, language="en",
+    )
+    class Context:
+        def prepare(self, **_kwargs):
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection(library_sources[0].course_ref), library_sources, "not_configured", False),
+                prompt, None, "retina",
+            )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    async def fake_generate(_llm, **kwargs):
+        return ModelAnswer(text='{"kind":"answer","text":"The retina detects light [S2]","citations":["S2"]}')
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    persisted=[]; recorded=[]
+    async def repo_call(method, **kwargs):
+        assert method == "mark_generation_started"
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_answer_if_fenced": persisted.append(kwargs); return None
+        raise AssertionError(method)
+    async def record(**kwargs): recorded.append(kwargs)
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    handler._record_native_library_retrieval = record
+    selection = NativeLibrarySelection.from_values(course_ref=library_sources[0].course_ref)
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=1,
+    )
+
+    asyncio.run(handler._generate_answer(job))
+
+    assert persisted[0]["content"] == "The retina detects light [S2]"
+    assert recorded[0]["sources"] == library_sources
+    assert recorded[0]["cited_labels"] == ("S2",)
+
+
+def _run_two_source_answer(monkeypatch, *, raw: str, structured: bool, repo_calls: list | None = None):
+    """Drive one native library answer over two sent sources ``S1``/``S2``.
+
+    Returns what the worker persisted and what it asked to record, without a
+    database: the free-text and structured worker branches choose the cited
+    labels themselves, so this pins that choice in the suite that runs
+    without MariaDB.  With ``repo_calls`` every job-repository call is
+    recorded there instead of only ``mark_generation_started`` being allowed.
+    """
+    import asyncio
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibrarySelection, LibrarySource, PreparedNativeLibraryContext, RetrievalDecision, SourceGroundedPrompt,
+    )
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+
+    if structured:
+        monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+        monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    else:
+        monkeypatch.delenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", raising=False)
+        monkeypatch.delenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", raising=False)
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="two-source-cited", content="What is the retina?", message_created_at=now,
+        role="user", source_key="f" * 64, source_revision=1,
+    )
+    library_sources = tuple(
+        LibrarySource(
+            label=f"S{rank}", resource_id=uuid4(), version_id=uuid4(), course_ref="course/" + "a" * 64,
+            chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
+            text=f"Retina fact {rank}.",
+        )
+        for rank in (1, 2)
+    )
+    prompt = SourceGroundedPrompt(
+        messages=(("system", "source policy"), ("user", source.content)), sources=library_sources,
+        max_answer_tokens=512, language="en",
+    )
+    class Context:
+        def prepare(self, **_kwargs):
+            return PreparedNativeLibraryContext(
+                RetrievalDecision(LibrarySelection(library_sources[0].course_ref), library_sources, "not_configured", False),
+                prompt, None, "retina",
+            )
+    class History:
+        def history_through_source(self, **_kwargs): return (source,)
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    async def fake_generate(_llm, **kwargs):
+        return ModelAnswer(text=raw)
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(summary=None, summary_watermark_message_id=None, facts=())
+    persisted: list[dict] = []
+    recorded: list[dict] = []
+    async def repo_call(method, **kwargs):
+        if repo_calls is not None:
+            repo_calls.append((method, kwargs))
+            return None
+        assert method == "mark_generation_started"
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer": return False
+        if method == "persist_native_answer_if_fenced": persisted.append(kwargs); return None
+        raise AssertionError(method)
+    async def record(**kwargs): recorded.append(kwargs)
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    handler._record_native_library_retrieval = record
+    selection = NativeLibrarySelection.from_values(course_ref=library_sources[0].course_ref)
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=1,
+    )
+    asyncio.run(handler._generate_answer(job))
+    return persisted, recorded, library_sources
+
+
+@pytest.mark.parametrize(("raw", "delivered", "cited"), [
+    # Two sources sent, one cited: only the cited one may be displayed.
+    ("The retina detects light [S2] [S99]", "The retina detects light [S2] ", ("S2",)),
+    # The same source cited twice is one cited label (the repository refuses
+    # duplicates, so a lost dedup would turn a paid answer into ``uncertain``).
+    ("Light [S1] and more light [S1].", "Light [S1] and more light [S1].", ("S1",)),
+    # A grouped list whose labels were all sent is rewritten in the delivered
+    # text and counted.
+    ("Light [S1, S2].", "Light [S1][S2].", ("S1", "S2")),
+    ("Light [S2،S1].", "Light [S2][S1].", ("S2", "S1")),
+    ("Light [ S2 ].", "Light [S2].", ("S2",)),
+    # A range is medical notation (sacral roots S2-S4), never a citation: the
+    # text is delivered unchanged and only canonical markers count.
+    ("Light [S1-S2].", "Light [S1-S2].", ()),
+    ("Light [S1-S3].", "Light [S1-S3].", ()),
+    ("Pelvic splanchnic nerves arise from [S2-S4] [S1].",
+     "Pelvic splanchnic nerves arise from [S2-S4] [S1].", ("S1",)),
+    # One unsent label leaves the whole group as written, and none of it counts.
+    ("Light [S2, S9].", "Light [S2, S9].", ()),
+    # A leading zero never becomes a citation, alone or grouped.
+    ("Light [S01, S02] [S2].", "Light [S01, S02] [S2].", ("S2",)),
+])
+def test_free_text_answer_records_exactly_the_labels_it_shows_as_cited(monkeypatch, raw, delivered, cited) -> None:
+    persisted, recorded, library_sources = _run_two_source_answer(monkeypatch, raw=raw, structured=False)
+
+    assert persisted[0]["content"] == delivered
+    assert recorded[0]["sources"] == library_sources
+    assert recorded[0]["cited_labels"] == cited
+    decision = persisted[0]["answer_decision"]
+    assert decision.valid_citation_count == len(cited)
+    assert decision.citation_status == (
+        "unknown_stripped" if decision.unknown_citation_count else "valid" if cited else "missing"
+    )
+
+
+def test_structured_answer_displays_only_declared_labels_its_text_marks(monkeypatch) -> None:
+    """Declared ``S1``/``S2`` with only ``[S1]`` in the text: ``S2`` is not displayed.
+
+    The parser accepts a declared label the text never marks (inline markers
+    need only be a subset of the declared list).  Displayed = cited, so the
+    worker records the declared labels the delivered text also marks.  The
+    text is delivered byte for byte.
+    """
+    persisted, recorded, _sources = _run_two_source_answer(
+        monkeypatch, raw='{"kind":"answer","text":"Light [S1].","citations":["S1","S2"]}', structured=True,
+    )
+
+    assert persisted[0]["content"] == "Light [S1]."
+    assert recorded[0]["cited_labels"] == ("S1",)
+    # The durable decision counts the same displayed set, not the declared one.
+    decision = persisted[0]["answer_decision"]
+    assert decision.valid_citation_count == 1
+    assert decision.citation_status == "valid"
+
+
+def test_structured_answer_declaring_citations_without_any_inline_marker_displays_none(monkeypatch) -> None:
+    """Declared ``S1``/``S2`` and no inline marker: delivered as written, nothing displayed.
+
+    There is no fallback that displays the declared list: a source the text
+    never marks is not one the student can see cited.  The durable decision
+    agrees with the display (``missing``, 0 valid), so an audit or a gate
+    reading it cannot count this answer as cited.
+    """
+    persisted, recorded, _sources = _run_two_source_answer(
+        monkeypatch, raw='{"kind":"answer","text":"Light without markers.","citations":["S1","S2"]}', structured=True,
+    )
+
+    assert persisted[0]["content"] == "Light without markers."
+    assert recorded[0]["cited_labels"] == ()
+    decision = persisted[0]["answer_decision"]
+    assert decision.valid_citation_count == 0
+    assert decision.citation_status == "missing"
+    assert decision.cited_sentence_count == 0
+
+
+@pytest.mark.parametrize("text,citations", [
+    ("Light [S1, S2].", '["S1"]'),
+    ("Light [S1, S9].", '["S1"]'),
+    ("Light [S1-S3].", '["S1"]'),
+    ("Light [S2-S1].", '["S1","S2"]'),
+])
+def test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting(
+    monkeypatch, text, citations,
+) -> None:
+    """A grouped marker is held to the canonical rule: terminal failure, no repair, no record."""
+    repo_calls: list = []
+    raw = '{"kind":"answer","text":"' + text + '","citations":' + citations + "}"
+
+    persisted, recorded, _sources = _run_two_source_answer(
+        monkeypatch, raw=raw, structured=True, repo_calls=repo_calls,
+    )
+
+    assert persisted == [] and recorded == []
+    assert [method for method, _kwargs in repo_calls] == ["mark_generation_started", "fail_generation_terminal"]
+    assert repo_calls[1][1]["failure_kind"] == "invalid_structured_answer_output"
+
+
+def test_structured_answer_reads_grouped_markers_without_rewriting_the_text(monkeypatch) -> None:
+    persisted, recorded, _sources = _run_two_source_answer(
+        monkeypatch, raw='{"kind":"answer","text":"Light [S2, S1].","citations":["S1","S2"]}', structured=True,
+    )
+
+    assert persisted[0]["content"] == "Light [S2, S1]."
+    # Declared order is kept; both are marked inline through the grouped form.
+    assert recorded[0]["cited_labels"] == ("S1", "S2")
+    assert persisted[0]["answer_decision"].valid_citation_count == 2
+
+
+def test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_unchanged() -> None:
+    """The real recorder hands ``cited_labels`` to the evidence repository as given."""
+    import asyncio
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    calls: list[dict] = []
+
+    class Repository:
+        def record_native_library_retrieval_results(self, **kwargs):
+            calls.append(kwargs)
+
+    class Session:
+        @contextmanager
+        def begin(self):
+            yield self
+        def __enter__(self):
+            return self
+        def __exit__(self, *_exc):
+            return False
+
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=Session,
+        chat_service=SimpleNamespace(),
+        history_provider=SimpleNamespace(), native_store_factory=lambda: SimpleNamespace(),
+        native_answer_evidence_factory=lambda _session: Repository(),
+    )
+    job = SimpleNamespace(id=uuid4(), lease_fence=7)
+    question = object()
+    run_id = uuid4()
+    sources = (SimpleNamespace(label="S1"), SimpleNamespace(label="S2"), SimpleNamespace(label="S3"))
+
+    asyncio.run(handler._record_native_library_retrieval(
+        job=job, source=question, run_id=run_id, sources=sources, cited_labels=("S3", "S1"),
+    ))
+
+    assert calls == [{
+        "job_id": job.id, "lease_fence": 7, "question": question, "model_run_id": run_id,
+        "sources": sources, "cited_labels": ("S3", "S1"),
+    }]
+
+
+def test_recording_library_retrieval_requires_the_cited_labels() -> None:
+    """A caller that forgets ``cited_labels`` fails instead of recording nothing as cited."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import scr.integrations.raven_job_service as jobs
+
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(),
+        history_provider=SimpleNamespace(), native_store_factory=lambda: SimpleNamespace(),
+    )
+    with pytest.raises(TypeError, match="cited_labels"):
+        handler._record_native_library_retrieval(  # type: ignore[call-arg]
+            job=SimpleNamespace(id=uuid4(), lease_fence=1), source=object(), run_id=uuid4(), sources=(object(),),
+        )
 
 
 @pytest.mark.parametrize("raw_override", [

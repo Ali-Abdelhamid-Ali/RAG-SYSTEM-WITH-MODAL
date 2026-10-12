@@ -26,6 +26,7 @@ from scr.stores.library.retrieval_context import (
     SOURCE_GROUNDED_PROMPT_VERSION,
     build_source_grounded_prompt,
     no_context_response,
+    normalize_citation_markers,
     select_native_retrieval_query,
     source_grounded_prompt_contract_evidence,
     strip_unknown_citations,
@@ -540,6 +541,116 @@ def test_prompt_separates_image_observation_and_citations_only_allow_selected_la
     validation = validate_answer_citations("الشبكية تستقبل الضوء [S1] [S9]", decision.sources)
     assert validation.cited_labels == ("S1",) and validation.unknown_labels == ("S9",)
     assert strip_unknown_citations("النص [S1] [S9]", validation) == "النص [S1] "
+
+
+_SENT_FIVE = ("S1", "S2", "S3", "S4", "S5")
+
+
+@pytest.mark.parametrize(("raw", "normalized"), [
+    ("A [S1].", "A [S1]."),
+    ("A [S1][S2].", "A [S1][S2]."),
+    ("A [S1, S2].", "A [S1][S2]."),
+    ("A [S1,S2;S3].", "A [S1][S2][S3]."),
+    ("أ [S1، S2].", "أ [S1][S2]."),
+    ("أ [S1؛ S2].", "أ [S1][S2]."),
+    ("A [S2 ] and [ S3].", "A [S2] and [S3]."),
+    ("A [S3, S3].", "A [S3][S3]."),
+    # A range is never expanded: ``S2-S4`` is also medical notation.
+    ("A [S1-S3].", "A [S1-S3]."),
+    ("A [S1 \u2013 S2].", "A [S1 \u2013 S2]."),
+    ("A [S1-S2, S5].", "A [S1-S2, S5]."),
+    ("A [S3-S1].", "A [S3-S1]."),
+    # One unsent label leaves the whole bracket as written.
+    ("A [S1, S9].", "A [S1, S9]."),
+    ("A [ S9 ].", "A [ S9 ]."),
+    # A leading zero is never a sent label, alone or grouped.
+    ("A [S01, S02].", "A [S01, S02]."),
+    ("A [S1, S02].", "A [S1, S02]."),
+    ("A [ S01 ].", "A [ S01 ]."),
+    # Not a label list: a bare number or a word is left as written.
+    ("A [S1, 2].", "A [S1, 2]."),
+    ("A [S1 and S2].", "A [S1 and S2]."),
+    ("A [1].", "A [1]."),
+])
+def test_grouped_citation_markers_are_rewritten_to_the_canonical_form(raw, normalized) -> None:
+    assert normalize_citation_markers(raw, sent_labels=_SENT_FIVE) == normalized
+
+
+@pytest.mark.parametrize("sent_labels", ["S1", ("S1", 2), None])
+def test_normalizing_markers_requires_the_sent_labels(sent_labels) -> None:
+    with pytest.raises((LibraryConflict, TypeError)):
+        normalize_citation_markers("A [S1, S2].", sent_labels=sent_labels)
+
+
+def _two_sent_sources(labels: tuple[str, str]) -> tuple[LibrarySource, ...]:
+    return tuple(
+        LibrarySource(
+            label=label, resource_id=uuid4(), version_id=uuid4(), course_ref="course/a",
+            chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
+            text=f"Fact {label}.",
+        )
+        for rank, label in enumerate(labels, start=1)
+    )
+
+
+@pytest.mark.parametrize(("raw", "cited"), [
+    # Sacral roots: a range is medical notation, never a citation; the
+    # canonical marker beside it is the only cited label.
+    ("Pelvic splanchnic nerves arise from [S2-S4] [S1].", ("S1",)),
+    # Heart sounds: S2 was not sent, so the list is left as written and only
+    # the canonical marker counts.
+    ("Normal heart sounds [S1, S2] are heard [S3].", ("S3",)),
+    # A mixed list with a range is left whole.
+    ("Roots [S1, S2-S4] and [S3].", ("S3",)),
+])
+def test_medical_notation_is_delivered_unchanged_and_is_never_cited(raw, cited) -> None:
+    """Two sources sent (``S1``/``S3``): only canonical markers of sent labels count."""
+    sources = _two_sent_sources(("S1", "S3"))
+
+    answer = normalize_citation_markers(raw, sent_labels=(source.label for source in sources))
+    validation = validate_answer_citations(answer, sources)
+
+    assert answer == raw
+    assert validation.cited_labels == cited
+    assert strip_unknown_citations(answer, validation) == raw
+
+
+def test_grouped_markers_become_cited_only_when_every_label_was_sent() -> None:
+    candidate = _candidate()
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=_Search([_hit(candidate, text="The retina receives light.")]),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="retina",
+    )
+    sent = tuple(source.label for source in decision.sources)
+    assert sent == ("S1",)
+    # Without normalization the grouped form cites nothing at all.
+    assert validate_answer_citations("Light [ S1 ].", decision.sources).cited_labels == ()
+    answer = normalize_citation_markers("Light [ S1 ].", sent_labels=sent)
+    assert answer == "Light [S1]."
+    assert validate_answer_citations(answer, decision.sources).cited_labels == ("S1",)
+    # One unsent label in the group: nothing in it counts, nothing is stripped.
+    raw = "Light [S1, S9]."
+    answer = normalize_citation_markers(raw, sent_labels=sent)
+    validation = validate_answer_citations(answer, decision.sources)
+    assert answer == raw and validation.cited_labels == () and validation.unknown_labels == ()
+    assert strip_unknown_citations(answer, validation) == raw
+
+
+def test_a_repeated_marker_is_one_cited_label() -> None:
+    """The evidence repository refuses duplicate cited labels, so dedup is load-bearing."""
+    candidate = _candidate()
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=_Search([_hit(candidate, text="The retina receives light.")]),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="retina",
+    )
+    validation = validate_answer_citations("A [S1]. B [S1]. C [S9] [S9].", decision.sources)
+    assert validation.cited_labels == ("S1",)
+    assert validation.unknown_labels == ("S9",)
 
 
 def test_selection_and_policy_reject_unbounded_or_untrusted_values() -> None:
