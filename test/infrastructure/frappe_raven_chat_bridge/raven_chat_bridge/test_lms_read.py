@@ -604,6 +604,63 @@ def test_the_apis_lesson_text_reads_the_bridges_editorjs_text_as_it_is(lms, site
     assert "It articulates & bears weight." in notes.lesson_text.text
 
 
+@pytest.mark.parametrize(("inline", "expected"), [
+    ("Before <script>alert(1)</script>after", "Before after"),
+    ("<SCRIPT type='text/javascript'>\nsteal()\n</SCRIPT >Visible", "Visible"),
+    ("A<style>p { color: red }</style>B", "AB"),
+    ('A<iframe src="https://example.invalid/x">fallback text</iframe>B', "AB"),
+    ('A<iframe src="https://example.invalid/x"/>B', "AB"),
+    ("A<noscript>no js</noscript><template>t</template><object>o</object>B", "AB"),
+    ("A<!-- hidden note -->B", "AB"),
+    ("Kept <script>never closed", "Kept"),
+    ("<b>Bold</b> &amp; <i>plain</i><br>line", "Bold & plain\nline"),
+    ("Escaped &lt;script&gt; stays text", "Escaped <script> stays text"),
+    # HTML5 ignores the slash on a non-void element: this script holds leak().
+    ("A<script/>leak()</script>B", "AB"),
+    ("A<style />p{}</style>B<iframe/>C", "ABC"),
+    # Same-name nesting is counted, so the outer closer ends the element.
+    ("A<script><script>x</script>y</script>B", "AB"),
+    ("A<script>x</script>B<script>y</script>C", "ABC"),
+    # A tag rebuilt by a removal is removed in turn (here the rebuilt script
+    # lost its closer to the first pass, so it drops the rest: fail closed).
+    ("A<scr<script>x</script>ipt>alert(1)</script>B", "A"),
+    ("A<scr<!-- c -->ipt>alert(1)</script>B", "AB"),
+    ("A</script>B", "AB"),
+    ("A<script src=x", "A"),
+    ("<p>Kept</p><style", "Kept"),
+])
+def test_inline_text_drops_hidden_elements_with_their_content(lms, inline, expected) -> None:
+    """``<script>`` inside a paragraph was indexed as text once its tags went (T17 §9-ط)."""
+
+    assert lms._inline_text(inline) == expected
+
+
+def test_inline_text_stays_linear_on_unfinished_hidden_tags(lms) -> None:
+    """Many ``<script`` openers with no ``>`` must not cost quadratic time."""
+
+    assert lms._inline_text("Kept" + "<script" * 50_000) == "Kept"
+    assert lms._inline_text("Kept" + "<iframe/>" * 50_000) == "Kept"
+
+
+def test_a_script_in_an_editorjs_paragraph_never_reaches_the_lesson_text(lms, site) -> None:
+    _university(site)
+    site.add(
+        "Course Lesson", name="0009 Patella", title="Patella", chapter="0001 Bones", course="anatomy-1",
+        is_scorm_package=0, content=json.dumps({"blocks": [
+            {"type": "paragraph", "data": {"text": "Sesamoid bone.<script>alert(1)</script>"}},
+            {"type": "table", "data": {"content": [["Cell<style>x{}</style>", "<iframe>frame</iframe>Ok"]]}},
+            {"type": "list", "data": {"items": [{"content": "Item<script>bad()</script>", "items": []}]}},
+        ]}),
+    )
+    site.add("Lesson Reference", parent="0001 Bones", parenttype="Course Chapter", parentfield="lessons",
+             lesson="0009 Patella", idx=9)
+    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0009 Patella")
+    _conforms(content, "LmsLessonContent")
+    assert content["body_html"] == "Sesamoid bone.\n\nCell | Ok\n\n- Item"
+    for leaked in ("alert", "x{}", "frame", "bad()"):
+        assert leaked not in content["body_html"]
+
+
 def test_the_legacy_markdown_body_is_used_when_editorjs_has_no_text(lms, site) -> None:
     _university(site)
     tibia = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")

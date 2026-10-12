@@ -213,6 +213,37 @@ def test_a_question_whose_course_was_withdrawn_is_not_answered() -> None:
     assert large.text == commands._SELECTION_TOO_LARGE and large.state is None
 
 
+def test_a_course_with_no_menu_snapshot_is_named_by_its_known_title() -> None:
+    """T17 §9-ز: a course the LMS button chose has no menu snapshot."""
+
+    button = CourseSelectionState(selected=(ANATOMY, PHYSIOLOGY))
+    assert commands.untitled_course_refs(button) == (ANATOMY, PHYSIOLOGY)
+    assert commands.untitled_course_refs(CourseSelectionState(menu=MENU, selected=(ANATOMY,))) == ()
+    known = {ANATOMY: " علم\tالتشريح ", PHYSIOLOGY: "   "}
+
+    listed = execute_assistant_command(AssistantCommand("list"), button, (), known_titles=known)
+    assert "المادة «علم التشريح» مبقتش ضمن موادك" in listed.text
+    # A blank or missing title still falls back.
+    assert "المادة «مادة» مبقتش ضمن موادك" in listed.text
+    assert "«مادة»" in execute_assistant_command(AssistantCommand("list"), button, ()).text
+    # The snapshot wins over a known title.
+    snapshot = CourseSelectionState(menu=MENU, selected=(ANATOMY,))
+    assert "«علم التشريح»" in execute_assistant_command(
+        AssistantCommand("list"), snapshot, (), known_titles={ANATOMY: "Other"},
+    ).text
+
+    dropped = unavailable_selection_turn(
+        CourseSelectionState(selected=(ANATOMY, PHARMACOLOGY)), dropped_refs=(ANATOMY,), over_limit=False,
+        known_titles={ANATOMY: "Anatomy", PHARMACOLOGY: "Pharmacology"},
+    )
+    assert "«Anatomy»" in dropped.text and "• Pharmacology" in dropped.text
+    books_gone = unavailable_selection_turn(
+        CourseSelectionState(selected=(ANATOMY,), books=("book-1",)), dropped_refs=(), over_limit=False,
+        dropped_books=("book-1",), known_titles={ANATOMY: "Anatomy"},
+    )
+    assert "• Anatomy" in books_gone.text
+
+
 # ---------------------------------------------------------------------------
 # M13 T20: books
 # ---------------------------------------------------------------------------

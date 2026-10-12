@@ -363,3 +363,31 @@ def test_search_candidates_are_exactly_the_chosen_books(factory) -> None:
             actor=STUDENT, course_ref=PHARMACOLOGY, holder="t20", chapter_refs=frozenset(),
             private_resource_ids=frozenset(), public_resource_ids=frozenset({books["inactive"]}),
         )
+
+
+def test_menu_titles_name_a_chosen_key_whether_or_not_it_is_offered(factory) -> None:
+    """M13 F5 (T17 §9-ز): a button-chosen course that left the menu is still named."""
+
+    from scr.stores.library.contracts import LibraryConflict
+
+    _seed(factory)
+    service = LibraryManagementService(factory)
+    unknown = canonical_lms_course_ref("LMS-GONE")
+    # The LMS key's own node (with its display title) names the line; a
+    # programme course with no LMS key is named by itself; no grant is asked
+    # for, so a course the student left is still named.
+    assert service.course_menu_titles(course_keys=(ANATOMY, PHARMACOLOGY, unknown, ANATOMY)) == {
+        ANATOMY: "علم التشريح", PHARMACOLOGY: "Pharmacology",
+    }
+    # A key with only programme nodes is named by the first of them.
+    lone = canonical_lms_course_ref("LMS-LONE")
+    medicine, dentistry = (canonical_course_ref(name, 3, "S1", "LONE-301") for name in ("Medicine", "Dentistry"))
+    with factory.begin() as session:
+        _course(session, medicine, "Lone (Medicine)", lms=lone)
+        _course(session, dentistry, "Lone (Dentistry)", lms=lone)
+    first = "Lone (Medicine)" if medicine < dentistry else "Lone (Dentistry)"
+    assert service.course_menu_titles(course_keys=(lone,)) == {lone: first}
+    assert service.course_menu_titles(course_keys=()) == {}
+    for bad in ((ANATOMY,) * 9, [ANATOMY], ("",), (None,)):
+        with pytest.raises(LibraryConflict):
+            service.course_menu_titles(course_keys=bad)

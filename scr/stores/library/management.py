@@ -487,6 +487,52 @@ class LibraryManagementService:
 
         return self._read(read)
 
+    def course_menu_titles(self, *, course_keys: tuple[str, ...]) -> dict[str, str]:
+        """The menu title of each course-menu key, whether or not it is offered now.
+
+        Display only, never an authorization input: a course chosen by the LMS
+        button carries no menu snapshot, so when it later leaves the student's
+        menu (enrolment ended, content withdrawn) the reply still names it
+        (T17 §9-ز).  Named the way :meth:`list_selectable_courses` names a
+        line, over every course node grouped under the key (their LMS key, else
+        their own ``course_ref``) rather than only those with content: the one
+        whose ``course_ref`` is the key, else the first by ``course_ref`` and
+        ``id``.  A key no course node carries is absent.  At most
+        ``WHOLE_COURSE_MAX_COURSE_REFS`` keys.
+        """
+
+        if (
+            not isinstance(course_keys, tuple)
+            or not all(isinstance(value, str) and value for value in course_keys)
+            or len(course_keys) > WHOLE_COURSE_MAX_COURSE_REFS
+        ):
+            raise LibraryConflict("course keys are invalid")
+        keys = tuple(dict.fromkeys(course_keys))
+        if not keys:
+            return {}
+
+        def read(repository: LibraryRepository, session: Session) -> dict[str, str]:
+            nodes = session.scalars(
+                select(RagLibraryNode)
+                .where(
+                    RagLibraryNode.kind == "course",
+                    or_(RagLibraryNode.course_ref.in_(keys), RagLibraryNode.lms_course_ref.in_(keys)),
+                )
+                .order_by(RagLibraryNode.course_ref, RagLibraryNode.id)
+            )
+            groups: dict[str, list[RagLibraryNode]] = {}
+            for node in nodes:
+                group = node.lms_course_ref or node.course_ref
+                if group in keys:
+                    groups.setdefault(group, []).append(node)
+            titles: dict[str, str] = {}
+            for key, members in groups.items():
+                named = next((node for node in members if node.course_ref == key), members[0])
+                titles[key] = named.display_title or named.title
+            return titles
+
+        return self._read(read)
+
     def list_selectable_books(
         self, *, actor: LibraryActor, course_keys: tuple[str, ...],
     ) -> tuple[SelectableBook, ...]:
