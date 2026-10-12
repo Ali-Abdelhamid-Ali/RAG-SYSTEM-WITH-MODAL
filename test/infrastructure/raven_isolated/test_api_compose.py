@@ -129,7 +129,11 @@ def test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_fil
     services = _api_payload()["services"]
     for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
         service = services[name]
-        assert service["env_file"] == [{"path": ".serving-ledger.runtime.env", "required": False}]
+        # M8.1 added the optional LangSmith file beside it; the ledger file is unchanged.
+        assert service["env_file"] == [
+            {"path": ".serving-ledger.runtime.env", "required": False},
+            {"path": ".langsmith.runtime.env", "required": False},
+        ]
         assert "../../.cache/serving-ledger:/run/raven-serving-ledger" in service["volumes"]
         # The path never appears as a literal environment value, so the guard
         # stays unconfigured -- and refuses -- unless the operator writes the file.
@@ -155,3 +159,38 @@ def test_the_gateway_healthcheck_is_local_and_shallow_and_never_probes_modal() -
     for compose_file in sorted(_ISOLATED.glob("*.compose.yml")) + [_ISOLATED / "compose.yml"]:
         text = compose_file.read_text(encoding="utf-8")
         assert "GATEWAY_READYZ_PROBE_UPSTREAMS" not in text, compose_file.name
+
+
+_LIBRARY_ACTIVATE = _ISOLATED / "library.activate.compose.yml"
+_LANGSMITH_NAMES = (
+    "LANGSMITH_API_KEY", "LANGSMITH_ENDPOINT", "LANGSMITH_PROJECT", "RAG_TRACE_EXPORT_ENABLED",
+    "RAG_TRACE_REDACTION_MODE", "RAG_TRACE_CLOUD_FULL_TEXT", "RAG_TRACE_PSEUDONYM_KEY_FILE", "RAG_TRACE_ENDPOINT",
+)
+
+
+def test_langsmith_is_wired_only_through_an_optional_gitignored_env_file() -> None:
+    """M8.1: api, dispatcher and worker read one operator-written file; Compose holds no value."""
+
+    langsmith = {"path": ".langsmith.runtime.env", "required": False}
+    services = _api_payload()["services"]
+    for name in ("raven-isolated-api", "rag-chat-native-dispatcher", "raven-library-worker"):
+        assert langsmith in services[name]["env_file"], name
+    activation = yaml.safe_load(_LIBRARY_ACTIVATE.read_text(encoding="utf-8"))["services"]
+    assert activation["raven-library-worker"]["env_file"] == [langsmith]
+    for name in ("raven-isolated-gateway", "raven-isolated-migrate"):
+        assert ".langsmith.runtime.env" not in str(services[name].get("env_file", ""))
+    # No literal tracing value anywhere: tracing stays off unless the operator writes the file.
+    for text in (_API_COMPOSE.read_text(encoding="utf-8"), _LIBRARY_ACTIVATE.read_text(encoding="utf-8")):
+        for name in _LANGSMITH_NAMES:
+            assert f"{name}:" not in text and f"{name}=" not in text, name
+    # The trace pseudonym key directory is mounted read-only where it is read.
+    key_mount = "../../.cache/langsmith:/run/raven-langsmith:ro"
+    assert key_mount in services["rag-chat-native-dispatcher"]["volumes"]
+    assert key_mount in services["raven-library-worker"]["volumes"]
+    assert key_mount in activation["raven-library-worker"]["volumes"]
+    assert key_mount not in services["raven-isolated-api"].get("volumes", [])
+
+
+def test_the_langsmith_env_file_is_gitignored() -> None:
+    gitignore = (_ISOLATED.parents[1] / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "*.runtime.env" in gitignore

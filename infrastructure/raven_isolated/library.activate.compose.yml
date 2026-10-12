@@ -105,6 +105,12 @@ services:
         condition: service_completed_successfully
 
   raven-library-worker:
+    # M8.1: the same optional, gitignored LangSmith env file and read-only key
+    # directory api.compose.yml gives the worker; repeated here because this
+    # overlay redefines the worker's volumes.  See LANGSMITH.md beside it.
+    env_file:
+      - path: .langsmith.runtime.env
+        required: false
     environment:
       # Same validated-at-startup identity call as the API; see
       # api.compose.yml for the full rule.  The bridge method does not
@@ -122,6 +128,7 @@ services:
       RAVEN_LIBRARY_HYBRID_ENABLED: ${RAVEN_LIBRARY_HYBRID_ENABLED:-true}
     volumes:
       - raven-isolated-api-auth-keys:/run/service-auth:ro
+      - ../../.cache/langsmith:/run/raven-langsmith:ro
     depends_on:
       raven-library-originals-init:
         condition: service_completed_successfully

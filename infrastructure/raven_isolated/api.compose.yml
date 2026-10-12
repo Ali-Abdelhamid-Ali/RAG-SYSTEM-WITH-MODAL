@@ -113,8 +113,17 @@ services:
     # API and the dispatcher share that one state file, so they spend one cap.
     # Without the env file the variable is unset and every paid call refuses
     # (fail closed); there is no other way to switch the guard.
+    #
+    # LangSmith tracing (M8.1): the second optional, gitignored env file holds
+    # only the RAG_TRACE_* / LANGSMITH_* names infrastructure/raven_isolated/
+    # LANGSMITH.md lists.  The operator writes it; nothing here holds a value.
+    # Without it tracing stays off (the code default).  The API process reads
+    # none of these names today -- the dispatcher and the library worker do --
+    # it is wired here so all three services share one file.
     env_file: &serving-ledger-env
       - path: .serving-ledger.runtime.env
+        required: false
+      - path: .langsmith.runtime.env
         required: false
     volumes: &serving-ledger-volume
       - ../../.cache/serving-ledger:/run/raven-serving-ledger
@@ -145,7 +154,11 @@ services:
     command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
     environment: *native-runtime
     env_file: *serving-ledger-env
-    volumes: *serving-ledger-volume
+    volumes:
+      - ../../.cache/serving-ledger:/run/raven-serving-ledger
+      # M8.1: the private trace pseudonym key (RAG_TRACE_PSEUDONYM_KEY_FILE
+      # points inside it), read-only.  Empty unless the operator creates it.
+      - &langsmith-key-volume ../../.cache/langsmith:/run/raven-langsmith:ro
     logging: *isolated-service-logging
     restart: "no"
     depends_on:
@@ -158,6 +171,11 @@ services:
     <<: *native-image
     profiles: ["library"]
     command: ["python", "-m", "scr.stores.library.worker"]
+    # M8.1: ingestion traces (one per index job, chunks included).  Optional
+    # and gitignored, like the dispatcher's; see infrastructure/raven_isolated/LANGSMITH.md.
+    env_file: &langsmith-env
+      - path: .langsmith.runtime.env
+        required: false
     environment:
       <<: *native-runtime
       RAG_LIBRARY_ENABLED: "true"
@@ -185,6 +203,7 @@ services:
       RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
     volumes:
       - raven-isolated-library-originals:/var/lib/raven-library/originals
+      - *langsmith-key-volume
     logging: *isolated-service-logging
     restart: "no"
     depends_on:
