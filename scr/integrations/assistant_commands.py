@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Literal, Protocol
 
@@ -246,14 +246,43 @@ def _prune(state: CourseSelectionState, offered: dict[str, OfferedCourse]) -> tu
     return kept, dropped
 
 
-def _title(state: CourseSelectionState, ref: str, offered: dict[str, OfferedCourse]) -> str:
+def untitled_course_refs(state: CourseSelectionState) -> tuple[str, ...]:
+    """Chosen courses the stored menu snapshot cannot name.
+
+    A course chosen by the LMS button (``preselect_course``, T16) was never
+    listed in this conversation, so its title is not in the menu.  The
+    dispatcher reads these titles from the library
+    (``course_menu_titles``) and passes them as ``known_titles``; without
+    them a withdrawn course is named only «مادة» (T17 §9-ز).
+    """
+
+    return tuple(ref for ref in state.selected if state.title_for(ref) is None)
+
+
+def _course_name(state: CourseSelectionState, ref: str, known_titles: Mapping[str, str] | None) -> str:
+    """A chosen course's title: the menu snapshot, else the library's, else «مادة»."""
+
+    stored = state.title_for(ref)
+    if stored:
+        return stored
+    known = (known_titles or {}).get(ref)
+    if isinstance(known, str) and known.strip():
+        return display_title(known)
+    return "مادة"
+
+
+def _title(
+    state: CourseSelectionState, ref: str, offered: dict[str, OfferedCourse], known_titles: Mapping[str, str] | None,
+) -> str:
     if ref in offered:
         return display_title(offered[ref].title)
-    return state.title_for(ref) or "مادة"
+    return _course_name(state, ref, known_titles)
 
 
-def _dropped_lines(state: CourseSelectionState, dropped: Sequence[str]) -> str:
-    return "\n".join(_DROPPED.format(title=state.title_for(ref) or "مادة") for ref in dropped)
+def _dropped_lines(
+    state: CourseSelectionState, dropped: Sequence[str], known_titles: Mapping[str, str] | None = None,
+) -> str:
+    return "\n".join(_DROPPED.format(title=_course_name(state, ref, known_titles)) for ref in dropped)
 
 
 def _has_material(state: CourseSelectionState) -> bool:
@@ -346,6 +375,8 @@ def execute_assistant_command(
     offered: Sequence[OfferedCourse],
     books: Sequence[OfferedBook] | None = None,
     still_available_books: Sequence[OfferedBook] = (),
+    *,
+    known_titles: Mapping[str, str] | None = None,
 ) -> AssistantTurn:
     """Answer one command from the stored state and what is selectable now.
 
@@ -356,12 +387,13 @@ def execute_assistant_command(
     kept as they are.  ``books`` may be cut to the menu's length; whether a
     chosen book is still available is read from ``books`` together with
     ``still_available_books`` -- the books of :func:`book_refs_to_check` the
-    library still offers, read without any cut.
+    library still offers, read without any cut.  ``known_titles`` name the
+    chosen courses the menu snapshot cannot (:func:`untitled_course_refs`).
     """
 
     available = {course.ref: course for course in offered}
     kept, dropped = _prune(state, available)
-    notice = _dropped_lines(state, dropped)
+    notice = _dropped_lines(state, dropped, known_titles)
     if books is not None:
         available_books = {book.ref: book for book in still_available_books}
         available_books.update((book.ref, book) for book in books)
@@ -414,7 +446,7 @@ def execute_assistant_command(
         new, clear = _transition(state, selected=kept, books=state_kept_books)
         if not kept and not state_kept_books:
             return AssistantTurn(_join(notice, _SHOW_NONE), new, clear)
-        titles = [_title(state, ref, available) for ref in kept]
+        titles = [_title(state, ref, available, known_titles) for ref in kept]
         courses = (_SHOW + "\n" + _bullets(titles)) if kept else ""
         chosen_books = (
             _SHOW_BOOKS + "\n" + _book_lines(state, state_kept_books, available_books)
@@ -455,6 +487,7 @@ def unavailable_selection_turn(
     over_limit: bool,
     offered_titles: dict[str, str] | None = None,
     dropped_books: Sequence[str] = (),
+    known_titles: Mapping[str, str] | None = None,
 ) -> AssistantTurn:
     """Reply to a question whose stored choice cannot be honoured as it stands.
 
@@ -462,7 +495,8 @@ def unavailable_selection_turn(
     without saying so would mislead.  Withdrawn courses leave the choice and
     the student is asked to send the question again.  ``dropped_books``
     (M13 T20) are chosen books no longer available; they leave the choice
-    the same way.
+    the same way.  ``known_titles`` name the chosen courses the menu
+    snapshot cannot (:func:`untitled_course_refs`).
     """
 
     if dropped_books:
@@ -471,16 +505,16 @@ def unavailable_selection_turn(
         if books:
             status = _BOOKS_CHOSEN + "\n" + _bullets([state.book_title_for(ref) or "كتاب" for ref in books])
         elif state.selected:
-            status = _CHOSEN + "\n" + _bullets([state.title_for(ref) or "مادة" for ref in state.selected])
+            status = _CHOSEN + "\n" + _bullets([_course_name(state, ref, known_titles) for ref in state.selected])
         else:
             status = _DROPPED_ALL
         return AssistantTurn(_join(_dropped_book_lines(state, dropped_books), status, _RESEND), new, clear)
     if dropped_refs:
         kept = tuple(ref for ref in state.selected if ref not in set(dropped_refs))
         new, clear = _transition(state, selected=kept)
-        titles = [(offered_titles or {}).get(ref) or state.title_for(ref) or "مادة" for ref in kept]
+        titles = [(offered_titles or {}).get(ref) or _course_name(state, ref, known_titles) for ref in kept]
         status = (_CHOSEN + "\n" + _bullets(titles)) if kept else _DROPPED_ALL
-        return AssistantTurn(_join(_dropped_lines(state, dropped_refs), status, _RESEND), new, clear)
+        return AssistantTurn(_join(_dropped_lines(state, dropped_refs, known_titles), status, _RESEND), new, clear)
     if over_limit:
         return AssistantTurn(_SELECTION_TOO_LARGE)
     return AssistantTurn(_RESEND)

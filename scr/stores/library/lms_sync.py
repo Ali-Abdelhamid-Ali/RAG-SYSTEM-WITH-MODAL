@@ -53,7 +53,7 @@ import zipfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from hashlib import sha256
+from hashlib import md5, sha256
 from io import BytesIO
 from typing import Protocol
 from uuid import UUID, uuid4
@@ -363,6 +363,10 @@ class _Desired:
     media_type: str
     original_suffix: str
     fetch: Callable[[], bytes]
+    #: An attachment's lesson title: its display title is worked out from the
+    #: file name and the fetched bytes (``_attachment_title``).  ``None``: a
+    #: lesson's notes, titled ``title``.
+    lesson_title: str | None = None
 
 
 def _transaction(session_factory, operation: Callable[[LibraryRepository], object]):
@@ -397,15 +401,49 @@ def _validate_original(content: bytes, media_type: str) -> None:
         raise LibraryConflict("LMS Office Open XML container is invalid")
 
 
+#: Frappe stores a second file under an existing name with the last six hex
+#: digits of the content's MD5 appended to the stem (``File.content_hash`` is
+#: that MD5; ``lecture.pdf`` becomes ``lecture108714.pdf``), and the File's
+#: ``file_name`` takes the stored name.  The File doctype has no other title
+#: field (``title_field`` is ``file_name``).
+_FRAPPE_DEDUPE_SUFFIX_LENGTH = 6
+_RESOURCE_TITLE_MAX_LENGTH = 512
+
+
+def _attachment_title(file_name: str, content: bytes, *, lesson_title: str, component: str) -> str:
+    """The display title ("book") of one LMS attachment, from its file name.
+
+    The name without its extension and without the suffix Frappe appended
+    when it deduped the stored name -- removed only when it is exactly the
+    tail of these bytes' MD5, so a stem that merely ends in digits keeps
+    them.  Underscores read as spaces.  A name with no letter left
+    (``2026.pdf``) falls back to ``"<lesson title> — <component>"``.
+    Display only: the change key (``_attachment_digest``) still hashes the
+    file name as the LMS lists it.
+    """
+
+    stem, dot, _extension = file_name.rpartition(".")
+    if not dot:
+        stem = file_name
+    suffix = md5(content, usedforsecurity=False).hexdigest()[-_FRAPPE_DEDUPE_SUFFIX_LENGTH:]
+    if len(stem) > _FRAPPE_DEDUPE_SUFFIX_LENGTH and stem.endswith(suffix):
+        stem = stem[:-_FRAPPE_DEDUPE_SUFFIX_LENGTH]
+    stem = " ".join(stem.replace("_", " ").split()).strip(" -.")
+    if not any(character.isalpha() for character in stem):
+        stem = f"{' '.join(lesson_title.split())} — {component}"
+    return stem[:_RESOURCE_TITLE_MAX_LENGTH]
+
+
 def _attachment_digest(attachment: LmsAttachmentLike) -> str:
     """The attachment's change key: the bridge's byte digest, else its listing.
 
     The bridge often has no byte digest (B1: ``digest`` is null), so the
     listing -- name, file name, type, size and ``modified`` -- is hashed
     instead; any edit of the file in Frappe changes ``modified``.  With a byte
-    digest the file name is still part of the key: it is the resource's title
-    (and the public ``resource_title`` of its points), so a renamed file with
-    the same bytes is staged again and its title follows the LMS.
+    digest the file name is still part of the key: the resource's title (and
+    the public ``resource_title`` of its points) is made from it
+    (``_attachment_title``), so a renamed file with the same bytes is staged
+    again and its title follows the LMS.
     """
 
     if attachment.digest is not None:
@@ -632,6 +670,7 @@ class LmsSyncService:
                     lambda: self._reader.file_bytes(attachment.file, attachment.size, digest=attachment.digest),
                     code="lms_file_rejected",
                 ),
+                lesson_title=title,
             ))
         placement = (canonical_lms_course_ref(course_name), lms_node_alias("chapter", chapter_name), lesson_ref)
         for item in desired:
@@ -682,8 +721,11 @@ class LmsSyncService:
             return
         course_ref, chapter_ref, lesson_ref = placement
         original_digest = sha256(content).hexdigest()
+        title = item.title if item.lesson_title is None else _attachment_title(
+            item.source_name, content, lesson_title=item.lesson_title, component=item.component,
+        )
         draft = ResourceDraft(
-            scope="public", course_ref=course_ref, chapter_ref=chapter_ref, title=item.title,
+            scope="public", course_ref=course_ref, chapter_ref=chapter_ref, title=title,
             original_digest=original_digest, retention="academic_ephemeral", component=item.component,  # type: ignore[arg-type]
             lesson_ref=lesson_ref, lms_source_key=item.key, source_digest=item.digest, source_modified=item.modified,
         )
@@ -729,7 +771,7 @@ class LmsSyncService:
                 ),
             )
             repository.refresh_lms_resource(
-                actor=self._actor, resource_id=resource_id, title=item.title,
+                actor=self._actor, resource_id=resource_id, title=title,
                 source_digest=item.digest, source_modified=item.modified,
             )
             repository.accept_index_job(
@@ -778,7 +820,8 @@ class LmsSyncService:
         """Reindex live versions whose payload carries a lesson or course title that changed.
 
         A ``notes`` resource is titled after its lesson, so its title follows
-        first; an attachment keeps its file name.
+        first; an attachment keeps the title its file name gave it (one that
+        fell back to the lesson title follows when the file is staged again).
         """
 
         lesson_aliases = {node.local_alias for node in retitled if node.kind == "lesson" and node.local_alias in lesson_titles}

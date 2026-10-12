@@ -671,10 +671,22 @@ def _list_lines(items, *, depth: int) -> list[str]:
     return lines
 
 
+# Elements whose content is never text a student reads: dropped with their
+# content, not just their tags (T17 §9-ط).  An unclosed one drops the rest of
+# the value; a self-closed one (``<iframe/>``) is only a tag; a comment goes
+# like an element.
+_HIDDEN_ELEMENT = re.compile(
+    r"<(script|style|iframe|noscript|template|object)\b[^>]*(?<!/)>.*?(?:</\1\s*>|\Z)", re.IGNORECASE | re.DOTALL,
+)
+_HTML_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+
+
 def _inline_text(value) -> str:
     if not isinstance(value, str):
         return ""
-    text = re.sub(r"<br\s*/?>", "\n", value, flags=re.IGNORECASE)
+    text = _HTML_COMMENT.sub("", value)
+    text = _HIDDEN_ELEMENT.sub("", text)
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
     text = re.sub(r"<[^>]*>", "", text)
     return unescape(text).strip()
 

@@ -68,6 +68,7 @@ from scr.integrations.assistant_commands import (
     needs_books,
     parse_assistant_command,
     unavailable_selection_turn,
+    untitled_course_refs,
 )
 from scr.integrations.model_telemetry import (
     InputAttachmentSnapshot,
@@ -2269,7 +2270,13 @@ class NativeRavenJobGenerationHandler:
                         plan_books, owner_user_id=job.owner_user_id, book_refs=check,
                     ))
                     still_available = tuple(plan.kept)
-            return execute_assistant_command(command, state, offered, books, still_available)
+            offered_refs = {course.ref for course in offered}
+            known_titles = await self._course_menu_titles(
+                tuple(ref for ref in untitled_course_refs(state) if ref not in offered_refs)
+            )
+            return execute_assistant_command(
+                command, state, offered, books, still_available, known_titles=known_titles,
+            )
         if not marked:
             return None
         if state.books:
@@ -2283,6 +2290,7 @@ class NativeRavenJobGenerationHandler:
             if plan.dropped_refs or plan.over_limit:
                 return unavailable_selection_turn(
                     state, dropped_refs=(), over_limit=plan.over_limit, dropped_books=plan.dropped_refs,
+                    known_titles=await self._course_menu_titles(untitled_course_refs(state)),
                 )
             return AssistantTurn(SELECTION_UNRESOLVED)
         if not state.selected:
@@ -2298,11 +2306,28 @@ class NativeRavenJobGenerationHandler:
             owner_user_id=job.owner_user_id, course_keys=state.selected,
         ))
         if plan.dropped_refs or plan.over_limit:
+            offered_titles = {course.ref: course.title for course in plan.kept}
             return unavailable_selection_turn(
                 state, dropped_refs=plan.dropped_refs, over_limit=plan.over_limit,
-                offered_titles={course.ref: course.title for course in plan.kept},
+                offered_titles=offered_titles,
+                known_titles=await self._course_menu_titles(
+                    tuple(ref for ref in untitled_course_refs(state) if ref not in offered_titles)
+                ),
             )
         return AssistantTurn(SELECTION_UNRESOLVED)
+
+    async def _course_menu_titles(self, course_keys: tuple[str, ...]) -> dict[str, str]:
+        """Titles of chosen courses the menu snapshot cannot name (T17 §9-ز).
+
+        Only the LMS button chooses a course with no snapshot, so most turns
+        ask for nothing and read nothing.  A catalogue without the read (an
+        older composition) names them «مادة», as before.
+        """
+
+        read = getattr(self._course_catalog, "course_menu_titles", None)
+        if not course_keys or not callable(read):
+            return {}
+        return await anyio.to_thread.run_sync(partial(read, course_keys=course_keys))
 
     async def _persist_assistant_turn(
         self, *, job: Any, access: StudentAccessContext, lease: Any, turn: AssistantTurn
@@ -4538,6 +4563,18 @@ class _NativeLibraryActorResolver:
         if actor is None:
             actor = LibraryActor(owner_user_id, frozenset(), frozenset())
         return self._management.plan_book_selection(actor=actor, book_refs=tuple(book_refs))
+
+    def course_menu_titles(self, *, course_keys: tuple[str, ...]) -> dict[str, str]:
+        """Display titles of chosen course keys (``course_menu_titles``, T17 §9-ز).
+
+        Read without an identity: the keys are the student's own stored
+        choice, the titles are only shown back to them, and a denied identity
+        (enrolment ended) is exactly when a withdrawn course must be named.
+        """
+
+        if self._management is None:
+            raise LibraryRetrievalUnavailable("library course catalog is not composed")
+        return dict(self._management.course_menu_titles(course_keys=tuple(course_keys)))
 
     def plan_course_selection(self, *, owner_user_id: str, course_keys: tuple[str, ...]) -> Any:
         """Which chosen courses still resolve (``plan_whole_course_selection``)."""

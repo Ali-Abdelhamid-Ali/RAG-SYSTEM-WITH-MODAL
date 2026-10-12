@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from hashlib import md5
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -52,6 +53,7 @@ from scr.stores.library.lms_sync import (
     LmsSyncRejected,
     LmsSyncService,
     LmsSyncSettings,
+    _attachment_title,
     lms_sync_actor,
     notice_targets,
 )
@@ -261,6 +263,53 @@ def test_settings_refuse_a_bad_value_naming_only_the_variable(environ, name) -> 
     assert all(value not in str(raised.value) for value in environ.values())
 
 
+def _frappe_suffix(content: bytes) -> str:
+    """What Frappe appends to a deduped stored name: the content MD5's last six hex digits."""
+
+    return md5(content).hexdigest()[-6:]
+
+
+def test_the_frappe_suffix_is_the_one_t17_saw() -> None:
+    # T17: ``rag-lms-fixture-glaucoma-lecture.pdf`` was stored as
+    # ``...lecture108714.pdf``; its content MD5 is a9ff9afc...ec108714.
+    assert "a9ff9afc237e8331e03cae8eec108714"[-6:] == "108714"
+
+
+@pytest.mark.parametrize("file_name, expected", [
+    # Frappe's dedupe suffix (T17 §9-هـ) and the extension both go.
+    ("rag-lms-fixture-glaucoma-lecture{suffix}.pdf", "rag-lms-fixture-glaucoma-lecture"),
+    ("Optic nerve.pdf", "Optic nerve"),
+    ("Lecture_3__Glaucoma.pptx", "Lecture 3 Glaucoma"),
+    ("محاضرة الجلوكوما.pdf", "محاضرة الجلوكوما"),
+    # Digits that are not this content's suffix are part of the name.
+    ("Lecture 2026.pdf", "Lecture 2026"),
+    ("Lecture 108714.pdf", "Lecture 108714"),
+    ("notes.v2.docx", "notes.v2"),
+    # Nothing readable left: the lesson names it.
+    ("2026.pdf", "The optic nerve — slides"),
+    ("1_2-3.pdf", "The optic nerve — slides"),
+    ("x{suffix}.pdf", "x"),
+])
+def test_an_attachment_title_is_its_readable_file_name(file_name: str, expected: str) -> None:
+    content = pdf_bytes([GOOD])
+    named = file_name.format(suffix=_frappe_suffix(content))
+    assert _attachment_title(named, content, lesson_title="The  optic nerve", component="slides") == expected
+
+
+def test_the_suffix_is_removed_only_for_the_bytes_it_was_made_from() -> None:
+    content, other = pdf_bytes([GOOD]), pdf_bytes([GOOD_2])
+    assert _frappe_suffix(content) != _frappe_suffix(other)
+    named = f"lecture{_frappe_suffix(content)}.pdf"
+    assert _attachment_title(named, content, lesson_title="L", component="slides") == "lecture"
+    assert _attachment_title(named, other, lesson_title="L", component="slides") == named[:-4]
+
+
+def test_a_fallback_title_names_the_component_and_fits_the_column() -> None:
+    content = b"plain"
+    assert _attachment_title("42.docx", content, lesson_title="Week 1", component="document") == "Week 1 — document"
+    assert len(_attachment_title("42.docx", content, lesson_title="L" * 600, component="document")) == 512
+
+
 def test_the_sync_actor_is_a_moderator_with_no_course_grant() -> None:
     actor = lms_sync_actor()
     assert actor.owner_user_id == LMS_SYNC_APPROVER and actor.is_moderator()
@@ -407,7 +456,8 @@ def test_a_first_sync_creates_indexes_and_publishes_every_lesson_resource(env) -
     assert set(resources) == {"Course Lesson:l1:body", "Course Lesson:l2:body", "File:F-1"}
     notes, slides = resources["Course Lesson:l1:body"], resources["File:F-1"]
     assert (notes.component, slides.component) == ("notes", "slides")
-    assert notes.title == "The optic nerve" and slides.title == "Optic nerve.pdf"
+    # The book is named after the file, without its extension.
+    assert notes.title == "The optic nerve" and slides.title == "Optic nerve"
     for resource in resources.values():
         assert resource.scope == "public" and resource.publication_state == "published"
         assert resource.course_ref == COURSE_REF
@@ -742,10 +792,33 @@ def test_a_renamed_attachment_with_a_byte_digest_is_restaged_with_its_new_title(
     _drain(env)
 
     slides = _resources(env)["File:F-1"]
-    assert slides.title == "Cranial nerve II.pdf" and slides.publication_state == "published"
+    assert slides.title == "Cranial nerve II" and slides.publication_state == "published"
     versions = _versions(env, slides.id)
     assert [version.state for version in versions] == ["deleted", "active"]
-    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Cranial nerve II.pdf"}
+    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Cranial nerve II"}
+
+
+def test_a_frappe_deduped_attachment_is_titled_without_the_suffix(env) -> None:
+    """T17 §9-هـ: the book read ``rag-lms-fixture-glaucoma-lecture108714.pdf``."""
+
+    content = env.lms.files["F-1"].content
+    env.lms.files["F-1"].file_name = f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
+    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
+    env.lms.lessons["l1"].files.append("F-2")
+    _queue(env)
+    _drain(env)
+
+    resources = _resources(env)
+    deduped, numbered = resources["File:F-1"], resources["File:F-2"]
+    assert deduped.title == "Glaucoma lecture" and numbered.title == "The optic nerve — slides"
+    assert {payload["resource_title"] for payload in _points(env, deduped.active_version_id)} == {"Glaucoma lecture"}
+    assert {payload["resource_title"] for payload in _points(env, numbered.active_version_id)} == {
+        "The optic nerve — slides"
+    }
+    # The loader still sees the file's own name; only the display title changed.
+    with env.factory.begin() as session:
+        version = session.get(RagLibraryVersion, deduped.active_version_id)
+        assert version.source_name == f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
 
 
 def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource(env) -> None:

@@ -298,3 +298,89 @@ def test_a_chosen_book_past_the_fiftieth_menu_line_is_kept_by_every_book_command
 
     refused, _ = _turn("/مادتي", state=state, catalog=_NoPlan())
     assert refused.text == jobs.LIBRARY_UNAVAILABLE and refused.state is None
+
+
+# ---------------------------------------------------------------------------
+# M13 F5 (T17 §9-ز): a course chosen by the LMS button is named, not «مادة»
+# ---------------------------------------------------------------------------
+
+#: What ``preselect_course`` stores: the choice, and no menu snapshot.
+BUTTON_CHOSEN = CourseSelectionState(selected=(ANATOMY,))
+
+
+class _TitledCatalog(_Catalog):
+    """Anatomy left the student's menu; the library still knows its title."""
+
+    def __init__(self, *, offered: tuple = ()) -> None:
+        super().__init__()
+        self.offered = offered
+        self.titled: list[tuple[str, ...]] = []
+
+    def selectable_courses(self, *, owner_user_id):
+        self.calls.append("selectable")
+        return self.offered
+
+    def selectable_books(self, *, owner_user_id, course_keys):
+        return ()
+
+    def plan_book_selection(self, *, owner_user_id, book_refs):
+        from scr.stores.library.management import BookSelectionPlan
+
+        return BookSelectionPlan((), tuple(book_refs), (), False)
+
+    def course_menu_titles(self, *, course_keys):
+        self.calls.append("titles")
+        self.titled.append(tuple(course_keys))
+        return {ANATOMY: "  Anatomy\n(LMS) "}
+
+
+def test_a_withdrawn_button_chosen_course_is_named_by_its_library_title() -> None:
+    catalog = _TitledCatalog()
+    listed, _ = _turn("/مواد", state=BUTTON_CHOSEN, catalog=catalog)
+    assert "المادة «Anatomy (LMS)» مبقتش ضمن موادك" in listed.text and "«مادة»" not in listed.text
+    assert catalog.titled == [(ANATOMY,)] and listed.state.selected == ()
+
+    catalog = _TitledCatalog()
+    shown, _ = _turn("/مادتي", state=BUTTON_CHOSEN, catalog=catalog)
+    assert "«Anatomy (LMS)»" in shown.text
+
+    catalog = _TitledCatalog()
+    notice, _ = _turn("What is the heart?", state=BUTTON_CHOSEN, catalog=catalog, marker=ASSISTANT_TURN_ANSWER_REASON)
+    assert "«Anatomy (LMS)»" in notice.text and "«مادة»" not in notice.text
+    assert catalog.calls == ["plan", "titles"] and catalog.titled == [(ANATOMY,)]
+
+
+def test_titles_are_read_only_for_chosen_courses_the_menu_cannot_name() -> None:
+    # Still offered: the offered title names it, nothing is read.
+    catalog = _TitledCatalog(offered=OFFERED)
+    shown, _ = _turn("/مادتي", state=BUTTON_CHOSEN, catalog=catalog)
+    assert "Anatomy" in shown.text and "titles" not in catalog.calls
+    # Chosen from a listed menu: the snapshot names it, nothing is read.
+    catalog = _TitledCatalog()
+    listed, _ = _turn("/مواد", state=CHOSEN, catalog=catalog)
+    assert "«Anatomy»" in listed.text and "titles" not in catalog.calls
+    # A catalogue without the read (an older composition) still answers, as before.
+    plain, _ = _turn("/مواد", state=BUTTON_CHOSEN, catalog=_Catalog(withdrawn=True))
+    assert plain is not None
+
+
+def test_the_resolver_reads_titles_without_an_identity_and_refuses_uncomposed() -> None:
+    class _TitledManagement(_Management):
+        def __init__(self) -> None:
+            super().__init__()
+            self.keys: list[tuple[str, ...]] = []
+
+        def course_menu_titles(self, *, course_keys):
+            self.keys.append(course_keys)
+            return {ANATOMY: "Anatomy"}
+
+    management = _TitledManagement()
+    resolver = jobs._NativeLibraryActorResolver(
+        identity_resolver=_Identity(LibraryIdentityDenied("enrolment ended")), expected_site="site.test",
+        management=management,
+    )
+    assert resolver.course_menu_titles(course_keys=[ANATOMY]) == {ANATOMY: "Anatomy"}
+    assert management.keys == [(ANATOMY,)] and management.actors == []
+    bare = jobs._NativeLibraryActorResolver(identity_resolver=_Identity(None), expected_site="site.test")
+    with pytest.raises(LibraryRetrievalUnavailable):
+        bare.course_menu_titles(course_keys=(ANATOMY,))

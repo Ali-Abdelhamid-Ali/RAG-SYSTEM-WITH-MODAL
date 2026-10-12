@@ -517,15 +517,16 @@ def test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf(sta
     assert _mode(directory) == 0o700 and _mode(report_path) == 0o600 and _mode(samples_path) == 0o600
     report = json.loads(report_path.read_text())
     assert GOOD not in report_path.read_text()
+    # An attachment's title is its file name without the extension (M13 F5).
     by_title = {item["title"]: item for item in report["resources"]}
-    mixed = by_title["Mixed.pdf"]
+    mixed = by_title["Mixed"]
     assert (mixed["course"], mixed["lesson"], mixed["component"]) == ("Ophthalmology", "The optic nerve", "slides")
     assert mixed["extraction_policy"] == "lms_tolerant" and mixed["source_page_count"] == 4
     assert mixed["accepted_pages"] == [1, 4]
     assert mixed["skipped_pages"] == [
         {"page_number": 2, "reason": "no_text"}, {"page_number": 3, "reason": "low_letter_ratio"},
     ]
-    scan = by_title["Scan.pdf"]
+    scan = by_title["Scan"]
     assert scan["category"] == "needs_review" and scan["latest_job_failure_code"] == "extraction_needs_review"
     # A refused extraction stores no manifest: said so, with no invented pages.
     assert scan["manifest"] == "not_recorded" and scan["manifest_reason"] == "extraction_refused"
@@ -559,7 +560,7 @@ def test_a_refused_update_is_not_reported_with_the_older_serving_versions_pages(
     assert code == EXIT_OK, err
     directory = stack.root / ".cache" / "lms-sync"
     report = json.loads(next(path for path in directory.glob("report-*.json") if "samples" not in path.name).read_text())
-    mixed = next(item for item in report["resources"] if item["title"] == "Mixed.pdf")
+    mixed = next(item for item in report["resources"] if item["title"] == "Mixed")
     assert mixed["category"] == "needs_review"
     # The latest attempt is the refused version, and it says it has no pages.
     assert mixed["version"]["number"] == 2 and mixed["version"]["active"] is False
