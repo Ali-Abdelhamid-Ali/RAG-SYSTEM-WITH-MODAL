@@ -52,7 +52,8 @@ def _context(*, lms: bool = True) -> ClaimedIndexContext:
         original_relative_path="public/a/b/notes.txt", original_digest="", source_name="notes.txt",
         source_media_type="text/html", source_kind="file", source_url=None, extracted_text=None,
         text_digest=None, extraction_manifest=None, index_profile="hybrid-v1",
-        resource_title="Lecture 1 notes" if lms else "My notes",
+        # ``core.get_claimed_index_context`` gives a private upload no title.
+        resource_title="Lecture 1 notes" if lms else None,
     )
     if not lms:
         return base
@@ -97,7 +98,7 @@ def test_an_upload_point_carries_the_keys_with_no_lms_placement(build) -> None:
     payload = points[0].payload
     assert payload["payload_version"] == 2
     assert {name: payload[name] for name in LMS_PAYLOAD_FIELDS} == {
-        "lesson_ref": None, "component": None, "resource_title": "My notes", "lesson_title": None, "course_title": None,
+        "lesson_ref": None, "component": None, "resource_title": None, "lesson_title": None, "course_title": None,
     }
 
 
@@ -222,6 +223,8 @@ def test_version_one_and_two_points_round_trip_and_are_searchable(version: int) 
 
 @pytest.mark.parametrize("field, value", [
     ("lesson_ref", ""), ("lesson_ref", "x" * 256), ("component", 7), ("component", "x" * 25),
+    # Outside the closed vocabulary the database CHECK holds.
+    ("component", "video"), ("component", "Notes"),
     ("resource_title", "  "), ("lesson_title", ["Cornea"]), ("course_title", "x" * 513),
 ])
 def test_a_malformed_lms_field_is_refused_on_write_by_both_stores_and_on_read_by_the_hybrid_store(field, value) -> None:
@@ -236,3 +239,24 @@ def test_a_malformed_lms_field_is_refused_on_write_by_both_stores_and_on_read_by
         hybrid_store.upsert_verified(collection_name=hybrid_collection, points=bad_hybrid)
     with pytest.raises(HybridQdrantError, match=field):
         LibraryHybridQdrantStore._validate_payload(bad_hybrid[0].payload, collection_name=hybrid_collection)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("lesson_ref", "oph/ch1/l1"), ("component", "notes"), ("resource_title", "My notes"), ("lesson_title", "Cornea"),
+])
+def test_a_private_point_carrying_an_lms_placement_or_title_is_refused_by_both_stores(field, value) -> None:
+    dense_store, hybrid_store = _memory_stores()
+    dense_collection, dense_points = _dense_points(_context(lms=False))
+    hybrid_collection, hybrid_points = _hybrid_points(_context(lms=False))
+    assert (dense_collection, hybrid_collection) == (STUDENT_COLLECTION, HYBRID_STUDENT_COLLECTION)
+    bad_dense = [replace(point, payload={**point.payload, field: value}) for point in dense_points]
+    bad_hybrid = [replace(point, payload={**point.payload, field: value}) for point in hybrid_points]
+    with pytest.raises(LibraryQdrantError, match=f"private payload must not carry {field}"):
+        dense_store.upsert_verified(collection_name=dense_collection, points=bad_dense)
+    with pytest.raises(HybridQdrantError, match=f"private payload must not carry {field}"):
+        hybrid_store.upsert_verified(collection_name=hybrid_collection, points=bad_hybrid)
+    with pytest.raises(HybridQdrantError, match=f"private payload must not carry {field}"):
+        LibraryHybridQdrantStore._validate_payload(bad_hybrid[0].payload, collection_name=hybrid_collection)
+    # The unchanged private points are accepted: the refusal is the field, not the scope.
+    dense_store.upsert_verified(collection_name=dense_collection, points=dense_points)
+    hybrid_store.upsert_verified(collection_name=hybrid_collection, points=hybrid_points)

@@ -70,6 +70,8 @@ from qdrant_client.models import (
 from scr.helper import QDRANT_TIMEOUT_SECONDS, _integer
 from scr.shared.env_flags import strict_environment_boolean
 
+from .contracts import LMS_RESOURCE_COMPONENTS
+
 
 VECTOR_SIZE = 1024
 MAX_QDRANT_UPSERT_POINTS = 64
@@ -382,18 +384,36 @@ _LMS_PAYLOAD_LIMITS: dict[str, int] = {
 }
 
 
+# LMS content is public: a private upload's point never names a lesson, a
+# component or a resource title (``core.get_claimed_index_context``).
+_PUBLIC_ONLY_LMS_PAYLOAD_FIELDS = ("lesson_ref", "component", "resource_title", "lesson_title")
+
+
 def validate_lms_payload_fields(
     payload: Mapping[str, object],
     *,
+    private: bool = False,
     error_type: type[LibraryQdrantError] | None = None,
 ) -> None:
-    """Refuse a malformed LMS field; a version-1 point simply lacks them."""
+    """Refuse a malformed LMS field; a version-1 point simply lacks them.
+
+    ``component`` must be one of the closed ``LMS_RESOURCE_COMPONENTS`` the
+    database CHECK holds.  A point is private when its collection is a student
+    collection (``private``) or its payload says ``scope == "private"``.
+    """
 
     error = error_type or LibraryQdrantError
     for name, limit in _LMS_PAYLOAD_LIMITS.items():
         value = payload.get(name)
         if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > limit):
             raise error(f"library payload {name} is invalid")
+    component = payload.get("component")
+    if component is not None and component not in LMS_RESOURCE_COMPONENTS:
+        raise error("library payload component is invalid")
+    if private or payload.get("scope") == "private":
+        for name in _PUBLIC_ONLY_LMS_PAYLOAD_FIELDS:
+            if payload.get(name) is not None:
+                raise error(f"library private payload must not carry {name}")
 
 
 def require_known_collection(
@@ -553,7 +573,7 @@ class LibraryQdrantStore:
             payload = dict(point.payload)
             version_id = self._payload_uuid(payload, "version_id")
             text_digest = self._payload_digest(payload, "text_digest")
-            validate_lms_payload_fields(payload)
+            validate_lms_payload_fields(payload, private=collection_name == STUDENT_COLLECTION)
             # Force a JSON-safe, canonical payload before it crosses the
             # vector boundary.  Readback compares all provenance fields,
             # including the text and scope—not merely identity hashes.

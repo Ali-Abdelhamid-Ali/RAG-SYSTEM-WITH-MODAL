@@ -11,6 +11,7 @@ the guarded disposable MariaDB at the migrated head, like ``test_core.py``.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -27,6 +28,8 @@ from scr.stores.library.contracts import (
     SourceVersionDraft,
     canonical_lms_course_ref,
 )
+from scr.stores.library.academic_import import import_academic_snapshot
+from scr.stores.library.academic_snapshot import build_academic_nodes
 from scr.stores.library.core import LibraryRepository
 
 pytestmark = pytest.mark.non_rag_mariadb
@@ -62,9 +65,15 @@ def _node(kind: str, alias: str, *, parent: str | None = None, **extra) -> Acade
     return AcademicNodeInput(**fields)
 
 
-def _tree(repository: LibraryRepository) -> None:
+def _tree(repository: LibraryRepository, *, lessons: bool = False) -> None:
     repository.import_academic_node(actor=MODERATOR, node=_node("course", "oph", title="Ophthalmology"))
     repository.import_academic_node(actor=MODERATOR, node=_node("chapter", "oph/ch1", parent="oph", sort_order=1))
+    if lessons:
+        # A resource's ``lesson_ref`` must name an imported lesson of its own
+        # chapter and course: two lessons under ch1, one under ch2.
+        repository.import_academic_node(actor=MODERATOR, node=_node("chapter", "oph/ch2", parent="oph", sort_order=2))
+        for alias, chapter in (("oph/ch1/l1", "oph/ch1"), ("oph/ch1/l2", "oph/ch1"), ("oph/ch2/l3", "oph/ch2")):
+            repository.import_academic_node(actor=MODERATOR, node=_node("lesson", alias, parent=chapter))
 
 
 def _lms_draft(**extra) -> ResourceDraft:
@@ -117,6 +126,11 @@ def test_a_lesson_anywhere_but_directly_under_its_own_chapter_is_refused(session
     ({"source_digest": "ABC"}, "source digest"),
     ({"source_modified": "2026-10-01"}, "source timestamp"),
     ({"lms_course_ref": "   "}, "LMS course reference"),
+    # Only the shape ``canonical_lms_course_ref`` produces is an LMS course key.
+    ({"lms_course_ref": "OPH-101"}, "LMS course reference"),
+    ({"lms_course_ref": "course/" + "a" * 64}, "LMS course reference"),
+    ({"lms_course_ref": "lms-course/" + "A" * 64}, "LMS course reference"),
+    ({"lms_course_ref": "lms-course/" + "a" * 63}, "LMS course reference"),
 ])
 def test_malformed_lms_node_facts_are_refused(session, overrides, message) -> None:
     repository = LibraryRepository(session)
@@ -146,8 +160,47 @@ def test_a_reimport_refreshes_order_and_change_facts_but_never_the_identity(sess
     assert (stored.sort_order, stored.source_digest, stored.source_modified) == (2, _digest("v2"), datetime(2026, 10, 2))
     with pytest.raises(LibraryConflict, match="immutable"):
         repository.import_academic_node(actor=MODERATOR, node=_node("course", "oph", lms_course_ref=canonical_lms_course_ref("X")))
+    # ``None`` is "not stated by this importer", never "clear it".
+    kept = repository.import_academic_node(actor=MODERATOR, node=_node(
+        "course", "oph", lms_course_ref=None, sort_order=None, source_digest=None, source_modified=None,
+    ))
+    session.commit()
+    stored = session.get(RagLibraryNode, kept.id)
+    assert (stored.lms_course_ref, stored.sort_order, stored.source_digest, stored.source_modified) == (
+        LMS_COURSE, 2, _digest("v2"), datetime(2026, 10, 2),
+    )
+
+
+def test_a_snapshot_reimport_after_the_lms_bound_a_node_neither_fails_nor_erases_the_lms_facts(session) -> None:
+    """``academic_snapshot`` builds nodes with no LMS field; re-running it is routine."""
+    repository = LibraryRepository(session)
+    rows = [{
+        "program_id": "MBBCh", "program_title": "Medicine", "curriculum_row_id": "PC-1", "course_id": "OPH-101",
+        "course_title": "Ophthalmology", "study_level": 4, "semester_ref": "S1",
+        "chapter_id": "CH-1", "chapter_title": "Cornea", "parent_curriculum_row_id": "PC-1",
+    }]
+    snapshot = build_academic_nodes(rows)
+    assert not snapshot.missing_parent_source_ids
+    import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=snapshot.nodes)
+    course = next(node for node in snapshot.nodes if node.kind == "course")
+    assert (course.lms_course_ref, course.sort_order, course.source_modified, course.source_digest) == (None, None, None, None)
+    # The LMS sync binds its facts to the node the snapshot created.
+    bound = repository.import_academic_node(actor=MODERATOR, node=replace(
+        course, lms_course_ref=LMS_COURSE, sort_order=7, source_digest=_digest("row"),
+        source_modified=datetime(2026, 10, 3, 8, tzinfo=UTC),
+    ))
+    session.commit()
+    # The routine re-run of the snapshot importer must succeed unchanged.
+    assert import_academic_snapshot(repository=repository, actor=MODERATOR, nodes=build_academic_nodes(rows).nodes) == len(snapshot.nodes)
+    session.commit()
+    session.expire_all()
+    stored = session.get(RagLibraryNode, bound.id)
+    assert (stored.lms_course_ref, stored.sort_order, stored.source_digest, stored.source_modified) == (
+        LMS_COURSE, 7, _digest("row"), datetime(2026, 10, 3, 8),
+    )
+    # A different LMS key is still refused: only ``None`` means "unchanged".
     with pytest.raises(LibraryConflict, match="immutable"):
-        repository.import_academic_node(actor=MODERATOR, node=_node("course", "oph", lms_course_ref=None))
+        repository.import_academic_node(actor=MODERATOR, node=replace(course, lms_course_ref=canonical_lms_course_ref("X")))
 
 
 def test_an_lms_course_key_can_be_bound_once_to_a_node_imported_before_it(session) -> None:
@@ -160,6 +213,7 @@ def test_an_lms_course_key_can_be_bound_once_to_a_node_imported_before_it(sessio
 
 def test_an_lms_resource_is_public_and_one_per_source_key(session) -> None:
     repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
     created = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
     session.commit()
     stored = session.get(RagLibraryResource, created.id)
@@ -172,9 +226,37 @@ def test_an_lms_resource_is_public_and_one_per_source_key(session) -> None:
     assert again.id == created.id
     assert session.scalar(select(RagLibraryResource.title).where(RagLibraryResource.id == created.id)) == "Lecture 1 notes"
     # The same key at another placement is a conflict, never a second resource.
-    for overrides in ({"lesson_ref": "oph/ch1/l2"}, {"component": "slides"}, {"chapter_ref": "oph/ch2"}, {"course_ref": "course/x"}):
+    for overrides in (
+        {"lesson_ref": "oph/ch1/l2"}, {"component": "slides"}, {"chapter_ref": "oph/ch2", "lesson_ref": "oph/ch2/l3"},
+        {"course_ref": "course/oph"}, {"chapter_ref": "oph/ch1", "lesson_ref": None},
+    ):
         with pytest.raises(LibraryConflict, match="different placement"):
             repository.create_resource(actor=MODERATOR, draft=_lms_draft(**overrides))
+    assert session.scalar(select(text("COUNT(*)")).select_from(RagLibraryResource)) == 1
+
+
+def test_an_lms_source_key_differing_only_by_letter_case_is_the_same_resource(session) -> None:
+    """``utf8mb4_unicode_ci`` finds ``File:ABC`` for ``File:abc``; so does Frappe."""
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    created = repository.create_resource(actor=MODERATOR, draft=_lms_draft(lms_source_key="File:Lecture-ABC.pdf", component="slides"))
+    again = repository.create_resource(actor=MODERATOR, draft=_lms_draft(lms_source_key="File:lecture-abc.PDF", component="slides"))
+    assert again.id == created.id
+    assert session.scalar(select(text("COUNT(*)")).select_from(RagLibraryResource)) == 1
+
+
+@pytest.mark.parametrize("finalize", [False, True], ids=["deletion_pending", "deleted"])
+def test_a_resync_of_a_withdrawn_lms_resource_is_refused_explicitly(session, finalize) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
+    repository.request_resource_deletion(actor=MODERATOR, resource_id=resource.id)
+    if finalize:
+        repository.finalize_resource_deletion(resource_id=resource.id)
+    session.commit()
+    assert session.get(RagLibraryResource, resource.id).publication_state == ("deleted" if finalize else "deletion_pending")
+    with pytest.raises(LibraryConflict, match="LMS source was withdrawn"):
+        repository.create_resource(actor=MODERATOR, draft=_lms_draft())
     assert session.scalar(select(text("COUNT(*)")).select_from(RagLibraryResource)) == 1
 
 
@@ -189,8 +271,29 @@ def test_an_lms_resource_is_public_and_one_per_source_key(session) -> None:
     ({"source_modified": "yesterday"}, "LMS source timestamp"),
 ])
 def test_malformed_lms_resource_facts_are_refused(session, overrides, message) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
     with pytest.raises(LibraryConflict, match=message):
-        LibraryRepository(session).create_resource(actor=MODERATOR, draft=_lms_draft(**overrides))
+        repository.create_resource(actor=MODERATOR, draft=_lms_draft(**overrides))
+
+
+@pytest.mark.parametrize("overrides, message", [
+    ({"lesson_ref": "oph/ch1/missing"}, "not a lesson of the resource's chapter"),
+    # A lesson of another chapter of the same course.
+    ({"lesson_ref": "oph/ch2/l3"}, "not a lesson of the resource's chapter"),
+    # A node that exists but is not a lesson.
+    ({"lesson_ref": "oph/ch2"}, "not a lesson of the resource's chapter"),
+    ({"chapter_ref": None}, "must name its chapter"),
+    ({"course_ref": canonical_lms_course_ref("OTHER")}, "not a lesson of the resource's course"),
+])
+def test_a_resource_lesson_must_be_an_imported_lesson_of_its_own_chapter_and_course(session, overrides, message) -> None:
+    repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
+    with pytest.raises(LibraryConflict, match=message):
+        repository.create_resource(actor=MODERATOR, draft=_lms_draft(**overrides))
+    # The programme-scoped course key of the lesson is accepted like its LMS key.
+    accepted = repository.create_resource(actor=MODERATOR, draft=_lms_draft(course_ref="course/oph"))
+    assert accepted.lesson_ref == "oph/ch1/l1"
 
 
 def test_a_private_upload_cannot_carry_lms_facts(session) -> None:
@@ -207,6 +310,7 @@ def test_a_private_upload_cannot_carry_lms_facts(session) -> None:
 
 def test_a_version_job_queue_refuses_the_lms_sync_kind(session) -> None:
     repository = LibraryRepository(session)
+    _tree(repository, lessons=True)
     resource = repository.create_resource(actor=MODERATOR, draft=_lms_draft())
     version = repository.stage_source_version(
         actor=MODERATOR, resource_id=resource.id,
@@ -249,4 +353,5 @@ def test_a_claimed_upload_index_job_has_no_lms_placement(session) -> None:
     assert claim is not None
     context = repository.get_claimed_index_context(job_id=job.id, lease_fence=claim.lease_fence)
     assert (context.lesson_ref, context.component, context.lesson_title, context.course_title) == (None, None, None, None)
-    assert context.resource_title == "My notes"
+    # A private upload's title (usually its file name) never reaches Qdrant.
+    assert context.resource_title is None

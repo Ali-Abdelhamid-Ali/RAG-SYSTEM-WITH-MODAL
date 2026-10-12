@@ -192,6 +192,22 @@ def canonical_lms_course_ref(lms_course: str) -> str:
     return "lms-course/" + sha256(quote(lms_course, safe="").encode("utf-8")).hexdigest()
 
 
+_LMS_COURSE_REF_PREFIX = "lms-course/"
+
+
+def is_lms_course_ref(value: object) -> bool:
+    """Exactly the shape ``canonical_lms_course_ref`` produces.
+
+    ``lms-course/`` plus 64 lowercase hex characters: a free-text value would
+    become an immutable identity, and could collide with a ``course/`` key in
+    the title lookups that match either column.
+    """
+    if not isinstance(value, str) or not value.startswith(_LMS_COURSE_REF_PREFIX):
+        return False
+    digest = value[len(_LMS_COURSE_REF_PREFIX):]
+    return len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+
+
 def is_lms_source_key(value: object) -> bool:
     """``Course Lesson:<name>:body`` or ``File:<name>``, at most 255 characters.
 

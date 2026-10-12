@@ -268,9 +268,47 @@ def test_the_round_trip_removes_and_restores_exactly_the_lms_schema(migrated_nat
         # Nothing else on the two tables moved.
         assert {name: value for name, value in at_head["node_columns"].items() if name not in NODE_COLUMNS} == before["node_columns"]
         assert {name: value for name, value in at_head["resource_columns"].items() if name not in RESOURCE_COLUMNS} == before["resource_columns"]
-        # The upgrade is idempotent over a partially applied run.
+        # A plain second round trip from the fully downgraded schema.
         command.upgrade(_config(), HEAD)
         command.downgrade(_config(), PREVIOUS)
+    finally:
+        command.upgrade(_config(), "head")
+    assert _comparable(_state(engine)) == at_head
+
+
+@pytest.mark.non_rag_mariadb
+def test_the_upgrade_completes_a_partially_applied_run(migrated_native_schema) -> None:
+    """MariaDB DDL is not transactional: a run can stop after some statements.
+
+    Plant part of the revision's DDL by hand (two node columns and the node
+    index; one resource column and the CHECK), then upgrade: every guarded
+    branch must skip what exists and add only the rest, ending at the head.
+    """
+    from alembic import command
+
+    engine = migrated_native_schema
+    at_head = _comparable(_state(engine))
+    try:
+        command.downgrade(_config(), PREVIOUS)
+        with engine.begin() as connection:
+            for statement in (
+                "ALTER TABLE rag_library_nodes ADD COLUMN sort_order INTEGER NULL",
+                "ALTER TABLE rag_library_nodes ADD COLUMN lms_course_ref VARCHAR(255) NULL",
+                "CREATE INDEX ix_rag_library_nodes_lms_course ON rag_library_nodes (lms_course_ref, kind, id)",
+                "ALTER TABLE rag_library_resources ADD COLUMN component VARCHAR(24) NULL",
+                "ALTER TABLE rag_library_resources ADD CONSTRAINT ck_rag_library_resources_component "
+                "CHECK (component IS NULL OR component IN ('notes', 'slides', 'document', 'video_transcript'))",
+            ):
+                connection.execute(text(statement))
+        partial = _comparable(_state(engine))
+        assert partial["version"] == PREVIOUS
+        assert {"sort_order", "lms_course_ref"} <= set(partial["node_columns"])
+        assert "source_digest" not in partial["node_columns"]
+        assert "ix_rag_library_nodes_lms_course" in partial["node_indexes"]
+        assert "ck_rag_library_resources_component" in partial["resource_checks"]
+        assert "uq_rag_library_resources_lms_source_key" not in partial["resource_indexes"]
+        command.upgrade(_config(), HEAD)
+        assert _comparable(_state(engine)) == at_head
     finally:
         command.upgrade(_config(), "head")
     assert _comparable(_state(engine)) == at_head

@@ -495,7 +495,9 @@ class LibraryHybridQdrantStore:
         text = payload.get("text")
         if not isinstance(text, str) or not text.strip() or sha256(text.encode("utf-8")).hexdigest() != payload.get("text_digest"):
             raise HybridQdrantError("hybrid payload text provenance is invalid")
-        validate_lms_payload_fields(payload, error_type=HybridQdrantError)
+        validate_lms_payload_fields(
+            payload, private=collection_name == HYBRID_STUDENT_COLLECTION, error_type=HybridQdrantError,
+        )
 
     @staticmethod
     def _require_collection(name: str) -> None:

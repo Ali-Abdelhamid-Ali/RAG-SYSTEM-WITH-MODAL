@@ -22,7 +22,7 @@ from .contracts import (
     SourceVersionDraft, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
     validate_relative_original_path, ACADEMIC_NODE_KINDS, LMS_RESOURCE_COMPONENTS, VERSION_JOB_KINDS,
-    is_lms_source_key,
+    is_lms_source_key, is_lms_course_ref,
 )
 from .source_spans import read_manifest_chunk_page_metadata, validate_spans_against_documents
 from .chunk_provenance import read_chunk_semantic_metadata
@@ -108,15 +108,25 @@ class LibraryRepository:
                 node.local_alias, node.kind, node.title, parent_id, node.course_ref, node.course_source_id, node.study_level, node.semester_ref,
             ):
                 raise LibraryConflict("academic source identity is immutable")
+            # ``None`` in an LMS fact means "this importer does not speak for
+            # the LMS" (``academic_snapshot`` builds nodes with none of them),
+            # never "clear it": a re-run of that importer must neither fail on
+            # nor erase what the LMS sync stored.
             # ``lms_course_ref`` is identity too: it may be bound once to a
             # node imported before it existed, and never changed afterwards.
-            if existing.lms_course_ref is not None and existing.lms_course_ref != node.lms_course_ref:
+            if node.lms_course_ref is not None and existing.lms_course_ref not in {None, node.lms_course_ref}:
                 raise LibraryConflict("academic source identity is immutable")
             # Order and change-detection facts follow the LMS; refreshing them
             # changes nothing a student, a grant or a resource is bound to.
-            refreshed = (node.lms_course_ref, node.sort_order, _naive_utc(node.source_modified), node.source_digest)
-            if (existing.lms_course_ref, existing.sort_order, existing.source_modified, existing.source_digest) != refreshed:
-                existing.lms_course_ref, existing.sort_order, existing.source_modified, existing.source_digest = refreshed
+            changed = False
+            for field, value in (
+                ("lms_course_ref", node.lms_course_ref), ("sort_order", node.sort_order),
+                ("source_modified", _naive_utc(node.source_modified)), ("source_digest", node.source_digest),
+            ):
+                if value is not None and getattr(existing, field) != value:
+                    setattr(existing, field, value)
+                    changed = True
+            if changed:
                 self._session.flush()
             return existing
         alias = self._session.scalar(select(RagLibraryNode.id).where(RagLibraryNode.local_alias == node.local_alias))
@@ -143,10 +153,19 @@ class LibraryRepository:
                 RagLibraryResource.lms_source_key == draft.lms_source_key,
             ).with_for_update())
             if mirrored is not None:
-                if (mirrored.lms_source_key, mirrored.scope, mirrored.course_ref, mirrored.chapter_ref, mirrored.lesson_ref, mirrored.component) != (
-                    draft.lms_source_key, draft.scope, draft.course_ref, draft.chapter_ref, draft.lesson_ref, draft.component,
+                # ``lms_source_key`` itself is not compared: MariaDB found this
+                # row under ``utf8mb4_unicode_ci``, so ``File:ABC`` and
+                # ``File:abc`` are one key, as they are one document in Frappe.
+                if (mirrored.scope, mirrored.course_ref, mirrored.chapter_ref, mirrored.lesson_ref, mirrored.component) != (
+                    draft.scope, draft.course_ref, draft.chapter_ref, draft.lesson_ref, draft.component,
                 ):
                     raise LibraryConflict("LMS source key is already bound to a different placement")
+                # A withdrawn LMS resource is a tombstone: ``lms_source_key``
+                # stays UNIQUE on it, so a re-sync must not silently land on a
+                # resource that refuses every write.  The sync (T12) decides
+                # what a withdrawn field means; this core says so explicitly.
+                if mirrored.publication_state in {"deletion_pending", "deleted"}:
+                    raise LibraryConflict("LMS source was withdrawn")
                 return mirrored
         if draft.idempotency_key is not None:
             existing = self._session.scalar(select(RagLibraryResource).where(
@@ -720,10 +739,33 @@ class LibraryRepository:
                 raise LibraryConflict("LMS source key is invalid")
             if draft.lesson_ref is not None:
                 self._require_text(draft.lesson_ref, "lesson reference", 255)
+                self._require_lesson_placement(draft)
             if draft.source_digest is not None:
                 self._validate_digest(draft.source_digest, "LMS source digest")
             if draft.source_modified is not None and not isinstance(draft.source_modified, datetime):
                 raise LibraryConflict("LMS source timestamp is invalid")
+
+    def _require_lesson_placement(self, draft: ResourceDraft) -> None:
+        """A resource's lesson is an imported lesson of its own chapter and course.
+
+        Resolved in SQL so every alias comparison uses the column collation,
+        exactly as the lookup of ``chapter_ref`` elsewhere in this core does.
+        """
+        if draft.chapter_ref is None:
+            raise LibraryConflict("a lesson resource must name its chapter")
+        chapter = aliased(RagLibraryNode)
+        lesson = self._session.execute(select(RagLibraryNode.course_ref, RagLibraryNode.lms_course_ref).join(
+            chapter, chapter.id == RagLibraryNode.parent_id,
+        ).where(
+            RagLibraryNode.local_alias == draft.lesson_ref,
+            RagLibraryNode.kind == "lesson",
+            chapter.local_alias == draft.chapter_ref,
+            chapter.kind == "chapter",
+        )).first()
+        if lesson is None:
+            raise LibraryConflict("lesson reference is not a lesson of the resource's chapter")
+        if draft.course_ref not in {lesson.course_ref, lesson.lms_course_ref}:
+            raise LibraryConflict("lesson reference is not a lesson of the resource's course")
 
     @classmethod
     def _validate_lms_node_facts(cls, node: AcademicNodeInput) -> None:
@@ -736,7 +778,8 @@ class LibraryRepository:
         if node.source_digest is not None:
             cls._validate_digest(node.source_digest, "academic node source digest")
         if node.lms_course_ref is not None:
-            cls._require_text(node.lms_course_ref, "LMS course reference", 255)
+            if not is_lms_course_ref(node.lms_course_ref):
+                raise LibraryConflict("LMS course reference is invalid")
             if node.kind not in {"course", "chapter", "lesson"}:
                 raise LibraryConflict("only a course, chapter or lesson carries an LMS course")
 
@@ -839,7 +882,10 @@ class LibraryRepository:
             source_kind=version.source_kind, source_url=version.source_url,
             extracted_text=version.extracted_text, text_digest=version.text_digest,
             extraction_manifest=version.extraction_manifest, index_profile=version.index_profile,
-            lesson_ref=resource.lesson_ref, component=resource.component, resource_title=resource.title,
+            # The resource title is university display text; a private
+            # upload's title (usually its file name) stays out of Qdrant.
+            lesson_ref=resource.lesson_ref, component=resource.component,
+            resource_title=resource.title if resource.scope == "public" else None,
             lesson_title=self._lesson_title(resource.lesson_ref), course_title=self._course_title(resource.course_ref),
         )
 
