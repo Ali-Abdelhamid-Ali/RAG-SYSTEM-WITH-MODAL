@@ -35,6 +35,7 @@ from scr.integrations.api_documentation import install_scalar_documentation
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
+from scr.integrations.raven_chat_service import install_library_selection_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
 from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.integrations.lms_sync_app import install_lms_sync_requester
@@ -924,6 +925,9 @@ def create_app() -> FastAPI:
     # Feedback is accepted only on a delivered answer; ``answering`` proves it.
     install_chat_metadata_routes(app, delivered_answers=AnswerReadModel)
     install_chat_memory_routes(app)
+    # M13 T16: the LMS course button's selection.  Only this app mounts it:
+    # it needs the isolated library, which the standalone chat app never has.
+    install_library_selection_routes(app)
     # The one endpoint that can act on a retired identity.  It is mounted
     # here, in the composition root, and never from inside the lifespan:
     # a route added once startup has begun is a route some requests have

@@ -1263,6 +1263,7 @@ def _canonical_chat_json(
     suffix: str,
     payload: dict | None = None,
     params: dict | None = None,
+    timeout: tuple[float, float] | None = None,
 ) -> dict:
     """Call one canonical chat resource with bridge-derived S2S authority."""
     if not isinstance(suffix, str) or not suffix.startswith("/") and suffix:
@@ -1275,7 +1276,22 @@ def _canonical_chat_json(
         purpose=service_purpose("chat-metadata"),
         user=user,
         channel_id=channel_id,
+        **({} if timeout is None else {"timeout": timeout}),
     )
+
+
+class RavenChatServiceRejected(frappe.ValidationError):
+    """The chat service answered with a non-2xx status.
+
+    A ``ValidationError`` like every other failure of :func:`_service_json`,
+    so existing callers are unchanged; ``status_code`` lets a best-effort
+    caller (``lms_entry``) tell an expected refusal from an outage.  The
+    message never carries upstream detail.
+    """
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__("Raven chat service rejected the request")
+        self.status_code = status_code
 
 
 def _service_json(
@@ -1287,8 +1303,13 @@ def _service_json(
     purpose=None,
     user: str | None = None,
     channel_id: str | None = None,
+    timeout: tuple[float, float] | None = None,
 ) -> dict:
-    """Use the configured server-only S2S route without surfacing upstream detail."""
+    """Use the configured server-only S2S route without surfacing upstream detail.
+
+    ``timeout`` (connect, read) overrides the acceptance budget for a call
+    made inside a person's own web request that must not hold the worker.
+    """
     request = getattr(requests, method, None)
     if not callable(request):
         raise frappe.ValidationError("Raven chat service client is unavailable")
@@ -1306,14 +1327,14 @@ def _service_json(
                 method=method.upper(), url=url,
                 purpose=purpose or service_purpose("jobs"), user=user, channel_id=channel_id, body=body,
             ),
-            "timeout": (10, _acceptance_timeout()),
+            "timeout": timeout if timeout is not None else (10, _acceptance_timeout()),
             "data": body,
         }
         response = request(url, **request_kwargs)
     except requests.RequestException:
         raise frappe.ValidationError("Raven chat service is unavailable") from None
     if not 200 <= response.status_code < 300:
-        raise frappe.ValidationError("Raven chat service rejected the request")
+        raise RavenChatServiceRejected(response.status_code)
     try:
         body = response.json()
     except ValueError:

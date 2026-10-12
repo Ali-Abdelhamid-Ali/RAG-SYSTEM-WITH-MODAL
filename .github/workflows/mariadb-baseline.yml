@@ -55,6 +55,10 @@ jobs:
       # With this set, an unconfigured run FAILS instead of skipping, so this
       # job can never go green while the MariaDB set quietly did not run.
       NON_RAG_MARIADB_REQUIRED: "1"
+      # The same rule for the tests that run the LMS button's injected script
+      # under node (test_lms_entry.py): ubuntu-latest ships node, so a missing
+      # node FAILS here instead of skipping them unnoticed.
+      RAVEN_REQUIRE_NODE_TESTS: "1"
     services:
       mariadb:
         # The same linux/amd64-and-arm64 digest-pinned 11.8 baseline as

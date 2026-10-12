@@ -23,7 +23,10 @@ from . import _schema as s
 # with the legacy profiles that rendered them).  Every remaining profile is
 # native and signed.  This is an anti-vacuity floor at the measurement, not a
 # count assertion: an empty or shallow scan always trips it.  The set
-# comparison against ``STEPS`` is the real assertion.
+# comparison against ``STEPS`` is the real assertion.  Measured again on
+# 2026-10-12 after M13 wave C2b: 40 in both runtimes (+1 T13
+# ``POST /v1/admin/lms-sync/notify``, +2 T16 ``PUT``/``DELETE
+# /v1/chats/{chat_id}/library-selection``); the floor stays at 37.
 MINIMUM_OPERATIONS = 37
 
 

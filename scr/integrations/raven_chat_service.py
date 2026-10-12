@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import time
 from functools import partial
@@ -53,7 +54,10 @@ from scr.integrations.raven_job_contract import (
 from scr.integrations.raven_job_service import (
     RavenJobQueueFull,
     RavenJobServiceError,
+    clear_preselected_native_course,
+    inherit_native_course_selection,
     load_native_course_selection,
+    preselect_native_course,
 )
 from scr.integrations.assistant_commands import parse_assistant_command
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
@@ -61,10 +65,13 @@ from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
 from scr.prompt_budget import MAX_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
 from scr.integrations.library_api import (
+    resolve_lms_course_preselection,
     resolve_native_library_selection,
     resolve_saved_book_selection,
     resolve_saved_course_selection,
 )
+from scr.integrations.chat_access import resolve_chat_access
+from scr.integrations.chat_api import document_chat_access_headers
 from scr.integrations.service_auth import (
     require_claims,
     require_service_request,
@@ -2127,13 +2134,26 @@ async def mounted_raven_job(
             # chat, as before.
             session_factory = getattr(request.app.state, "raven_chat_session_factory", None)
             saved = None
-            if session_factory is not None:
+            command = parse_assistant_command(source.content)
+            if session_factory is not None and source.message_channel_id != source.conversation_channel_id:
+                # M13 T16: the root message of an AI thread lives in the
+                # parent DM (proven by the Raven resolver).  A course the LMS
+                # button chose for that DM seeds the thread on its first
+                # acceptance.  ``/الغاء`` typed in the DM itself also clears
+                # the DM's choice, so the next thread starts with none.
+                saved = await anyio.to_thread.run_sync(partial(
+                    inherit_native_course_selection, session_factory,
+                    owner_user_id=source.owner_user_id, site=source.site,
+                    channel_id=source.conversation_channel_id,
+                    parent_channel_id=source.message_channel_id,
+                    clear_parent=command is not None and command.kind == "clear",
+                ))
+            elif session_factory is not None:
                 saved = await anyio.to_thread.run_sync(partial(
                     load_native_course_selection, session_factory,
                     owner_user_id=source.owner_user_id, site=source.site,
                     channel_id=source.conversation_channel_id,
                 ))
-            command = parse_assistant_command(source.content)
             if command is not None and (not command.bare or (saved is not None and saved.has_menu)):
                 assistant_turn = True
             elif saved is not None and saved.books:
@@ -2393,6 +2413,164 @@ async def mounted_ready(request: Request) -> RavenHealthResponse:
         LOGGER.warning("raven_chat_readiness_failed type=%s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="not_ready") from exc
     return RavenHealthResponse(status="ready")
+
+
+# ---------------------------------------------------------------------------
+# M13 T16: the LMS course button chooses that course for the assistant DM
+# ---------------------------------------------------------------------------
+
+#: Mirrors ``scr/integrations/lms_contract.py`` ``LmsName`` (at most 140
+#: characters, no surrounding whitespace, no control or invisible format
+#: character).  Importing it would add an ``answering -> raven`` statement the
+#: boundary ratchet counts; ``test_library_selection_api.py`` pins the mirror.
+_LMS_COURSE_NAME_CONTROL = (
+    r"\x00-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+)
+_LMS_COURSE_NAME = re.compile(
+    rf"^[^\s{_LMS_COURSE_NAME_CONTROL}](?:[^{_LMS_COURSE_NAME_CONTROL}]*[^\s{_LMS_COURSE_NAME_CONTROL}])?$"
+)
+MAX_LMS_COURSE_NAME_LENGTH = 140
+
+library_selection_router = APIRouter()
+
+
+class ChatLibrarySelectionRequest(BaseModel):
+    """The LMS Course whose page the student opened the assistant from."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lms_course: str = Field(
+        min_length=1,
+        max_length=MAX_LMS_COURSE_NAME_LENGTH,
+        description="The LMS Course document name, as the bridge read it from the course page.",
+    )
+
+    @field_validator("lms_course")
+    @classmethod
+    def _lms_course_name(cls, value: str) -> str:
+        if _LMS_COURSE_NAME.fullmatch(value) is None:
+            raise ValueError("LMS course name is invalid")
+        return value
+
+
+class ChatLibrarySelectionReceipt(BaseModel):
+    """The course is chosen; the response never echoes the course."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["selected"]
+
+
+class ChatLibrarySelectionClearedReceipt(BaseModel):
+    """No course is chosen for the conversation any more (idempotent)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["cleared"]
+
+
+@library_selection_router.put(
+    "/v1/chats/{chat_id}/library-selection",
+    response_model=ChatLibrarySelectionReceipt,
+    tags=["chat-activity"],
+    operation_id="set_chat_library_selection",
+    summary="Choose the LMS course an assistant chat answers from",
+    responses={
+        401: {"model": ApiErrorResponse, "description": "The Raven bridge authority is missing or invalid."},
+        403: {"model": ApiErrorResponse, "description": "The student holds no grant for this course."},
+        404: {"model": ApiErrorResponse, "description": "The chat is outside the signed owner and channel."},
+        409: {"model": ApiErrorResponse, "description": "The course is granted but has no indexed content yet."},
+        422: {"model": ApiErrorResponse, "description": "The request body is invalid."},
+        503: {"model": ApiErrorResponse, "description": "The library or the chat runtime is not configured."},
+    },
+    openapi_extra={"security": [{"RavenServiceSignature": []}]},
+    dependencies=[Depends(document_chat_access_headers)],
+)
+async def set_chat_library_selection(
+    chat_id: UUID,
+    payload: ChatLibrarySelectionRequest,
+    request: Request,
+) -> ChatLibrarySelectionReceipt:
+    """Store one chosen course on the conversation, like ``/مادة`` (M13 T16).
+
+    The bridge calls this when a student opens the assistant from an LMS
+    course page (``raven_chat_bridge.lms_entry.open_assistant``), signed
+    for the owner and the student's assistant DM.  The course must be one the
+    student may pick now (``resolve_lms_course_preselection``); the choice is
+    written to the same ``conversation_state`` column the chat commands use,
+    and the next thread the student opens in that DM starts from it
+    (``RagChatJobRepository.inherit_course_selection``).  The bridge treats any
+    failure here as "no course chosen" and still opens the DM.
+    """
+
+    access = await _signed_raven_chat_access(request, chat_id)
+    course_key = await resolve_lms_course_preselection(
+        request, owner_user_id=access.owner.user_id, lms_course=payload.lms_course,
+    )
+    try:
+        await anyio.to_thread.run_sync(partial(
+            preselect_native_course, access.session_factory,
+            owner_user_id=access.owner.user_id, site=access.site,
+            channel_id=access.channel_id, course_key=course_key,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid_library_selection") from exc
+    return ChatLibrarySelectionReceipt(status="selected")
+
+
+async def _signed_raven_chat_access(request: Request, chat_id: UUID) -> Any:
+    access = await resolve_chat_access(request, chat_id, state_changing=True)
+    if (
+        access.owner_kind != "raven"
+        or not isinstance(access.owner, StudentAccessContext)
+        or not isinstance(access.site, str)
+        or not access.channel_id
+    ):
+        raise HTTPException(status_code=404, detail="not_found")
+    return access
+
+
+@library_selection_router.delete(
+    "/v1/chats/{chat_id}/library-selection",
+    response_model=ChatLibrarySelectionClearedReceipt,
+    tags=["chat-activity"],
+    operation_id="clear_chat_library_selection",
+    summary="Forget the LMS course an assistant chat was opened with",
+    responses={
+        401: {"model": ApiErrorResponse, "description": "The Raven bridge authority is missing or invalid."},
+        404: {"model": ApiErrorResponse, "description": "The chat is outside the signed owner and channel."},
+        422: {"model": ApiErrorResponse, "description": "The request is invalid."},
+        503: {"model": ApiErrorResponse, "description": "The chat runtime is not configured."},
+    },
+    openapi_extra={"security": [{"RavenServiceSignature": []}]},
+    dependencies=[Depends(document_chat_access_headers)],
+)
+async def clear_chat_library_selection(chat_id: UUID, request: Request) -> ChatLibrarySelectionClearedReceipt:
+    """Empty the conversation's chosen courses (M13 T16).
+
+    The bridge calls this when the student opens the assistant from an LMS
+    page that is not a course they may pick (no course, a malformed name, no
+    enrolment, or a course the API refused), so the DM stops seeding new AI
+    threads with a course the student has left.  Only the choice is emptied:
+    the menu snapshot and the material binding are kept.  It reads no
+    library and needs no body; nothing is written when nothing is chosen.
+    """
+
+    access = await _signed_raven_chat_access(request, chat_id)
+    try:
+        await anyio.to_thread.run_sync(partial(
+            clear_preselected_native_course, access.session_factory,
+            owner_user_id=access.owner.user_id, site=access.site, channel_id=access.channel_id,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid_library_selection") from exc
+    return ChatLibrarySelectionClearedReceipt(status="cleared")
+
+
+def install_library_selection_routes(app: Any) -> None:
+    """Mount the LMS-button selection routes (the shared app only: it needs the library)."""
+
+    app.include_router(library_selection_router)
 
 
 def _positive_float(name: str, default: str) -> float:

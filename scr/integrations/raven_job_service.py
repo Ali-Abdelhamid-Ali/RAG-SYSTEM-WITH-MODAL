@@ -734,6 +734,68 @@ def _without_cited_sources_blocks(items: Sequence[Any]) -> Any:
     return list(stripped) if isinstance(items, list) else tuple(stripped)
 
 
+def inherit_native_course_selection(
+    session_factory: Any,
+    *,
+    owner_user_id: str,
+    site: str,
+    channel_id: str,
+    parent_channel_id: str,
+    clear_parent: bool = False,
+) -> Any:
+    """The thread's chosen courses, seeded from its parent DM (M13 T16).
+
+    Acceptance calls this instead of :func:`load_native_course_selection` for
+    the root message of an AI thread (the one message whose verified source
+    channel is the parent DM).  A course the LMS button chose for the DM is
+    copied into a thread on its first acceptance only; ``clear_parent`` (the
+    root is ``/الغاء``) also empties the DM's choice.  See
+    ``RagChatJobRepository.inherit_course_selection``.
+    """
+
+    return RagChatJobNativeStore(session_factory).inherit_course_selection(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+        parent_channel_id=parent_channel_id,
+        clear_parent=clear_parent,
+    )
+
+
+def clear_preselected_native_course(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str,
+) -> Any:
+    """Forget the LMS button's course for a conversation (M13 T16).
+
+    The button sends this when it is pressed on a page that is not a course
+    the student may pick, so the DM stops seeding new threads with an old
+    course.  See ``RagChatJobRepository.clear_preselected_course``.
+    """
+
+    return RagChatJobNativeStore(session_factory).clear_preselected_course(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+    )
+
+
+def preselect_native_course(
+    session_factory: Any, *, owner_user_id: str, site: str, channel_id: str, course_key: str,
+) -> Any:
+    """Store one chosen course for a conversation (M13 T16, the LMS button).
+
+    ``course_key`` must already be proven selectable for the owner
+    (``library_api.resolve_lms_course_preselection``).
+    """
+
+    return RagChatJobNativeStore(session_factory).preselect_course(
+        access=StudentAccessContext(user_id=owner_user_id, role="student", course_offering_ids=()),
+        site=site,
+        channel_id=channel_id,
+        course_key=course_key,
+    )
+
+
 def _native_history_for_selection_epoch(
     sources: tuple[Any, ...], *, current_source: Any, epoch_message_ids: frozenset[str],
 ) -> tuple[Any, ...]:

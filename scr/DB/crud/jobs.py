@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as _dataclass_replace
 from datetime import datetime, timedelta
 from enum import Enum
 import hashlib
@@ -634,6 +634,151 @@ class RagChatJobRepository:
         site = validate_job_site(site)
         channel_id = validate_job_source_identifier(channel_id, "channel_id")
         return ChatMemoryRepository(self._session).get_course_selection(access=access, site=site, channel_id=channel_id)
+
+    def preselect_course(
+        self, *, access: StudentAccessContext, site: str, channel_id: str, course_key: str,
+    ) -> CourseSelectionState:
+        """Choose one course for a conversation, as ``/مادة`` would (M13 T16).
+
+        Written by the LMS course button for the student's assistant DM: the
+        conversation then answers from ``course_key`` (a menu key the caller
+        already proved is selectable for this student).  The stored menu
+        snapshot is kept, so a number the student was shown keeps its
+        meaning; the material binding is left alone, exactly as a change of
+        course by command leaves it (the next question opens a new epoch
+        through its scope digest).  Idempotent.
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        memory = ChatMemoryRepository(self._session)
+        state_id = deterministic_native_conversation_state_id(site, channel_id)
+        row = memory.ensure_native_conversation_state_locked(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+        )
+        current = CourseSelectionState.from_json(row.rag_library_course_selection)
+        # M13 T20: a new course choice drops chosen books, as ``/مادة``
+        # does; both menu snapshots and what a bare number means are kept.
+        selection = _dataclass_replace(current, selected=(course_key,), books=())
+        memory.set_course_selection(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+            selection=selection, clear_library_binding=False,
+        )
+        return selection
+
+    def clear_preselected_course(
+        self, *, access: StudentAccessContext, site: str, channel_id: str,
+    ) -> CourseSelectionState:
+        """Forget the course the LMS button chose for a conversation (M13 T16).
+
+        The button always makes the assistant DM reflect the page it was
+        pressed on: from a page that is not a course the student may pick, it
+        clears the DM's choice, so a new AI thread stops inheriting a course
+        the student left (or cancelled).  Only ``selected`` and ``books`` are
+        emptied; the menu snapshots and the material binding are left alone, exactly as
+        :meth:`preselect_course` leaves them.  Nothing is written -- and no
+        state row is created -- when nothing is chosen.  Idempotent.
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        memory = ChatMemoryRepository(self._session)
+        current = memory.get_course_selection(access=access, site=site, channel_id=channel_id)
+        if not current.selected and not current.books:
+            return current
+        state_id = deterministic_native_conversation_state_id(site, channel_id)
+        row = memory.ensure_native_conversation_state_locked(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+        )
+        current = CourseSelectionState.from_json(row.rag_library_course_selection)
+        # M13 T20: chosen books go too, as ``/الغاء`` clears them; both menu
+        # snapshots are kept.
+        cleared = _dataclass_replace(current, selected=(), books=())
+        memory.set_course_selection(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+            selection=cleared, clear_library_binding=False,
+        )
+        return cleared
+
+    def inherit_course_selection(
+        self,
+        *,
+        access: StudentAccessContext,
+        site: str,
+        channel_id: str,
+        parent_channel_id: str,
+        clear_parent: bool = False,
+    ) -> CourseSelectionState:
+        """A new AI thread starts with its parent DM's chosen courses (M13 T16).
+
+        In the no-patch MVP every message the student sends in the assistant
+        DM opens a new Raven AI thread, and the thread is the conversation.  A
+        course chosen for the DM itself (the LMS course button) is therefore
+        copied into a thread *on that thread's first acceptance only*: while
+        the thread holds no job and has stored no choice of its own.  Only
+        ``selected`` is copied (a thread has not been shown a menu, so a bare
+        number stays a question).  Once the thread has a job, it is never
+        seeded again -- so a thread whose inherited choice was cancelled
+        (``/الغاء`` stores the empty state, SQL NULL, when there is no menu)
+        stays empty when its root message is edited and accepted again.
+
+        ``clear_parent`` (the thread's root message is ``/الغاء``, typed in
+        the DM itself) also empties the DM's choice in the same transaction,
+        after the copy: the thread's reply then names what was cancelled, and
+        the next thread starts with no course.  The caller passes
+        ``parent_channel_id`` only for the thread's root message, whose
+        channel the trusted Raven resolver proved is the parent DM.  Returns
+        the thread's selection after the copy.
+        """
+
+        validate_access_user_id(access.user_id)
+        site = validate_job_site(site)
+        channel_id = validate_job_source_identifier(channel_id, "channel_id")
+        parent_channel_id = validate_job_source_identifier(parent_channel_id, "parent_channel_id")
+        if not isinstance(clear_parent, bool):
+            raise ValueError("clear_parent must be boolean")
+        memory = ChatMemoryRepository(self._session)
+        if parent_channel_id == channel_id:
+            return memory.get_course_selection(access=access, site=site, channel_id=channel_id)
+        parent = memory.get_course_selection(access=access, site=site, channel_id=parent_channel_id)
+        if not parent.selected:
+            return memory.get_course_selection(access=access, site=site, channel_id=channel_id)
+        inherited = self._seed_thread_course_selection(
+            access=access, site=site, channel_id=channel_id, selected=parent.selected,
+        )
+        if clear_parent:
+            self.clear_preselected_course(access=access, site=site, channel_id=parent_channel_id)
+        return inherited
+
+    def _seed_thread_course_selection(
+        self, *, access: StudentAccessContext, site: str, channel_id: str, selected: tuple[str, ...],
+    ) -> CourseSelectionState:
+        memory = ChatMemoryRepository(self._session)
+        if self._conversation_has_jobs(access=access, site=site, channel_id=channel_id):
+            return memory.get_course_selection(access=access, site=site, channel_id=channel_id)
+        state_id = deterministic_native_conversation_state_id(site, channel_id)
+        row = memory.ensure_native_conversation_state_locked(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+        )
+        if row.rag_library_course_selection is not None:
+            return CourseSelectionState.from_json(row.rag_library_course_selection)
+        inherited = CourseSelectionState(selected=selected)
+        memory.set_course_selection(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+            selection=inherited, clear_library_binding=False,
+        )
+        return inherited
+
+    def _conversation_has_jobs(self, *, access: StudentAccessContext, site: str, channel_id: str) -> bool:
+        """Whether any job was ever accepted in this owner's conversation."""
+
+        return bool(self._session.scalar(select(exists().where(
+            RagChatJob.owner_user_id == access.user_id,
+            RagChatJob.site == site,
+            RagChatJob.channel_id == channel_id,
+        ))))
 
     def assistant_turn_message_ids(
         self, *, access: StudentAccessContext, site: str, channel_id: str,
@@ -2219,6 +2364,21 @@ class RagChatJobNativeStore:
     def assistant_turn_message_ids(self, **kwargs) -> frozenset[str]:
         with self._session_factory() as session:
             return RagChatJobRepository(session).assistant_turn_message_ids(**kwargs)
+
+    def preselect_course(self, **kwargs) -> CourseSelectionState:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).preselect_course(**kwargs)
+
+    def inherit_course_selection(self, **kwargs) -> CourseSelectionState:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).inherit_course_selection(**kwargs)
+
+    def clear_preselected_course(self, **kwargs) -> CourseSelectionState:
+        with self._session_factory() as session:
+            with session.begin():
+                return RagChatJobRepository(session).clear_preselected_course(**kwargs)
 
 
 class RagChatJobWorkerStore:
