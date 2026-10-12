@@ -86,10 +86,13 @@ def library_hybrid_enabled_from_environment() -> bool:
 
 
 def library_runtime_enabled_from_environment() -> bool:
-    """The isolated-library mount gate, shared by the API and the dispatcher.
+    """The library mount gate, shared by the API and the dispatcher.
 
-    The caller still has to verify ``RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated``
-    separately; this answers only whether the library runtime was requested.
+    This answers only whether the library runtime was requested.  The caller
+    still has to pass
+    ``scr.integrations.library_access.require_library_deployment_environment()``
+    separately (``isolated``, or ``production`` with signed service auth and
+    HTTPS bridge calls).
     """
 
     return strict_environment_boolean("RAG_LIBRARY_ENABLED", default=False)

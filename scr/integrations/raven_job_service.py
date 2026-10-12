@@ -4293,7 +4293,7 @@ class _NativeLibrarySearchResources:
 def compose_native_library_context(
     *, session_factory: Any, service_auth_settings: Any, expected_site: str
 ) -> tuple[Any | None, Any | None, Any | None]:
-    """Compose selected-source retrieval only in the explicit isolated runtime.
+    """Compose selected-source retrieval only in an isolated or signed production runtime.
 
     Historical jobs with no library selection still use normal Raven chat.  A
     selected job fails closed if this concrete runtime was not configured.
@@ -4301,9 +4301,9 @@ def compose_native_library_context(
 
     if not library_runtime_enabled_from_environment():
         return None, None, None
-    if os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip().lower() != "isolated":
-        raise RuntimeError("native library retrieval requires explicit isolated configuration")
-    from scr.integrations.library_access import RavenLibraryIdentityResolver
+    from scr.integrations.library_access import RavenLibraryIdentityResolver, require_library_deployment_environment
+
+    require_library_deployment_environment()
     from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
     from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
     from scr.stores.library.management import LibraryManagementService

@@ -17,19 +17,21 @@
 
 | # | البند | ليه بيوقّف التشغيل | الحل المقترح |
 |---|---|---|---|
-| O1 | **بوابة المكتبة لسه `isolated` بس.** الـAPI والـdispatcher بيرفضوا `RAG_LIBRARY_ENABLED=true` لو `RAVEN_SERVICE_AUTH_ENVIRONMENT` مش `isolated` (`scr/integrations/library_access.py` `initialize_isolated_library_runtime`، و`scr/integrations/raven_job_service.py` `compose_native_library_context`) | الـcompose ده بيحط `production`، فالـAPI مش هيقوم لحد ما الكود يتعدّل | تاسك كود منفصل: البوابة تقبل `production` مع signed auth وTLS. الملف ده **ما غيّرش الكود** |
 | O2 | **مولّد الـkeyrings معمول للـisolated بس.** `infrastructure/raven_isolated/prepare_service_auth_keyrings.py` مثبّت فيه `SITE = "raven.localhost"` وkey ids `isolated-*` | الـkeyrings لازم تتربط باسم الـsite الحقيقي (`RAG_FRAPPE_SITE`) | تاسك أداة: نسخة production بنفس الـ`LAYOUT` (نفس الـpurposes والملفات)، والـsite والـkey ids من الإعدادات. والـ`key_id` بتاع الـpurpose `gateway` هو `RAG_GATEWAY_KEY_ID` |
 | O3 | **شهادة TLS للـAPI لازم الـbench يثق فيها.** الـbridge بيستخدم `requests` بالـCA الافتراضي | `production` بيرفض HTTP العادي في الاتجاهين (`scr/shared/service_auth.py`)، فالـbench لازم يكلّمنا `https` | **الأفضل:** شهادة عامة (Let's Encrypt بـDNS-01) لاسم زي `rag-api.<domain>`، ومفيش أي تعديل على الـbench. **البديل:** شهادة من الـCA الداخلي + `REQUESTS_CA_BUNDLE` على الـbench (ده تعديل على بيئة الـbench، ومحتاج موافقة) |
 | O4 | **عنوان الـbench ووصول ليه** | الـcallback والـidentity بيروحوا لـ`RAG_BENCH_BASE_URL` | من المستخدم (مكتوب في البلان) |
 | O5 | **نتيجة الفحص القرائي T0.7** | لازم نعرف: Docker متثبّت؟ إصداره؟ الـports، والفايروول، والـRAM/CPU/الديسك، والشبكات الموجودة | لو Docker **مش** متثبّت: وقّف. تثبيته بيعدّل `iptables` وممكن يتخطّى `ufw`، ومحتاج موافقة منفصلة |
 
-> **تحذير O1: الـstack زي ما هو مش هيقوم.** طول ما O1 مفتوح، الـ`api` والـ`dispatcher` بيعملوا raise وقت
-> الـstartup، ومع `restart: unless-stopped` هيفضلوا في crash-loop. **الحل مش إن الـenvironment يرجع `isolated`،
-> ولا إن `RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP` يبقى `true`،** ولا إن `RAG_LIBRARY_ENABLED` يتقفل
-> (ده بيشيل المكتبة اللي الفيتشر معمول عشانها). الحل الوحيد هو تاسك الكود في O1. وعشان كده `dc up -d` في §2.7
-> ماشي ورا preflight (`o1_closed`) بيرفض التشغيل طول ما البوابة لسه في الكود. والاختبار
-> `test_the_library_gate_accepts_this_production_environment` (`xfail(strict=True)`) أول ما البوابة تتصلّح بيقع
-> (XPASS)، فساعتها لازم O1 والـpreflight والتحذير ده يتشالوا مع بعض.
+> **O1 اتقفل (B5، 2026-10-12):** بوابة المكتبة بقت `require_library_deployment_environment`
+> (`scr/integrations/library_access.py`)، والـAPI (`initialize_isolated_library_runtime`) والـdispatcher
+> (`compose_native_library_context`) بيندهوا نفس الدالة. بتقبل `isolated` زي ما كان، وبتقبل `production` بس لو:
+> `RAVEN_SERVICE_AUTH_MODE=signed` مكتوب صراحة، و`RAVEN_SERVICE_AUTH_AUTHORITY` و`RAVEN_SERVICE_AUTH_KEYRING_FILE`
+> و`RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL` موجودين، و`RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP` فاضي أو
+> `false` بالظبط، و`RAVEN_BRIDGE_CALLBACK_URL` و`RAVEN_LIBRARY_IDENTITY_URL` الاتنين `https`. أي environment تاني
+> (`development` مثلًا) مرفوض. الحل **مش** إن الـenvironment يبقى `isolated`، ولا إن الـswitch يبقى `true`، ولا إن
+> `RAG_LIBRARY_ENABLED` يتقفل. الاختبار `test_the_library_gate_accepts_this_production_environment` بيثبّت إن
+> البيئة دي بتعدّي البوابة، و§2.7 فيه preflight (`library_gate_ready`) بيرفض `up -d` لو الـrelease اللي في
+> `current` أقدم من البوابة دي (مثلًا وقت الرجوع في §6)، لأن الكود القديم كان بيعمل crash-loop في `production`.
 
 الـstreaming (المعاينة وقت الكتابة) مقفول افتراضيًا (`RAG_STREAM_ENABLED=false`): محتاج الـstream relay على
 الـbench وpatches على Raven، والـMVP من غير patches. الإجابة بتوصل كاملة بالـcallback.
@@ -221,21 +223,21 @@ BENCH_IP=<عنوان سيرفر الـbench>
 : "${RAG_API_BIND_IP:?}" "${RAG_API_PORT:?}" "${BENCH_IP:?}"
 ```
 
-**preflight O1 (§0):** `o1_closed` بيرجع فشل طول ما بوابة المكتبة لسه `isolated` بس في الكود، فـ`dc up -d` مش
-بيتنفّذ. ما تشغّلش `dc up -d` لوحده.
+**preflight البوابة (§0):** `library_gate_ready` بيتأكد إن الكود اللي في `current` فيه بوابة المكتبة اللي
+بتقبل `production` (B5). release أقدم منها بيعمل crash-loop للـ`api` والـ`dispatcher`، فـ`dc up -d` مش بيتنفّذ.
+ما تشغّلش `dc up -d` لوحده.
 
 ```bash
-o1_closed() {
+library_gate_ready() {
   local s=/opt/rag-assistant/current/scr/integrations
   # ملف ناقص = مش متأكدين = وقّف (grep على ملف مش موجود كان هيعدّي الفحص)
   test -r "$s/library_access.py" && test -r "$s/raven_job_service.py" ||
-    { echo 'O1: ملفات الكود مش موجودة في current: وقّف' >&2; return 1; }
-  if grep -q 'limited to an explicitly isolated deployment' "$s/library_access.py" ||
-     grep -q 'requires explicit isolated configuration' "$s/raven_job_service.py"; then
-    echo 'O1 لسه مفتوح (RUNBOOK §0): وقّف' >&2; return 1
-  fi
+    { echo 'بوابة المكتبة: ملفات الكود مش موجودة في current: وقّف' >&2; return 1; }
+  grep -q 'def require_library_deployment_environment' "$s/library_access.py" &&
+    grep -q 'require_library_deployment_environment()' "$s/raven_job_service.py" ||
+    { echo 'الـrelease ده أقدم من بوابة production للمكتبة (RUNBOOK §0): وقّف' >&2; return 1; }
 }
-o1_closed && dc up -d   # بيشغّل الـlong-running بس؛ الـone-shots في profiles ومش بيقوموا هنا
+library_gate_ready && dc up -d   # بيشغّل الـlong-running بس؛ الـone-shots في profiles ومش بيقوموا هنا
 dc ps                   # كله healthy (الـdispatcher والـworker: liveness للـprocess بس)
 curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"   # من السيرفر
 ```
@@ -341,7 +343,7 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 2. checkout للـtag الجديد في `releases/<new-tag>`، وتحديث `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` للـtag الجديد.
 3. `ln -sfn` لـ`current`، و`dc build api gateway`، وتسجيل الـimage IDs.
 4. لو فيه revision جديدة: §2.6.
-5. `o1_closed && dc up -d` (§2.7)، و`dc ps`، و§1.1.
+5. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 6. **الـimages القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن).
 
 ---
@@ -416,7 +418,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 3. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
    revision واحدة بس). ساعتها: `dc stop api dispatcher library-worker`، وrestore لـMariaDB من backup ما قبل
    الـmigration (§5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
-4. `o1_closed && dc up -d` (§2.7)، و`dc ps`، و§1.1.
+4. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 
 **إيقاف كامل بأمان (من غير مسح أي data):** `dc down` (من غير `-v`؛ الـvolumes بتفضل). **ممنوع `dc down -v`.**
 
