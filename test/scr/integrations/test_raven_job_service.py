@@ -2550,8 +2550,11 @@ def test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer(monkeypatc
     run = _run_m53_library_answer(monkeypatch, raw=OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n  ")
 
     assert run.persisted == []
-    assert [method for method, _ in run.calls] == ["mark_generation_started", "mark_ambiguous_failure"]
+    # Terminal, not ``uncertain`` (T17): an uncertain answer blocks every later
+    # question of the thread, and gets no failure notice.
+    assert [method for method, _ in run.calls] == ["mark_generation_started", "fail_generation_terminal"]
     assert run.calls[1][1]["failure_kind"] == "invalid_model_answer"
+    assert ("failed", {"state": "failed"}) in run.previews
 
 
 def test_a_structured_clarification_with_sources_and_no_citation_is_declared_today(monkeypatch) -> None:
@@ -5838,6 +5841,33 @@ def test_history_drops_the_cited_sources_block_of_replies_only() -> None:
     assert stripped[0] is question and stripped[2] is plain
     assert stripped[1] == Item("assistant", "Loop diuretics [S1].")
     assert isinstance(_without_cited_sources_blocks([reply]), list)
+
+
+def test_history_drops_the_outside_sources_declaration_of_replies_only() -> None:
+    """T17: a declared reply fed back verbatim made MedMo answer with the declaration alone."""
+    from dataclasses import dataclass as _dataclass
+
+    from scr.DB.schemas.native_library import OUTSIDE_SOURCES_DECLARATIONS, OUTSIDE_SOURCES_SEPARATOR
+    from scr.integrations.raven_job_service import _without_cited_sources_blocks
+
+    @_dataclass(frozen=True)
+    class Item:
+        role: str
+        content: str
+
+    declared = OUTSIDE_SOURCES_DECLARATIONS["ar"] + OUTSIDE_SOURCES_SEPARATOR
+    question = Item("user", declared + "سؤال الطالب كما كتبه")
+    reply = Item("assistant", declared + "الضغط داخل العين هو عامل الخطر الأساسي.")
+    english = Item("assistant", OUTSIDE_SOURCES_DECLARATIONS["en"] + OUTSIDE_SOURCES_SEPARATOR + "Salbutamol first.")
+    only = Item("assistant", OUTSIDE_SOURCES_DECLARATIONS["ar"])
+    stripped = _without_cited_sources_blocks((question, reply, english, only))
+
+    # A student's own text is never rewritten; a reply keeps its answer only.
+    assert stripped[0] is question
+    assert stripped[1] == Item("assistant", "الضغط داخل العين هو عامل الخطر الأساسي.")
+    assert stripped[2] == Item("assistant", "Salbutamol first.")
+    # Nothing would be left: the item is kept as it was rather than emptied.
+    assert stripped[3] is only
 
 
 # ---------------------------------------------------------------------------

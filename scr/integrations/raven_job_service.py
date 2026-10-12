@@ -715,20 +715,24 @@ def load_native_course_selection(
 
 
 def _without_cited_sources_blocks(items: Sequence[Any]) -> Any:
-    """History with the server's «📚 المصادر» block removed from each reply.
+    """History with the server's «📚 المصادر» block and outside-sources declaration removed from each reply.
 
     M13 T20: the block is part of the delivered text, but it is the service's
     rendering of metadata, not conversation content -- like a course-command
     reply it is never fed back to a later prompt, query rewrite or summary.
-    Items without a closing block are kept as the same objects.
+    The same holds for the fixed outside-sources declaration (M5.3) that opens
+    an uncited reply: fed back, MedMo copied it as its whole next answer
+    (39 tokens, nothing else), which is refused as ``invalid_model_answer``
+    and leaves the student with no reply (T17).  Items with neither are kept
+    as the same objects.
     """
 
     stripped = []
     for item in items:
         content = getattr(item, "content", None)
         if getattr(item, "role", None) == "assistant" and isinstance(content, str):
-            body = strip_cited_sources_block(content)
-            if body != content:
+            body = strip_outside_sources_declarations(strip_cited_sources_block(content))
+            if body != content and body.strip():
                 item = _dataclass_replace(item, content=body)
         stripped.append(item)
     return list(stripped) if isinstance(items, list) else tuple(stripped)
@@ -1563,7 +1567,20 @@ class NativeRavenJobGenerationHandler:
                 # below.  (A structured text closing with one has already
                 # failed above, so this is a no-op for it.)
                 answer = strip_outside_sources_declarations(strip_cited_sources_block(answer))
-            if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
+            if not answer.strip():
+                # The provider finished and nothing usable is left: conclusive,
+                # like the empty citation outputs below.  ``uncertain`` would
+                # block every later question of the thread with no reply and no
+                # failure notice (T17: a copied declaration did exactly that).
+                if delta_buffer is not None:
+                    await delta_buffer.close()
+                await self._repo_call(
+                    "fail_generation_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                    failure_kind="invalid_model_answer",
+                )
+                self._preview(job, "failed", state="failed")
+                return
+            if len(answer.encode("utf-8")) > 60_000:
                 if delta_buffer is not None:
                     await delta_buffer.close()
                 await self._repo_call(
