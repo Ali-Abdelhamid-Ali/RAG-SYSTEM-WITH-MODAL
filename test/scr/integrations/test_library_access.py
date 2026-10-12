@@ -25,7 +25,7 @@ from scr.integrations.library_access import (
     require_library_deployment_environment,
 )
 from scr.shared.service_auth import ServiceAuthSettings
-from scr.stores.library.contracts import canonical_course_ref
+from scr.stores.library.contracts import canonical_course_ref, canonical_lms_course_ref
 
 _PROGRAM = "طب الأسنان السريري المتقدم"
 _SEMESTER = "term 1"
@@ -59,8 +59,17 @@ class _Result:
 class _Session:
     """Only our own catalogue table answers here; anything else is a failure."""
 
-    def __init__(self, *, node_refs: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        node_refs: list[str] | None = None,
+        linked_lms_ref: object = None,
+        lms_nodes: list[dict[str, object]] | None = None,
+    ) -> None:
         self.node_refs = node_refs if node_refs is not None else [_COURSE_REF]
+        self.linked_lms_ref = linked_lms_ref
+        # Canonical LMS course nodes (ق-W): source_system='lms', kind='course'.
+        self.lms_nodes = lms_nodes if lms_nodes is not None else []
         self.executed: list[tuple[str, dict[str, object]]] = []
 
     def execute(self, statement, values: dict[str, object]) -> _Result:
@@ -77,12 +86,19 @@ class _Session:
                         "course_source_id",
                         "study_level",
                         "semester_ref",
+                        "source_system",
+                        "source_id",
+                        "lms_course_ref",
                     )
                 ]
             )
         if "FROM rag_library_nodes" in query:
             if "SELECT DISTINCT" in query:
                 return _Result([{"course_ref": value} for value in self.node_refs])
+            if "source_system = :source_system" in query:
+                assert values["source_system"] == "lms"
+                wanted = {value for key, value in values.items() if key.startswith("lms_")}
+                return _Result([row for row in self.lms_nodes if row["lms_course_ref"] in wanted])
             return _Result(
                 [
                     {
@@ -91,6 +107,7 @@ class _Session:
                         "course_source_id": _COURSE,
                         "study_level": 2,
                         "semester_ref": _SEMESTER,
+                        "lms_course_ref": self.linked_lms_ref,
                     }
                     for value in self.node_refs
                 ]
@@ -117,6 +134,7 @@ def _evidence(
     roles: tuple[str, ...] = ("Student",),
     program: str | None = _PROGRAM,
     courses: tuple[str, ...] = (_COURSE,),
+    lms: tuple[str, ...] = (),
 ) -> LibraryIdentityEvidence:
     return LibraryIdentityEvidence(
         owner_user_id=owner,
@@ -124,6 +142,7 @@ def _evidence(
         roles=frozenset(roles),
         program=program,
         course_source_ids=frozenset(courses),
+        lms_course_ids=frozenset(lms),
     )
 
 
@@ -301,6 +320,211 @@ def test_unknown_level_catalog_is_visible_to_moderator_but_never_grants_student_
 
     with pytest.raises(LibraryIdentityUnavailable):
         _resolver(_UnknownLevelSession(), _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+
+# --- M13, T5: LMS enrolments grant courses (decision ق-W) -------------------
+#
+# A student's courses are the union of (1) the programme courses, (2) the
+# ``lms_course_ref`` those programme course nodes are linked to, and (3) the
+# canonical ref of every enrolled LMS Course whose canonical node exists.
+# The SQL itself runs on MariaDB in ``test_library_access_lms_enrolment.py``.
+
+_LMS_COURSE = "OPH-101"
+_LMS_REF = canonical_lms_course_ref(_LMS_COURSE)
+_OTHER_LMS_COURSE = "PHYS-101"
+_OTHER_LMS_REF = canonical_lms_course_ref(_OTHER_LMS_COURSE)
+
+
+def _lms_node(name: str, **overrides: object) -> dict[str, object]:
+    ref = canonical_lms_course_ref(name)
+    return {"course_ref": ref, "source_id": name, "lms_course_ref": ref, **overrides}
+
+
+def test_an_lms_only_student_is_granted_the_canonical_lms_course() -> None:
+    """Before T5 this student was refused: "library enrollment is unavailable"."""
+
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(
+        session, _Client(_evidence(program=None, courses=(), lms=(_LMS_COURSE,)))
+    ).resolve(owner_user_id=_OWNER)
+
+    assert actor.roles == frozenset()
+    assert actor.allowed_course_refs == frozenset({_LMS_REF})
+    lookup = next(values for statement, values in session.executed if "source_system" in statement)
+    assert lookup == {"lms_0": _LMS_REF, "source_system": "lms"}
+
+
+def test_programme_and_lms_enrolments_are_a_union() -> None:
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(session, _Client(_evidence(lms=(_LMS_COURSE,)))).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+
+
+def _lms_lookups(session: _Session) -> list[dict[str, object]]:
+    return [values for statement, values in session.executed if "source_system" in statement]
+
+
+def test_a_programme_course_grants_the_lms_course_it_is_linked_to() -> None:
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
+
+
+def test_a_linked_lms_reference_without_a_canonical_node_grants_nothing_and_denies_nothing() -> None:
+    """A link is only a candidate: like an enrolment, it needs the canonical node (ق-W)."""
+
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[])
+
+    actor = _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"source_id": _OTHER_LMS_COURSE},
+        {"source_id": None},
+        {"source_id": " "},
+        {"course_ref": _COURSE_REF},
+    ],
+)
+def test_a_linked_lms_node_that_breaks_the_canonical_rule_fails_closed(
+    overrides: dict[str, object],
+) -> None:
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE, **overrides)])
+
+    with pytest.raises(LibraryIdentityUnavailable, match="LMS catalogue"):
+        _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+
+def test_a_link_and_an_enrolment_to_the_same_lms_course_share_one_canonical_lookup() -> None:
+    """Both sources resolve to the one canonical ref, checked once, not per source.
+
+    The returned set cannot show a duplicate (it is a ``frozenset``); what can
+    fail is the lookup: one catalogue read binding the shared ref exactly once.
+    The de-duplicated course *list* the student picks from is T15's.
+    """
+
+    session = _Session(linked_lms_ref=_LMS_REF, lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(session, _Client(_evidence(lms=(_LMS_COURSE,)))).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+    assert _lms_lookups(session) == [{"lms_0": _LMS_REF, "source_system": "lms"}]
+
+
+def test_a_programme_only_student_reads_no_lms_catalogue() -> None:
+    session = _Session()
+
+    actor = _resolver(session, _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF})
+    assert not any("source_system" in statement for statement, _values in session.executed)
+
+
+def test_an_lms_course_without_a_node_grants_nothing_and_denies_nothing() -> None:
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(
+        session, _Client(_evidence(lms=(_LMS_COURSE, _OTHER_LMS_COURSE)))
+    ).resolve(owner_user_id=_OWNER)
+
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
+    assert _OTHER_LMS_REF not in actor.allowed_course_refs
+
+
+def test_an_lms_only_student_whose_courses_have_no_node_is_still_denied() -> None:
+    with pytest.raises(LibraryIdentityDenied, match="course access"):
+        _resolver(
+            _Session(lms_nodes=[]), _Client(_evidence(program=None, courses=(), lms=(_LMS_COURSE,)))
+        ).resolve(owner_user_id=_OWNER)
+
+
+def test_a_student_with_no_enrolment_of_either_kind_is_denied_before_any_catalogue_read() -> None:
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    with pytest.raises(LibraryIdentityDenied, match="enrollment"):
+        _resolver(session, _Client(_evidence(program=None, courses=(), lms=()))).resolve(
+            owner_user_id=_OWNER
+        )
+    assert all("information_schema" in statement for statement, _values in session.executed)
+
+
+def test_programme_courses_without_a_programme_are_still_invalid_evidence() -> None:
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _resolver(session, _Client(_evidence(program=None, lms=(_LMS_COURSE,)))).resolve(
+            owner_user_id=_OWNER
+        )
+
+
+def test_an_unmapped_programme_course_still_denies_even_with_an_lms_enrolment() -> None:
+    """The programme path is unchanged: missing curriculum is a denial."""
+
+    with pytest.raises(LibraryIdentityDenied, match="curriculum"):
+        _resolver(
+            _Session(node_refs=[], lms_nodes=[_lms_node(_LMS_COURSE)]),
+            _Client(_evidence(lms=(_LMS_COURSE,))),
+        ).resolve(owner_user_id=_OWNER)
+
+
+@pytest.mark.parametrize(
+    "linked",
+    ["lms-course/" + "A" * 64, "course/" + "a" * 64, "free text", "", 7],
+)
+def test_a_malformed_linked_lms_reference_fails_closed(linked: object) -> None:
+    with pytest.raises(LibraryIdentityUnavailable):
+        _resolver(_Session(linked_lms_ref=linked), _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"source_id": _OTHER_LMS_COURSE},
+        {"course_ref": _COURSE_REF},
+        {"course_ref": None},
+    ],
+)
+def test_an_lms_node_that_breaks_the_canonical_rule_fails_closed(overrides: dict[str, object]) -> None:
+    session = _Session(lms_nodes=[_lms_node(_LMS_COURSE, **overrides)])
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _resolver(session, _Client(_evidence(program=None, courses=(), lms=(_LMS_COURSE,)))).resolve(
+            owner_user_id=_OWNER
+        )
+
+
+@pytest.mark.parametrize("missing", ["source_system", "source_id", "lms_course_ref"])
+def test_a_catalogue_without_the_lms_columns_is_unavailable(missing: str) -> None:
+    class _OldSchemaSession(_Session):
+        def execute(self, statement, values: dict[str, object]) -> _Result:
+            result = super().execute(statement, values)
+            if "information_schema.COLUMNS" in str(statement):
+                return _Result([row for row in result.all() if row["column_name"] != missing])
+            return result
+
+    with pytest.raises(LibraryIdentityUnavailable):
+        _resolver(_OldSchemaSession(), _Client(_evidence())).resolve(owner_user_id=_OWNER)
+
+
+def test_a_moderator_with_lms_enrolments_still_sees_the_whole_catalogue() -> None:
+    session = _Session(node_refs=[_COURSE_REF, _LMS_REF], lms_nodes=[_lms_node(_LMS_COURSE)])
+
+    actor = _resolver(
+        session, _Client(_evidence(roles=("Moderator",), program=None, courses=(), lms=(_LMS_COURSE,)))
+    ).resolve(owner_user_id=_OWNER)
+
+    assert actor.roles == frozenset({"moderator"})
+    assert actor.allowed_course_refs == frozenset({_COURSE_REF, _LMS_REF})
 
 
 def _library_environment(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
