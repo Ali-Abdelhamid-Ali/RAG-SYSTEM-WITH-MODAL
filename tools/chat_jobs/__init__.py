@@ -5,5 +5,6 @@ and never retried, and every later question in the same Raven thread waits
 behind it (``claim_next_generation``'s barrier).  ``list-uncertain`` shows
 those jobs with no student text; ``resolve-uncertain <job_id> --yes`` fails
 one of them through a fenced transition so the student gets the existing
-Arabic failure notice and the thread moves again.
+Arabic failure notice and the thread moves again (or, when the job already
+holds an intact durable answer, releases that answer for delivery).
 """

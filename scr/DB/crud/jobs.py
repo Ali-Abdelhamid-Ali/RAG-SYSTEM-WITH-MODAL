@@ -52,10 +52,10 @@ FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS = frozenset(
     {"stale_source", "delivery_source_gone", "native_source_stale", "cancelled"}
 )
 #: The least time an answer must have been ``uncertain`` before an operator may
-#: fail it (M13 F4, ``python -m tools.chat_jobs``).  No worker ever moves an
-#: uncertain job on its own except the persisted-answer reconciler, and that
-#: one never runs for a job without durable answer text; the floor keeps the
-#: operator well clear of a transition that has only just happened.
+#: fail it (M13 F4, ``python -m tools.chat_jobs``).  No worker claims an
+#: uncertain job, so none moves it on its own (only the owner's
+#: ``cancel_uncertain_answer`` does); the floor keeps the operator well clear
+#: of a transition into ``uncertain`` that has only just happened.
 OPERATOR_UNCERTAIN_MIN_AGE_SECONDS = 600
 
 
@@ -82,11 +82,13 @@ class UncertainAnswerJob:
 class UncertainResolution:
     """What ``resolve_uncertain_answer_by_operator`` did.
 
-    ``outcome`` is one of ``resolved``, ``not_found``, ``not_uncertain``,
-    ``too_recent`` or ``answer_persisted``; only ``resolved`` wrote anything.
+    ``outcome`` is one of ``resolved`` (the job is ``failed``),
+    ``answer_recovered`` (an intact durable answer was found, and the job is
+    ``answered`` for the dispatcher to deliver), ``not_found``,
+    ``not_uncertain`` or ``too_recent``; only the first two wrote anything.
     ``notice_due`` says whether the dispatcher's failure-notice claim can
-    pick the job up (a ``failure_kind`` outside the excluded set, a question
-    digest, and no reply bound yet).
+    pick a ``resolved`` job up (a ``failure_kind`` outside the excluded set,
+    a question digest, and no reply bound yet).
     """
 
     outcome: str
@@ -1789,8 +1791,8 @@ class RagChatJobRepository:
         uncertain row again except a transition out of it.
         """
 
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 500:
-            raise ValueError("limit must be between 1 and 500")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+            raise ValueError("limit must be between 1 and 1000")
         later = aliased(RagChatJob)
         waiting = (
             select(func.count())
@@ -1854,9 +1856,17 @@ class RagChatJobRepository:
         lease fence moves so any worker that still holds an older fence loses
         it.  The row is locked first, and it must still be ``uncertain``, have
         been so for at least ``min_age_seconds`` (never below
-        ``OPERATOR_UNCERTAIN_MIN_AGE_SECONDS``), and hold no durable answer
-        text -- a persisted answer is the reconciler's to deliver, not a
-        failure.  Nothing else is touched: no model call, no regeneration.
+        ``OPERATOR_UNCERTAIN_MIN_AGE_SECONDS``).
+
+        A job that does hold durable answer text whose digest verifies is not
+        failed: the persisted-answer reconciler runs only for a job a worker
+        has leased, and an ``uncertain`` job is never leased, so nobody else
+        would ever deliver it.  It gets the reconciler's own transition here
+        (``answered``, no lease, ``failure_kind`` cleared), plus a new fence
+        and ``available_at`` now, so the dispatcher's delivery claim takes it
+        (outcome ``answer_recovered``).  Text whose digest does not verify is
+        never delivered by anyone, so that job is failed like any other.
+        Nothing else is touched: no model call, no regeneration.
         """
 
         validate_uuid(job_id, "job_id")
@@ -1879,13 +1889,22 @@ class RagChatJobRepository:
         since = normalize_utc(job.updated_at)
         if job.state != "uncertain":
             return UncertainResolution(outcome="not_uncertain", job_id=job_id, failure_kind=job.failure_kind)
-        if job.answer_content is not None:
-            return UncertainResolution(
-                outcome="answer_persisted", job_id=job_id, failure_kind=job.failure_kind, uncertain_since=since
-            )
         if normalize_utc(current) - since < timedelta(seconds=min_age_seconds):
             return UncertainResolution(
                 outcome="too_recent", job_id=job_id, failure_kind=job.failure_kind, uncertain_since=since
+            )
+        if self.load_native_answer_for_delivery(job_id=job_id) is not None:
+            recorded_kind = job.failure_kind
+            # ``reconcile_native_persisted_answer``'s transition, unfenced
+            # because no lease exists to fence against.
+            job.state = "answered"
+            job.lease_fence += 1
+            job.lease_expires_at = None
+            job.failure_kind = None
+            job.available_at = current
+            job.updated_at = current
+            return UncertainResolution(
+                outcome="answer_recovered", job_id=job_id, failure_kind=recorded_kind, uncertain_since=since
             )
         job.state = "failed"
         job.lease_fence += 1

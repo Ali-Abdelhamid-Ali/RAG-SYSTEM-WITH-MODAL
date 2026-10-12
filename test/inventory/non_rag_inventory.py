@@ -1016,7 +1016,10 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/crud/jobs.py:RagChatJobRepository.list_uncertain_answers": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:RagChatJobRepository.resolve_uncertain_answer_by_operator": (
         "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
-        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_durable_text_is_left_to_the_reconciler",
+        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_intact_durable_text_is_released_for_delivery",
+        "test/scr/DB/crud/test_jobs.py::test_an_uncertain_answer_with_a_broken_digest_is_failed_not_delivered",
+        "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_a_quarantined_expired_generation_and_the_old_fence_is_dead",
+        "test/scr/DB/crud/test_jobs.py::test_a_resolved_answer_with_a_bound_reply_owes_no_notice",
     ),
     "scr/DB/crud/jobs.py:UncertainAnswerJob": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
     "scr/DB/crud/jobs.py:UncertainResolution": "test/scr/DB/crud/test_jobs.py::test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice",
@@ -1890,6 +1893,9 @@ AUTHORED_MODULE_TESTS = {
         "test/tools/test_chat_jobs.py::test_bad_arguments_are_refused_before_the_database",
         "test/tools/test_chat_jobs.py::test_the_thread_pseudonym_is_keyed_and_never_the_channel",
         "test/tools/test_chat_jobs.py::test_list_and_resolve_an_uncertain_answer_end_to_end",
+        "test/tools/test_chat_jobs.py::test_a_cut_listing_says_it_is_cut",
+        "test/tools/test_chat_jobs.py::test_a_failed_commit_is_reported_as_unknown_not_as_unchanged",
+        "test/tools/test_chat_jobs.py::test_each_written_outcome_tells_the_operator_what_follows",
     ),
 }
 

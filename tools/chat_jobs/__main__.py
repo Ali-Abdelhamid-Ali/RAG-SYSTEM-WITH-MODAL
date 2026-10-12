@@ -7,19 +7,37 @@
   question, the owner, the channel name or any answer text.  The pseudonym is
   an HMAC under a key made fresh for each run and never shown, so it groups
   the jobs of one thread inside one listing and means nothing outside it.
-* ``resolve-uncertain <job_id> --yes``  moves that one job to ``failed``
+  At most ``--limit`` jobs (default 100, at most 500) are shown; a longer
+  list says so (``"truncated": true`` and an Arabic line).
+* ``resolve-uncertain <job_id> --yes``  acts on that one job
   (``RagChatJobRepository.resolve_uncertain_answer_by_operator``: row lock,
   still ``uncertain``, uncertain for at least ``--min-age-minutes`` -- never
-  below 10 -- and no durable answer text).  The recorded failure kind is
-  kept.  The dispatcher then delivers the existing Arabic failure notice
-  (``failure_notice_text``) through the signed callback, and the next
-  question of the thread is claimed.  No model call is made and nothing is
-  regenerated.  Without ``--yes`` it refuses and writes nothing.
+  below 10).  Normally it moves the job to ``failed``, keeping the recorded
+  failure kind; the dispatcher then delivers the existing Arabic failure
+  notice (``failure_notice_text``) through the signed callback, and the next
+  question of the thread is claimed.  If the job already holds an intact
+  durable answer, that answer is released for delivery instead (``answered``)
+  -- no worker would ever deliver it otherwise.  No model call is made and
+  nothing is regenerated.  Without ``--yes`` it refuses and writes nothing.
+
+Order is not guaranteed: once the job is failed, the thread's next question
+is claimed at once while the notice waits for the delivery loop, which
+serves persisted answers first.  The failure notice usually arrives while
+the next answer is still being generated, but it can arrive after the reply
+to the next question.
 
 Exit codes: 0 done; 2 refused (usage, missing ``--yes``, configuration, or
-the job is not eligible -- nothing written); 3 the database failed.  Run it
-where the dispatcher's database settings are:
-``dc exec dispatcher python -m tools.chat_jobs list-uncertain``.
+the job is not eligible -- nothing written); 3 the database failed before
+anything was committed -- nothing written; 4 the commit itself failed, so
+whether the change was written is unknown (run ``list-uncertain`` to see).
+Run it where the dispatcher's database settings are.  The isolated stack::
+
+    docker compose -f infrastructure/raven_isolated/api.compose.yml \
+        exec rag-chat-native-dispatcher python -m tools.chat_jobs list-uncertain
+
+Production (``infrastructure/production/RUNBOOK.md`` §12)::
+
+    dc exec dispatcher python -m tools.chat_jobs list-uncertain
 """
 from __future__ import annotations
 
@@ -43,24 +61,37 @@ from scr.DB.database import create_session_factory
 EXIT_OK = 0
 EXIT_REFUSED = 2
 EXIT_FAILED = 3
+EXIT_UNKNOWN = 4
 
 MIN_AGE_MINUTES = OPERATOR_UNCERTAIN_MIN_AGE_SECONDS // 60
 #: Thirty days, the repository's own upper bound.
 MAX_AGE_MINUTES = 30 * 24 * 60
+DEFAULT_LIST_LIMIT = 100
+MAX_LIST_LIMIT = 500
 
 RESOLVE_WARNING_AR = (
-    "تحذير: resolve-uncertain بيقفل الـjob ده نهائيًا كـfailed. الطالب هياخد رسالة الفشل العربية، والسؤال "
-    "مش هيتعاد توليده، والأسئلة اللي بعده في نفس الـthread هتتشغّل. شغّل list-uncertain الأول."
+    "تحذير: resolve-uncertain بيقفل الـjob ده نهائيًا كـfailed (إلا لو ليه إجابة متسجلة سليمة، فبتتسلّم هي). "
+    "الطالب هياخد رسالة الفشل العربية، والسؤال مش هيتعاد توليده، والأسئلة اللي بعده في نفس الـthread هتتشغّل. "
+    "شغّل list-uncertain الأول."
 )
+
+#: The outcomes that wrote something and therefore need a commit.
+WRITING_OUTCOMES = frozenset({"resolved", "answer_recovered"})
 
 REFUSALS_AR = {
     "not_found": "مرفوض: مفيش answer job native بالـid ده. ما اتغيرش حاجة.",
     "not_uncertain": "مرفوض: الـjob مش uncertain دلوقتي (اتحل أو اتغير). ما اتغيرش حاجة.",
     "too_recent": "مرفوض: الـjob uncertain من أقل من الحد ({minutes} دقيقة)، فممكن يكون worker لسه شغال عليه. ما اتغيرش حاجة.",
-    "answer_persisted": (
-        "مرفوض: الـjob ده ليه إجابة متسجلة، فده شغل الـreconciler بتاع التسليم مش فشل. ما اتغيرش حاجة."
-    ),
 }
+
+ORDER_NOTE_AR = (
+    "- الترتيب مش مضمون: السؤال اللي بعده في الـthread بيتشغّل فورًا، فرسالة الفشل ممكن توصل بعد رد السؤال اللي بعده."
+)
+
+COMMIT_UNKNOWN_AR = (
+    "النتيجة مش مؤكدة: الاتصال بقاعدة البيانات وقع وقت الـcommit ({error})، فممكن يكون الـjob اتغير فعلًا. "
+    "ما تعيدش الأمر على طول؛ شغّل list-uncertain تتأكد إذا كان لسه uncertain."
+)
 
 
 class _UsageError(Exception):
@@ -82,6 +113,16 @@ def _minutes(raw: str) -> int:
     return value
 
 
+def _limit(raw: str) -> int:
+    try:
+        value = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if not 1 <= value <= MAX_LIST_LIMIT:
+        raise argparse.ArgumentTypeError(f"must be between 1 and {MAX_LIST_LIMIT}")
+    return value
+
+
 def _job_id(raw: str) -> UUID:
     try:
         return UUID(raw)
@@ -95,6 +136,8 @@ def build_parser() -> argparse.ArgumentParser:
     listing = commands.add_parser("list-uncertain", help="read-only: uncertain answers, no student text")
     listing.add_argument("--min-age-minutes", type=_minutes, default=MIN_AGE_MINUTES,
                          help=f"the age shown as resolvable (default and minimum {MIN_AGE_MINUTES})")
+    listing.add_argument("--limit", type=_limit, default=DEFAULT_LIST_LIMIT,
+                         help=f"show at most this many, oldest first (default {DEFAULT_LIST_LIMIT}, at most {MAX_LIST_LIMIT})")
     listing.add_argument("--json", action="store_true", help="print the JSON listing only")
     resolve = commands.add_parser("resolve-uncertain", help="fail one stale uncertain answer (needs --yes)")
     resolve.add_argument("job_id", type=_job_id)
@@ -119,9 +162,14 @@ def _utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
-def _list(session_factory: Callable[[], Any], *, now: datetime, min_age_minutes: int, key: bytes) -> list[dict]:
+def _list(
+    session_factory: Callable[[], Any], *, now: datetime, min_age_minutes: int, key: bytes, limit: int,
+) -> dict:
     with session_factory() as session:
-        jobs = RagChatJobRepository(session).list_uncertain_answers()
+        # One more than shown, so a cut list is never presented as complete.
+        jobs = RagChatJobRepository(session).list_uncertain_answers(limit=limit + 1)
+    truncated = len(jobs) > limit
+    jobs = jobs[:limit]
     rows = []
     for job in jobs:
         age_seconds = max(0, int((now - job.uncertain_since).total_seconds()))
@@ -134,18 +182,25 @@ def _list(session_factory: Callable[[], Any], *, now: datetime, min_age_minutes:
             "waiting_jobs": job.waiting_jobs,
             "resolvable": age_seconds >= min_age_minutes * 60,
         })
-    return rows
+    return {"jobs": rows, "truncated": truncated, "limit": limit}
 
 
-def _list_summary_ar(rows: list[dict], *, min_age_minutes: int) -> str:
+def _list_summary_ar(listing: dict, *, min_age_minutes: int) -> str:
+    rows = listing["jobs"]
     if not rows:
         return "مفيش ولا answer job في حالة uncertain."
-    lines = [f"answer jobs في حالة uncertain: {len(rows)} (الأقدم الأول؛ الحد للـresolve {min_age_minutes} دقيقة)"]
+    count = f"أول {len(rows)} بس، وفيه أكتر" if listing["truncated"] else str(len(rows))
+    lines = [f"answer jobs في حالة uncertain: {count} (الأقدم الأول؛ الحد للـresolve {min_age_minutes} دقيقة)"]
     for row in rows:
         flag = "ينفع resolve" if row["resolvable"] else "لسه بدري"
         lines.append(
             f"- {row['job_id']}  {row['thread']}  failure_kind={row['failure_kind']}  "
             f"uncertain من {row['uncertain_minutes']} دقيقة  واقف وراه {row['waiting_jobs']}  ({flag})"
+        )
+    if listing["truncated"]:
+        lines.append(
+            f"- القايمة متقصوصة عند {listing['limit']}: فيه jobs uncertain أكتر مش ظاهرة. "
+            f"حل الأقدم الأول أو زوّد --limit (لحد {MAX_LIST_LIMIT})."
         )
     lines.append("- الـthread pseudonym بيتغير مع كل تشغيل؛ بيجمّع jobs نفس الـthread جوه القايمة دي بس.")
     return "\n".join(lines)
@@ -175,23 +230,37 @@ def main(
         print("مرفوض: resolve-uncertain محتاج --yes صريح. ما اتغيرش حاجة.", file=err)
         return EXIT_REFUSED
 
+    commit_error: SQLAlchemyError | None = None
     try:
         sessions = make_sessions()
         if arguments.command == "list-uncertain":
-            rows = _list(
+            listing = _list(
                 sessions, now=_utc(clock()), min_age_minutes=arguments.min_age_minutes,
-                key=pseudonym_key or secrets.token_bytes(32),
+                key=pseudonym_key or secrets.token_bytes(32), limit=arguments.limit,
             )
         else:
             current = _utc(clock())
             with sessions() as session:
-                with session.begin():
+                transaction = session.begin()
+                try:
                     result = RagChatJobRepository(session).resolve_uncertain_answer_by_operator(
                         job_id=arguments.job_id,
                         min_age_seconds=arguments.min_age_minutes * 60,
                         # The ledger stores naive UTC (``utc_now``).
                         now=current.replace(tzinfo=None),
                     )
+                except BaseException:
+                    transaction.rollback()
+                    raise
+                if result.outcome in WRITING_OUTCOMES:
+                    # Kept apart from the errors above: a commit that fails
+                    # mid-way may or may not have been written.
+                    try:
+                        transaction.commit()
+                    except SQLAlchemyError as error:
+                        commit_error = error
+                else:
+                    transaction.rollback()
     except (RuntimeError, ValueError) as error:
         # Fixed texts from the settings loader name a variable, never its value.
         print(f"مرفوض: إعدادات قاعدة البيانات ناقصة أو غلط: {error}. ما اتغيرش حاجة.", file=err)
@@ -202,17 +271,29 @@ def main(
 
     if arguments.command == "list-uncertain":
         if not arguments.json:
-            print(_list_summary_ar(rows, min_age_minutes=arguments.min_age_minutes), file=out)
-        print(json.dumps(rows, ensure_ascii=False, sort_keys=True, indent=1), file=out)
+            print(_list_summary_ar(listing, min_age_minutes=arguments.min_age_minutes), file=out)
+        print(json.dumps(listing, ensure_ascii=False, sort_keys=True, indent=1), file=out)
         return EXIT_OK
 
     print(RESOLVE_WARNING_AR, file=err)
-    if result.outcome != "resolved":
+    if commit_error is not None:
+        print(COMMIT_UNKNOWN_AR.format(error=type(commit_error).__name__), file=err)
+        return EXIT_UNKNOWN
+    if result.outcome not in WRITING_OUTCOMES:
         print(REFUSALS_AR[result.outcome].format(minutes=arguments.min_age_minutes), file=err)
         return EXIT_REFUSED
+    if result.outcome == "answer_recovered":
+        print(
+            f"الـjob {result.job_id} كان ليه إجابة متسجلة سليمة، فاتنقل لـanswered "
+            f"(failure_kind كان {result.failure_kind}).",
+            file=out,
+        )
+        print("- الـdispatcher هيسلّم الإجابة المتسجلة نفسها (من غير توليد)، وبعد التسليم الـthread يتفك.", file=out)
+        return EXIT_OK
     print(f"اتقفل الـjob {result.job_id} كـfailed (failure_kind={result.failure_kind}).", file=out)
     if result.notice_due:
-        print("- الـdispatcher هيبعت رسالة الفشل العربية للطالب في الساعة الجاية، والـthread اتفك.", file=out)
+        print("- الـthread اتفك، والـdispatcher هيبعت رسالة الفشل العربية للطالب في الساعة الجاية.", file=out)
+        print(ORDER_NOTE_AR, file=out)
     else:
         print("- الـthread اتفك، بس الـjob ده مش هياخد رسالة فشل (مفيش failure_kind مؤهل أو رد متسجل).", file=out)
     return EXIT_OK
