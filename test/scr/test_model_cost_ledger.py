@@ -1,4 +1,9 @@
-"""The reservation ledger that must stand in front of every paid model call.
+"""The reservation ledger in front of every paid model call.
+
+Since M4.12 (the owner's decision of 2026-10-12, «مفيش ledger في أي مكان») the
+ledger is opt-in: with nothing configured a paid call proceeds unmetered and is
+only counted; with a ledger configured every fail-closed property below holds
+exactly as before.
 
 Every test here is offline by construction: an autouse fixture turns any
 outbound HTTP into a failure, so nothing in this file can spend money.
@@ -17,15 +22,18 @@ from scr import model_cost_ledger as ledger
 from scr.model_cost_ledger import (
     LEDGER_PATH_ENV,
     LEDGER_SCOPE,
+    PAID_CALL_SITES,
     PAID_CATEGORIES,
     PaidCallRefused,
     Reservation,
+    configured_ledger_path,
+    configured_ledger_path_or_none,
     ledger_state,
     paid_call_guard,
     reconcile_paid_call,
     reserve_paid_call,
 )
-from scr.observability import _safe_payload
+from scr.observability import _FINITE_VALUES, _safe_payload
 
 
 # A student-identifying string planted into the environment of every test.
@@ -96,19 +104,170 @@ def _state(path: Path) -> dict:
     return json.loads((Path(str(path) + ".state.json")).read_text(encoding="utf-8"))
 
 
+def _recorded(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict]]:
+    emitted: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        ledger, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True
+    )
+    return emitted
+
+
 # ---------------------------------------------------------------------------
-# Fail closed
+# Opt-in (M4.12): no ledger configured lets the call through, counted
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("category", PAID_CATEGORIES)
-def test_no_configured_ledger_refuses_every_paid_category(category: str) -> None:
-    """An unconfigured guard refuses; it never warns and proceeds."""
+def test_no_configured_ledger_lets_every_paid_category_through_unmetered(
+    category: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's decision of 2026-10-12: no ledger anywhere, no cap in code."""
     assert LEDGER_PATH_ENV not in os.environ
+    monkeypatch.chdir(tmp_path)
+    emitted = _recorded(monkeypatch)
+
+    reservation = reserve_paid_call(category, site="chat_completion")
+
+    assert isinstance(reservation, Reservation)
+    assert reservation.metered is False
+    assert (reservation.category, reservation.units) == (category, 1)
+    assert reservation.committed_micro_usd == 0 and reservation.ledger_path == ""
+    assert emitted == [
+        ("paid_call", {"paid_category": category, "paid_site": "chat_completion",
+                       "ledger_mode": "unmetered", "provider": "gateway", "count": 1}),
+        ("stage_begin", {"stage": ledger._CATEGORY_STAGES[category], "provider": "gateway", "count": 1}),
+    ]
+    assert reconcile_paid_call(reservation, outcome="success") is True
+    assert emitted[-1] == (
+        "stage_end",
+        {"stage": ledger._CATEGORY_STAGES[category], "provider": "gateway", "outcome": "success", "count": 1},
+    )
+    # Nothing was reserved, so nothing was written anywhere.
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_a_blank_ledger_path_is_the_same_as_none(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv(LEDGER_PATH_ENV, value)
+    assert configured_ledger_path_or_none() is None
+    assert reserve_paid_call("embedding").metered is False
+
+
+def test_the_unconfigured_guard_runs_its_body_and_settles_success_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    emitted = _recorded(monkeypatch)
+    ran: list[str] = []
+    with paid_call_guard("rerank", site="rerank") as reservation:
+        ran.append(reservation.category)
+    assert ran == ["rerank"] and reservation.metered is False
+
+    class _ProviderExploded(RuntimeError):
+        pass
+
+    with pytest.raises(_ProviderExploded):
+        with paid_call_guard("rerank", site="rerank"):
+            raise _ProviderExploded
+    outcomes = [fields["outcome"] for event, fields in emitted if event == "stage_end"]
+    assert outcomes == ["success", "failure"]
+    assert [fields["ledger_mode"] for event, fields in emitted if event == "paid_call"] == ["unmetered"] * 2
+
+
+def test_an_unknown_category_is_still_refused_without_a_ledger() -> None:
+    """The category is a metric label, so it stays a closed vocabulary."""
+    for bad in ("embeddings", "", STUDENT_TEXT):
+        with pytest.raises(PaidCallRefused) as refusal:
+            reserve_paid_call(bad)
+        assert refusal.value.code == "ledger_category_unknown"
+    for units in (0, -1, True, 1.0, ledger.MAX_RESERVATION_UNITS + 1):
+        with pytest.raises(PaidCallRefused):
+            reserve_paid_call("embedding", units=units)
+
+
+@pytest.mark.parametrize("site", [None, "", "chat-completion", STUDENT_TEXT, 7, b"rerank"])
+def test_a_site_outside_the_closed_set_is_recorded_as_unspecified(
+    monkeypatch: pytest.MonkeyPatch, site: object
+) -> None:
+    emitted = _recorded(monkeypatch)
+    reserve_paid_call("answer", site=site)  # type: ignore[arg-type]
+    assert [fields["paid_site"] for event, fields in emitted if event == "paid_call"] == ["unspecified"]
+
+
+def test_an_explicit_path_is_metered_even_with_nothing_configured(tmp_path: Path) -> None:
+    """``path=`` is an explicit envelope, never the unconfigured default."""
+    path = approved_test_envelope(tmp_path)
+    reservation = reserve_paid_call("rerank", path=path)
+    assert reservation.metered is True and reservation.ledger_path == str(path)
+    assert ledger_state(path).units_by_category["rerank"] == 1
     with pytest.raises(PaidCallRefused) as refusal:
-        reserve_paid_call(category)
-    assert refusal.value.code == "ledger_not_configured"
-    assert refusal.value.http_status == 503
+        reserve_paid_call("rerank", path=tmp_path / "absent.json")
+    assert refusal.value.code == "ledger_envelope_invalid"
+
+
+def test_callers_that_need_an_envelope_still_refuse_when_none_is_configured() -> None:
+    """The operator snapshot and the simulation probes require a real envelope."""
+    with pytest.raises(PaidCallRefused) as path_refusal:
+        configured_ledger_path()
+    assert path_refusal.value.code == "ledger_not_configured"
+    with pytest.raises(PaidCallRefused) as state_refusal:
+        ledger_state()
+    assert state_refusal.value.code == "ledger_not_configured"
+
+
+def test_the_paid_call_labels_are_the_logging_policy_s_own_vocabulary() -> None:
+    """One field policy: every label the ledger can emit survives it unchanged."""
+    assert set(PAID_CATEGORIES) <= _FINITE_VALUES["paid_category"]
+    assert PAID_CALL_SITES <= _FINITE_VALUES["paid_site"]
+    assert {"metered", "unmetered"} <= _FINITE_VALUES["ledger_mode"]
+    for site in PAID_CALL_SITES:
+        payload = _safe_payload("paid_call", {"paid_site": site, "paid_category": "answer",
+                                              "ledger_mode": "unmetered", "count": 1})
+        assert payload == {"event": "paid_call", "paid_site": site, "paid_category": "answer",
+                           "ledger_mode": "unmetered", "count": 1}
+    # Free text in any of the three fields is redacted, never echoed.
+    hostile = _safe_payload("paid_call", {"paid_site": STUDENT_TEXT, "paid_category": STUDENT_TEXT,
+                                          "ledger_mode": STUDENT_TEXT})
+    assert STUDENT_TEXT not in json.dumps(hostile)
+
+
+def test_an_unmetered_paid_call_log_line_carries_no_student_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real ``rag.metrics`` line of an unmetered call: closed labels only."""
+    import logging
+
+    lines: list[str] = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    handler = _Capture()
+    metrics_logger = logging.getLogger("rag.metrics")
+    metrics_logger.addHandler(handler)
+    try:
+        # Student text offered through every channel the guard has: the site
+        # label, the body of the guarded call, and an exception it raises.
+        with paid_call_guard("answer", site=STUDENT_TEXT):
+            _prompt = STUDENT_TEXT
+        with pytest.raises(RuntimeError):
+            with paid_call_guard("auxiliary", site="query_rewrite"):
+                raise RuntimeError(STUDENT_TEXT)
+    finally:
+        metrics_logger.removeHandler(handler)
+
+    paid = [json.loads(line.split(" ", 1)[1]) for line in lines if '"event":"paid_call"' in line]
+    assert [(row["paid_category"], row["paid_site"], row["ledger_mode"]) for row in paid] == [
+        ("answer", "unspecified", "unmetered"),
+        ("auxiliary", "query_rewrite", "unmetered"),
+    ]
+    assert lines
+    for line in lines:
+        for secret in (STUDENT_TEXT, "Fatima", "ophtho-302", "retinal"):
+            assert secret not in line
+
+
+# ---------------------------------------------------------------------------
+# Fail closed once a ledger is configured
+# ---------------------------------------------------------------------------
 
 
 def test_refusal_is_typed_and_carries_only_a_finite_code() -> None:
@@ -161,14 +320,15 @@ def test_a_world_readable_envelope_is_refused(tmp_path: Path, monkeypatch: pytes
     assert refusal.value.code == "ledger_envelope_invalid"
 
 
-@pytest.mark.parametrize("value", ["", "   ", "relative/allocation.json"])
-def test_an_unset_or_relative_ledger_path_refuses(
+@pytest.mark.parametrize("value", ["relative/allocation.json", "allocation.json", "./allocation.json"])
+def test_a_configured_relative_ledger_path_refuses(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
+    """Configured but unusable is not "unconfigured": it refuses (M4.12)."""
     monkeypatch.setenv(LEDGER_PATH_ENV, value)
     with pytest.raises(PaidCallRefused) as refusal:
         reserve_paid_call("embedding")
-    assert refusal.value.code in {"ledger_not_configured", "ledger_path_unsafe"}
+    assert refusal.value.code == "ledger_path_unsafe"
 
 
 def test_a_missing_or_symlinked_envelope_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,10 +701,17 @@ def test_no_cost_event_can_carry_student_identifying_text(
     #    unchanged, and carries only finite, non-caller-derived values.
     assert emitted
     safe_fields = {"stage", "provider", "outcome", "count", "error_code"}
+    paid_fields = {"paid_category", "paid_site", "ledger_mode", "provider", "count"}
     for event, fields in emitted:
-        assert event in {"stage_begin", "stage_end", "stage_failure"}
-        assert set(fields) <= safe_fields
-        assert fields["stage"] in set(ledger._CATEGORY_STAGES.values())
+        assert event in {"stage_begin", "stage_end", "stage_failure", "paid_call"}
+        if event == "paid_call":
+            assert set(fields) == paid_fields
+            assert fields["ledger_mode"] == "metered"
+            assert fields["paid_category"] in PAID_CATEGORIES
+            assert fields["paid_site"] in PAID_CALL_SITES
+        else:
+            assert set(fields) <= safe_fields
+            assert fields["stage"] in set(ledger._CATEGORY_STAGES.values())
         assert fields["provider"] == "gateway"
         assert fields.get("error_code", "ledger_not_configured") in ledger.REFUSAL_CODES
         payload = _safe_payload(event, dict(fields))
@@ -562,12 +729,27 @@ def test_a_refusal_metric_reaches_observability_without_a_free_text_label(
     monkeypatch.setattr(
         ledger, "log_metric", lambda event, **fields: emitted.append((event, fields)) or True
     )
+    # Configured, but the envelope is missing: a refusal, never a paid_call.
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(tmp_path / "absent.json"))
     with pytest.raises(PaidCallRefused):
         reserve_paid_call("embedding")
     assert emitted == [(
         "stage_failure",
         {"stage": "embedding", "provider": "gateway", "outcome": "failure",
-         "error_code": "ledger_not_configured"},
+         "error_code": "ledger_path_unsafe"},
+    )]
+    # An expired envelope refuses the same way, with its own finite code.
+    emitted.clear()
+    now = datetime.now(timezone.utc)
+    _configure(monkeypatch, approved_test_envelope(
+        tmp_path, starts_at=(now - timedelta(hours=2)).isoformat(),
+        expires_at=(now - timedelta(minutes=1)).isoformat(),
+    ))
+    with pytest.raises(PaidCallRefused):
+        reserve_paid_call("embedding")
+    assert emitted == [(
+        "stage_failure",
+        {"stage": "embedding", "provider": "gateway", "outcome": "failure", "error_code": "ledger_expired"},
     )]
 
 

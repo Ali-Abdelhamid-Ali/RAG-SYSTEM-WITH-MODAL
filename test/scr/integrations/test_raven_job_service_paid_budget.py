@@ -1,7 +1,10 @@
 """How the durable Raven dispatcher must classify a refused paid answer.
 
-``scr/model_cost_ledger.py`` already proves that an unconfigured, exhausted or
-expired spend envelope refuses *before* a request is built or sent.  This file
+``scr/model_cost_ledger.py`` already proves that a configured but exhausted,
+expired or missing spend envelope refuses *before* a request is built or sent.
+Since M4.12 (2026-10-12) an *unconfigured* ledger no longer refuses -- the call
+proceeds unmetered -- so every test here configures an expired envelope, the
+realistic way a configured ledger cannot be honoured.  This file
 proves the consequence the job service owes a student: that refusal is a
 transient operational condition, so the fenced job is **rescheduled** onto the
 normal retry path rather than recorded as an uncertain, never-regenerated
@@ -20,7 +23,7 @@ own file on purpose: the module mirror next door drives clients through
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -32,6 +35,7 @@ import scr.integrations.raven_job_service as jobs
 from scr.DB.crud.jobs import PreDispatchRescheduleResult
 from scr.model_cost_ledger import LEDGER_PATH_ENV, PaidCallRefused, paid_call_guard
 from scr.stores.Orchestration.memory_store import SQLChatMemoryOrchestrator
+from test.scr.test_model_cost_ledger import approved_test_envelope
 
 
 # Student-identifying text planted into every call below.  It must never reach
@@ -56,9 +60,19 @@ def _no_outbound_http(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _unconfigured_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test from the real production default: nothing configured."""
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+def _expired_ledger(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """A configured ledger whose approved window has closed (M4.12).
+
+    Kept outside the test's own ``tmp_path`` so a test can still prove that a
+    refusal writes nothing into a directory it inspects.
+    """
+    now = datetime.now(UTC)
+    envelope = approved_test_envelope(
+        tmp_path_factory.mktemp("expired-ledger"),
+        starts_at=(now - timedelta(hours=2)).isoformat(),
+        expires_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
 
 
 # ---------------------------------------------------------------------------
@@ -241,12 +255,12 @@ def test_a_refused_paid_answer_writes_no_ledger_state_and_builds_no_request(
 
 
 def test_the_refusal_is_proven_by_the_real_guard_not_by_the_test() -> None:
-    """The same unconfigured environment really does refuse, pre-dispatch."""
+    """The same expired-ledger environment really does refuse, pre-dispatch."""
 
     with pytest.raises(PaidCallRefused) as refusal:
         with paid_call_guard("answer"):
             pytest.fail("the guard must refuse before its body runs")
-    assert refusal.value.code == "ledger_not_configured"
+    assert refusal.value.code == "ledger_expired"
 
 
 # ---------------------------------------------------------------------------

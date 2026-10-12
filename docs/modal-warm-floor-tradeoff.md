@@ -249,3 +249,16 @@ a failure mode and no saving.
 Lowering the code default would therefore have changed nothing in any
 deployment that uses those files, while making the documented default disagree
 with what the files inject — an inert change that desynchronises the contract.
+
+## The ledger is opt-in (M4.12, 2026-10-12)
+
+The owner decided on 2026-10-12, choosing verbatim «مفيش ledger في أي مكان»
+("no ledger anywhere"), that `scr/model_cost_ledger.py` no longer refuses when
+nothing is configured. With `RAVEN_MODEL_COST_LEDGER_PATH` unset, every paid
+call runs unmetered and is only counted (`rag_paid_calls_total{category,site,ledger_mode}`
+and the `paid_call` log event); a configured envelope is still enforced and
+fails closed. No cap remains in code, so the Modal workspace budget
+(Billing → Budgets) is the only money guard, and
+`tools/check_modal_runtime_cost.py` is still required after any Modal work.
+Everything above about idle seconds applies unchanged: the counter, like the
+ledger, sees calls, not seconds.

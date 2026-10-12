@@ -111,8 +111,11 @@ services:
     # /run/raven-serving-ledger; the gitignored host directory holds the
     # approved envelope and the state file the guard writes beside it.  The
     # API and the dispatcher share that one state file, so they spend one cap.
-    # Without the env file the variable is unset and every paid call refuses
-    # (fail closed); there is no other way to switch the guard.
+    # The ledger is opt-in (M4.12, the owner's decision of 2026-10-12): without
+    # the env file the variable is unset and every paid call runs unmetered,
+    # counted only (rag_paid_calls_total / the paid_call log event); the Modal
+    # workspace budget is then the only money guard.  With the env file the
+    # envelope is enforced and fails closed; there is no other way to switch it.
     env_file: &serving-ledger-env
       - path: .serving-ledger.runtime.env
         required: false

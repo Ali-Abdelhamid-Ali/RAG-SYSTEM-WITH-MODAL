@@ -376,12 +376,23 @@ def test_worker_marks_a_paid_budget_refusal_retryable_without_spending(monkeypat
     retryable.  It used to fall through to the catch-all and be recorded as a
     non-retryable ``worker_failure``.
     """
+    from datetime import datetime, timedelta, timezone
+
+    from test.scr.test_model_cost_ledger import approved_test_envelope
+
     context = _index_context()
     job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, "index", 1, 1)
     worker, repo, pipeline, _, _ = _worker(monkeypatch, job=job, context=context)
-    # The real guard, with the real production default of nothing configured.
-    monkeypatch.setenv(LEDGER_PATH_ENV, "")
-    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+    # The real guard with a configured ledger whose window has closed.  Since
+    # M4.12 an unconfigured ledger lets the call through unmetered, so the
+    # refusal under test is a configured ledger that cannot be honoured.
+    now = datetime.now(timezone.utc)
+    envelope = approved_test_envelope(
+        tmp_path / "expired-ledger",
+        starts_at=(now - timedelta(hours=2)).isoformat(),
+        expires_at=(now - timedelta(minutes=1)).isoformat(),
+    )
+    monkeypatch.setenv(LEDGER_PATH_ENV, str(envelope))
     monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
     import httpx
 
@@ -392,7 +403,7 @@ def test_worker_marks_a_paid_budget_refusal_retryable_without_spending(monkeypat
 
     def refused_embedding(**_):
         with paid_call_guard("embedding"):
-            pytest.fail("an unconfigured ledger must refuse before any dispatch")
+            pytest.fail("an expired ledger must refuse before any dispatch")
 
     pipeline.index = refused_embedding
 

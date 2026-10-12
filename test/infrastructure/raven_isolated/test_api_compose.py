@@ -132,7 +132,8 @@ def test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_fil
         assert service["env_file"] == [{"path": ".serving-ledger.runtime.env", "required": False}]
         assert "../../.cache/serving-ledger:/run/raven-serving-ledger" in service["volumes"]
         # The path never appears as a literal environment value, so the guard
-        # stays unconfigured -- and refuses -- unless the operator writes the file.
+        # stays unconfigured -- unmetered since M4.12 (2026-10-12), enforcing
+        # and failing closed only once the operator writes the file.
         assert "RAVEN_MODEL_COST_LEDGER_PATH" not in service["environment"]
     for name in ("raven-isolated-gateway", "raven-library-worker", "raven-isolated-migrate"):
         assert ".serving-ledger.runtime.env" not in str(services[name].get("env_file", ""))

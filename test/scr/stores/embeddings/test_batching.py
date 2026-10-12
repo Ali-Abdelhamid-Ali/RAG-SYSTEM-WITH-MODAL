@@ -5,8 +5,10 @@ published batch contracts, or a plain callable, so an autouse fixture can
 forbid ``httpx.Client.send`` outright -- this file deliberately contains no
 ``MockTransport`` client, because a blanket send-fail fixture would break one.
 
-No paid call is possible from this file: no gateway URL is configured, no
-ledger envelope is provided, and the only dispatch is a local function.
+No paid call is possible from this file: no gateway URL is configured,
+``httpx`` ``send`` is forbidden, and the only dispatch is a local function.
+(No ledger envelope is provided either, but since M4.12 an unconfigured ledger
+no longer refuses, so that is not what keeps this file free.)
 """
 
 from __future__ import annotations

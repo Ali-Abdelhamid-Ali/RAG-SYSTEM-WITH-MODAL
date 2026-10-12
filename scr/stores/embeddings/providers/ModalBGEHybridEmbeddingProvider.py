@@ -268,10 +268,12 @@ class ModalBGEHybridEmbeddingProvider:
         ):
             raise ValueError("hybrid embedding text is invalid")
         self._validate_gateway()
-        # Reserve before the paid dispatch and settle after it. With no ledger
-        # configured, or an exhausted or expired one, this refuses with a typed
-        # ``PaidCallRefused`` and no request is ever built or sent.
-        with paid_call_guard("embedding"):
+        # Reserve before the paid dispatch and settle after it. With a
+        # configured ledger that is exhausted, expired or invalid, this refuses
+        # with a typed ``PaidCallRefused`` and no request is ever built or
+        # sent; with no ledger configured (M4.12) the call runs unmetered and
+        # is only counted.
+        with paid_call_guard("embedding", site="hybrid_embedding"):
             return self._hybrid_request_within_budget(texts, timeout_seconds=timeout_seconds)
 
     def _hybrid_request_within_budget(

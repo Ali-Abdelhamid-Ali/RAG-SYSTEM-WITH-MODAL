@@ -157,12 +157,13 @@ class ModalMedMoQueryRewriter:
             # This rewrite fires on the ordinary student search path, so it is
             # a paid auxiliary generation every search would otherwise spend
             # silently.  Reserve before the dispatch and settle after it: with
-            # no ledger configured, or an exhausted or expired one, this
+            # a configured ledger that is exhausted, expired or invalid, this
             # refuses with a typed ``PaidCallRefused`` and no request is ever
-            # built or sent.  Signing above issues no network call, so it is
-            # deliberately outside the reservation.  One rewrite is exactly one
-            # gateway call, which is the unit the envelope prices.
-            with paid_call_guard("auxiliary"):
+            # built or sent; with no ledger configured (M4.12) the call runs
+            # unmetered and is only counted.  Signing above issues no network
+            # call, so it is deliberately outside the reservation.  One rewrite
+            # is exactly one gateway call, which is the unit the envelope prices.
+            with paid_call_guard("auxiliary", site="query_rewrite"):
                 response = self._http.post(self._target_url(), content=body, headers=headers)
                 if response.status_code != 200:
                     raise RuntimeError("query rewrite gateway rejected the request")
