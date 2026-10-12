@@ -540,6 +540,12 @@ bench --site <site> set-config raven_chat_service_url 'https://<RAG_API_AUTHORIT
 - `raven_chat_bridge_enabled` لازم يبقى JSON `true` (بـ`--parse`). إشعارات الـLMS (`lms_sync_notify`) بتشترط
   `is True` بالظبط، فـ`1` أو `"1"` بيشغّل الشات بس ويقفل الإشعارات من غير أي رسالة.
 - `raven_chat_service_url`: عنوان الـAPI زي §7 (الإشعار بيروح على `<url>/v1/admin/lms-sync/notify`).
+- `raven_service_auth_stream_keyring_file` لازم يبقى متضبط (مسار `bridge-stream.json`) **حتى والـstreaming مقفول**:
+  الـbridge بيقرا كل مسارات الـkeyrings مع بعض قبل أي طلب موقّع، ومن غيره كل قراءة LMS بترجع 403 من غير سبب
+  ظاهر (اتلقى في T17).
+- **بعد أي `set-config` لازم restart لعمليات الـbench** (`bench restart`، أو `supervisorctl restart` للـweb والـworkers):
+  الـweb process اللي شغّال بيفضل على الإعدادات القديمة (اتلقى في T17: القراءة فضلت 403 لحد الـrestart). الـrestart
+  ده انقطاع ثواني على الـbench، فبيتعمل في نفس ميعاد تثبيت الـbridge (§7).
 
 ### 11.2 على سيرفرنا (`.env.production`)
 
@@ -581,7 +587,7 @@ dc exec library-worker python -m tools.lms_sync report        # الصفحات �
 - `run` من غير `--yes` بيرفض (exit 2). بعد ما الـjob يتحط، الـid بتاعه بيتطبع الأول؛ لو الإيصال ما اتكتبش بيرجع
   exit 4، ومعناه إن الـjob **اتحط فعلًا** والـworker هيشغّله، فتابعه بـ`status` وما تعيدش `run`.
 - مورد `needs_review` (استخراج اترفض) بيظهر في `report` بـ`"manifest": "not_recorded"`: صفحات المحاولة المرفوضة
-  مش متسجلة في الـDB، فشوفها في trace الـ`ingestion_job` في LangSmith (§11.4). لو المورد ليه نسخة أقدم شغالة، صفحاتها
+  مش متسجلة في الـDB، فشوفها في trace الـ`library_ingestion_job` في LangSmith (§11.4). لو المورد ليه نسخة أقدم شغالة، صفحاتها
   تحت `serving_version`.
 
 الكورسات الكبيرة بتاخد وقت (كل ملف بيتعمله index بـembedding على Modal، وده بيحاسب بالثانية، §9). اعمل التحميل
@@ -590,10 +596,10 @@ dc exec library-worker python -m tools.lms_sync report        # الصفحات �
 ### 11.4 المتابعة في LangSmith
 
 لو `langsmith.env` موجود (M8.1)، كل مزامنة بتطلع trace واحد في الـproject بتاع `LANGSMITH_PROJECT`، الـroot span
-اسمه **`lms_sync_job`**، وفيه أعداد بس (من غير نص من الـLMS): `lms_catalogue_courses`/`_chapters`/`_lessons`،
+اسمه **`library_lms_sync_job`**، وفيه أعداد بس (من غير نص من الـLMS): `lms_catalogue_courses`/`_chapters`/`_lessons`،
 و`lms_lessons_read`، و`lms_staged` (اتضاف أو اتغيّر)، و`lms_unchanged`، و`lms_reindexed`، و`lms_withdrawn`،
-و`lms_failed`، و`lms_failure_<code>` لكل سبب فشل. الملفات اللي اتضافت بيبان لها `ingestion_job` trace عادي.
-فلتر على اسم الـrun `lms_sync_job`. لو `lms_failure_lms_reader_unavailable` بيتكرر: الـbench مش واصل (الشبكة،
+و`lms_failed`، و`lms_failure_<code>` لكل سبب فشل. الملفات اللي اتضافت بيبان لها `library_ingestion_job` trace عادي.
+فلتر على اسم الـrun `library_lms_sync_job`. لو `lms_failure_lms_reader_unavailable` بيتكرر: الـbench مش واصل (الشبكة،
 الفايروول §3، أو `raven_chat_bridge_enabled`). لو `lms_reader_rejected`: الـprincipal أو الـkeyring مش متطابقين في الطرفين.
 
 ### 11.5 الإيقاف
