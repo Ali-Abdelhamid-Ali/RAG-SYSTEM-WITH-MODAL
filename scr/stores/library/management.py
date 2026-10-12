@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource
+from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
 
 from .audit_log import queue_library_audit
@@ -259,11 +259,12 @@ class LibraryManagementService:
     ) -> LibraryReindexAcceptance:
         """Stage a new immutable reindex version; never mutate an active one."""
 
-        def write(repository: LibraryRepository, _session: Session) -> LibraryReindexAcceptance:
+        def write(repository: LibraryRepository, session: Session) -> LibraryReindexAcceptance:
             version = repository.stage_reindex_version(
                 actor=actor,
                 resource_id=resource_id,
                 source_version_id=version_id,
+                index_profile=_reindex_profile(session, resource_id=resource_id, source_version_id=version_id),
             )
             job = repository.accept_index_job(
                 actor=actor,
@@ -477,6 +478,28 @@ class LibraryManagementService:
 def _text(value: str, name: str, limit: int) -> None:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise LibraryConflict(f"{name} is invalid")
+
+
+def _reindex_profile(session: Session, *, resource_id: UUID, source_version_id: UUID) -> str:
+    """The index profile a reindex keeps: the active version's, else the source's.
+
+    A reindex re-embeds the same retained text.  It must never fall back to
+    ``dense-v1`` and silently move a ``hybrid-v1`` resource onto the dense
+    collections (M13 T10).  The repository still authorizes the write and
+    validates the profile; this read only chooses it.
+    """
+
+    active = session.scalar(
+        select(RagLibraryVersion.index_profile)
+        .join(RagLibraryResource, RagLibraryResource.active_version_id == RagLibraryVersion.id)
+        .where(RagLibraryResource.id == resource_id)
+    )
+    if active is not None:
+        return active
+    source = session.scalar(select(RagLibraryVersion.index_profile).where(
+        RagLibraryVersion.id == source_version_id, RagLibraryVersion.resource_id == resource_id,
+    ))
+    return source if source is not None else "dense-v1"
 
 
 def _audit(session: Session, *, actor: LibraryActor, node_id: UUID, action: str) -> None:
