@@ -2135,7 +2135,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v5",
+        "none", "stop", "raven-native-library-answer-v6",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2214,7 +2214,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v5"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v6"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
     assert "general medical knowledge" in generation["messages"][0].content
@@ -3054,7 +3054,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v5",
+            "none", "raven-native-library-answer-v6",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the

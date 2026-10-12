@@ -643,6 +643,9 @@ def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
     declaration.  So a v5 evaluation does not measure general-knowledge
     answers or the declaration the student sees.  When M9.1 teaches the
     harness that path, this test is the one to change.
+
+    The gap is unchanged under v6 (M13 T19), which only changes what each
+    source header shows the model; the pinned version follows the contract.
     """
     from scr.stores.library.retrieval_context import (
         OUTSIDE_SOURCES_DECLARATIONS,
@@ -650,7 +653,7 @@ def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
         build_outside_sources_prompt,
     )
 
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v5"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v6"
     general = build_outside_sources_prompt(question="What does the cornea do?", max_answer_tokens=512)
     runtime, _assembler, chat = _runtime(prepared=replace(_prepared(no_context=True), general_prompt=general))
 
@@ -674,7 +677,7 @@ def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
     uncited = asyncio.run(runtime.evaluate_case(_case()))
 
     assert uncited.status == "completed" and uncited.generation is not None
-    assert uncited.generation.prompt_version == "raven-native-library-answer-v5"
+    assert uncited.generation.prompt_version == "raven-native-library-answer-v6"
     assert uncited.generation.answer == "The cornea refracts light."
     assert not any(text in uncited.generation.answer for text in OUTSIDE_SOURCES_DECLARATIONS.values())
 
