@@ -716,3 +716,16 @@ def test_wake_on_open_is_installed_by_the_composition_root_and_can_be_switched_o
     disabled = SimpleNamespace(state=SimpleNamespace())
     assert raven_chat_app.install_model_wake_on_open(disabled, settings) is None
     assert disabled.state.chat_conversation_opened is None
+
+
+def test_the_standalone_terminal_outcome_enum_is_the_answer_outcome_literal() -> None:
+    """M5.3: the isolated app publishes the same terminal enum as the API."""
+    from typing import get_args
+
+    from scr.DB.validation import AnswerOutcome
+
+    components = _standalone_schema()["components"]["schemas"]
+    assert "RavenTerminalAnswerMetadata" in components
+    assert set(components["RavenTerminalAnswerMetadata"]["properties"]["outcome"]["enum"]) == set(
+        get_args(AnswerOutcome)
+    )

@@ -1207,6 +1207,142 @@ def test_native_visual_observation_decision_survives_durable_reopen(migrated_nat
         assert stored.answer_decision.observation_kind == "visual_observation"
 
 
+def _outside_sources_decision(**override) -> NativeAnswerDecision:
+    """M5.3: a library answer that displays no citation (here: no context)."""
+    values = dict(
+        outcome="outside_sources", finish_reason="stop", citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0,
+        threshold_status="not_configured", post_processing_status="vector_baseline",
+        query_status="deterministic_baseline", fallback_status="no_context",
+        prompt_version="raven-native-library-answer-v5", answer_sentence_count=1,
+    )
+    return NativeAnswerDecision(**(values | override))
+
+
+@pytest.mark.non_rag_mariadb
+def test_outside_sources_answer_persists_under_the_generation_fence_and_replays_idempotently(
+    migrated_native_schema,
+) -> None:
+    """``outside_sources`` is a model answer: ``answer_reason`` stays ``model``."""
+    from scr.DB.crud.jobs import JobConflict
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "What is the first-line treatment?"
+    content = (
+        "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+        "Check it against your course references.\n\nA synthetic general answer."
+    )
+    decision = _outside_sources_decision()
+    site, channel = "synthetic-outside.test", f"thread-{job_id.hex}"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=job_id, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+            question=question, question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+        )
+        claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claim is not None
+        # The model-free path refuses it: the answer was generated.
+        with pytest.raises(ValueError, match="no-context native answer requires a canonical decision"):
+            repository.persist_native_no_context_answer_if_fenced(
+                job_id=job_id, lease_fence=claim.lease_fence, access=access, content=content,
+                answer_decision=decision,
+            )
+        repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence)
+        repository.persist_native_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access, content=content,
+            answer_reason="model", answer_decision=decision,
+        )
+        # A replay of the same fenced write (the job reopened under the same
+        # fence) is idempotent; a different decision for the same content is not.
+        stored = session.get(RagChatJob, job_id)
+        stored.state, stored.lease_expires_at = "generating", utc_now() + timedelta(seconds=30)
+        session.flush()
+        repository.persist_native_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access, content=content,
+            answer_reason="model", answer_decision=decision,
+        )
+        stored.state, stored.lease_expires_at = "generating", utc_now() + timedelta(seconds=30)
+        session.flush()
+        with pytest.raises(JobConflict):
+            repository.persist_native_answer_if_fenced(
+                job_id=job_id, lease_fence=claim.lease_fence, access=access, content=content,
+                answer_reason="model", answer_decision=_model_decision(),
+            )
+        session.rollback()
+
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=job_id, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+            question=question, question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+        )
+        claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claim is not None
+        repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence)
+        repository.persist_native_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access, content=content,
+            answer_decision=decision,
+        )
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        stored = session.get(RagChatJob, job_id)
+        assert (stored.state, stored.answer_reason, stored.answer_content) == ("answered", "model", content)
+        status = RagChatJobRepository(session).get_owned_answer_job(
+            access=access, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+        )
+        assert status is not None and status.answer_decision == decision
+
+
+def test_outside_sources_decision_cannot_be_persisted_with_a_no_context_reason() -> None:
+    """Refused before any database access, so this needs no schema."""
+    repository = RagChatJobRepository(None)  # type: ignore[arg-type]
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    with pytest.raises(ValueError, match="no-context native answer requires a canonical decision"):
+        repository.persist_native_answer_if_fenced(
+            job_id=uuid4(), lease_fence=1, access=access, content="text",
+            answer_reason="no_context", answer_decision=_outside_sources_decision(),
+        )
+    with pytest.raises(ValueError, match="no-context native answer requires a canonical decision"):
+        repository.persist_native_no_context_answer_if_fenced(
+            job_id=uuid4(), lease_fence=1, access=access, content="text",
+            answer_decision=_outside_sources_decision(),
+        )
+
+
+@pytest.mark.parametrize("content", [
+    "A synthetic general answer.",
+    # Declared in front of nothing.
+    "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+    "Check it against your course references.\n\n   ",
+    # The separator is part of the contract.
+    "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+    "Check it against your course references. A synthetic general answer.",
+    # Declared twice.
+    "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+    "Check it against your course references.\n\nNote: This answer is not from the selected sources; "
+    "it comes from general medical knowledge. Check it against your course references.\n\nAnswer.",
+])
+def test_an_outside_sources_answer_without_its_declaration_is_refused(content: str) -> None:
+    """M5.3: the declaration is checked at persistence too, before any database access."""
+    repository = RagChatJobRepository(None)  # type: ignore[arg-type]
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    with pytest.raises(ValueError, match="must open with its declaration"):
+        repository.persist_native_answer_if_fenced(
+            job_id=uuid4(), lease_fence=1, access=access, content=content,
+            answer_reason="model", answer_decision=_outside_sources_decision(),
+        )
+
+
 # ---------------------------------------------------------------------------
 # First-question fixes (2026-10-11): failure notices and the summary skip.
 # ---------------------------------------------------------------------------

@@ -47,7 +47,9 @@ _STATE = r"^[a-z_]{1,32}$"
 _SAFE_LOCATION_PART = re.compile(r"\A[A-Za-z0-9_-]{1,40}\Z")
 _FRAGMENT_SPLIT = re.compile(r"[\W_]+", re.UNICODE)
 
-Outcome = Literal["model", "no_context", "clarification"]
+# Mirrors ``scr.DB.validation.AnswerOutcome`` (pinned by a set-equality test):
+# the harness reads the API, which publishes ``outside_sources`` as is (M5.3).
+Outcome = Literal["model", "no_context", "clarification", "outside_sources"]
 Language = Literal["ar", "en"]
 
 
@@ -64,7 +66,7 @@ class _Strict(BaseModel):
 
 
 class Expectations(_Strict):
-    outcome_in: list[Outcome] | None = Field(default=None, min_length=1, max_length=3)
+    outcome_in: list[Outcome] | None = Field(default=None, min_length=1, max_length=4)
     citations_state_in: list[str] | None = Field(default=None, min_length=1, max_length=8)
     min_cited_labels: int | None = Field(default=None, ge=0, le=64)
     max_cited_labels: int | None = Field(default=None, ge=0, le=64)

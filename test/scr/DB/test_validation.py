@@ -165,3 +165,109 @@ def test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_chara
         return True
 
     assert {repr(value) for value in accepted + refused if schema_accepts(value)} == {repr(value) for value in accepted}
+
+
+def _answer_outcome_mirrors() -> dict[str, frozenset[str]]:
+    """Every copy of the answer-outcome vocabulary outside ``scr/DB/validation.py``.
+
+    The bridge is a separate Frappe app that imports ``frappe`` at package
+    level, so its set is read from the source with ``ast`` rather than
+    imported.
+    """
+    import ast
+    from pathlib import Path
+    from typing import get_args
+
+    import scr.trace_redaction as trace_redaction
+    import tools.student_simulation.reports as simulation_reports
+    from tools.student_simulation.questions import Outcome
+
+    relay = Path(__file__).resolve().parents[3] / (
+        "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py"
+    )
+    relay_values: frozenset[str] | None = None
+    for node in ast.parse(relay.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and [getattr(target, "id", None) for target in node.targets] == ["_ANSWER_OUTCOMES"]
+        ):
+            relay_values = frozenset(ast.literal_eval(node.value.args[0]))
+    assert relay_values is not None, "the bridge relay no longer declares _ANSWER_OUTCOMES"
+    return {
+        "scr/trace_redaction.py": frozenset(trace_redaction._ANSWER_OUTCOMES),
+        "bridge stream_relay.py": relay_values,
+        "tools/student_simulation Outcome": frozenset(get_args(Outcome)),
+        "tools/student_simulation reports": frozenset(simulation_reports.OUTCOME_VALUES),
+    }
+
+
+def _mismatched_mirrors(canonical: frozenset[str], mirrors: dict[str, frozenset[str]]) -> list[str]:
+    return sorted(name for name, values in mirrors.items() if values != canonical)
+
+
+def test_answer_outcome_vocabulary_is_declared_once_and_every_mirror_matches() -> None:
+    """M5.3 added ``outside_sources``; every mirror must hold exactly the same set."""
+    from typing import get_args
+
+    from scr.DB.validation import VALID_ANSWER_OUTCOMES, AnswerOutcome
+
+    assert get_args(AnswerOutcome) == ("model", "no_context", "clarification", "outside_sources")
+    assert VALID_ANSWER_OUTCOMES == frozenset(get_args(AnswerOutcome))
+    mirrors = _answer_outcome_mirrors()
+    assert _mismatched_mirrors(VALID_ANSWER_OUTCOMES, mirrors) == []
+    # Mutation check: a mirror missing the new value, or carrying an extra
+    # one, is reported by name.  Set equality, not a subset.
+    for name in mirrors:
+        for mutated in (mirrors[name] - {"outside_sources"}, mirrors[name] | {"refused"}):
+            assert _mismatched_mirrors(VALID_ANSWER_OUTCOMES, {**mirrors, name: mutated}) == [name]
+
+
+# The only files allowed to spell the outcome vocabulary out as a literal: the
+# declaration itself and the three mirrors compared above.  Everything else
+# imports a declared set, so a fifth outcome cannot be silently miscounted.
+_OUTCOME_LITERAL_OWNERS = frozenset({
+    "scr/DB/validation.py",
+    "scr/trace_redaction.py",
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py",
+    "tools/student_simulation/questions.py",
+})
+
+
+def _outcome_literal_sites(files) -> list[str]:
+    """``path:line`` of every set, list or tuple literal naming three or more outcomes."""
+    import ast
+
+    from scr.DB.validation import VALID_ANSWER_OUTCOMES
+
+    sites = []
+    for name, source in files:
+        for node in ast.walk(ast.parse(source)):
+            # A ``Literal[...]`` subscript's slice is itself a ``Tuple`` node.
+            if not isinstance(node, (ast.Set, ast.List, ast.Tuple)):
+                continue
+            values = {item.value for item in node.elts if isinstance(item, ast.Constant) and isinstance(item.value, str)}
+            if len(values & VALID_ANSWER_OUTCOMES) >= 3:
+                sites.append(f"{name}:{node.lineno}")
+    return sites
+
+
+def test_no_module_types_its_own_copy_of_the_answer_outcomes() -> None:
+    """A typed copy outside the pinned mirrors drifts silently when an outcome is added."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    files = []
+    for base in ("scr", "tools", "infrastructure/frappe_raven_chat_bridge"):
+        for path in sorted((root / base).rglob("*.py")):
+            relative = path.relative_to(root).as_posix()
+            if relative not in _OUTCOME_LITERAL_OWNERS:
+                files.append((relative, path.read_text(encoding="utf-8")))
+    assert len(files) > 100
+    assert _outcome_literal_sites(files) == []
+    # Mutation check: the copies this test replaced are reported again.
+    planted = [
+        ("metadata.py", 'ok = outcome in {"model", "no_context", "clarification", "outside_sources"}\n'),
+        ("reports.py", 'VOCABULARY = frozenset({"x", "model", "no_context", "clarification"})\n'),
+        ("literal.py", 'Kind = Literal["model", "no_context", "outside_sources"]\n'),
+    ]
+    assert _outcome_literal_sites(planted) == ["metadata.py:1", "reports.py:1", "literal.py:1"]

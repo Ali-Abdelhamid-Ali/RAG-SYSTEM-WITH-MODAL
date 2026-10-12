@@ -185,3 +185,134 @@ def test_visual_observation_decision_rejects_forged_context(override: dict) -> N
     values.update(override)
     with pytest.raises(ValueError, match="visual observation|no-context"):
         NativeAnswerDecision(**values)
+
+
+_OUTSIDE_SOURCES_BASE = dict(
+    outcome="outside_sources", finish_reason="stop", citation_status="missing",
+    valid_citation_count=0, unknown_citation_count=0, source_count=2,
+    threshold_status="configured", post_processing_status="reranked", query_status="deterministic_baseline",
+    fallback_status="none", prompt_version="raven-native-library-answer-v5",
+    cited_sentence_count=0, answer_sentence_count=3, sentence_count_overflow=False,
+)
+
+
+@pytest.mark.parametrize("override", [
+    {},
+    {"citation_status": "unknown_stripped", "unknown_citation_count": 2, "fallback_status": "reranker_fallback"},
+    {"citation_status": "unknown_stripped_overflow", "unknown_citation_count": 20, "finish_reason": "length"},
+    {"citation_status": "not_applicable", "source_count": 0, "fallback_status": "no_context",
+     "threshold_status": "not_configured", "post_processing_status": "vector_baseline"},
+])
+def test_outside_sources_decision_round_trips_canonically(override: dict) -> None:
+    decision = NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | override))
+
+    assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
+    assert '"outcome":"outside_sources"' in decision.canonical_json
+    assert "observation_kind" not in decision.canonical_json
+
+
+@pytest.mark.parametrize("override", [
+    {"finish_reason": None},
+    {"valid_citation_count": 1},
+    {"cited_sentence_count": 1},
+    {"fallback_status": "clarification"},
+    {"observation_kind": "visual_observation"},
+    {"prompt_version": "raven-native-library-answer-v4"},
+    {"source_count": 0, "citation_status": "not_applicable"},
+    {"fallback_status": "no_context"},
+    {"citation_status": "valid"},
+    {"citation_status": "not_applicable"},
+    {"citation_status": "missing", "unknown_citation_count": 1},
+    {"citation_status": "unknown_stripped", "unknown_citation_count": 0},
+    {"citation_status": "unknown_stripped_overflow", "unknown_citation_count": 5},
+    {"source_count": 0, "citation_status": "missing", "fallback_status": "no_context"},
+    {"source_count": 0, "citation_status": "not_applicable", "fallback_status": "no_context", "unknown_citation_count": 1},
+])
+def test_outside_sources_decision_rejects_every_broken_invariant(override: dict) -> None:
+    with pytest.raises(ValueError):
+        NativeAnswerDecision(**(_OUTSIDE_SOURCES_BASE | override))
+
+
+_V5_MODEL_BASE = dict(
+    outcome="model", finish_reason="stop", citation_status="valid",
+    valid_citation_count=1, unknown_citation_count=0, source_count=2,
+    threshold_status="configured", post_processing_status="reranked", query_status="deterministic_baseline",
+    fallback_status="none", prompt_version="raven-native-library-answer-v5",
+    cited_sentence_count=1, answer_sentence_count=2, sentence_count_overflow=False,
+)
+
+
+@pytest.mark.parametrize("override", [
+    {},
+    # A valid citation survives beside stripped unknown labels.
+    {"citation_status": "unknown_stripped", "unknown_citation_count": 1},
+    # Older contracts keep their old meaning for rows already stored.
+    {"prompt_version": "raven-native-library-answer-v4", "citation_status": "missing",
+     "valid_citation_count": 0, "cited_sentence_count": 0},
+])
+def test_a_v5_model_decision_is_accepted_only_with_a_displayed_citation(override: dict) -> None:
+    decision = NativeAnswerDecision(**(_V5_MODEL_BASE | override))
+
+    assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
+
+
+@pytest.mark.parametrize("override", [
+    # Sources sent, none cited: that answer is ``outside_sources`` under v5.
+    {"citation_status": "missing", "valid_citation_count": 0, "cited_sentence_count": 0},
+    {"citation_status": "unknown_stripped", "unknown_citation_count": 2, "valid_citation_count": 0,
+     "cited_sentence_count": 0},
+    {"citation_status": "unknown_stripped_overflow", "unknown_citation_count": 20, "valid_citation_count": 0,
+     "cited_sentence_count": 0},
+    # No source sent: the v5 general prompt, also ``outside_sources``.
+    {"citation_status": "not_applicable", "source_count": 0, "valid_citation_count": 0,
+     "cited_sentence_count": 0},
+])
+def test_an_uncited_v5_library_answer_cannot_be_stored_as_model(override: dict) -> None:
+    """M5.3: the worker's rule is repeated in the decision (mutation-checked)."""
+    with pytest.raises(ValueError, match="must be outside_sources"):
+        NativeAnswerDecision(**(_V5_MODEL_BASE | override))
+
+
+def test_outside_sources_declarations_are_stripped_from_the_start_only() -> None:
+    from scr.DB.schemas.native_library import (
+        OUTSIDE_SOURCES_DECLARATIONS,
+        outside_sources_declared,
+        strip_outside_sources_declarations,
+    )
+
+    english, arabic = OUTSIDE_SOURCES_DECLARATIONS["en"], OUTSIDE_SOURCES_DECLARATIONS["ar"]
+    # Unchanged, byte for byte, when no declaration opens the text.
+    for text in ("  Answer [S1].\n", "Answer. " + english, ""):
+        assert strip_outside_sources_declarations(text) == text
+    assert strip_outside_sources_declarations(english + "\n\nAnswer.") == "Answer."
+    assert strip_outside_sources_declarations(" " + arabic + "\n" + english + " Answer.") == "Answer."
+    assert strip_outside_sources_declarations(english) == ""
+    with pytest.raises(ValueError):
+        strip_outside_sources_declarations(None)  # type: ignore[arg-type]
+
+    assert outside_sources_declared(english + "\n\nAnswer.")
+    assert outside_sources_declared(arabic + "\n\nإجابة.")
+    for content in (
+        "Answer.", english + "Answer.", english + "\nAnswer.", english + "\n\n  ", " " + english + "\n\nAnswer.",
+        english + "\n\n" + arabic + "\n\nAnswer.", english[:-1] + "\n\nAnswer.", None,
+    ):
+        assert not outside_sources_declared(content)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("invisible", ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", " \u200b\n\ufeff "))
+def test_a_declaration_behind_invisible_characters_is_still_a_leading_copy(invisible: str) -> None:
+    """Zero-width characters and the BOM are not whitespace to ``str.strip``; they must not hide a copy."""
+    from scr.DB.schemas.native_library import (
+        OUTSIDE_SOURCES_DECLARATIONS,
+        outside_sources_declared,
+        strip_outside_sources_declarations,
+    )
+
+    english, arabic = OUTSIDE_SOURCES_DECLARATIONS["en"], OUTSIDE_SOURCES_DECLARATIONS["ar"]
+    assert strip_outside_sources_declarations(invisible + english + "\n\nAnswer.") == "Answer."
+    assert strip_outside_sources_declarations(english + invisible + arabic + invisible + "Answer.") == "Answer."
+    assert strip_outside_sources_declarations(english + invisible) == ""
+    # Text that opens with no declaration is still returned byte for byte.
+    assert strip_outside_sources_declarations(invisible + "Answer.") == invisible + "Answer."
+    # The persistence guard refuses a second, hidden copy after the declaration.
+    assert not outside_sources_declared(english + "\n\n" + invisible + arabic + "\n\nAnswer.")

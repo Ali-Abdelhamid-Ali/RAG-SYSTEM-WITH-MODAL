@@ -7,8 +7,10 @@ name only evidence that was retrieved and authorized for this student; the
 displayed citations are exactly the sources the delivered answer cites, so a
 retrieved source the answer did not cite is kept for audit but never shown
 (M5.8); a model that cites a source it was never sent is refused rather than
-delivered; no supporting evidence means a refusal without a model call; and
-a withdrawn source stops being cited.
+delivered; an answer that displays no citation -- including one to a question
+no excerpt matched, answered once from general knowledge -- opens with the
+fixed outside-sources declaration in the question's language (M5.3, ق-ت);
+and a withdrawn source stops being cited.
 """
 from __future__ import annotations
 
@@ -21,6 +23,7 @@ from sqlalchemy import text
 from scr.shared.service_auth import ServicePurpose
 
 from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL
+from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
 from . import _fakes
 from . import _harness as h
 from . import _journey as j
@@ -62,12 +65,24 @@ def _answer_requests(ctx: j.JourneyContext) -> list[dict]:
     return [request for request in ctx.gateway.chat_requests if request.get("response_format")]
 
 
+def _is_answer_prompt(request: dict) -> bool:
+    """An answer prompt, sourced or general, ends with the current question (titles and summaries do not)."""
+
+    return "CURRENT QUESTION (answer only this request" in json.dumps(request.get("messages") or [], ensure_ascii=False)
+
+
+def _declared(reply: str, language: str = "en") -> bool:
+    return reply.startswith(OUTSIDE_SOURCES_DECLARATIONS[language] + "\n\n")
+
+
 def test_a_grounded_answer_cites_only_retrieved_authorized_sources(db, start_api):
     ctx = _library(start_api)
     message_id, outcome = _ask(ctx, j.QUESTION_A)
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"]["outcome"] == "model"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
+    # A cited answer carries no outside-sources declaration (M5.3).
+    assert not any(delivered["reply"].startswith(text) for text in OUTSIDE_SOURCES_DECLARATIONS.values())
     sent = _answer_requests(ctx)[-1]
     prompt = json.dumps(sent["messages"], ensure_ascii=False)
     sent_labels = set(_fakes.source_labels(sent["messages"]))
@@ -103,19 +118,32 @@ def test_a_model_citing_a_source_it_was_never_sent_is_refused_not_delivered(db, 
     assert citations.status_code == 404
 
 
-def test_no_supporting_evidence_is_refused_without_a_model_call(db, start_api):
-    ctx = _library(start_api)
+@pytest.mark.parametrize("structured", [False, True], ids=["free-text", "structured"])
+def test_no_supporting_evidence_is_answered_from_general_knowledge_under_the_declaration(db, start_api, structured):
+    """M5.3 (ق-ت): no matching excerpt means one general-knowledge answer call, declared, with no source."""
+
+    ctx = _library(start_api, structured=structured)
     empty = j.ok(j.moderator(ctx, "POST", "/v1/admin/academic-resources/chapters",
                              json_body={"course_ref": h.COURSE_REF, "parent_alias": "course:api-flow", "title": "Empty"}), 201)
     before = len(ctx.gateway.chat_requests)
     message_id, outcome = _ask(ctx, "What does the empty chapter say about valves?", chapter_refs=[empty["local_alias"]],
                                private=False)
     assert outcome["status"]["status"] == "delivered", outcome
-    assert outcome["status"]["terminal"] == {"outcome": "no_context", "finish_reason": None, "fallback_status": "no_context"}
-    answer_calls = [r for r in ctx.gateway.chat_requests[before:] if r.get("max_tokens", 0) and r.get("response_format")]
-    assert answer_calls == [], "the model was asked to answer with no evidence"
+    assert outcome["status"]["terminal"] == {
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "no_context",
+    }
+    answer_calls = [r for r in ctx.gateway.chat_requests[before:] if _is_answer_prompt(r)]
+    assert len(answer_calls) == 1, "exactly one answer call, from general knowledge"
+    prompt = json.dumps(answer_calls[0]["messages"], ensure_ascii=False)
+    assert "source_data_json" not in prompt and _fakes.source_labels(answer_calls[0]["messages"]) == []
+    assert "general medical knowledge" in prompt
+    assert bool(answer_calls[0].get("response_format")) is structured
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert delivered["reply"].strip() and "[S" not in delivered["reply"]
+    assert _declared(delivered["reply"]), delivered["reply"][:160]
+    assert "[S" not in delivered["reply"]
+    by_question, by_reply, relevance = _displayed(ctx, message_id)
+    assert by_question["citations"] == [] and by_reply["citations"] == [] and relevance["sources"] == []
+    assert _stored_cited_flags(ctx, message_id) == (0, 0)
 
 
 def test_a_withdrawn_private_source_is_no_longer_cited(db, start_api):
@@ -284,10 +312,15 @@ def test_an_answer_with_no_citation_shows_no_sources(db, start_api, structured):
     finally:
         ctx.gateway.script.cite = "first"
     assert outcome["status"]["status"] == "delivered", outcome
+    # M5.3: nothing cited, so the answer is declared outside the sources.
+    assert outcome["status"]["terminal"] == {
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none",
+    }
     prompts = _labelled_answer_requests(ctx, before)
     assert len(prompts) == 1 and prompts[0], prompts
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
     assert "[S" not in delivered["reply"]
+    assert _declared(delivered["reply"]), delivered["reply"][:160]
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     assert by_question == {"state": "available", "citations": []}
@@ -328,12 +361,15 @@ def test_displayed_sources_equal_the_markers_in_the_delivered_reply(db, start_ap
         ctx.gateway.script.cite = "first"
         ctx.gateway.script.inline = None
     assert outcome["status"]["status"] == "delivered", outcome
+    # M5.3: an answer displaying no citation is declared, and only that one.
+    assert outcome["status"]["terminal"]["outcome"] == ("model" if expected else "outside_sources")
     prompts = _labelled_answer_requests(ctx, before)
     assert len(prompts) == 1, prompts
     sent = prompts[0]
     assert {"S1", "S2"} <= set(sent), f"the precondition needs S1 and S2 sent, saw {sent}"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
     assert set(re.findall(r"\[(S[1-9][0-9]*)\]", delivered["reply"])) == set(expected), delivered["reply"]
+    assert _declared(delivered["reply"]) is (expected == ())
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     for result in (by_question, by_reply):
@@ -341,3 +377,21 @@ def test_displayed_sources_equal_the_markers_in_the_delivered_reply(db, start_ap
         assert [item["label"] for item in result["citations"]] == list(expected)
     assert [source["label"] for source in relevance["sources"]] == list(expected)
     assert _stored_cited_flags(ctx, message_id) == (len(sent), len(expected))
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["free-text", "structured"])
+def test_an_arabic_question_outside_the_sources_is_declared_in_arabic(db, start_api, structured):
+    """The declaration follows the question's language (any Arabic letter makes it Arabic)."""
+
+    ctx = _library(start_api, structured=structured)
+    ctx.gateway.script.cite = "none"
+    try:
+        message_id, outcome = _ask(ctx, "ما الذي يخفف الاحتقان في قصور القلب؟")
+    finally:
+        ctx.gateway.script.cite = "first"
+    assert outcome["status"]["status"] == "delivered", outcome
+    assert outcome["status"]["terminal"]["outcome"] == "outside_sources"
+    delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
+    assert _declared(delivered["reply"], "ar"), delivered["reply"][:160]
+    assert not delivered["reply"].startswith(OUTSIDE_SOURCES_DECLARATIONS["en"])
+

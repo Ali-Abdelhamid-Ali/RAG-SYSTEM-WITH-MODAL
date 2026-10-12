@@ -34,8 +34,13 @@ ModelRunReviewState = Literal["pending", "approved", "rejected"]
 ChatEventType = Literal["open", "focus", "blur", "close"]
 MessageFeedbackValue = Literal["like", "dislike"]
 # The terminal answer decision, persisted in the job ledger and carried on the
-# stream and the bridge's terminal projection.
-AnswerOutcome = Literal["model", "no_context", "clarification"]
+# stream and the bridge's terminal projection.  ``outside_sources`` (M5.3,
+# decision ق-ت) is a library answer whose delivered text displays no citation:
+# the service prefixes a fixed declaration to it.  ``no_context`` stays for
+# rows written before M5.3 and for the evaluation harness; the native worker no
+# longer produces it, because a question with no matching excerpt is now
+# answered from general knowledge under that declaration.
+AnswerOutcome = Literal["model", "no_context", "clarification", "outside_sources"]
 AnswerFinishReason = Literal["stop", "length", "content_filter", "unknown"]
 AnswerFallbackStatus = Literal["none", "reranker_fallback", "rewrite_fallback", "no_context", "clarification"]
 VALID_MEMORY_FACT_KINDS = frozenset(get_args(MemoryFactKind))

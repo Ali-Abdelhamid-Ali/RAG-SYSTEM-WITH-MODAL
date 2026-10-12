@@ -825,6 +825,22 @@ def _native_app_schema(*, library: bool) -> dict:
 
 
 @pytest.mark.parametrize("library", [False, True])
+def test_the_rendered_terminal_outcome_enum_is_the_answer_outcome_literal(library: bool) -> None:
+    """M5.3 added ``outside_sources``; the published enum is the Literal, by set equality."""
+    from typing import get_args
+
+    from scr.DB.validation import AnswerOutcome
+
+    schema = _native_app_schema(library=library)
+    components = schema["components"]["schemas"]
+    # Anti-vacuity: the component must be found, or the equality below says nothing.
+    assert "RavenTerminalAnswerMetadata" in components
+    outcome = components["RavenTerminalAnswerMetadata"]["properties"]["outcome"]
+    assert set(outcome["enum"]) == set(get_args(AnswerOutcome))
+    assert "outside_sources" in outcome["enum"]
+
+
+@pytest.mark.parametrize("library", [False, True])
 def test_native_openapi_leaves_no_operation_without_a_security_block(library: bool) -> None:
     """Every documented operation states its requirement, truthfully.
 

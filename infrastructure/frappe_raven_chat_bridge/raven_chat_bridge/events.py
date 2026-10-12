@@ -17,6 +17,7 @@ import frappe
 import requests
 
 from .timing import BridgeTiming
+from .stream_relay import raven_ui_terminal
 from .service_auth import (
     BridgeServiceAuthError,
     BridgeServiceAuthUnavailable,
@@ -817,7 +818,12 @@ def _rfc3339_utc(value) -> str | None:
 
 
 def _safe_terminal_answer_metadata(value) -> dict[str, str | None] | None:
-    """Accept only the bounded API terminal projection for the Raven UI."""
+    """Accept only the bounded API terminal projection for the Raven UI.
+
+    The API's ``outside_sources`` (M5.3) is validated here and then projected
+    by ``raven_ui_terminal`` for the frozen UI, which knows only the three
+    earlier outcomes; the declaration itself is in the reply text.
+    """
 
     if not isinstance(value, dict) or set(value) not in ({"outcome", "finish_reason", "fallback_status"}, {"outcome", "finish_reason", "fallback_status", "observation_kind"}):
         return None
@@ -832,11 +838,17 @@ def _safe_terminal_answer_metadata(value) -> dict[str, str | None] | None:
             return None
         if fallback_status not in {"none", "reranker_fallback", "rewrite_fallback"}:
             return None
+    elif outcome == "outside_sources":
+        if finish_reason not in {"stop", "length", "content_filter", "unknown"}:
+            return None
+        if fallback_status not in {"none", "reranker_fallback", "rewrite_fallback", "no_context"}:
+            return None
     else:
         return None
     observation_kind = value.get("observation_kind")
     if observation_kind is not None and (observation_kind != "visual_observation" or outcome != "model"):
         return None
+    outcome, finish_reason, fallback_status = raven_ui_terminal(outcome, finish_reason, fallback_status)
     result = {
         "outcome": outcome,
         "finish_reason": finish_reason,

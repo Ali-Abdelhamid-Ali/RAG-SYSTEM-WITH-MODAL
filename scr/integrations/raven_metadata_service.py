@@ -13,6 +13,7 @@ import anyio
 import scr.DB.crud.native_answer_evidence as native_answer_evidence
 from scr.stores.access import StudentAccessContext
 from scr.DB.schemas.raven_provenance import RavenMessageRef
+from scr.DB.validation import VALID_ANSWER_OUTCOMES
 
 
 class RavenMetadataService:
@@ -202,12 +203,22 @@ def _public_terminal_answer_metadata(decision: object) -> dict[str, str | None] 
     outcome = getattr(decision, "outcome", None)
     finish_reason = getattr(decision, "finish_reason", None)
     fallback_status = getattr(decision, "fallback_status", None)
-    if outcome not in {"model", "no_context", "clarification"}:
+    # The one declared vocabulary, never a typed copy (M5.3).
+    if outcome not in VALID_ANSWER_OUTCOMES:
         return None
     if fallback_status not in {"none", "reranker_fallback", "rewrite_fallback", "no_context", "clarification"}:
         return None
     if outcome in {"no_context", "clarification"}:
         if finish_reason is not None or fallback_status != outcome:
+            return None
+    elif outcome == "outside_sources":
+        # M5.3: published as is.  The bridge, not this API, projects it for
+        # the frozen Raven UI, which knows only the three earlier outcomes.
+        if (
+            finish_reason not in {"stop", "length", "content_filter", "unknown"}
+            or fallback_status == "clarification"
+            or getattr(decision, "observation_kind", None) is not None
+        ):
             return None
     elif finish_reason not in {"stop", "length", "content_filter", "unknown"} or fallback_status in {"no_context", "clarification"}:
         return None

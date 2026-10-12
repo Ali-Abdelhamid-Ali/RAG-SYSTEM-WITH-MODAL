@@ -127,3 +127,37 @@ def test_stream_visual_observation_is_model_terminal_only() -> None:
     ):
         with pytest.raises(ValidationError):
             RavenStreamEvent(**_event_payload(**invalid))
+
+
+@pytest.mark.parametrize("event_type", ("generation_finished", "snapshot"))
+@pytest.mark.parametrize("fallback_status", ("none", "reranker_fallback", "rewrite_fallback", "no_context"))
+def test_stream_accepts_outside_sources_on_a_terminal_preview(event_type, fallback_status) -> None:
+    from scr.integrations.streaming.contracts import RavenStreamEvent
+
+    event = RavenStreamEvent(**_event_payload(
+        type=event_type, state="answered", answer_outcome="outside_sources",
+        finish_reason="length", fallback_status=fallback_status,
+    ))
+    assert (event.answer_outcome, event.finish_reason, event.fallback_status) == (
+        "outside_sources", "length", fallback_status,
+    )
+
+
+@pytest.mark.parametrize("invalid", (
+    {"type": "delta"},
+    {"finish_reason": None},
+    {"finish_reason": "provider_debug"},
+    {"fallback_status": "clarification"},
+    {"observation_kind": "visual_observation"},
+))
+def test_stream_refuses_broken_outside_sources_metadata(invalid) -> None:
+    from pydantic import ValidationError
+
+    from scr.integrations.streaming.contracts import RavenStreamEvent
+
+    payload = _event_payload(
+        type="generation_finished", state="answered", answer_outcome="outside_sources",
+        finish_reason="stop", fallback_status="none",
+    )
+    with pytest.raises(ValidationError):
+        RavenStreamEvent(**(payload | invalid))

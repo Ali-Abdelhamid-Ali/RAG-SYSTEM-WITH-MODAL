@@ -76,6 +76,8 @@ def test_the_shipped_smoke_file_has_five_questions_in_the_planned_order() -> Non
     assert (first.feedback, first.reason_code, first.approve_memory) == ("like", "helpful", True)
     assert (third.feedback, third.reason_code) == ("dislike", "incomplete")
     assert fifth.expect is not None and fifth.expect.max_cited_labels == 0
+    # M5.3: an out-of-sources question is answered under the declaration.
+    assert fifth.expect.outcome_in == ["outside_sources"] and fifth.expect.answer_language == "en"
     assert loaded.file.student.owner_user_id.endswith("@example.invalid")
     assert len(loaded.sha256) == 64
 
@@ -252,3 +254,24 @@ def test_question_fragments_are_lowercase_words_of_four_or_more_letters() -> Non
     assert question_fragments(["What is the First-line drug, 2026?", "ما هي العوامل"]) == frozenset(
         {"what", "first", "line", "drug", "العوامل"}
     )
+
+
+def test_outside_sources_is_an_accepted_expected_outcome(tmp_path: Path) -> None:
+    document = _document()
+    document["conversations"][0]["questions"][0]["expect"] = {
+        "outcome_in": ["model", "no_context", "clarification", "outside_sources"],
+    }
+    loaded = load_question_file(_write(tmp_path, document))
+    assert loaded.file.questions[0].expect.outcome_in == ["model", "no_context", "clarification", "outside_sources"]
+
+
+@pytest.mark.parametrize("outcome_in", (
+    ["model", "no_context", "clarification", "outside_sources", "model"],
+    ["outside_source"],
+    [],
+))
+def test_an_unknown_or_oversized_outcome_list_is_refused(tmp_path: Path, outcome_in: list[str]) -> None:
+    document = _document()
+    document["conversations"][0]["questions"][0]["expect"] = {"outcome_in": outcome_in}
+    assert _refusal(tmp_path, document).reasons
+

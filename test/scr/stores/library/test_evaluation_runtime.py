@@ -630,3 +630,50 @@ def test_the_recall_sweep_is_accepted_by_the_real_assembler_signature() -> None:
     assert parameter.default is None
     from scr.stores.library.retrieval_context import QUERY_SEARCH_PROFILES
     assert EVALUATION_SEARCH_PROFILE in QUERY_SEARCH_PROFILES
+
+
+def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
+    """Known gap, pinned so it is not forgotten (M5.3 → M9.1, plan item 2.4).
+
+    The serving worker answers a no-context question once from the v5
+    general-knowledge prompt and declares every library answer that displays
+    no citation (``outside_sources``).  This harness records the same v5
+    ``prompt_version`` but does neither: ``no_context`` stays model-free, and
+    an uncited answer is ``completed`` with the model's own text and no
+    declaration.  So a v5 evaluation does not measure general-knowledge
+    answers or the declaration the student sees.  When M9.1 teaches the
+    harness that path, this test is the one to change.
+    """
+    from scr.stores.library.retrieval_context import (
+        OUTSIDE_SOURCES_DECLARATIONS,
+        SOURCE_GROUNDED_PROMPT_VERSION,
+        build_outside_sources_prompt,
+    )
+
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v5"
+    general = build_outside_sources_prompt(question="What does the cornea do?", max_answer_tokens=512)
+    runtime, _assembler, chat = _runtime(prepared=replace(_prepared(no_context=True), general_prompt=general))
+
+    no_context = asyncio.run(runtime.evaluate_case(_case()))
+
+    assert (no_context.status, no_context.failure_code, no_context.generation) == ("no_context", "no_context", None)
+    assert chat.calls == []
+
+    class _UncitedChat(_Chat):
+        async def generate(self, *, user_id: str, chat_id, messages: list):
+            self.calls.append((user_id, chat_id, messages))
+            return ModelAnswer(text="The cornea refracts light.", finish_reason="stop")
+
+    uncited_chat = _UncitedChat()
+    runtime = IsolatedNativeLibraryEvaluationRuntime(
+        assembler=_Assembler(_prepared()), chat_client=uncited_chat, owner_user_id="evaluation.fixture@example.invalid",
+        site="synthetic.test", channel_id="evaluation-channel", selection_resolver=_Selections(),
+        anchor_resolver=_Anchors(),
+    )
+
+    uncited = asyncio.run(runtime.evaluate_case(_case()))
+
+    assert uncited.status == "completed" and uncited.generation is not None
+    assert uncited.generation.prompt_version == "raven-native-library-answer-v5"
+    assert uncited.generation.answer == "The cornea refracts light."
+    assert not any(text in uncited.generation.answer for text in OUTSIDE_SOURCES_DECLARATIONS.values())
