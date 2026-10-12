@@ -95,3 +95,117 @@ def test_neighbors_fail_closed_after_their_bounded_deadline(monkeypatch: pytest.
             query_vector=tuple(0.25 for _ in range(VECTOR_SIZE)), per_seed_limit=2,
         )
     assert qdrant.calls == []
+
+
+# M13 T18: hybrid seeds are widened through the hybrid read port, with no
+# query vector, and are merged into their seed by the retrieval context.
+
+from scr.stores.library.hybrid_qdrant import (  # noqa: E402
+    HYBRID_STUDENT_COLLECTION,
+    HYBRID_UNIVERSITY_COLLECTION,
+    HybridFusedSearchHit,
+)
+from scr.stores.library.qdrant import LibraryAdjacentChunk  # noqa: E402
+
+
+def _hybrid_candidate(*, scope: str = "private") -> LibrarySearchCandidate:
+    resource_id, version_id = uuid4(), uuid4()
+    return LibrarySearchCandidate(
+        resource_id=resource_id, version_id=version_id, course_ref="course/a", chapter_ref="chapter/a", scope=scope,
+        lease=SearchLease(uuid4(), resource_id, version_id, "lease-holder"), index_profile="hybrid-v1",
+    )
+
+
+def _hybrid_seed(candidate: LibrarySearchCandidate, *, chunk_index: int) -> HybridFusedSearchHit:
+    collection = HYBRID_STUDENT_COLLECTION if candidate.scope == "private" else HYBRID_UNIVERSITY_COLLECTION
+    return HybridFusedSearchHit(
+        id=uuid4(), collection_name=collection, dense_score=0.5, sparse_score=None, fused_rank_score=0.5,
+        payload={**_hit(candidate, chunk_index=chunk_index).payload, "index_profile": "hybrid-v1",
+                 **({} if candidate.scope == "private" else {"owner_user_id": None})},
+    )
+
+
+class _HybridQdrant:
+    def __init__(self, response: list[LibraryAdjacentChunk]) -> None:
+        self.response = response
+        self.calls: list[dict[str, object]] = []
+
+    def fetch_authorized_adjacent_chunks(self, **kwargs):
+        self.calls.append(kwargs)
+        return self.response
+
+
+def test_hybrid_neighbors_read_the_hybrid_collection_without_a_query_vector() -> None:
+    candidate = _hybrid_candidate()
+    seed = _hybrid_seed(candidate, chunk_index=4)
+    previous = LibraryAdjacentChunk(uuid4(), {**seed.payload, "chunk_index": 3}, HYBRID_STUDENT_COLLECTION)
+    following = LibraryAdjacentChunk(uuid4(), {**seed.payload, "chunk_index": 5}, HYBRID_STUDENT_COLLECTION)
+    hybrid = _HybridQdrant([previous, following])
+    dense = _Qdrant([])
+
+    result = LibraryManifestNeighbors(qdrant=dense, hybrid_qdrant=hybrid).adjacent(
+        seeds=[seed], candidates=[candidate], owner_user_id="student-a", query_vector=None, per_seed_limit=2,
+    )
+
+    assert result == [previous, following]
+    assert dense.calls == []
+    assert hybrid.calls == [{
+        "collection_name": HYBRID_STUDENT_COLLECTION,
+        "version_id": candidate.version_id,
+        "resource_id": candidate.resource_id,
+        "course_ref": "course/a",
+        "extraction_manifest_digest": "a" * 64,
+        "neighbor_indexes": (3, 5),
+        "owner_user_id": "student-a",
+        "timeout_seconds": 15,
+    }]
+
+
+def test_public_hybrid_neighbors_carry_no_owner_filter() -> None:
+    candidate = _hybrid_candidate(scope="public")
+    hybrid = _HybridQdrant([])
+    LibraryManifestNeighbors(qdrant=_Qdrant([]), hybrid_qdrant=hybrid).adjacent(
+        seeds=[_hybrid_seed(candidate, chunk_index=0)], candidates=[candidate], owner_user_id="student-a",
+        query_vector=None, per_seed_limit=2,
+    )
+    # Chunk 0 has no chunk before it.
+    assert hybrid.calls[0]["collection_name"] == HYBRID_UNIVERSITY_COLLECTION
+    assert hybrid.calls[0]["owner_user_id"] is None
+    assert hybrid.calls[0]["neighbor_indexes"] == (1,)
+
+
+def test_hybrid_neighbors_refuse_without_the_hybrid_port_and_dense_ones_without_a_vector() -> None:
+    hybrid_candidate = _hybrid_candidate()
+    with pytest.raises(ValueError, match="hybrid neighbor lookup is unavailable"):
+        LibraryManifestNeighbors(qdrant=_Qdrant([])).adjacent(
+            seeds=[_hybrid_seed(hybrid_candidate, chunk_index=2)], candidates=[hybrid_candidate],
+            owner_user_id="student-a", query_vector=None, per_seed_limit=2,
+        )
+    dense_candidate = _candidate()
+    dense = _Qdrant([])
+    with pytest.raises(ValueError, match="requires the dense query vector"):
+        LibraryManifestNeighbors(qdrant=dense).adjacent(
+            seeds=[_hit(dense_candidate, chunk_index=2)], candidates=[dense_candidate],
+            owner_user_id="student-a", query_vector=None, per_seed_limit=2,
+        )
+    assert dense.calls == []
+
+
+def test_hybrid_neighbor_responses_that_are_not_adjacent_chunks_are_refused() -> None:
+    candidate = _hybrid_candidate()
+    seed = _hybrid_seed(candidate, chunk_index=4)
+    with pytest.raises(LibraryQdrantError, match="response is invalid"):
+        LibraryManifestNeighbors(qdrant=_Qdrant([]), hybrid_qdrant=_HybridQdrant([seed])).adjacent(
+            seeds=[seed], candidates=[candidate], owner_user_id="student-a", query_vector=None, per_seed_limit=2,
+        )
+
+
+def test_every_seed_is_proven_before_the_first_read() -> None:
+    selected, foreign = _hybrid_candidate(), _hybrid_candidate()
+    hybrid = _HybridQdrant([])
+    with pytest.raises(ValueError, match="authorized candidate"):
+        LibraryManifestNeighbors(qdrant=_Qdrant([]), hybrid_qdrant=hybrid).adjacent(
+            seeds=[_hybrid_seed(selected, chunk_index=1), _hybrid_seed(foreign, chunk_index=1)],
+            candidates=[selected], owner_user_id="student-a", query_vector=None, per_seed_limit=2,
+        )
+    assert hybrid.calls == []

@@ -731,3 +731,39 @@ def test_retrieve_case_carries_both_capture_query_hashes_to_the_signed_writer(tm
     assert (payload["query_sha256"], payload["rerank_query_sha256"]) == (search_hash, rerank_hash)
     parsed = load_signed_retrieval_rerank_capture(path, query=search_query, rerank_query=rerank_query)
     assert parsed.rerank_query_sha256 == rerank_hash
+
+
+def test_a_merged_source_spanning_two_pages_still_resolves_its_seed_page_anchor() -> None:
+    """T18 review: a kept chunk widened with a neighbour on another page has
+    ``page=None`` (the merged range), but its evaluation hit and frozen page
+    anchor are chunk-level and must use the kept chunk's own page."""
+    from scr.stores.library.retrieval_context import MergedChunkPart
+
+    page_text = "The cornea refracts incoming light."
+    seed_text = "refracts incoming"
+    after_text = "The lens focuses it."
+    merged_text = seed_text + "\n" + after_text
+    source = replace(
+        _source(), text=merged_text, text_digest=sha256(seed_text.encode()).hexdigest(),
+        page=None, pages=(0, 1),
+        merged_parts=(
+            MergedChunkPart(chunk_index=0, start=0, end=len(seed_text), page=0, pages=(0,)),
+            MergedChunkPart(chunk_index=1, start=len(seed_text) + 1, end=len(merged_text), page=1, pages=(1,)),
+        ),
+    )
+    assert (source.page, source.pages, source.seed_page) == (None, (0, 1), 0)
+    manifest = json.dumps({
+        "documents": [{"page": 0, "start": 0, "end": len(page_text)}],
+        "chunks": [{"index": 0, "page": 0, "text": seed_text}, {"index": 1, "page": 1, "text": after_text}],
+    })
+    resolver = FrozenManifestAnchorResolver(
+        session_factory=lambda: _Session(_Version(_RESOURCE, manifest, "a" * 64, page_text)),
+        bindings_by_version={_VERSION: FrozenSourceVersionBinding(_RESOURCE, "nei-cornea", "a" * 64)},
+        anchors_by_source_page={("nei-cornea", 0): ("source:page:0", sha256(page_text.encode()).hexdigest())},
+    )
+
+    assert resolver.resolve(source) == "source:page:0"
+    hit = IsolatedNativeLibraryEvaluationRuntime._evaluation_hit(SimpleNamespace(_anchors=resolver), source)
+    assert (hit.page, hit.chunk_index, hit.source_page_anchor_id) == (0, 0, "source:page:0")
+    # An unmerged source is unchanged: its seed page is its page.
+    assert _source().seed_page == _source().page == 0

@@ -12,7 +12,14 @@ services:
       RAVEN_LIBRARY_RERANK_ENABLED: "true"
       RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
       RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
-      RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+      # The retrieval cycle (the user's decision, M13 T18): the reranker scores
+      # the best 20 hybrid candidates, only the best 3 reach the model, and each
+      # of those 3 carries the chunk before and after it merged into its own
+      # label (small-to-big).  The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate
+      # (neighbours as separate sources) refuses when true, so it is not set.
+      RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
+      RAVEN_LIBRARY_RERANK_KEEP: "3"
+      RAVEN_LIBRARY_NEIGHBOR_SEEDS: "3"
       RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
       RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
       RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH: /run/query-policy/hybrid-parity.json

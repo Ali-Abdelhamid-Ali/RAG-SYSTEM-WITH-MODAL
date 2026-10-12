@@ -27,7 +27,11 @@ _RESOURCE = UUID("22222222-2222-2222-2222-222222222222")
 
 
 def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
-    from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, source_grounded_prompt_contract_evidence
+    from scr.stores.library.retrieval_context import (
+        NEIGHBOR_CONTEXT_POLICY,
+        RERANK_QUERY_CONSTRUCTION,
+        source_grounded_prompt_contract_evidence,
+    )
     from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 
     return {
@@ -40,7 +44,10 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
             if rerank else {"enabled": False}
         ),
         "hybrid": {"enabled": False},
-        "neighbors": {"enabled": False},
+        # M13 T18: the default retrieval cycle, with neighbours merged into
+        # each kept source under their default 15-second bound.
+        "neighbors": {"enabled": True, "timeout_seconds": 15, "context": NEIGHBOR_CONTEXT_POLICY},
+        "retrieval_cycle": {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2},
         "diversity": {"enabled": False},
         "query_rewrite": {"enabled": False},
     }
@@ -883,3 +890,51 @@ def test_the_student_job_runner_never_names_a_search_profile() -> None:
     assert evaluation_calls and all(
         "search_profile" in keywords for keywords in evaluation_calls
     )
+
+
+# M13 T18: the retrieval cycle is bound by the receipt, and the retired
+# evaluation-gated "neighbours as separate sources" receipt refuses.
+
+
+def test_runtime_policy_binds_the_retrieval_cycle():
+    policy = _runtime_policy(rerank=True)
+    assert entrypoint._normalize_runtime_policy(policy)["retrieval_cycle"] == {
+        "candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2,
+    }
+    policy["retrieval_cycle"] = {"candidates": 30, "keep": 5, "neighbor_seeds": 0, "neighbors_per_seed": 2}
+    policy["neighbors"] = {"enabled": False}
+    assert entrypoint._normalize_runtime_policy(policy)["retrieval_cycle"]["candidates"] == 30
+
+
+@pytest.mark.parametrize("cycle", [
+    None,
+    {"candidates": 20, "keep": 3, "neighbor_seeds": 3},
+    {"candidates": 20, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2, "extra": 1},
+    {"candidates": 51, "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2},
+    {"candidates": 2, "keep": 3, "neighbor_seeds": 2, "neighbors_per_seed": 2},
+    {"candidates": 20, "keep": 3, "neighbor_seeds": 4, "neighbors_per_seed": 2},
+    {"candidates": 20, "keep": True, "neighbor_seeds": 1, "neighbors_per_seed": 2},
+    {"candidates": "20", "keep": 3, "neighbor_seeds": 3, "neighbors_per_seed": 2},
+])
+def test_runtime_policy_refuses_a_missing_or_impossible_retrieval_cycle(cycle):
+    policy = _runtime_policy(rerank=True)
+    if cycle is None:
+        policy.pop("retrieval_cycle")
+    else:
+        policy["retrieval_cycle"] = cycle
+    with pytest.raises(EvaluationContractError, match="runtime policy is invalid"):
+        entrypoint._normalize_runtime_policy(policy)
+
+
+@pytest.mark.parametrize("neighbors", [
+    # The retired mode: neighbours as separate sources behind an evaluation hash.
+    {"enabled": True, "timeout_seconds": 15, "evaluation_sha256": "a" * 64},
+    {"enabled": True, "timeout_seconds": 15, "context": "separate-sources-v0"},
+    # Enabled neighbours must match a cycle that widens sources, and back.
+    {"enabled": False},
+])
+def test_runtime_policy_refuses_a_neighbour_section_that_does_not_match_the_merge(neighbors):
+    policy = _runtime_policy(rerank=True)
+    policy["neighbors"] = neighbors
+    with pytest.raises(EvaluationContractError, match="runtime policy is invalid"):
+        entrypoint._normalize_runtime_policy(policy)

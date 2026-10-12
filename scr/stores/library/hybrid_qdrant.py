@@ -30,6 +30,7 @@ from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISIO
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import HYBRID_MODEL
 
 from .qdrant import (
+    LibraryAdjacentChunk,
     LibraryQdrantError,
     SEARCH_PROFILE_LIVE,
     VECTOR_SIZE,
@@ -139,6 +140,19 @@ class LibraryHybridIndexReader(Protocol):
         timeout_seconds: int | None = None,
         search_profile: str = SEARCH_PROFILE_LIVE,
     ) -> list[HybridRawSearchHit]: ...
+
+    def fetch_authorized_adjacent_chunks(
+        self,
+        *,
+        collection_name: str,
+        version_id: UUID,
+        resource_id: UUID,
+        course_ref: str,
+        extraction_manifest_digest: str,
+        neighbor_indexes: tuple[int, ...],
+        owner_user_id: str | None = None,
+        timeout_seconds: int | None = None,
+    ) -> list[LibraryAdjacentChunk]: ...
 
 
 class LibraryHybridQdrantStore:
@@ -405,6 +419,110 @@ class LibraryHybridQdrantStore:
                 raise HybridQdrantError("hybrid Qdrant search crossed an authorization filter")
             hits.append(HybridRawSearchHit(point_id, score, payload, collection_name, vector_name))
         return hits
+
+    def fetch_authorized_adjacent_chunks(
+        self,
+        *,
+        collection_name: str,
+        version_id: UUID,
+        resource_id: UUID,
+        course_ref: str,
+        extraction_manifest_digest: str,
+        neighbor_indexes: tuple[int, ...],
+        owner_user_id: str | None = None,
+        timeout_seconds: int | None = None,
+    ) -> list[LibraryAdjacentChunk]:
+        """Read the exact manifest-adjacent points of one already-leased version.
+
+        Small-to-big context (M13 T18): a kept source is widened with the chunk
+        before and after it in the same immutable extraction.  That needs no
+        query vector and no score, so this is one filtered ``scroll``, never a
+        similarity search: it can return only the requested chunk indexes of the
+        one version, resource, course, manifest and (for a private source)
+        owner the caller already authorized.  Every point is re-validated.
+
+        Index dependence (T18 review): ``chunk_index`` and ``resource_id`` have
+        no payload index in ``_HYBRID_INDEXES``, so Qdrant narrows by the
+        ``version_id`` (and manifest/course) keyword indexes and checks those
+        two fields on the points of that one version.  That is bounded by one
+        version's chunk count, but it needs Qdrant's strict mode to keep
+        ``unindexed_filtering_retrieve`` allowed (the default).  If strict mode
+        is ever enabled, this read refuses and every source stays unwidened
+        (``*_neighbor_fallback``); add the two indexes in a reviewed,
+        additive provisioning change first (``_validate_indexes`` would then
+        also need existing collections to gain them).
+        """
+        self._require_collection(collection_name)
+        if not isinstance(course_ref, str) or not course_ref:
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if not isinstance(version_id, UUID) or not isinstance(resource_id, UUID):
+            raise HybridQdrantError("hybrid search filter is invalid")
+        if (
+            not isinstance(extraction_manifest_digest, str)
+            or len(extraction_manifest_digest) != 64
+            or any(character not in "0123456789abcdef" for character in extraction_manifest_digest)
+        ):
+            raise HybridQdrantError("hybrid extraction manifest filter is invalid")
+        if (
+            not isinstance(neighbor_indexes, tuple)
+            or not neighbor_indexes
+            or len(neighbor_indexes) > 2
+            or any(not isinstance(index, int) or isinstance(index, bool) or index < 0 for index in neighbor_indexes)
+            or len(set(neighbor_indexes)) != len(neighbor_indexes)
+        ):
+            raise HybridQdrantError("hybrid neighbor indexes are invalid")
+        if timeout_seconds is not None and not 1 <= timeout_seconds <= 120:
+            raise HybridQdrantError("hybrid search timeout is invalid")
+        conditions = [
+            FieldCondition(key="version_id", match=MatchValue(value=str(version_id))),
+            FieldCondition(key="resource_id", match=MatchValue(value=str(resource_id))),
+            FieldCondition(key="course_ref", match=MatchValue(value=course_ref)),
+            FieldCondition(key="index_profile", match=MatchValue(value=HYBRID_INDEX_PROFILE)),
+            FieldCondition(key="extraction_manifest_digest", match=MatchValue(value=extraction_manifest_digest)),
+            FieldCondition(key="chunk_index", match=MatchAny(any=list(neighbor_indexes))),
+        ]
+        if collection_name == HYBRID_STUDENT_COLLECTION:
+            if not isinstance(owner_user_id, str) or not owner_user_id:
+                raise HybridQdrantError("hybrid private search requires an owner filter")
+            conditions.append(FieldCondition(key="owner_user_id", match=MatchValue(value=owner_user_id)))
+        elif owner_user_id is not None:
+            raise HybridQdrantError("hybrid public search must not carry a private owner filter")
+        # One bounded read for both neighbours, so two calls cannot each spend
+        # the caller's whole deadline.
+        result = self._client.scroll(
+            collection_name=collection_name,
+            scroll_filter=Filter(must=conditions),
+            limit=len(neighbor_indexes),
+            with_payload=True,
+            with_vectors=False,
+            timeout=timeout_seconds,
+        )
+        points = result[0] if isinstance(result, tuple) else result
+        if not isinstance(points, list) or len(points) > len(neighbor_indexes):
+            raise HybridQdrantError("hybrid Qdrant adjacent response is invalid")
+        requested = set(neighbor_indexes)
+        chunks: list[LibraryAdjacentChunk] = []
+        seen: set[int] = set()
+        for point in points:
+            try:
+                point_id, payload = UUID(str(point.id)), dict(point.payload or {})
+            except (TypeError, ValueError, AttributeError) as error:
+                raise HybridQdrantError("hybrid Qdrant adjacent response is invalid") from error
+            self._validate_payload(payload, collection_name=collection_name)
+            index = payload.get("chunk_index")
+            if (
+                payload.get("version_id") != str(version_id)
+                or payload.get("resource_id") != str(resource_id)
+                or payload.get("course_ref") != course_ref
+                or payload.get("extraction_manifest_digest") != extraction_manifest_digest
+                or index not in requested
+                or index in seen
+                or (collection_name == HYBRID_STUDENT_COLLECTION and payload.get("owner_user_id") != owner_user_id)
+            ):
+                raise HybridQdrantError("hybrid Qdrant adjacent read crossed an authorization filter")
+            seen.add(index)
+            chunks.append(LibraryAdjacentChunk(point_id, payload, collection_name))
+        return sorted(chunks, key=lambda chunk: chunk.payload["chunk_index"])
 
     @staticmethod
     def _search_params(vector_name: str, search_profile: str):

@@ -86,6 +86,12 @@ rag_answer_job            السؤال -> الإجابة (outcome، الـcitati
 `extraction_manifest`)، و`S1`/`S2`...، والـrank، و`cited`، والـdense/sparse/RRF/rerank
 scores، والصفحة، وعنوان المصدر، واسم الملف.
 
+**تنبيه (M13 T18):** النص اللي في الـdocument هو نص الـchunk المحفوظ نفسه (الـseed) بس،
+من `extraction_manifest`. الموديل بيشوف الـchunk ده مدموج مع الـchunk اللي قبله واللي بعده
+تحت نفس الـlabel، وأرقام الـchunks المدموجة مش بتتسجّل، فالـtrace مش بيعيد بناء النص المدموج.
+عشان كده النص في الـtrace ممكن يبقى أقصر من اللي اتبعت فعلاً، والصفحات (`pages`) بتبقى مدى
+الـchunks المدموجة كلها. الـprompt الكامل اللي اتبعت فعلاً موجود في `prompt_build`.
+
 ### job فهرسة واحد = trace واحد
 
 ```text

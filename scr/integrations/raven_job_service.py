@@ -101,10 +101,12 @@ from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
     LibraryRetrievalUnavailable,
+    NEIGHBOR_CONTEXT_POLICY,
     NativeLibraryContextAssembler,
     QueryRewritePolicy,
     RERANK_QUERY_CONSTRUCTION,
     RetrievalPolicy,
+    RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     apply_outside_sources_declaration,
     normalize_citation_markers,
@@ -4024,7 +4026,19 @@ def _library_rerank_timeout_seconds() -> float:
 
 
 def _library_neighbor_timeout_seconds() -> float:
-    """Bound manifest-adjacent scoring inside the selected-source envelope."""
+    """Bound the manifest-adjacent read that widens each kept source.
+
+    Since M13 T18 the neighbour merge is on by default (``NEIGHBOR_SEEDS=3``)
+    and this read runs *after* the vector envelope, not inside it: reserving
+    it from the envelope would cut the reviewed 90 s query embedding.  So the
+    whole retrieval may take up to ``retrieval_timeout_seconds`` plus this
+    timeout before generation starts (60 s + 15 s with the local query
+    settings).  Composition refuses unless envelope + this timeout stays
+    inside the SQL search lease.  The read is one filtered scroll (hybrid) or
+    one filtered two-point query per seed (dense) under one shared deadline,
+    so it normally ends far below the cap; ``RAVEN_LIBRARY_NEIGHBOR_SEEDS=0``
+    turns it off.
+    """
 
     timeout = _positive_float("RAVEN_LIBRARY_NEIGHBOR_TIMEOUT_SECONDS", "15")
     if timeout > 60:
@@ -4032,15 +4046,40 @@ def _library_neighbor_timeout_seconds() -> float:
     return timeout
 
 
-def _library_neighbors_evaluation_hash() -> str | None:
-    """Require a frozen retrieval-only development artifact before enabling neighbors."""
+def _library_post_processing_policy() -> RetrievalPostProcessingPolicy:
+    """The retrieval cycle (M13 T18): 20 candidates reranked, 3 kept, 3 widened.
 
-    if not _environment_bool("RAVEN_LIBRARY_NEIGHBORS_ENABLED", False):
-        return None
-    value = os.getenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "").strip().lower()
-    if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
-        raise ValueError("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 must be a frozen SHA-256 artifact hash")
-    return value
+    Read strictly by ``RetrievalPostProcessingPolicy.from_environment``; an
+    invalid value stops the process at composition.  The retired
+    ``RAVEN_LIBRARY_NEIGHBORS_ENABLED=true`` gate turned on neighbour chunks as
+    *separate* sources behind a frozen evaluation hash.  That mode no longer
+    exists: neighbours are merged into each kept source and are set by
+    ``RAVEN_LIBRARY_NEIGHBOR_SEEDS`` (0 turns them off).  An environment that
+    still enables the old gate refuses loudly rather than starting with a
+    different meaning; ``false`` or unset is accepted.
+    """
+
+    if _environment_bool("RAVEN_LIBRARY_NEIGHBORS_ENABLED", False):
+        raise ValueError(
+            "RAVEN_LIBRARY_NEIGHBORS_ENABLED is retired: neighbour chunks are merged into each kept "
+            "source and set by RAVEN_LIBRARY_NEIGHBOR_SEEDS"
+        )
+    # The retired gate's evidence digest is read by nothing any more.  A
+    # deployment that still sets it believes it is pinning an evaluation, so
+    # refuse loudly instead of ignoring it (T18 review).  Every paid
+    # evaluation manifest prepared before T18 is refused too, because its
+    # runtime policy has no ``retrieval_cycle`` and states the retired
+    # ``neighbors.evaluation_sha256``.
+    if os.getenv("RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256", "").strip():
+        raise ValueError(
+            "RAVEN_LIBRARY_NEIGHBORS_EVALUATION_SHA256 is retired with RAVEN_LIBRARY_NEIGHBORS_ENABLED; "
+            "remove it"
+        )
+    return RetrievalPostProcessingPolicy.from_environment()
+
+
+def _library_neighbor_merge_enabled(policy: RetrievalPostProcessingPolicy) -> bool:
+    return policy.neighbor_seeds > 0 and policy.neighbors_per_seed > 0
 
 
 def _library_diversity_evaluation_hash() -> str | None:
@@ -4101,7 +4140,7 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
     rerank_enabled = _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False)
     if reranker_calibration is not None and not rerank_enabled:
         raise ValueError("reranker calibration requires the reranker")
-    neighbors_hash = _library_neighbors_evaluation_hash()
+    post_processing = _library_post_processing_policy()
     diversity_hash = _library_diversity_evaluation_hash()
     rewrite_hash = _library_query_rewrite_evaluation_hash()
     dense_sha256 = (
@@ -4132,8 +4171,11 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
             "end_to_end_timeout_seconds": settings.end_to_end_timeout_seconds,
             "llm_timeout_seconds": settings.llm_timeout_seconds,
             "max_new_tokens": settings.max_new_tokens,
-            "rerank_candidates": 50,
-            "rerank_keep": 5,
+            # The GPU reranker's own window (its configured input/output caps),
+            # read from the settings rather than restated as literals.  The
+            # backend cycle actually sent to it is ``retrieval_cycle`` below.
+            "rerank_candidates": settings.rerank_top_k_in,
+            "rerank_keep": settings.rerank_top_k_out,
             "hybrid_parity_receipt_sha256": (
                 os.getenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "").strip().lower()
                 if hybrid_enabled
@@ -4196,13 +4238,16 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
             else {"enabled": False}
         ),
         "hybrid": {"enabled": hybrid_enabled},
+        # M13 T18: the resolved retrieval cycle (candidates reranked, sources
+        # kept, sources widened, neighbours per source), not literals.
+        "retrieval_cycle": post_processing.evidence(),
         "neighbors": (
             {
                 "enabled": True,
                 "timeout_seconds": _library_neighbor_timeout_seconds(),
-                "evaluation_sha256": neighbors_hash,
+                "context": NEIGHBOR_CONTEXT_POLICY,
             }
-            if neighbors_hash is not None
+            if _library_neighbor_merge_enabled(post_processing)
             else {"enabled": False}
         ),
         "diversity": (
@@ -4305,15 +4350,33 @@ def compose_native_library_context(
         if _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False)
         else 0.0
     )
+    # M13 T18: 20 candidates reranked, 3 kept, each widened with its two
+    # manifest neighbours merged into its own label.  Refused here, before any
+    # store or transport opens, when a value is invalid.
+    post_processing = _library_post_processing_policy()
     neighbor_timeout = (
         _library_neighbor_timeout_seconds()
-        if _library_neighbors_evaluation_hash() is not None
+        if _library_neighbor_merge_enabled(post_processing)
         else 0.0
     )
-    post_processing_reserve = rerank_timeout + neighbor_timeout
-    if post_processing_reserve >= retrieval_envelope_seconds:
+    # Only the reranker is reserved from the vector envelope.  The neighbour
+    # read is one bounded, filtered Qdrant read that runs after it under its
+    # own timeout; reserving it too would cut the interactive query-embedding
+    # budget below its reviewed 90 seconds and stop the default stack at
+    # startup.  The SQL search lease must still outlive the whole retrieval.
+    if rerank_timeout >= retrieval_envelope_seconds:
         raise ValueError("library post-processing reserve must leave vector retrieval time")
-    vector_deadline_seconds = retrieval_envelope_seconds - post_processing_reserve
+    if retrieval_envelope_seconds + neighbor_timeout >= lease_seconds:
+        raise ValueError("library neighbor timeout must fit inside the search lease")
+    # The GPU reranker refuses more documents than its own window, so a larger
+    # backend window would fail every question rather than at startup.
+    if (
+        local_settings is not None
+        and rerank_timeout
+        and post_processing.rerank_candidates > local_settings.rerank_top_k_in
+    ):
+        raise ValueError("RAVEN_LIBRARY_RERANK_CANDIDATES must not exceed the local query rerank window")
+    vector_deadline_seconds = retrieval_envelope_seconds - rerank_timeout
 
     qdrant = LibraryQdrantStore()
     search = LibrarySearchPipeline(
@@ -4334,6 +4397,9 @@ def compose_native_library_context(
         ),
     )
     hybrid_search = None
+    # The hybrid store the search reads is also the one the neighbour merge
+    # reads, so both share one client and one lifetime.
+    hybrid_qdrant = None
     if hybrid_enabled:
         from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
         from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
@@ -4353,8 +4419,9 @@ def compose_native_library_context(
             # signed-client configuration.  It never creates a collection or
             # invokes an embedding model during dispatcher startup.
             hybrid_readiness.check_ready()
+            hybrid_qdrant = LibraryHybridQdrantStore()
             hybrid_search = HybridLibrarySearchPipeline(
-                qdrant=LibraryHybridQdrantStore(),
+                qdrant=hybrid_qdrant,
                 embedder=ModalBGEHybridEmbeddingProvider(
                     service_auth_settings=service_auth_settings,
                     http_client=build_library_search_embedding_http_client(deadline_seconds=vector_deadline_seconds),
@@ -4378,20 +4445,25 @@ def compose_native_library_context(
         finally:
             if hybrid_readiness is not None:
                 hybrid_readiness.close()
-    # The current neighbor port queries only dense collections with a dense
-    # vector.  Do not silently ignore an administrator's explicit hybrid
-    # neighbor flag or pass a hybrid result through a dense collection.
-    if hybrid_enabled and _library_neighbors_evaluation_hash() is not None:
-        if hybrid_search is not None:
-            hybrid_search.close()
-        search.close()
-        raise ValueError("hybrid library neighbors are not implemented")
     reranker = None
     neighbors = None
     query_rewriter = None
     query_rewrite_policy = QueryRewritePolicy()
     diversity_enabled = _library_diversity_evaluation_hash() is not None
+    default_retrieval_policy = RetrievalPolicy()
     retrieval_policy = RetrievalPolicy(
+        # The student sees at most ``rerank_keep`` references (3), with or
+        # without a reranker.
+        max_sources=post_processing.rerank_keep,
+        # Ask Qdrant for at least the reranker window: the global limit (50)
+        # already covers it, and one selected version may fill it on the
+        # dense path too (its per-version cap stays 8 without a reranker).
+        search_limit=max(default_retrieval_policy.search_limit, post_processing.rerank_candidates),
+        per_version_limit=(
+            min(20, max(default_retrieval_policy.per_version_limit, post_processing.rerank_candidates))
+            if rerank_timeout
+            else default_retrieval_policy.per_version_limit
+        ),
         diversity_enabled=diversity_enabled,
         search_deadline_seconds=vector_deadline_seconds,
         lease_seconds=lease_seconds,
@@ -4418,7 +4490,9 @@ def compose_native_library_context(
             reranker.close()
             raise
     if neighbor_timeout:
-        neighbors = LibraryManifestNeighbors(qdrant=qdrant, deadline_seconds=neighbor_timeout)
+        neighbors = LibraryManifestNeighbors(
+            qdrant=qdrant, hybrid_qdrant=hybrid_qdrant, deadline_seconds=neighbor_timeout,
+        )
     if _library_query_rewrite_evaluation_hash() is not None:
         query_rewriter = ModalMedMoQueryRewriter(
             service_auth_settings=service_auth_settings,
@@ -4435,7 +4509,7 @@ def compose_native_library_context(
         search=search,
         hybrid_search=hybrid_search,
         post_processor=(
-            BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors)
+            BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors, policy=post_processing)
             if reranker is not None or neighbors is not None
             else None
         ),

@@ -455,6 +455,21 @@ class LibrarySearchHit:
     collection_name: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class LibraryAdjacentChunk:
+    """One manifest-adjacent physical chunk fetched to widen a kept source.
+
+    It deliberately carries no score: an adjacent chunk is context merged into
+    the text of the source it borders (small-to-big, M13 T18), never a ranked
+    candidate of its own.  The retrieval context re-proves its payload against
+    the already-authorized seed before any of its text enters a prompt.
+    """
+
+    id: UUID
+    payload: Mapping[str, object]
+    collection_name: str
+
+
 class LibraryDenseIndexReader(Protocol):
     """The read port the library publishes over its dense collections.
 
