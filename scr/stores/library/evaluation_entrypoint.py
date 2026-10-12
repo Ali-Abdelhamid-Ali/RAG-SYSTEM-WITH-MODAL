@@ -274,7 +274,12 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     prompt_contract = value.get("prompt_contract")
     try:
-        from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, source_grounded_prompt_contract_evidence
+        from scr.stores.library.retrieval_context import (
+            MAX_RERANK_CANDIDATES,
+            MIN_CONFIGURED_RERANK_CANDIDATES,
+            RERANK_QUERY_CONSTRUCTION,
+            source_grounded_prompt_contract_evidence,
+        )
 
         expected_prompt_contract = dict(source_grounded_prompt_contract_evidence())
     except (TypeError, ValueError) as error:
@@ -309,9 +314,18 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         and rerank_value.get("query_construction") != RERANK_QUERY_CONSTRUCTION
     ):
         raise EvaluationContractError("paid evaluation reranker query construction does not match the reviewed policy")
-    rerank = _normalize_feature(rerank_value, enabled_fields={"timeout_seconds", "query_construction"})
+    # M4.10 (D6): the scored window is bound too; a receipt from before it
+    # (no ``candidates``) refuses through the exact key set.
+    rerank = _normalize_feature(rerank_value, enabled_fields={"timeout_seconds", "query_construction", "candidates"})
     if rerank["enabled"]:
         _normalize_timeout(rerank, maximum=60.0)
+        candidates = rerank["candidates"]
+        if (
+            not isinstance(candidates, int)
+            or isinstance(candidates, bool)
+            or not MIN_CONFIGURED_RERANK_CANDIDATES <= candidates <= MAX_RERANK_CANDIDATES
+        ):
+            raise EvaluationContractError("paid evaluation reranker window is invalid")
     relevance = _normalize_feature(value.get("reranker_calibration", {"enabled": False}),
         enabled_fields={"sha256", "calibration_version", "min_relevance", "transform", "format", "evidence_sha256", "development_dataset_sha256"})
     if relevance["enabled"]:
@@ -416,6 +430,10 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
             "rerank_keep": settings.rerank_top_k_out,
         }
         if any(isinstance(local[key], bool) or local[key] != expected_value for key, expected_value in expected.items()):
+            raise EvaluationContractError("local query numeric policy differs")
+        # M4.10 (D7): the reranker window the dispatcher used is the local
+        # service's window, or the evidence describes two different runs.
+        if rerank["enabled"] and rerank["candidates"] != local["rerank_candidates"]:
             raise EvaluationContractError("local query numeric policy differs")
         if local["embedding_contract"] != {
             "repository": settings.index_embedding_repository,

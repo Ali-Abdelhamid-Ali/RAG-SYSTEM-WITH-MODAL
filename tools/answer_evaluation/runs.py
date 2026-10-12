@@ -1,9 +1,10 @@
 """Read simulation run directories and bind their rows to the evaluation set.
 
 A run directory is what ``python -m tools.student_simulation run`` wrote:
-four text-free reports.  The evaluator reads two of them -- ``run-manifest.json``
+four text-free reports.  ``score`` reads two of them -- ``run-manifest.json``
 (which question file ran, by digest) and ``quality-report.json`` (one row per
-question) -- each a regular, non-symlink file of at most ``MAX_RUN_FILE_BYTES``
+question); ``compare`` (M4.10) also reads ``latency-report.json`` through
+``load_run_latency`` -- each a regular, non-symlink file of at most ``MAX_RUN_FILE_BYTES``
 parsed without duplicate keys.  A quality row is read with only the fields the
 evaluator uses (extra fields are ignored, so the simulation's report may grow),
 but each of those is type-checked strictly.
@@ -37,6 +38,8 @@ from tools.student_simulation.questions import QuestionFileError, parse_strict_d
 
 RUN_MANIFEST = "run-manifest.json"
 QUALITY_REPORT = "quality-report.json"
+#: Read only by ``compare`` (M4.10, MVP-2.5); ``score`` never opens it.
+LATENCY_REPORT = "latency-report.json"
 MAX_RUN_FILE_BYTES = 4 * 1024 * 1024
 MAX_INDEX_FILE_BYTES = 1024 * 1024
 
@@ -138,6 +141,27 @@ class QualityReport(_Lenient):
     questions: list[QualityRow] = Field(max_length=64)
 
 
+class LatencyRow(_Lenient):
+    """The per-question latency fields ``compare`` reads; everything else in the row is ignored.
+
+    The two reranker window fields were added to the harness by M4.10; a
+    report written before them reads as ``None`` (unmeasured), never as 0.
+    """
+
+    question_id: str = Field(pattern=_ID)
+    rerank: int | None = Field(default=None, ge=0)
+    generation: int | None = Field(default=None, ge=0)
+    send_to_delivered: int | None = Field(default=None, ge=0)
+    completion_tokens: int | None = Field(default=None, ge=0)
+    rerank_input_candidates: int | None = Field(default=None, ge=0)
+    rerank_pre_window_candidates: int | None = Field(default=None, ge=0)
+
+
+class LatencyReport(_Lenient):
+    schema_id: Literal["student-simulation-latency/1"] = Field(alias="schema")
+    questions: list[LatencyRow] = Field(max_length=64)
+
+
 @dataclass(frozen=True)
 class RunEvidence:
     directory: Path
@@ -166,7 +190,7 @@ def _known_names(*models: type[BaseModel]) -> frozenset[str]:
 
 
 _KNOWN = _known_names(IndexShard, PlannedTotals, ShardsIndex, QuestionsFileRef, RunOptions, RunManifest, QualityRow,
-                      QualityReport)
+                      QualityReport, LatencyRow, LatencyReport)
 
 
 def _location(parts: tuple) -> str:
@@ -226,6 +250,24 @@ def load_run(directory: str | Path) -> RunEvidence:
     quality = _validate(QualityReport, _read_document(candidate / QUALITY_REPORT, "quality-report",
                                                       MAX_RUN_FILE_BYTES), "quality-report")
     return RunEvidence(directory=candidate, manifest=manifest, rows=tuple(quality.questions))
+
+
+def load_run_latency(directory: str | Path) -> tuple[LatencyRow, ...]:
+    """Read one run directory's ``latency-report.json`` rows, or raise ``RunRefused``.
+
+    The same reader as ``load_run``: a regular, non-symlink file of at most
+    ``MAX_RUN_FILE_BYTES``, no duplicate keys, refusals by key path and code.
+    ``score`` does not call it, so scoring is unchanged by its existence.
+    """
+
+    candidate = Path(directory)
+    if candidate.is_symlink():
+        raise RunRefused(("run: symlink",))
+    if not candidate.is_dir():
+        raise RunRefused(("run: not_a_directory",))
+    report = _validate(LatencyReport, _read_document(candidate / LATENCY_REPORT, "latency-report",
+                                                     MAX_RUN_FILE_BYTES), "latency-report")
+    return tuple(report.questions)
 
 
 def bind_runs(loaded_set: LoadedEvaluationSet, index: ShardsIndex, runs: tuple[RunEvidence, ...] | list[RunEvidence]) -> BoundRows:

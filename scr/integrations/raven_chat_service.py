@@ -56,7 +56,7 @@ from scr.integrations.raven_job_service import (
 )
 from scr.integrations.raven_native_source import RavenNativeSourceDenied, RavenNativeSourceUnavailable
 from scr.model_cost_ledger import PaidCallRefused, paid_call_guard
-from scr.prompt_budget import MAX_ANSWER_TOKENS
+from scr.prompt_budget import MAX_ANSWER_TOKENS, MIN_ANSWER_TOKENS
 from scr.integrations.raven_metadata_service import RavenMetadataService
 from scr.integrations.library_api import resolve_native_library_selection
 from scr.integrations.service_auth import (
@@ -480,14 +480,23 @@ class RavenChatServiceSettings:
         # the API now returns a configuration error for exactly what the client
         # would reject.  It is imported, never redeclared, so the two layers
         # cannot drift apart again.
-        if not 1 <= self.max_new_tokens <= MAX_ANSWER_TOKENS:
+        #
+        # The floor is ``MIN_ANSWER_TOKENS`` (64; M4.10, MVP-2.5): a cap of 1
+        # used to be legal and ended every answer at ``finish_reason=length``.
+        # A lower cap never shrinks the prompt reservation (decision D3), so
+        # an evaluation arm that lowers it changes only the completion.  A cap
+        # above 512 would also need ``QueryPathSettings.max_new_tokens`` raised
+        # on the GPU side (a prepare2 redeploy, outside M4.10); without it the
+        # gateway answers 400.
+        if not MIN_ANSWER_TOKENS <= self.max_new_tokens <= MAX_ANSWER_TOKENS:
             # The value itself is never echoed: it comes from an operator's
             # private runtime file.  The message names both spellings because
             # the isolated stack sets this variable from
             # RAVEN_ISOLATED_MAX_NEW_TOKENS (api.compose.yml), and an operator
             # who only sees the container-side name cannot find the line.
             raise ServiceConfigurationError(
-                f"RAVEN_CHAT_MAX_NEW_TOKENS must be 1..{MAX_ANSWER_TOKENS}: the allowed maximum is "
+                f"RAVEN_CHAT_MAX_NEW_TOKENS must be {MIN_ANSWER_TOKENS}..{MAX_ANSWER_TOKENS}: "
+                f"the allowed minimum is {MIN_ANSWER_TOKENS} and the maximum is "
                 f"{MAX_ANSWER_TOKENS} (the answer token reservation, scr/prompt_budget.py MAX_ANSWER_TOKENS); "
                 "in the isolated stack it is set from RAVEN_ISOLATED_MAX_NEW_TOKENS in .api.runtime.env; "
                 "the configured value is not shown"

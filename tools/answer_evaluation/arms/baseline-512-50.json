@@ -1,0 +1,1 @@
+{"schema": "answer-evaluation-arm/1", "label": "baseline-512-50", "max_new_tokens": 512, "rerank_candidates": 50}

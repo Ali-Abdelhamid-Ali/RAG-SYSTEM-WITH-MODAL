@@ -8,8 +8,11 @@ from __future__ import annotations
 import ast
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import httpx
 import pytest
@@ -21,7 +24,10 @@ from scr.prompt_budget import (
     CONSERVATIVE_TOKEN_COUNTER,
     IMAGE_CONTEXT_RESERVE_TOKENS,
     MAX_ANSWER_TOKENS,
+    MAX_ANSWER_TOKENS_CEILING,
     MAX_SERVING_CONTEXT_TOKENS,
+    MIN_ANSWER_TOKENS,
+    MIN_PROMPT_INPUT_TOKENS,
     MIN_SERVING_CONTEXT_TOKENS,
     PromptBudgetExceeded,
     SERVING_CONTEXT_TOKENS,
@@ -443,6 +449,9 @@ def test_the_budget_constants_are_assigned_only_in_the_budget_module() -> None:
         "MAX_ANSWER_TOKENS",
         "TEMPLATE_OVERHEAD_TOKENS",
         "IMAGE_CONTEXT_RESERVE_TOKENS",
+        "MIN_ANSWER_TOKENS",
+        "MAX_ANSWER_TOKENS_CEILING",
+        "MIN_PROMPT_INPUT_TOKENS",
     }
     offenders: list[str] = []
     for path in _application_modules():
@@ -512,4 +521,95 @@ def test_the_library_assembler_defaults_to_the_proven_window() -> None:
     assert (
         prompt_signature.parameters["template_overhead_tokens"].default
         == TEMPLATE_OVERHEAD_TOKENS
+    )
+
+
+# ---------------------------------------------------------------------------
+# The answer reservation is bounded (M4.10, MVP-2.5)
+# ---------------------------------------------------------------------------
+
+
+def _import_budget_with(**overrides: str) -> subprocess.CompletedProcess[str]:
+    """Import ``scr.prompt_budget`` in a fresh interpreter with ``overrides``.
+
+    Every budget variable is set explicitly, so a developer ``.env`` that
+    ``scr.helper`` loads (``load_dotenv`` never overrides a set variable)
+    cannot change the outcome.
+    """
+    environment = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": str(_REPOSITORY_ROOT),
+        "MEDMO_CONTEXT_LENGTH": "8192",
+        "MEDMO_DEFAULT_MAX_NEW_TOKENS": "512",
+        "MEDMO_TEMPLATE_TOKEN_RESERVE": "128",
+    }
+    environment.update(overrides)
+    return subprocess.run(
+        [sys.executable, "-c", "import scr.prompt_budget"],
+        cwd=_REPOSITORY_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("value", ["63", "2049"])
+def test_the_answer_reservation_bounds_are_enforced_at_import(value: str) -> None:
+    """An unbounded reservation used to zero the input capacity silently."""
+    result = _import_budget_with(MEDMO_DEFAULT_MAX_NEW_TOKENS=value)
+    assert result.returncode != 0
+    assert "MEDMO_DEFAULT_MAX_NEW_TOKENS must be 64..2048" in result.stderr
+    # Names and bounds only: the configured value never appears in the
+    # refusal line itself.
+    refusal = [line for line in result.stderr.splitlines() if "RuntimeError" in line]
+    assert refusal and all(value not in line for line in refusal)
+
+
+@pytest.mark.parametrize("value", ["64", "512", "2048"])
+def test_every_reservation_inside_the_bounds_imports(value: str) -> None:
+    result = _import_budget_with(MEDMO_DEFAULT_MAX_NEW_TOKENS=value)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("window", "reservation", "accepted"),
+    [
+        # 2048 + 128 + 1664 + 1024 = 4864 > 4096.
+        ("4096", "2048", False),
+        # 512 + 128 + 1664 + 1024 = 3328 <= 4096.
+        ("4096", "512", True),
+        # 4864 <= 8192.
+        ("8192", "2048", True),
+    ],
+)
+def test_the_reservation_must_leave_minimum_prompt_input(
+    window: str, reservation: str, accepted: bool
+) -> None:
+    result = _import_budget_with(
+        MEDMO_CONTEXT_LENGTH=window, MEDMO_DEFAULT_MAX_NEW_TOKENS=reservation
+    )
+    if accepted:
+        assert result.returncode == 0, result.stderr
+    else:
+        assert result.returncode != 0
+        assert "leaves less than MIN_PROMPT_INPUT_TOKENS" in result.stderr
+        refusal = [line for line in result.stderr.splitlines() if "RuntimeError" in line]
+        assert refusal and all(reservation not in line and window not in line for line in refusal)
+
+
+def test_default_capacity_is_unchanged() -> None:
+    """M4.10 adds bounds only; the reviewed defaults are byte-for-byte the same."""
+    assert MAX_ANSWER_TOKENS == 512
+    assert input_token_capacity() == 8192 - 512 - 128 == 7_552
+    assert MIN_ANSWER_TOKENS == 64
+    assert MAX_ANSWER_TOKENS_CEILING == 2_048
+    assert MIN_PROMPT_INPUT_TOKENS == 1_024
+    assert (
+        MAX_ANSWER_TOKENS
+        + TEMPLATE_OVERHEAD_TOKENS
+        + IMAGE_CONTEXT_RESERVE_TOKENS
+        + MIN_PROMPT_INPUT_TOKENS
+        <= MIN_SERVING_CONTEXT_TOKENS
     )

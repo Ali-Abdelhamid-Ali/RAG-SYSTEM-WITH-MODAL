@@ -2,7 +2,7 @@
 
 ``RAVEN_CHAT_MAX_NEW_TOKENS`` once defaulted to 2000 here while
 ``RavenChatServiceSettings.validate`` accepts only ``1..MAX_ANSWER_TOKENS``
-(512), so a stack started with the defaults refused to boot.  These tests read
+(512; the floor is ``MIN_ANSWER_TOKENS``, 64, since M4.10), so a stack started with the defaults refused to boot.  These tests read
 the Compose files, substitute every ``${NAME:-default}`` with its default (and
 a synthetic placeholder for each ``${NAME:?...}`` the operator must supply),
 then run the very settings classes the containers run at startup.  A default
@@ -23,7 +23,7 @@ from scr.DB.config import DatabaseSettings
 from scr.integrations.raven_chat_service import RavenChatServiceSettings
 from scr.integrations.raven_job_service import RavenJobRuntimeSettings
 from scr.integrations.streaming.contracts import RavenStreamSettings
-from scr.prompt_budget import MAX_ANSWER_TOKENS
+from scr.prompt_budget import MAX_ANSWER_TOKENS, MIN_ANSWER_TOKENS
 from scr.stores.library.worker import LibraryWorkerRuntimeSettings
 
 
@@ -122,7 +122,36 @@ def test_no_isolated_compose_file_renders_an_answer_budget_the_api_refuses(compo
     text = compose_file.read_text(encoding="utf-8")
     for match in re.finditer(r"^\s*RAVEN_CHAT_MAX_NEW_TOKENS:\s*(?P<value>.+?)\s*$", text, re.MULTILINE):
         rendered = _render(match.group("value").strip().strip('"'))
-        assert 1 <= int(rendered) <= MAX_ANSWER_TOKENS, (compose_file.name, rendered)
+        assert MIN_ANSWER_TOKENS <= int(rendered) <= MAX_ANSWER_TOKENS, (compose_file.name, rendered)
+
+
+def test_the_rerank_window_default_is_the_code_default_and_the_gpu_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M4.10 (D5): the reranker window is wired through the native runtime."""
+    from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+    from scr.integrations.raven_job_service import _library_rerank_candidates
+    from scr.stores.library.retrieval_context import DEFAULT_RERANK_CANDIDATES
+
+    native = _api_payload()["x-native-runtime"]
+    assert native["RAVEN_LIBRARY_RERANK_CANDIDATES"] == "${RAVEN_ISOLATED_RERANK_CANDIDATES:-50}"
+    rendered = _render(native["RAVEN_LIBRARY_RERANK_CANDIDATES"])
+    assert rendered == "50"
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", rendered)
+    assert (
+        _library_rerank_candidates()
+        == DEFAULT_RERANK_CANDIDATES
+        == QueryPathSettings.model_fields["rerank_top_k_in"].default
+        == 50
+    )
+
+
+def test_the_rerank_window_is_not_pinned_by_the_literal_hybrid_policy_overlay() -> None:
+    """The hybrid overlay loads last and is literal-only, so a window set there
+    would silently override an evaluation arm's ``RAVEN_ISOLATED_RERANK_CANDIDATES``."""
+    for compose_file in sorted(_ISOLATED.glob("*.yml")):
+        text = compose_file.read_text(encoding="utf-8")
+        occurrences = re.findall(r"^\s*RAVEN_LIBRARY_RERANK_CANDIDATES:", text, re.MULTILINE)
+        expected = 1 if compose_file.name == "api.compose.yml" else 0
+        assert len(occurrences) == expected, compose_file.name
 
 
 def test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_file() -> None:

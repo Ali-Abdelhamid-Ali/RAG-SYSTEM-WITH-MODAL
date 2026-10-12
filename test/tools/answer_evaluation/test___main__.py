@@ -15,6 +15,7 @@ import httpx
 import pytest
 
 from test.tools.answer_evaluation._support import (
+    DEFAULT_LATENCY,
     OUT_DIR,
     SECRET,
     SEED_PATH,
@@ -24,6 +25,7 @@ from test.tools.answer_evaluation._support import (
     mutated,
     set_document,
     write_document,
+    write_latency_report,
     write_run,
 )
 from tools.answer_evaluation import __main__ as cli
@@ -393,8 +395,8 @@ def _imports(path: Path) -> set[str]:
 
 def test_the_evaluator_imports_no_network_or_process_module() -> None:
     files = sorted(PACKAGE.glob("*.py"))
-    assert {path.name for path in files} == {"__init__.py", "__main__.py", "evalset.py", "export.py", "metrics.py",
-                                             "runs.py"}
+    assert {path.name for path in files} == {"__init__.py", "__main__.py", "compare.py", "evalset.py", "export.py",
+                                             "metrics.py", "runs.py"}
     guard_importers = set()
     for path in files:
         imported = _imports(path)
@@ -410,7 +412,7 @@ def test_the_evaluator_imports_no_network_or_process_module() -> None:
             "tools.student_simulation"}, (path.name, harness)
     assert guard_importers == GUARD_IMPORTERS
     # The scoring path itself never reaches the guard.
-    for name in ("metrics.py", "runs.py", "evalset.py"):
+    for name in ("metrics.py", "runs.py", "evalset.py", "compare.py"):
         assert not any(item.startswith("tools.answer_evaluation.export") for item in _imports(PACKAGE / name)), name
 
 
@@ -420,7 +422,8 @@ def test_the_import_guard_catches_a_planted_import(tmp_path: Path) -> None:
     assert {"subprocess", "socket"} <= _imports(planted)
 
 
-SCORING_MODULES = ("tools.answer_evaluation.evalset", "tools.answer_evaluation.runs", "tools.answer_evaluation.metrics")
+SCORING_MODULES = ("tools.answer_evaluation.evalset", "tools.answer_evaluation.runs", "tools.answer_evaluation.metrics",
+                   "tools.answer_evaluation.compare")
 
 
 def _loaded_tools_modules(monkeypatch: pytest.MonkeyPatch, *modules: str) -> set[str]:
@@ -445,3 +448,153 @@ def test_the_scoring_path_loads_no_harness_module_even_transitively(monkeypatch:
     # The CLI is the documented exception: it loads the guard's closure through export only.
     cli_loaded = _loaded_tools_modules(monkeypatch, "tools.answer_evaluation.__main__")
     assert GUARD in cli_loaded and "tools.answer_evaluation.export" in cli_loaded
+
+
+
+# ---------------------------------------------------------------------------
+# compare (M4.10, MVP-2.5)
+# ---------------------------------------------------------------------------
+
+ARM_BASELINE = PACKAGE / "arms" / "baseline-512-50.json"
+
+
+def _arm_file(directory: Path, label: str, max_new_tokens: int, rerank_candidates: int) -> Path:
+    path = directory / f"{label}.json"
+    path.write_text(json.dumps({"schema": "answer-evaluation-arm/1", "label": label,
+                                "max_new_tokens": max_new_tokens, "rerank_candidates": rerank_candidates}),
+                    encoding="utf-8")
+    return path
+
+
+def _arm_runs(tmp_path: Path, loaded, result, first: int, *, default=None, overrides=None) -> list[Path]:
+    runs = []
+    for offset, shard in enumerate(result.shards):
+        directory = write_run(tmp_path, loaded, shard, run_number=first + offset, overrides=overrides)
+        write_latency_report(directory, loaded, shard, default=default)
+        runs.append(directory)
+    return runs
+
+
+def _compare_rig(tmp_path: Path, *, candidate=("rerank-30", 512, 30), candidate_default=None,
+                 baseline_overrides=None, candidate_overrides=None):
+    loaded = load_document(tmp_path)
+    result = export(tmp_path, loaded)
+    baseline_runs = _arm_runs(tmp_path, loaded, result, 1, overrides=baseline_overrides)
+    window = {**DEFAULT_LATENCY, "scored": 30, "retrieved": 50, "rerank_ms": 2_000}
+    candidate_runs = _arm_runs(tmp_path, loaded, result, 11, default=candidate_default or window,
+                               overrides=candidate_overrides)
+    return loaded, result, baseline_runs, _arm_file(tmp_path, *candidate), candidate_runs
+
+
+def _compare(tmp_path: Path, loaded, result, baseline_runs, candidate_config, candidate_runs, *extra,
+             baseline_config=ARM_BASELINE) -> tuple[int, str]:
+    return _main(["compare", "--set", loaded.path, "--shards-index", result.index_path,
+                  "--baseline-config", baseline_config, "--baseline-runs", *baseline_runs,
+                  "--candidate-config", candidate_config, "--candidate-runs", *candidate_runs, *extra], tmp_path)
+
+
+def test_compare_recommends_the_narrower_window_and_writes_the_document(tmp_path: Path) -> None:
+    rig = _compare_rig(tmp_path)
+    code, output = _compare(tmp_path, *rig, "--out", ".cache/student-simulation/comparisons")
+    assert code == 0, output
+    report = json.loads(output)
+    assert report["schema"] == "answer-evaluation-comparison/1" and report["knob"] == "rerank_candidates"
+    assert report["recommendation"]["choice"] == "candidate"
+    assert report["recommendation"]["applies"] == "manual-reviewed-change"
+    assert report["recommendation"]["gpu_validation"] == "required"
+    written = tmp_path / ".cache" / "student-simulation" / "comparisons" / "answer-evaluation-comparison.json"
+    assert json.loads(written.read_text(encoding="utf-8")) == report
+    assert oct(written.stat().st_mode & 0o777) == oct(0o600)
+    assert SECRET.lower() not in output.lower()
+
+
+def test_compare_exits_one_when_both_arms_fail_a_gate(tmp_path: Path) -> None:
+    uncited = {"e1": {"cited_labels": [], "cite_markers_total": 0}}
+    rig = _compare_rig(tmp_path, baseline_overrides=uncited, candidate_overrides=uncited)
+    code, output = _compare(tmp_path, *rig)
+    assert code == 1 and json.loads(output)["recommendation"]["reason_codes"] == ["both_arms_failed_gates"]
+
+
+def test_compare_exits_three_when_the_window_never_bit(tmp_path: Path) -> None:
+    rig = _compare_rig(tmp_path, candidate_default={**DEFAULT_LATENCY, "scored": 30, "retrieved": 30})
+    # The baseline retrieved 50 and scored 50 > 30, so make the baseline match: rebuild with 30 retrieved.
+    loaded, result, _baseline_runs, candidate_config, candidate_runs = rig
+    baseline_runs = _arm_runs(tmp_path, loaded, result, 21,
+                              default={**DEFAULT_LATENCY, "scored": 30, "retrieved": 30})
+    code, output = _compare(tmp_path, loaded, result, baseline_runs, candidate_config, candidate_runs)
+    assert code == 3 and json.loads(output)["recommendation"]["reason_codes"] == ["knob_not_exercised"]
+
+
+@pytest.mark.parametrize(("candidate", "reason"), [
+    (("same-as-baseline", 512, 50), "arms: arms_identical"),
+    (("both-changed", 384, 30), "arms: arms_confounded"),
+])
+def test_compare_refuses_a_confounded_or_empty_comparison(tmp_path: Path, candidate, reason) -> None:
+    rig = _compare_rig(tmp_path, candidate=candidate)
+    code, output = _compare(tmp_path, *rig)
+    assert code == 2 and output == f"REFUSED comparison_refused: {reason}\n"
+
+
+def test_compare_refuses_a_contradicted_declaration_and_a_bad_arm_file(tmp_path: Path) -> None:
+    rig = _compare_rig(tmp_path, candidate_default=dict(DEFAULT_LATENCY))  # declares 30, logs show 50 scored
+    code, output = _compare(tmp_path, *rig)
+    assert code == 2 and output == "REFUSED comparison_refused: arm[candidate]: arm_config_contradicted\n"
+    loaded, result, baseline_runs, _config, candidate_runs = rig
+    bad = _arm_file(tmp_path, "too-wide", 512, 51)
+    code, output = _compare(tmp_path, loaded, result, baseline_runs, bad, candidate_runs)
+    assert code == 2 and "candidate-config: rerank_candidates: less_than_equal" in output
+
+
+def test_compare_refuses_a_run_without_its_latency_report(tmp_path: Path) -> None:
+    loaded, result, baseline_runs, candidate_config, candidate_runs = _compare_rig(tmp_path)
+    (candidate_runs[0] / "latency-report.json").unlink()
+    code, output = _compare(tmp_path, loaded, result, baseline_runs, candidate_config, candidate_runs)
+    assert code == 2 and output == (
+        "REFUSED comparison_refused: arm[candidate] latency-report: not_a_regular_file\n")
+
+
+def test_compare_refuses_a_label_that_carries_a_question_word(tmp_path: Path) -> None:
+    rig = _compare_rig(tmp_path, candidate=(f"{SECRET.lower()}-30", 512, 30))
+    code, output = _compare(tmp_path, *rig, "--out", ".cache/student-simulation/comparisons")
+    assert code == 2 and output.startswith("REFUSED report value at ")
+    assert SECRET.lower() not in output.lower()
+    assert not (tmp_path / ".cache" / "student-simulation" / "comparisons"
+                / "answer-evaluation-comparison.json").exists()
+
+
+@pytest.mark.parametrize("blocker", ["report_name_is_a_directory", "read_only_directory"])
+def test_compare_turns_an_unwritable_out_directory_into_a_fixed_refusal(tmp_path: Path, blocker: str) -> None:
+    rig = _compare_rig(tmp_path)
+    comparisons = tmp_path / ".cache" / "student-simulation" / "comparisons"
+    if blocker == "report_name_is_a_directory":
+        (comparisons / "answer-evaluation-comparison.json").mkdir(parents=True, mode=0o700)
+        os.chmod(comparisons, 0o700)
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root ignores directory permissions")
+        _read_only_private(comparisons)
+    try:
+        code, output = _compare(tmp_path, *rig, "--out", ".cache/student-simulation/comparisons")
+    finally:
+        os.chmod(comparisons, 0o700)
+    assert code == 2 and output == "REFUSED compare: out_unwritable\n"
+
+
+@pytest.mark.parametrize("extra", [
+    ["--max-net-regressions", "21"], ["--max-net-regressions", "-1"], ["--max-net-regressions", "2.0"],
+    ["--min-net-improvements", "0"], ["--min-latency-gain", "0"], ["--min-latency-gain", "1"],
+    ["--max-truncation-rate", "1"], ["--max-truncation-rate", "-0.1"], ["--max-truncation-rate", "nan"],
+])
+def test_compare_threshold_usage_errors_exit_two(tmp_path: Path, extra) -> None:
+    rig = _compare_rig(tmp_path)
+    code, output = _compare(tmp_path, *rig, *extra)
+    assert code == 2 and output.startswith("usage error:")
+
+
+def test_compare_thresholds_reach_the_decision(tmp_path: Path) -> None:
+    rig = _compare_rig(tmp_path)
+    # A 33% gain does not reach a 50% bar: keep the baseline.
+    code, output = _compare(tmp_path, *rig, "--min-latency-gain", "0.5", "--max-truncation-rate", "0")
+    report = json.loads(output)
+    assert code == 0 and report["recommendation"]["choice"] == "baseline"
+    assert report["thresholds"]["min_latency_gain"] == 0.5 and report["thresholds"]["max_truncation_rate"] == 0.0

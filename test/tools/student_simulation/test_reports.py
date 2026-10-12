@@ -127,8 +127,11 @@ def test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job() -> None
     ]
     metrics = parse_stage_metrics(lines, JOB)
     assert metrics.malformed_lines == 2
+    # M4.10: the rerank ``stage_begin`` is kept (its pre-window count proves
+    # the reranker window); it has no allowlisted field here beyond its stage.
     assert metrics.records == (
         {"event": "stage_end", "stage": "rerank", "duration_ms": 80, "kind": "answer", "selected": 3},
+        {"event": "stage_begin", "stage": "rerank"},
         {"event": "medmo_generation", "kind": "answer", "prompt_tokens": 1700},
     )
     allowed = {"event", "stage"} | LOG_INTEGER_FIELDS | set(LOG_ENUM_FIELDS)
@@ -136,6 +139,39 @@ def test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job() -> None
     latencies = stage_latencies(metrics)
     assert latencies["rerank"] == 80 and latencies["prompt_tokens"] == 1700
     assert latencies["completion_tokens"] is None and latencies["query_embedding"] is None
+    assert latencies["rerank_input_candidates"] is None and latencies["rerank_pre_window_candidates"] is None
+
+
+def test_stage_latencies_report_the_rerank_window_evidence_without_moving_any_timing() -> None:
+    """M4.10 (D8): the scored count and the pre-window count, from the logs alone."""
+    lines = [
+        "rag_metric " + json.dumps({"event": "stage_begin", "stage": "rerank", "job_id": JOB,
+                                    "input_candidates": 30, "retrieved_candidates": 50, "duration_ms": 999_999}),
+        "rag_metric " + json.dumps({"event": "stage_end", "stage": "rerank", "job_id": JOB, "duration_ms": 3300,
+                                    "input_candidates": 30, "retrieved_candidates": 5}),
+        "rag_metric " + json.dumps({"event": "stage_begin", "stage": "job_generation", "job_id": JOB,
+                                    "kind": "answer", "duration_ms": 1}),
+        "rag_metric " + json.dumps({"event": "stage_end", "stage": "job_generation", "job_id": JOB,
+                                    "kind": "answer", "duration_ms": 4200}),
+    ]
+    latencies = stage_latencies(parse_stage_metrics(lines, JOB))
+    assert latencies["rerank_input_candidates"] == 30
+    assert latencies["rerank_pre_window_candidates"] == 50
+    # A begin record never stands in for a duration.
+    assert latencies["rerank"] == 3300 and latencies["generation"] == 4200
+    assert stage_latencies(None)["rerank_pre_window_candidates"] is None
+    row = question_latency(_observation(log_metrics=parse_stage_metrics(lines, JOB)))
+    assert (row["rerank_input_candidates"], row["rerank_pre_window_candidates"]) == (30, 50)
+
+
+def test_the_latency_aggregate_keys_are_unchanged_by_the_window_evidence() -> None:
+    latency = build_latency_report([_observation()], cold_start_seconds=None, prewake=True, warm_at_start=True)
+    assert set(latency["aggregate"]) == {
+        "send_to_job_visible", "ttft_stream", "send_to_generation_finished", "send_to_delivered",
+        "stream_generation", "query_embedding", "qdrant_query", "rerank", "retrieval", "model_first_content",
+        "generation", "delivery", "prompt_tokens", "completion_tokens",
+    }
+    assert {"rerank_input_candidates", "rerank_pre_window_candidates"} <= set(latency["questions"][0])
 
 
 def _report(tmp_path: Path) -> dict:

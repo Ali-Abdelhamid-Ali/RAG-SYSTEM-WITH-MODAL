@@ -310,7 +310,9 @@ def _seconds_between(later: datetime | None, earlier: datetime | None) -> float 
 # Dispatcher log lines
 # ---------------------------------------------------------------------------
 
-LOG_EVENTS = frozenset({"stage_end", "stage_failure", "medmo_generation", "reranker", "qdrant_search"})
+#: ``stage_begin`` is kept since M4.10 (MVP-2.5): the reranker's begin line
+#: carries the pre-window candidate count, which proves the window in force.
+LOG_EVENTS = frozenset({"stage_begin", "stage_end", "stage_failure", "medmo_generation", "reranker", "qdrant_search"})
 LOG_STAGES = frozenset({
     "query_embedding", "qdrant_query", "rerank", "library_retrieval", "first_content_received",
     "generation", "job_generation", "delivery", "job_delivery",
@@ -382,13 +384,37 @@ def parse_stage_metrics(lines: Iterable[str], job_id: str) -> StageMetrics:
     return StageMetrics(records=tuple(records), malformed_lines=malformed)
 
 
+def _first_rerank_field(metrics: StageMetrics, event: str, field: str) -> int | None:
+    record = next(
+        (
+            record for record in metrics.records
+            if record.get("event") == event and record.get("stage") == "rerank"
+            and record.get("kind", "answer") == "answer"
+        ),
+        None,
+    )
+    return record.get(field) if record is not None else None
+
+
 def stage_latencies(metrics: StageMetrics | None) -> dict[str, int | None]:
-    """Server-side stage durations (ms) and token counts for one answer job."""
+    """Server-side stage durations (ms) and token counts for one answer job.
+
+    Since M4.10 it also reports the reranker's window evidence:
+    ``rerank_input_candidates`` (how many candidates were scored, from the
+    rerank ``stage_end``) and ``rerank_pre_window_candidates`` (how many were
+    retrieved before the window, from the rerank ``stage_begin``).  Durations
+    still come from ``stage_end`` records only, so no timing changes.
+    """
 
     result: dict[str, int | None] = {name: None for name in LOG_STAGE_METRICS}
-    result.update(prompt_tokens=None, completion_tokens=None)
+    result.update(
+        prompt_tokens=None, completion_tokens=None,
+        rerank_input_candidates=None, rerank_pre_window_candidates=None,
+    )
     if metrics is None:
         return result
+    result["rerank_input_candidates"] = _first_rerank_field(metrics, "stage_end", "input_candidates")
+    result["rerank_pre_window_candidates"] = _first_rerank_field(metrics, "stage_begin", "retrieved_candidates")
     for metric, stages in LOG_STAGE_METRICS.items():
         for stage in stages:
             match = next(

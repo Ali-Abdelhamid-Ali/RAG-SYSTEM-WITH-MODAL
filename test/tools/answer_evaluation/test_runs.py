@@ -15,6 +15,7 @@ from test.tools.answer_evaluation._support import (
     load_document,
     mutated,
     set_document,
+    write_latency_report,
     write_run,
 )
 from tools.answer_evaluation.runs import (
@@ -23,6 +24,7 @@ from tools.answer_evaluation.runs import (
     RunRefused,
     bind_runs,
     load_run,
+    load_run_latency,
     load_shards_index,
 )
 
@@ -274,3 +276,80 @@ def test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code(rig) ->
     with pytest.raises(RunRefused) as caught:
         load_run(directory)
     assert caught.value.reasons == ("run-manifest: options.strict_quality: bool_type",)
+
+
+# ---------------------------------------------------------------------------
+# The latency report (read by ``compare`` only; M4.10)
+# ---------------------------------------------------------------------------
+
+
+def test_the_latency_report_is_read_row_by_row(rig) -> None:
+    root, loaded, result, index = rig
+    directory = write_run(root, loaded, result.shards[0])
+    write_latency_report(directory, loaded, result.shards[0], latency={"e1": {"completion_tokens": 512}})
+    rows = {row.question_id: row for row in load_run_latency(directory)}
+    assert set(rows) == set(result.shards[0].question_ids)
+    assert rows["e1"].completion_tokens == 512
+    assert (rows["e2"].rerank, rows["e2"].generation, rows["e2"].send_to_delivered) == (3_000, 6_000, 10_000)
+    assert (rows["e2"].rerank_input_candidates, rows["e2"].rerank_pre_window_candidates) == (50, 50)
+    # ``score`` reads nothing new: its two reports are unchanged and still bind.
+    assert bind_runs(loaded, index, [load_run(directory)]).shard_by_run
+
+
+def test_a_latency_report_written_before_the_window_fields_still_reads(rig) -> None:
+    root, loaded, result, index = rig
+    directory = write_run(root, loaded, result.shards[0])
+    write_latency_report(directory, loaded, result.shards[0])
+
+    def strip(payload) -> None:
+        for row in payload["questions"]:
+            del row["rerank_input_candidates"], row["rerank_pre_window_candidates"]
+
+    _rewrite(directory / "latency-report.json", strip)
+    rows = load_run_latency(directory)
+    assert rows and all(row.rerank_input_candidates is None and row.rerank_pre_window_candidates is None
+                        for row in rows)
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    (lambda p: p.update(schema="student-simulation-quality/1"), "latency-report: schema: literal_error"),
+    (lambda p: p["questions"][0].update(rerank=-1), "latency-report: questions.0.rerank: greater_than_equal"),
+    (lambda p: p["questions"][0].update(completion_tokens="512"),
+     "latency-report: questions.0.completion_tokens: int_type"),
+    (lambda p: p["questions"][0].update(question_id=SECRET), "latency-report: questions.0.question_id: string_pattern_mismatch"),
+])
+def test_a_wrong_latency_report_is_refused_by_path_and_code(rig, change, reason) -> None:
+    root, loaded, result, index = rig
+    directory = write_run(root, loaded, result.shards[0])
+    write_latency_report(directory, loaded, result.shards[0])
+    _rewrite(directory / "latency-report.json", change)
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(directory)
+    assert reason in caught.value.reasons, caught.value.reasons
+    assert SECRET not in str(caught.value)
+
+
+def test_a_symlinked_oversized_or_duplicate_key_latency_report_is_refused(rig) -> None:
+    root, loaded, result, index = rig
+    directory = write_run(root, loaded, result.shards[0])
+    report = write_latency_report(directory, loaded, result.shards[0])
+    other = write_run(root, loaded, result.shards[1], run_number=2)
+    os.symlink(report, other / "latency-report.json")
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(other)
+    assert caught.value.reasons == ("latency-report: symlink",)
+    report.write_text(" " * (MAX_RUN_FILE_BYTES + 1), encoding="utf-8")
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(directory)
+    assert caught.value.reasons == ("latency-report: too_large",)
+    report.write_text('{"schema": "a", "schema": "b"}', encoding="utf-8")
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(directory)
+    assert caught.value.reasons == ("latency-report: unparseable",)
+    report.unlink()
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(directory)
+    assert caught.value.reasons == ("latency-report: not_a_regular_file",)
+    with pytest.raises(RunRefused) as caught:
+        load_run_latency(root / "absent")
+    assert caught.value.reasons == ("run: not_a_directory",)

@@ -1,4 +1,4 @@
-"""``python -m tools.answer_evaluation {validate,export,score}`` -- offline only.
+"""``python -m tools.answer_evaluation {validate,export,score,compare}`` -- offline only.
 
 * ``validate --set FILE [--require-plan-distribution]``: load the set strictly,
   print its digest, its distribution and every deviation from the plan's
@@ -12,6 +12,36 @@
 * ``score --set FILE --shards-index FILE --runs DIR [DIR ...]``: bind the runs'
   text-free reports to the set and print the ``answer-evaluation/1`` document
   (also written as ``answer-evaluation.json`` with ``--out``).
+
+* ``compare --set FILE --shards-index FILE --baseline-config FILE --baseline-runs
+  DIR [DIR ...] --candidate-config FILE --candidate-runs DIR [DIR ...]
+  [--max-net-regressions N] [--min-net-improvements N] [--min-latency-gain R]
+  [--max-truncation-rate R] [--out DIR]`` (M4.10, MVP-2.5): bind two arms that
+  differ in exactly one tunable value -- the answer cap or the reranker window
+  -- to the same set and index, pair them question by question and print the
+  ``answer-evaluation-comparison/1`` document (also written as
+  ``answer-evaluation-comparison.json`` with ``--out``) with a deterministic
+  recommendation.  Exit 0 a recommendation (either arm), 1 both arms failed an
+  answer gate, 2 refused, 3 the evidence cannot decide
+  (``insufficient_evidence``, ``knob_not_exercised``, ``latency_unmeasured``).
+
+  The procedure (values pending GPU validation):
+
+  1. Run the v0 shards once with the baseline arm
+     (``tools/answer_evaluation/arms/baseline-512-50.json``), and once per
+     candidate with exactly one value changed in ``.api.runtime.env``
+     (``RAVEN_ISOLATED_MAX_NEW_TOKENS`` or ``RAVEN_ISOLATED_RERANK_CANDIDATES``),
+     without ``--strict-quality``, each shard under an envelope the user
+     approves.  Suggested grid, one comparison per line against the same
+     baseline runs: cap 384, then 256 (both at most 512, so no GPU redeploy);
+     window 30, then 20.
+  2. Run ``compare`` for each pair.
+  3. The recommendation is never applied by this tool: ``applies`` is
+     ``manual-reviewed-change`` and ``gpu_validation`` is ``required``.  A
+     chosen value changes the code default, the compose default and
+     ``docs/env-contract.md`` in a separate, reviewed change.  A cap above 512
+     also needs ``QueryPathSettings.max_new_tokens`` raised through prepare2
+     (``requires_gpu_redeploy``).
 
 Exit codes: 0 ok (``score``: verdict ``pass`` -- every question delivered,
 every run ``exit_code == 0`` and every gate met); 1 an answer gate failed;
@@ -27,8 +57,8 @@ scores what was delivered and reports ``partial`` when that part met every
 answer gate; it never turns an incomplete run set into exit 0.
 No environment variable, network, Docker or subprocess is used.
 
-The scoring path (``evalset``, ``runs``, ``metrics``) imports no simulation
-harness module beyond ``questions`` and ``reports``.  This module also imports
+The scoring path (``evalset``, ``runs``, ``metrics``, and ``compare``) imports
+no simulation harness module beyond ``questions`` and ``reports``.  This module also imports
 ``export``, which imports ``tools.student_simulation.guard`` for its plan
 arithmetic, so loading the CLI loads the guard's module closure (``httpx``,
 ``subprocess``, ``stream``, the probes) -- loaded, never called: no command here
@@ -50,6 +80,16 @@ from tools.answer_evaluation.evalset import (
     plan_distribution_violations,
     set_fragments,
 )
+from tools.answer_evaluation.compare import (
+    COMPARISON_FILE,
+    ArmInput,
+    ComparisonRefused,
+    Thresholds,
+    build_comparison,
+    comparison_exempt,
+    exit_code_for,
+    load_arm_config,
+)
 from tools.answer_evaluation.export import ExportRefused, write_shards
 from tools.answer_evaluation.metrics import (
     DEFAULT_MIN_NEGATIVE_DECLARATION_RATE,
@@ -58,7 +98,7 @@ from tools.answer_evaluation.metrics import (
     evaluate,
     report_exempt,
 )
-from tools.answer_evaluation.runs import RunRefused, bind_runs, load_run, load_shards_index
+from tools.answer_evaluation.runs import RunRefused, bind_runs, load_run, load_run_latency, load_shards_index
 from tools.student_simulation.questions import DEFAULT_QUESTION_FILE, QuestionFileError, load_question_file
 from tools.student_simulation.reports import (
     ReportDirectoryRefused,
@@ -76,6 +116,7 @@ EXIT_INCOMPLETE = 3
 #: Fixed refusal codes for an ``OSError`` while writing: the system's message may carry a path.
 REFUSED_EXPORT_UNWRITABLE = "export: out_dir_unwritable"
 REFUSED_SCORE_UNWRITABLE = "score: out_unwritable"
+REFUSED_COMPARE_UNWRITABLE = "compare: out_unwritable"
 _HEX = frozenset("0123456789abcdef")
 
 
@@ -96,6 +137,32 @@ def _rate(raw: str) -> float:
     if not 0 < value <= 1:
         raise argparse.ArgumentTypeError("must be greater than 0 and at most 1")
     return value
+
+
+def _bounded_int(low: int, high: int):
+    def parse(raw: str) -> int:
+        if not (raw.isascii() and raw.isdigit()):
+            raise argparse.ArgumentTypeError("must be a whole number")
+        value = int(raw)
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be {low}..{high}")
+        return value
+
+    return parse
+
+
+def _open_rate(*, allow_zero: bool):
+    def parse(raw: str) -> float:
+        try:
+            value = float(raw)
+        except ValueError:
+            raise argparse.ArgumentTypeError("must be a number") from None
+        if not (0 <= value < 1 if allow_zero else 0 < value < 1):
+            raise argparse.ArgumentTypeError("must be at least 0 and below 1" if allow_zero
+                                             else "must be greater than 0 and below 1")
+        return value
+
+    return parse
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -120,6 +187,22 @@ def build_parser() -> argparse.ArgumentParser:
                        help="score the questions delivered so far (verdict partial, exit 3; never exit 0)")
     score.add_argument("--out", type=Path, default=None,
                        help="also write answer-evaluation.json to a directory under <repo>/.cache/student-simulation/")
+    defaults = Thresholds()
+    compare = commands.add_parser("compare", help="compare two arms that differ in one tunable value")
+    compare.add_argument("--set", dest="set_path", type=Path, required=True)
+    compare.add_argument("--shards-index", type=Path, required=True)
+    compare.add_argument("--baseline-config", type=Path, required=True)
+    compare.add_argument("--baseline-runs", type=Path, nargs="+", required=True)
+    compare.add_argument("--candidate-config", type=Path, required=True)
+    compare.add_argument("--candidate-runs", type=Path, nargs="+", required=True)
+    compare.add_argument("--max-net-regressions", type=_bounded_int(0, 20), default=defaults.max_net_regressions)
+    compare.add_argument("--min-net-improvements", type=_bounded_int(1, 50), default=defaults.min_net_improvements)
+    compare.add_argument("--min-latency-gain", type=_open_rate(allow_zero=False), default=defaults.min_latency_gain)
+    compare.add_argument("--max-truncation-rate", type=_open_rate(allow_zero=True),
+                         default=defaults.max_truncation_rate)
+    compare.add_argument("--out", type=Path, default=None,
+                         help="also write answer-evaluation-comparison.json to a directory under"
+                              " <repo>/.cache/student-simulation/")
     return parser
 
 
@@ -227,6 +310,51 @@ def _score(args: argparse.Namespace, out: TextIO, repo_root: Path) -> int:
     return EXIT_INCOMPLETE
 
 
+def _load_arm(name: str, config_path: Path, run_directories: Sequence[Path]) -> ArmInput:
+    config = load_arm_config(config_path, name=f"{name}-config")
+    try:
+        runs = tuple(load_run(directory) for directory in run_directories)
+        latency = tuple(load_run_latency(directory) for directory in run_directories)
+    except RunRefused as error:
+        raise ComparisonRefused(tuple(f"arm[{name}] {reason}" for reason in error.reasons)) from None
+    return ArmInput(config=config, runs=runs, latency=latency)
+
+
+def _compare(args: argparse.Namespace, out: TextIO, repo_root: Path) -> int:
+    try:
+        loaded = load_evaluation_set(args.set_path)
+        index = load_shards_index(args.shards_index)
+        baseline = _load_arm("baseline", args.baseline_config, args.baseline_runs)
+        candidate = _load_arm("candidate", args.candidate_config, args.candidate_runs)
+        thresholds = Thresholds(
+            max_net_regressions=args.max_net_regressions, min_net_improvements=args.min_net_improvements,
+            min_latency_gain=args.min_latency_gain, max_truncation_rate=args.max_truncation_rate,
+        )
+        report = build_comparison(loaded_set=loaded, index=index, baseline=baseline, candidate=candidate,
+                                  thresholds=thresholds)
+        destination = prepare_report_base(repo_root, args.out) if args.out is not None else None
+    except (EvaluationSetError, RunRefused, ComparisonRefused, ReportDirectoryRefused) as error:
+        print(f"REFUSED {error}", file=out)
+        return EXIT_REFUSED
+    except OSError:
+        print(f"REFUSED {REFUSED_COMPARE_UNWRITABLE}", file=out)
+        return EXIT_REFUSED
+    fragments = set_fragments(loaded.file)
+    exempt = comparison_exempt(loaded.file, shard_ids=[shard.id for shard in index.shards])
+    try:
+        assert_text_free(report, fragments=fragments, exempt=exempt)
+        if destination is not None:
+            write_text_free_json(destination / COMPARISON_FILE, report, fragments=fragments, exempt=exempt)
+    except (ReportNotTextFree, ReportDirectoryRefused) as error:
+        print(f"REFUSED {error}", file=out)
+        return EXIT_REFUSED
+    except OSError:
+        print(f"REFUSED {REFUSED_COMPARE_UNWRITABLE}", file=out)
+        return EXIT_REFUSED
+    print(json.dumps(report, sort_keys=True, indent=1, ensure_ascii=True), file=out)
+    return exit_code_for(report["recommendation"])
+
+
 def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, repo_root: Path | None = None) -> int:
     out = stdout if stdout is not None else sys.stdout
     root = repo_root if repo_root is not None else REPO_ROOT
@@ -239,6 +367,8 @@ def main(argv: Sequence[str] | None = None, *, stdout: TextIO | None = None, rep
         return _validate(args, out)
     if args.command == "export":
         return _export(args, out, root)
+    if args.command == "compare":
+        return _compare(args, out, root)
     return _score(args, out, root)
 
 

@@ -36,7 +36,8 @@ def _runtime_policy(*, rerank: bool = False) -> dict[str, object]:
         "extraction_quality_policy": pdf_extraction_quality_policy_evidence(),
         "dense_calibration": {"enabled": False},
         "rerank": (
-            {"enabled": True, "timeout_seconds": 20, "query_construction": RERANK_QUERY_CONSTRUCTION}
+            {"enabled": True, "timeout_seconds": 20, "query_construction": RERANK_QUERY_CONSTRUCTION,
+             "candidates": 50}
             if rerank else {"enabled": False}
         ),
         "hybrid": {"enabled": False},
@@ -769,6 +770,60 @@ def test_runtime_policy_refuses_a_rerank_section_without_the_bare_question_const
     policy["rerank"] = rerank
     with pytest.raises(EvaluationContractError, match="reranker query construction does not match"):
         entrypoint._normalize_runtime_policy(policy)
+
+
+_RERANK_WINDOW_MISSING = object()
+
+
+@pytest.mark.parametrize(
+    "candidates", [_RERANK_WINDOW_MISSING, 9, 51, True, "50", 50.0, None, 0],
+    ids=["missing", "9", "51", "true", "string-50", "float-50", "null", "0"],
+)
+def test_runtime_policy_refuses_a_rerank_section_without_a_valid_window(candidates):
+    """M4.10 (D6): the scored window is bound; a receipt from before it refuses."""
+    policy = _runtime_policy(rerank=True)
+    assert entrypoint._normalize_runtime_policy(policy)["rerank"]["candidates"] == 50
+    if candidates is _RERANK_WINDOW_MISSING:
+        del policy["rerank"]["candidates"]
+    else:
+        policy["rerank"]["candidates"] = candidates
+    with pytest.raises(EvaluationContractError) as refused:
+        entrypoint._normalize_runtime_policy(policy)
+    assert str(refused.value) in {
+        "paid evaluation runtime policy is invalid",
+        "paid evaluation reranker window is invalid",
+    }
+
+
+@pytest.mark.parametrize("candidates", [10, 30, 50])
+def test_runtime_policy_accepts_every_configurable_rerank_window(candidates):
+    policy = _runtime_policy(rerank=True)
+    policy["rerank"]["candidates"] = candidates
+    assert entrypoint._normalize_runtime_policy(policy)["rerank"]["candidates"] == candidates
+
+
+def test_local_query_receipt_refuses_a_rerank_window_other_than_the_local_one(monkeypatch):
+    """M4.10 (D7): local mode binds ``rerank.candidates`` to ``rerank_top_k_in``."""
+    from scr.integrations.raven_job_service import native_library_runtime_policy_evidence
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://gateway.invalid")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_PATH", raising=False)
+    policy = native_library_runtime_policy_evidence()
+    normalized = entrypoint._normalize_runtime_policy(policy)
+    assert normalized["rerank"]["candidates"] == normalized["local_query"]["rerank_candidates"] == 50
+    policy["rerank"]["candidates"] = 30
+    with pytest.raises(EvaluationContractError, match="local query numeric policy differs"):
+        entrypoint._normalize_runtime_policy(policy)
+    # And the local evidence itself still has to equal ``rerank_top_k_in``.
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "30")
+    shifted = native_library_runtime_policy_evidence()
+    assert shifted["rerank"]["candidates"] == shifted["local_query"]["rerank_candidates"] == 30
+    with pytest.raises(EvaluationContractError, match="local query numeric policy differs"):
+        entrypoint._normalize_runtime_policy(shifted)
 
 
 def test_runtime_policy_refuses_a_v2_reranker_calibration_receipt():

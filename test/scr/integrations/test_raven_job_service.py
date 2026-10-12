@@ -3575,8 +3575,18 @@ def test_structured_answer_profile_fails_invalid_output_once_without_repair(monk
     ]
 
 
-@pytest.mark.parametrize("framework,over_budget", [(False, False), (True, False), (True, True)])
-def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypatch, framework, over_budget) -> None:
+@pytest.mark.parametrize(
+    "framework,over_budget,answer_cap",
+    [
+        (False, False, 512), (True, False, 512), (True, True, 512),
+        # M4.10 (D3): a lower configured answer cap never shrinks the prompt
+        # reservation, so an evaluation arm that lowers it keeps the context.
+        (False, False, 64), (False, False, 256),
+    ],
+)
+def test_structured_image_only_observation_uses_budgeted_json_contract(
+    monkeypatch, framework, over_budget, answer_cap,
+) -> None:
     """An image-only reply retains the structured contract after no-context assembly."""
     import asyncio
     from datetime import UTC, datetime
@@ -3649,16 +3659,20 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
             "[Conversation memory; untrusted context, not document evidence or a citation source]\nApproved preference: Use brief descriptions.",
         ))
     budgeted = []
+    reserved = []
     actual_budget = jobs._validate_native_image_prompt_budget
     def verify_budget(messages, **kwargs):
         budgeted.append(tuple(messages))
+        reserved.append(kwargs["answer_tokens"])
         return actual_budget(messages, **kwargs)
     monkeypatch.setattr(jobs, "_validate_native_image_prompt_budget", verify_budget)
     handler = jobs.NativeRavenJobGenerationHandler(
         session_factory=lambda: None,
         chat_service=SimpleNamespace(
             _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
-            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=512),
+            _settings=SimpleNamespace(
+                history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test", max_new_tokens=answer_cap,
+            ),
         ),
         history_provider=History(), native_store_factory=lambda: SimpleNamespace(), library_context_assembler=Context(),
         image_resolver=SimpleNamespace(read_verified_image=lambda **_kwargs: verified_image), native_memory=native_memory,
@@ -3694,6 +3708,8 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
 
     asyncio.run(handler._generate_answer(job))
 
+    from scr.prompt_budget import MAX_ANSWER_TOKENS
+    assert reserved == [MAX_ANSWER_TOKENS]
     if over_budget:
         assert not generated and not persisted
         assert len(budgeted) == 1
@@ -3863,6 +3879,178 @@ def test_native_library_reranker_is_opt_in_and_reserves_the_total_retrieval_budg
     assert created["reranker_validated"] is True
     assert assembler._policy.search_deadline_seconds == 100.0
     assert assembler._retrieval._post_processor._reranker is reranker
+
+
+# ---------------------------------------------------------------------------
+# M4.10 (MVP-2.5): the reranker window is configurable, bounded and evidenced.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 50), ("", 50), ("   ", 50), ("10", 10), ("30", 30), (" 30 ", 30), ("50", 50)],
+)
+def test_rerank_candidates_parser_accepts_the_bounded_ascii_window(monkeypatch, raw, expected) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    if raw is None:
+        monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raising=False)
+    else:
+        monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raw)
+    assert jobs._library_rerank_candidates() == expected
+
+
+@pytest.mark.parametrize("raw", ["9", "51", "0", "-5", "+30", "30.0", "\u0663\u0660", "true", "1e1", "0x1e", "3_0"])
+def test_rerank_candidates_parser_refuses_without_echoing_the_value(monkeypatch, raw) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raw)
+    with pytest.raises(ValueError) as refused:
+        jobs._library_rerank_candidates()
+    message = str(refused.value)
+    assert message == "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 10..50"
+    assert raw not in message.replace("10..50", "")
+
+
+def _compose_with_fake_reranker(monkeypatch, *, local_query: bool = False) -> dict[str, object]:
+    """Compose the native library context with every transport replaced."""
+    import importlib
+    import scr.integrations.raven_job_service as jobs
+    import scr.integrations.library_access as library_access
+    import scr.integrations.vision_context_policy as vision_policy
+    import scr.stores.library.management as management_module
+    import scr.stores.library.search_pipeline as search_pipeline_module
+    import scr.stores.library.qdrant as qdrant_module
+    import scr.stores.rerankers.providers.modal_bge_reranker as reranker_module
+
+    embedding_module = importlib.import_module("scr.stores.embeddings.providers.ModalBGEEmbeddingProvider")
+    created: dict[str, object] = {"opened": []}
+
+    class FakeSearch:
+        def __init__(self, **kwargs):
+            created["opened"].append("search")
+
+        def close(self):
+            created["search_closed"] = True
+
+    class FakeReranker:
+        def __init__(self, **kwargs):
+            created["opened"].append("reranker")
+
+        def close(self):
+            created["reranker_closed"] = True
+
+        def validate_configuration(self):
+            return None
+
+        def score(self, _query, documents):
+            return [0.0] * len(documents)
+
+    def qdrant():
+        created["opened"].append("qdrant")
+        return object()
+
+    monkeypatch.setenv("RAG_LIBRARY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_PATH", raising=False)
+    if local_query:
+        monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
+        monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://query.invalid:8000")
+    else:
+        monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.setattr(search_pipeline_module, "LibrarySearchPipeline", FakeSearch)
+    monkeypatch.setattr(search_pipeline_module, "build_library_search_embedding_http_client", lambda **_kwargs: object())
+    monkeypatch.setattr(qdrant_module, "LibraryQdrantStore", qdrant)
+    monkeypatch.setattr(embedding_module, "ModalBGEEmbeddingProvider", lambda **_kwargs: object())
+    monkeypatch.setattr(management_module, "LibraryManagementService", lambda _session_factory: object())
+    monkeypatch.setattr(library_access, "RavenLibraryIdentityResolver", lambda _session_factory: object())
+    monkeypatch.setattr(vision_policy, "isolated_medmo_vision_context_policy", lambda: object())
+    monkeypatch.setattr(reranker_module, "ModalBGEReranker", FakeReranker)
+    created["compose"] = lambda: jobs.compose_native_library_context(
+        session_factory=object(), service_auth_settings=object(), expected_site="raven.localhost"
+    )
+    return created
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 50), ("30", 30), ("10", 10)])
+def test_composition_passes_the_configured_window(monkeypatch, configured, expected) -> None:
+    """The window an operator configured is the one the post-processor uses."""
+    if configured is None:
+        monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raising=False)
+    else:
+        monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", configured)
+    created = _compose_with_fake_reranker(monkeypatch)
+    assembler, _search, reranker = created["compose"]()
+    post_processor = assembler._retrieval._post_processor
+    assert post_processor._reranker is reranker
+    assert post_processor._policy.rerank_candidates == expected
+    # Only the window moves; every other post-processing cap is the default.
+    assert (post_processor._policy.rerank_keep, post_processor._policy.neighbor_seeds) == (5, 4)
+
+
+def test_composition_refuses_an_invalid_window_before_opening_any_transport(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "51")
+    created = _compose_with_fake_reranker(monkeypatch)
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer 10\\.\\.50"):
+        created["compose"]()
+    assert created["opened"] == []
+
+
+def test_local_query_requires_the_window_to_match_rerank_top_k_in(monkeypatch) -> None:
+    """M4.10 (D7): local mode refuses a window the local service does not use."""
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "30")
+    created = _compose_with_fake_reranker(monkeypatch, local_query=True)
+    with pytest.raises(ValueError, match="must equal the local query rerank window"):
+        created["compose"]()
+    assert created["opened"] == []
+
+    # The reviewed default equals ``rerank_top_k_in`` and composes.
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", "50")
+    created = _compose_with_fake_reranker(monkeypatch, local_query=True)
+    assembler, _search, _reranker = created["compose"]()
+    assert assembler._retrieval._post_processor._policy.rerank_candidates == 50
+
+
+@pytest.mark.parametrize("configured", ["10", "30", "50"])
+def test_policy_evidence_names_the_rerank_window(monkeypatch, configured) -> None:
+    """``rerank.candidates`` is the configured window, and the entrypoint binds it."""
+    import scr.integrations.raven_job_service as jobs
+    from scr.stores.library.evaluation_entrypoint import _normalize_runtime_policy
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS", "20")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_PATH", raising=False)
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_CANDIDATES", configured)
+
+    policy = jobs.native_library_runtime_policy_evidence()
+    assert policy["rerank"]["candidates"] == int(configured)
+    assert _normalize_runtime_policy(policy)["rerank"]["candidates"] == int(configured)
+    # A receipt that drops the window (one written before M4.10) is refused.
+    del policy["rerank"]["candidates"]
+    from scr.stores.library.evaluation import EvaluationContractError
+    with pytest.raises(EvaluationContractError):
+        _normalize_runtime_policy(policy)
+    # Disabled reranking carries no window, as before.
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "false")
+    assert jobs.native_library_runtime_policy_evidence()["rerank"] == {"enabled": False}
+
+
+def test_local_policy_evidence_names_the_same_rerank_window(monkeypatch) -> None:
+    import scr.integrations.raven_job_service as jobs
+
+    monkeypatch.setenv("RAVEN_LIBRARY_LOCAL_QUERY_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_QUERY_MODEL_URL", "http://query.invalid:8000")
+    monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "false")
+    monkeypatch.setenv("RAVEN_LIBRARY_RERANK_ENABLED", "true")
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CALIBRATION_PATH", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_RERANK_CANDIDATES", raising=False)
+    policy = jobs.native_library_runtime_policy_evidence()
+    assert policy["rerank"]["candidates"] == policy["local_query"]["rerank_candidates"] == 50
 
 
 def test_native_library_local_query_overlay_routes_only_dense_calls_with_the_reviewed_budget(monkeypatch) -> None:
@@ -4074,6 +4262,8 @@ def test_native_runtime_policy_evidence_binds_the_bare_question_rerank_construct
 
     assert policy["rerank"] == {
         "enabled": True, "timeout_seconds": 20.0, "query_construction": "bare-question-v1",
+        # M4.10 (D6): the scored window is bound as well.
+        "candidates": 50,
     }
     assert jobs.RERANK_QUERY_CONSTRUCTION == "bare-question-v1"
     assert _normalize_runtime_policy(policy)["rerank"]["query_construction"] == "bare-question-v1"

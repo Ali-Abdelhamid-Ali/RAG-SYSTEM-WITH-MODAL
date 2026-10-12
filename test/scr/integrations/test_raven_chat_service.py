@@ -40,7 +40,9 @@ from scr.integrations.raven_chat_service import (
 )
 from scr.prompt_budget import (
     MAX_ANSWER_TOKENS,
+    MIN_ANSWER_TOKENS,
     SERVING_CONTEXT_TOKENS,
+    TEMPLATE_OVERHEAD_TOKENS,
     input_token_capacity,
 )
 from scr.stores.access.backend_client import ChatMessage, StudentAccessContext
@@ -1514,12 +1516,18 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
 
     settings = _chat_settings()
     # The configuration layer now stops exactly where the client stops.
-    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="1\\.\\.512"):
+    with pytest.raises(raven_chat_service.ServiceConfigurationError, match="64\\.\\.512"):
         replace(settings, max_new_tokens=MAX_ANSWER_TOKENS + 1).validate()
     with pytest.raises(raven_chat_service.ServiceConfigurationError):
         replace(settings, max_new_tokens=2048).validate()
+    # M4.10 (D1): the floor is MIN_ANSWER_TOKENS; a cap of 1 used to be legal
+    # and ended every answer at ``finish_reason=length``.
+    for too_small in (0, 1, MIN_ANSWER_TOKENS - 1):
+        with pytest.raises(raven_chat_service.ServiceConfigurationError, match="64\\.\\.512") as refused:
+            replace(settings, max_new_tokens=too_small).validate()
+        assert f"minimum is {MIN_ANSWER_TOKENS}" in str(refused.value)
 
-    legal = (1, 2, MAX_ANSWER_TOKENS - 1, MAX_ANSWER_TOKENS)
+    legal = (MIN_ANSWER_TOKENS, MIN_ANSWER_TOKENS + 1, MAX_ANSWER_TOKENS - 1, MAX_ANSWER_TOKENS)
     forwarded: list[int] = []
 
     async def scenario() -> None:
@@ -1554,6 +1562,39 @@ def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client
         <= SERVING_CONTEXT_TOKENS
     )
     assert input_token_capacity() == SERVING_CONTEXT_TOKENS - MAX_ANSWER_TOKENS - 128
+
+
+def test_a_lower_answer_cap_never_changes_the_prompt_reservation() -> None:
+    """M4.10 (D3): the cap shapes the completion, never the prompt context.
+
+    The reservation withheld from the window is ``MAX_ANSWER_TOKENS`` whatever
+    ``RAVEN_CHAT_MAX_NEW_TOKENS`` says, so an evaluation arm that lowers the
+    cap compares answers built on the same prompt.  The job service passes
+    ``max(assembler reservation, cap)`` to the image budget; that this stays
+    ``MAX_ANSWER_TOKENS`` for every lower cap is pinned by
+    ``test_raven_job_service.py::test_structured_image_only_observation_uses_budgeted_json_contract``.
+    """
+    import inspect
+
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    assembler_default = inspect.signature(NativeLibraryContextAssembler.__init__).parameters[
+        "max_answer_tokens"
+    ].default
+    # The library assembler's own reservation is never below the API one, so
+    # no legal cap can raise ``max(reservation, cap)`` either.
+    assert assembler_default >= MAX_ANSWER_TOKENS
+    settings = _chat_settings()
+    capacities = set()
+    reservations = set()
+    for cap in (64, 256, 512):
+        configured = replace(settings, max_new_tokens=cap)
+        configured.validate()
+        reservations.add(max(MAX_ANSWER_TOKENS, configured.max_new_tokens))
+        assert max(assembler_default, configured.max_new_tokens) == assembler_default
+        capacities.add(input_token_capacity())
+    assert reservations == {MAX_ANSWER_TOKENS}
+    assert capacities == {SERVING_CONTEXT_TOKENS - MAX_ANSWER_TOKENS - TEMPLATE_OVERHEAD_TOKENS}
 
 
 # ---------------------------------------------------------------------------

@@ -69,6 +69,9 @@ from scr.library_errors import LibraryConflict
 __all__ = [
     "SERVING_CONTEXT_TOKENS",
     "MAX_ANSWER_TOKENS",
+    "MIN_ANSWER_TOKENS",
+    "MAX_ANSWER_TOKENS_CEILING",
+    "MIN_PROMPT_INPUT_TOKENS",
     "TEMPLATE_OVERHEAD_TOKENS",
     "MAX_TEMPLATE_OVERHEAD_TOKENS",
     "IMAGE_CONTEXT_RESERVE_TOKENS",
@@ -116,8 +119,28 @@ if SERVING_CONTEXT_TOKENS > MAX_SERVING_CONTEXT_TOKENS:
 
 # The completion half of the window.  ``scr/helper`` already owns this value
 # and the serving config carries the same 512 default, so it is re-exported
-# rather than re-declared.
+# rather than re-declared.  This is the reservation: a configured answer cap
+# (``RAVEN_CHAT_MAX_NEW_TOKENS``) may be lower, never higher, and never shrinks
+# the reservation (M4.10, MVP-2.5, decision D3), so two evaluation arms that
+# differ only in the cap assemble the same prompt context.
 MAX_ANSWER_TOKENS = MEDMO_DEFAULT_MAX_NEW_TOKENS
+
+#: The smallest answer completion a configured cap may request (M4.10, MVP-2.5).
+#: A cap of 1 used to be legal and truncated every answer at ``length``.
+MIN_ANSWER_TOKENS = 64
+#: The largest completion reservation any configuration may declare.  Without
+#: it ``MEDMO_DEFAULT_MAX_NEW_TOKENS`` had no upper bound, so a reservation near
+#: the window left ``input_token_capacity()`` at 0 and refused every prompt
+#: with no message at startup.
+MAX_ANSWER_TOKENS_CEILING = 2_048
+#: The least prompt input that must remain after every reserve is withheld.
+MIN_PROMPT_INPUT_TOKENS = 1_024
+if not MIN_ANSWER_TOKENS <= MAX_ANSWER_TOKENS <= MAX_ANSWER_TOKENS_CEILING:
+    # Names and bounds only; the configured value is not shown.
+    raise RuntimeError(
+        "MEDMO_DEFAULT_MAX_NEW_TOKENS must be "
+        f"{MIN_ANSWER_TOKENS}..{MAX_ANSWER_TOKENS_CEILING}"
+    )
 
 # Chat-template framing cost, used *only* on the approximate fallback path.
 # An exact counter renders the real template and must never have an estimate
@@ -167,6 +190,23 @@ MEDMO_QWEN_VISUAL_CONTEXT_RESERVE = (
     MEDMO_QWEN_MAX_VISUAL_TOKENS + MEDMO_QWEN_VISUAL_FRAMING_TOKENS
 )
 IMAGE_CONTEXT_RESERVE_TOKENS = MEDMO_QWEN_VISUAL_CONTEXT_RESERVE
+
+# The reservation is bounded relative to the window as well (M4.10, D2): after
+# the answer reservation, the template estimate and one image reserve are
+# withheld, at least ``MIN_PROMPT_INPUT_TOKENS`` must remain for the prompt.
+# The defaults need 512 + 128 + 1664 + 1024 = 3328, inside the smallest
+# accepted window (4096).
+if (
+    MAX_ANSWER_TOKENS
+    + TEMPLATE_OVERHEAD_TOKENS
+    + IMAGE_CONTEXT_RESERVE_TOKENS
+    + MIN_PROMPT_INPUT_TOKENS
+    > SERVING_CONTEXT_TOKENS
+):
+    raise RuntimeError(
+        "MEDMO_DEFAULT_MAX_NEW_TOKENS leaves less than MIN_PROMPT_INPUT_TOKENS "
+        "of prompt input in MEDMO_CONTEXT_LENGTH"
+    )
 
 
 # --------------------------------------------------------------------------

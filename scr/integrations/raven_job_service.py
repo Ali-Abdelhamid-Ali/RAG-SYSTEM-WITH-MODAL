@@ -100,11 +100,15 @@ from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
+    DEFAULT_RERANK_CANDIDATES,
     LibraryRetrievalUnavailable,
+    MAX_RERANK_CANDIDATES,
+    MIN_CONFIGURED_RERANK_CANDIDATES,
     NativeLibraryContextAssembler,
     QueryRewritePolicy,
     RERANK_QUERY_CONSTRUCTION,
     RetrievalPolicy,
+    RetrievalPostProcessingPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
     apply_outside_sources_declaration,
     normalize_citation_markers,
@@ -4048,6 +4052,32 @@ def _library_rerank_timeout_seconds() -> float:
     return timeout
 
 
+def _library_rerank_candidates() -> int:
+    """How many authorized candidates the reranker scores (M4.10); 50 unless reviewed evaluation says otherwise.
+
+    ``RAVEN_LIBRARY_RERANK_CANDIDATES`` is read and validated whether or not
+    the reranker is enabled, because the isolated stack always sets it
+    (``api.compose.yml``).  Only ASCII digits are accepted, so ``+30``,
+    ``30.0``, Arabic-Indic digits, ``1e1`` and booleans are refused rather than
+    coerced.  The refusal names the variable and the bounds, never the value.
+    """
+
+    raw = os.getenv("RAVEN_LIBRARY_RERANK_CANDIDATES")
+    if raw is None or not raw.strip():
+        return DEFAULT_RERANK_CANDIDATES
+    text = raw.strip()
+    refusal = (
+        "RAVEN_LIBRARY_RERANK_CANDIDATES must be an integer "
+        f"{MIN_CONFIGURED_RERANK_CANDIDATES}..{MAX_RERANK_CANDIDATES}"
+    )
+    if not (text.isascii() and text.isdigit()):
+        raise ValueError(refusal)
+    value = int(text)
+    if not MIN_CONFIGURED_RERANK_CANDIDATES <= value <= MAX_RERANK_CANDIDATES:
+        raise ValueError(refusal)
+    return value
+
+
 def _library_neighbor_timeout_seconds() -> float:
     """Bound manifest-adjacent scoring inside the selected-source envelope."""
 
@@ -4157,7 +4187,9 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
             "end_to_end_timeout_seconds": settings.end_to_end_timeout_seconds,
             "llm_timeout_seconds": settings.llm_timeout_seconds,
             "max_new_tokens": settings.max_new_tokens,
-            "rerank_candidates": 50,
+            # M4.10 (D7): composition refuses a reranker window that differs
+            # from ``rerank_top_k_in`` in this mode, so this is the window.
+            "rerank_candidates": _library_rerank_candidates(),
             "rerank_keep": 5,
             "hybrid_parity_receipt_sha256": (
                 os.getenv("RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256", "").strip().lower()
@@ -4216,7 +4248,11 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
         "rerank": (
             {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds(),
              # M9.7: raw reranker scores depend on this construction.
-             "query_construction": RERANK_QUERY_CONSTRUCTION}
+             "query_construction": RERANK_QUERY_CONSTRUCTION,
+             # M4.10 (D6): the scored window changes which candidates can be
+             # kept, so a paid evaluation binds it; a receipt without it is
+             # refused by the evaluation entrypoint.
+             "candidates": _library_rerank_candidates()}
             if rerank_enabled
             else {"enabled": False}
         ),
@@ -4330,6 +4366,13 @@ def compose_native_library_context(
         if _environment_bool("RAVEN_LIBRARY_RERANK_ENABLED", False)
         else 0.0
     )
+    # Validated even with the reranker off: the isolated stack always sets it.
+    rerank_candidates = _library_rerank_candidates()
+    # M4.10 (D7): the local query service scores at most ``rerank_top_k_in``
+    # and the policy evidence records that window, so a different one would
+    # make the evidence untrue.  Refused before any store or transport opens.
+    if local_settings is not None and rerank_timeout and rerank_candidates != local_settings.rerank_top_k_in:
+        raise ValueError("RAVEN_LIBRARY_RERANK_CANDIDATES must equal the local query rerank window")
     neighbor_timeout = (
         _library_neighbor_timeout_seconds()
         if _library_neighbors_evaluation_hash() is not None
@@ -4460,7 +4503,11 @@ def compose_native_library_context(
         search=search,
         hybrid_search=hybrid_search,
         post_processor=(
-            BoundedRetrievalPostProcessor(reranker=reranker, neighbors=neighbors)
+            BoundedRetrievalPostProcessor(
+                reranker=reranker,
+                neighbors=neighbors,
+                policy=RetrievalPostProcessingPolicy(rerank_candidates=rerank_candidates),
+            )
             if reranker is not None or neighbors is not None
             else None
         ),

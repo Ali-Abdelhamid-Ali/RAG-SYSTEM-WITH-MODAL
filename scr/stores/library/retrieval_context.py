@@ -79,6 +79,16 @@ _MAX_QUERY_CHARS = 2_000
 #: reranker scores depend on this text, so evaluation captures, reranker
 #: calibration artifacts and the runtime policy receipt all bind this value.
 RERANK_QUERY_CONSTRUCTION = "bare-question-v1"
+#: The reranker window: how many authorized candidates are scored (M4.10,
+#: MVP-2.5).  ``RAVEN_LIBRARY_RERANK_CANDIDATES`` may narrow it after a reviewed
+#: evaluation; the default stays 50.
+DEFAULT_RERANK_CANDIDATES = 50
+#: The floor an environment may configure (decision D4): twice ``rerank_keep``
+#: (5) and above ``neighbor_seeds`` (4).  The dataclass keeps 1 for unit tests.
+MIN_CONFIGURED_RERANK_CANDIDATES = 10
+#: The ceiling: the GPU ``QueryPathSettings.rerank_top_k_in`` default and the
+#: ``RetrievalPolicy.search_limit`` maximum.
+MAX_RERANK_CANDIDATES = 50
 _MAX_SELECTIONS = 50
 _CITATION = re.compile(r"\[S(\d+)\]")
 # A bracket holding a list of plain labels, e.g. ``[S1, S2]``, ``[S1، S2]`` or
@@ -197,13 +207,13 @@ class RetrievalPostProcessingPolicy:
     # The local query profile scores a bounded 50 authorized candidates and
     # carries only the best five forward into prompt assembly.  The raw vector
     # provenance remains attached to each retained hit.
-    rerank_candidates: int = 50
+    rerank_candidates: int = DEFAULT_RERANK_CANDIDATES
     rerank_keep: int = 5
     neighbor_seeds: int = 4
     neighbors_per_seed: int = 2
 
     def __post_init__(self) -> None:
-        if not 1 <= self.rerank_candidates <= 50:
+        if not 1 <= self.rerank_candidates <= MAX_RERANK_CANDIDATES:
             raise LibraryConflict("library rerank candidate limit is invalid")
         if not 1 <= self.rerank_keep <= self.rerank_candidates:
             raise LibraryConflict("library rerank retained limit is invalid")
@@ -263,7 +273,14 @@ class BoundedRetrievalPostProcessor:
         status = "vector_baseline"
         if self._reranker is not None and ordered:
             rerank_started = monotonic()
-            log_metric("stage_begin", stage="rerank", provider="gateway", model="bge-reranker-v2-m3", input_candidates=min(len(ordered), self._policy.rerank_candidates))
+            # ``retrieved_candidates`` is the pre-window count (M4.10, D8), so a
+            # log alone proves which window was in force: the scored count is
+            # ``min(retrieved, window)``.
+            log_metric(
+                "stage_begin", stage="rerank", provider="gateway", model="bge-reranker-v2-m3",
+                input_candidates=min(len(ordered), self._policy.rerank_candidates),
+                retrieved_candidates=len(ordered),
+            )
             try:
                 rerank_window = ordered[: self._policy.rerank_candidates]
                 if len({hit.id for hit in rerank_window}) != len(rerank_window):

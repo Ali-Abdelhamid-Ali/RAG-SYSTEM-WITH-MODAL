@@ -23,8 +23,10 @@ from tools.answer_evaluation.export import ExportResult, Shard, write_shards
 from tools.student_simulation.questions import DEFAULT_QUESTION_FILE, load_question_file, question_fragments
 from tools.student_simulation.reports import (
     QuestionObservation,
+    build_latency_report,
     build_quality_report,
     build_run_manifest,
+    parse_stage_metrics,
     question_quality,
     resolve_report_directory,
     title_digest,
@@ -175,7 +177,8 @@ def perfect_rows(loaded: LoadedEvaluationSet) -> dict[str, dict[str, Any]]:
 def write_run(repo_root: Path, loaded: LoadedEvaluationSet, shard: Shard, *, run_number: int = 1,
               overrides: dict[str, dict[str, Any]] | None = None, drop: tuple[str, ...] = (),
               sha256: str | None = None, exit_code: int = 0, options: dict[str, Any] | None = None,
-              git_head: str | None = "0123456789abcdef0123456789abcdef01234567") -> Path:
+              git_head: str | None = "0123456789abcdef0123456789abcdef01234567",
+              git_dirty: bool | None = False) -> Path:
     """One simulation run directory for ``shard``, written by the harness's own report code."""
 
     overrides = overrides or {}
@@ -195,7 +198,7 @@ def write_run(repo_root: Path, loaded: LoadedEvaluationSet, shard: Shard, *, run
     quality = build_quality_report(observations, conversations=[])
     manifest = build_run_manifest(
         run_id=run_id, started_at=started, finished_at=started + timedelta(minutes=5),
-        git_head=git_head, git_dirty=False,
+        git_head=git_head, git_dirty=git_dirty,
         questions_path=f"{OUT_DIR}/{shard.file_name}", questions_id=shard.id,
         questions_sha256=sha256 or shard.sha256, tool_sources_sha256={}, stages=[], warnings=[], exit_code=exit_code,
         teardown={}, options=options or {},
@@ -203,3 +206,64 @@ def write_run(repo_root: Path, loaded: LoadedEvaluationSet, shard: Shard, *, run
     write_text_free_json(directory / "quality-report.json", quality, fragments=fragments, exempt=exempt)
     write_text_free_json(directory / "run-manifest.json", manifest, fragments=fragments, exempt=exempt)
     return directory
+
+
+# ---------------------------------------------------------------------------
+# Latency reports (M4.10 compare)
+# ---------------------------------------------------------------------------
+
+#: One answer as the dispatcher logs it: rerank and generation durations, the
+#: answer's completion tokens, and the reranker window evidence.
+DEFAULT_LATENCY: dict[str, Any] = dict(rerank_ms=3_000, generation_ms=6_000, delivered_ms=10_000,
+                                       completion_tokens=300, scored=50, retrieved=50)
+
+
+def metric_lines(job_id: str, *, rerank_ms=None, generation_ms=None, completion_tokens=None, scored=None,
+                 retrieved=None, **_ignored: Any) -> list[str]:
+    """``rag_metric`` lines in the dispatcher's own shapes (``retrieval_context`` and the chat service)."""
+
+    def line(**fields: Any) -> str:
+        return "INFO rag.metrics rag_metric " + json.dumps(
+            {"job_id": job_id, **{key: value for key, value in fields.items() if value is not None}})
+
+    lines = []
+    if retrieved is not None:
+        lines.append(line(event="stage_begin", stage="rerank", provider="gateway",
+                          input_candidates=scored, retrieved_candidates=retrieved))
+    if rerank_ms is not None or scored is not None:
+        lines.append(line(event="stage_end", stage="rerank", outcome="success", duration_ms=rerank_ms,
+                          input_candidates=scored, retrieved_candidates=5))
+    if generation_ms is not None:
+        lines.append(line(event="stage_end", stage="job_generation", kind="answer", duration_ms=generation_ms))
+    if completion_tokens is not None:
+        lines.append(line(event="medmo_generation", kind="answer", prompt_tokens=1_500,
+                          completion_tokens=completion_tokens))
+    return lines
+
+
+def write_latency_report(directory: Path, loaded: LoadedEvaluationSet, shard: Shard, *,
+                         default: dict[str, Any] | None = None,
+                         latency: dict[str, dict[str, Any]] | None = None,
+                         drop: tuple[str, ...] = ()) -> Path:
+    """The run's ``latency-report.json``, built by the harness's own parser and report code."""
+
+    base = dict(DEFAULT_LATENCY if default is None else default)
+    latency = latency or {}
+    by_id = {question.id: question for question in loaded.file.questions}
+    observations = []
+    for position, question_id in enumerate(shard.question_ids):
+        if question_id in drop:
+            continue
+        values = {**base, **latency.get(question_id, {})}
+        job_id = f"00000000-0000-4000-8000-{position:012d}"
+        delivered_ms = values.get("delivered_ms")
+        observations.append(perfect_observation(
+            by_id[question_id], "k0", job_id=job_id, t_send=0.0 if delivered_ms is not None else None,
+            stream_committed=delivered_ms / 1000 if delivered_ms is not None else None,
+            log_metrics=parse_stage_metrics(metric_lines(job_id, **values), job_id),
+        ))
+    report = build_latency_report(observations, cold_start_seconds=None, prewake=True, warm_at_start=True)
+    texts = [by_id[question_id].text for question_id in shard.question_ids]
+    exempt = {*shard.question_ids, shard.id}
+    return write_text_free_json(directory / "latency-report.json", report, fragments=question_fragments(texts),
+                                exempt=exempt)

@@ -12,6 +12,9 @@ from scr.stores.library.management import LibrarySearchCandidate
 from scr.stores.library.core import SearchCaptureChunkProvenance
 from scr.stores.library.qdrant import LibrarySearchHit
 from scr.stores.library.retrieval_context import (
+    DEFAULT_RERANK_CANDIDATES,
+    MAX_RERANK_CANDIDATES,
+    MIN_CONFIGURED_RERANK_CANDIDATES,
     AuthorizedLibraryRetrievalService,
     BoundedRetrievalPostProcessor,
     ImageObservation,
@@ -246,6 +249,54 @@ def test_reranker_scores_the_bounded_candidate_window_and_retains_only_its_top_r
     assert set(processed.reranker_scores) == {hit.id for hit in hits}
     # Capture consumes this exact provider input, before rerank_keep trims it.
     assert [hit.id for hit in processed.rerank_window] == [hit.id for hit in hits]
+
+
+# ---------------------------------------------------------------------------
+# M4.10 (MVP-2.5): the reranker window, its defaults and its log evidence.
+# ---------------------------------------------------------------------------
+
+
+def test_the_post_processing_defaults_are_unchanged() -> None:
+    policy = RetrievalPostProcessingPolicy()
+    assert (policy.rerank_candidates, policy.rerank_keep, policy.neighbor_seeds, policy.neighbors_per_seed) == (
+        50, 5, 4, 2,
+    )
+    assert (DEFAULT_RERANK_CANDIDATES, MIN_CONFIGURED_RERANK_CANDIDATES, MAX_RERANK_CANDIDATES) == (50, 10, 50)
+    # The dataclass keeps its unit-test floor of 1 and its ceiling of 50.
+    assert RetrievalPostProcessingPolicy(rerank_candidates=1, rerank_keep=1, neighbor_seeds=0).rerank_candidates == 1
+    with pytest.raises(LibraryConflict):
+        RetrievalPostProcessingPolicy(rerank_candidates=MAX_RERANK_CANDIDATES + 1)
+
+
+@pytest.mark.parametrize(("window", "retrieved"), [(10, 50), (50, 50), (30, 12), (50, 3)])
+def test_the_reranker_scores_exactly_the_configured_window_and_logs_it(monkeypatch, window, retrieved) -> None:
+    import scr.stores.library.retrieval_context as context_module
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(context_module, "log_metric", lambda event, **fields: events.append((event, fields)))
+    candidates = [_candidate() for _ in range(retrieved)]
+    hits = [_hit(candidate, text=f"evidence {index}") for index, candidate in enumerate(candidates)]
+    received: list[int] = []
+
+    class Reranker:
+        def score(self, _query, documents):
+            received.append(len(documents))
+            return [float(index) for index in range(len(documents))]
+
+    processed = BoundedRetrievalPostProcessor(
+        reranker=Reranker(), policy=RetrievalPostProcessingPolicy(rerank_candidates=window),
+    ).process(query="question", hits=hits, candidates=candidates, owner_user_id="student")
+
+    scored = min(retrieved, window)
+    assert received == [scored]
+    assert len(processed.rerank_window) == scored
+    begin = [fields for event, fields in events if event == "stage_begin" and fields.get("stage") == "rerank"]
+    end = [fields for event, fields in events if event == "stage_end" and fields.get("stage") == "rerank"]
+    assert len(begin) == len(end) == 1
+    # D8: the pre-window count is logged, so the log alone proves the window.
+    assert begin[0]["retrieved_candidates"] == retrieved
+    assert begin[0]["input_candidates"] == scored
+    assert end[0]["input_candidates"] == scored
 
 
 def test_capture_window_preserves_exact_reranker_input_text() -> None:
@@ -519,6 +570,8 @@ def test_retrieval_and_post_processing_metrics_do_not_emit_query_or_source_text(
     assert ("stage_end", "library_retrieval") in stages
     assert ("stage_end", "rerank") in stages
     assert ("stage_end", "neighbor_lookup") in stages
+    rerank_begin = [fields for event, fields in events if event == "stage_begin" and fields["stage"] == "rerank"]
+    assert rerank_begin and rerank_begin[0]["retrieved_candidates"] == 1
     assert all("query marker" not in repr(fields) and "source marker" not in repr(fields) for _, fields in events)
 
 

@@ -28,9 +28,14 @@ x-native-runtime: &native-runtime
   RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_ISOLATED_MAX_INFLIGHT:-2}
   RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_ISOLATED_HISTORY_LIMIT:-20}
   RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_ISOLATED_HISTORY_CHAR_BUDGET:-24000}
-  # 1..MAX_ANSWER_TOKENS (scr/prompt_budget.py, 512); a larger default stopped
-  # the API at startup.  Pinned by test/infrastructure/raven_isolated/test_api_compose.py.
+  # 64..MAX_ANSWER_TOKENS (scr/prompt_budget.py MIN_ANSWER_TOKENS..MAX_ANSWER_TOKENS,
+  # 512); a larger default stopped the API at startup.  Pinned by
+  # test/infrastructure/raven_isolated/test_api_compose.py.
   RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-512}
+  # Reranker window (M4.10, MVP-2.5): integer 10..50; 50 is the reviewed default and
+  # the GPU rerank_top_k_in.  An evaluation arm sets RAVEN_ISOLATED_RERANK_CANDIDATES
+  # in the private runtime file; values are pending GPU validation.
+  RAVEN_LIBRARY_RERANK_CANDIDATES: ${RAVEN_ISOLATED_RERANK_CANDIDATES:-50}
   RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_ISOLATED_LOCK_LEASE_SECONDS:-460}
   RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_ISOLATED_MEMORY_TOKEN_BUDGET:-6000}
   RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_ISOLATED_SUMMARY_SOURCE_LIMIT:-12}

@@ -137,14 +137,18 @@ def test_a_chat_title_is_bounded_by_255_characters_not_bytes(start_api):
     assert within.status_code != 422, "a 200-character Arabic title was refused by validation"
 
 
-def test_the_answer_token_ceiling_is_a_startup_refusal_not_a_request_failure(start_api):
-    """RAVEN_CHAT_MAX_NEW_TOKENS above 512 cannot reach a request at all."""
+@pytest.mark.parametrize("configured", ["513", "63"])
+def test_the_answer_token_ceiling_is_a_startup_refusal_not_a_request_failure(start_api, configured):
+    """RAVEN_CHAT_MAX_NEW_TOKENS outside 64..512 cannot reach a request at all.
 
-    from scr.prompt_budget import MAX_ANSWER_TOKENS
+    M4.10 (MVP-2.5) raised the floor from 1 to ``MIN_ANSWER_TOKENS`` (64).
+    """
 
-    assert MAX_ANSWER_TOKENS == 512
-    with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_MAX_NEW_TOKENS must be 1..512"):
-        start_api("native", ledger=False, env={"RAVEN_CHAT_MAX_NEW_TOKENS": "513"})
+    from scr.prompt_budget import MAX_ANSWER_TOKENS, MIN_ANSWER_TOKENS
+
+    assert (MIN_ANSWER_TOKENS, MAX_ANSWER_TOKENS) == (64, 512)
+    with pytest.raises(ServiceConfigurationError, match="RAVEN_CHAT_MAX_NEW_TOKENS must be 64\\.\\.512"):
+        start_api("native", ledger=False, env={"RAVEN_CHAT_MAX_NEW_TOKENS": configured})
 
 
 def test_the_answer_token_ceiling_itself_is_accepted(start_api):
