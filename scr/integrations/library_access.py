@@ -537,8 +537,11 @@ class RavenLibraryIdentityResolver:
         skipped = sum(1 for refs in matched.values() if not refs)
         if skipped:
             # A count under a fixed message: never the owner, the programme or
-            # a course identifier.
-            logger.info("library_identity_unimported_programme_courses_skipped count=%d", skipped)
+            # a course identifier.  DEBUG, not INFO: ``resolve`` is not cached
+            # and runs on every library request and answer job, and while the
+            # catalogue is incomplete almost every student hits this branch,
+            # so an INFO line here would be one line per request.
+            logger.debug("library_identity_unimported_programme_courses_skipped count=%d", skipped)
         return {refs[0] for refs in matched.values() if refs}, linked_lms_refs
 
     @staticmethod

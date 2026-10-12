@@ -293,7 +293,7 @@ def test_resolver_reports_a_missing_catalogue_schema_as_unavailable() -> None:
         ([_COURSE_REF, _COURSE_REF], "curriculum"),
     ],
 )
-def test_resolver_rejects_missing_or_ambiguous_imported_curriculum_for_an_enrolled_course(
+def test_resolver_denies_an_empty_union_or_an_ambiguous_curriculum_for_an_enrolled_course(
     node_refs: list[str], reason: str
 ) -> None:
     with pytest.raises(LibraryIdentityDenied, match=reason):
@@ -502,7 +502,7 @@ def test_an_unmapped_programme_course_beside_a_mapped_one_grants_only_the_mapped
     unimported = "PHYSIO-202"
     session = _Session()
 
-    with caplog.at_level(logging.INFO, logger="rag.library.api"):
+    with caplog.at_level(logging.DEBUG, logger="rag.library.api"):
         actor = _resolver(session, _Client(_evidence(courses=(_COURSE, unimported)))).resolve(
             owner_user_id=_OWNER
         )
@@ -512,8 +512,8 @@ def test_an_unmapped_programme_course_beside_a_mapped_one_grants_only_the_mapped
     lookup = next(values for statement, values in session.executed if "course_source_id IN" in statement)
     assert {lookup["course_0"], lookup["course_1"]} == {_COURSE, unimported}
     records = [record for record in caplog.records if record.name == "rag.library.api"]
-    assert [record.getMessage() for record in records] == [
-        "library_identity_unimported_programme_courses_skipped count=1"
+    assert [(record.levelno, record.getMessage()) for record in records] == [
+        (logging.DEBUG, "library_identity_unimported_programme_courses_skipped count=1")
     ]
     # A fixed message and a count: no identity, programme or course travels.
     for record in records:
@@ -522,8 +522,23 @@ def test_an_unmapped_programme_course_beside_a_mapped_one_grants_only_the_mapped
             assert secret not in rendered
 
 
-def test_a_fully_mapped_programme_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+def test_an_unmapped_programme_course_logs_nothing_at_info_on_repeated_resolves(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``resolve`` is uncached and runs per request: the skip must not be an INFO line each time."""
+
     with caplog.at_level(logging.INFO, logger="rag.library.api"):
+        for _ in range(3):
+            actor = _resolver(
+                _Session(), _Client(_evidence(courses=(_COURSE, "PHYSIO-202")))
+            ).resolve(owner_user_id=_OWNER)
+            assert actor.allowed_course_refs == frozenset({_COURSE_REF})
+
+    assert [record for record in caplog.records if record.name == "rag.library.api"] == []
+
+
+def test_a_fully_mapped_programme_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="rag.library.api"):
         _resolver(_Session(), _Client(_evidence())).resolve(owner_user_id=_OWNER)
 
     assert [record for record in caplog.records if record.name == "rag.library.api"] == []
