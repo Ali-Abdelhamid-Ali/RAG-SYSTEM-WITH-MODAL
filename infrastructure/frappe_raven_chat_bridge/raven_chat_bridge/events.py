@@ -898,7 +898,14 @@ def reconcile_pending_handoffs() -> None:
     Only bridge-marked pending messages are considered.  The normal ownership
     and source checks run again before each enqueue, so this does not inspect
     or route ordinary human Raven conversations.
+
+    A disabled bridge does nothing here, before any schema check: the job is
+    registered on every site the app is installed on, and with the bridge off
+    (or switched off by ``after_migrate`` after a provisioning error) it must
+    neither raise every five minutes nor send anything to the API.
     """
+    if not _feature_enabled():
+        return
     require_message_handoff_custom_fields()
     fields = ["name", "owner", "text", HANDOFF_CHANNEL_FIELD, HANDOFF_SOURCE_REVISION_FIELD]
     candidates = frappe.get_all(
@@ -1427,7 +1434,15 @@ def _require_callback_request(
     channel-bound reader methods keep demanding a string channel exactly as
     before: a channel that became ``None`` through a bug in one of them stays
     an authorization failure rather than quietly taking the owner-only path.
+
+    A disabled bridge (``raven_chat_bridge_enabled`` off, including the
+    switch-off ``after_migrate`` writes after a provisioning error) refuses
+    every signed callback and reader first, so the API can neither write
+    replies into Raven nor read a student's Raven data on a schema the bridge
+    could not verify.
     """
+    if not _feature_enabled():
+        raise frappe.PermissionError("Raven bridge is disabled")
     request = getattr(frappe, "request", None)
     if request is not None and getattr(request, "method", "POST") != "POST":
         raise frappe.PermissionError("Raven callback requires POST")

@@ -5,8 +5,13 @@ app_description = "Dispatch one explicitly configured Raven student bot to MedMo
 app_email = ""
 app_license = "MIT"
 
+# ``after_install`` is strict; ``after_migrate`` never raises (a provisioning
+# error disables the bridge instead of failing the university's migrate);
+# ``before_uninstall`` removes the app's own actions, selection fields and
+# scheduled job and keeps the core student data columns (see provisioning).
 after_install = "raven_chat_bridge.provisioning.after_install"
 after_migrate = "raven_chat_bridge.provisioning.after_migrate"
+before_uninstall = "raven_chat_bridge.provisioning.before_uninstall"
 after_request = ["raven_chat_bridge.lms_entry.inject_lms_assistant_button"]
 
 # The event handler returns unless all feature gates and ownership checks pass.
@@ -18,7 +23,13 @@ doc_events = {
     # their delete.  ``after_delete`` rather than ``on_trash`` so the
     # confirmation follows the commit, and the whole handler is a no-op unless
     # ``raven_chat_bridge_identity_retirement_enabled`` is explicitly true.
+    #
+    # ``validate`` keeps a student the bridge gave Raven's access role a
+    # Website User: on Raven 3 that role has ``desk_access=1``, and Frappe
+    # would otherwise promote the student to a System User on any save.  It
+    # touches nothing else and never raises (decision ق-T).
     "User": {
+        "validate": "raven_chat_bridge.provisioning.keep_bridge_student_website_user",
         "after_delete": "raven_chat_bridge.identity_retirement.confirm_user_retirement",
     },
     "Raven Channel": {
@@ -36,12 +47,14 @@ extend_doctype_class = {
     "Raven Message": ["raven_chat_bridge.overrides.BridgeRavenMessage"],
 }
 
-# Consumed by the small Raven frontend/server patch.  It filters only the
-# bridge's native message actions and never changes normal human-chat actions.
+# Consumed only by Raven patch 0001, which adds this hook.  Stock Raven never
+# calls it; without the patch the bridge also installs no message actions
+# (``raven_chat_bridge_patch_features`` off, decision ق-O).
 raven_message_action_filters = ["raven_chat_bridge.ui_actions.filter_message_actions"]
 
 # Revisit only bridge-marked messages that never reached durable API acceptance.
 # Ordinary Raven conversations do not receive a marker and are never scanned.
+# The job returns at once while ``raven_chat_bridge_enabled`` is off.
 scheduler_events = {
     "cron": {
         "*/5 * * * *": ["raven_chat_bridge.events.reconcile_pending_handoffs"],

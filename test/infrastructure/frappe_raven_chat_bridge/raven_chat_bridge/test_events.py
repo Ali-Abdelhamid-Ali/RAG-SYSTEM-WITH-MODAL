@@ -151,7 +151,7 @@ def _stub_callback_identifiers(monkeypatch: pytest.MonkeyPatch, events) -> None:
 
 def test_callback_authentication_uses_only_the_service_request_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
     events = _events(monkeypatch, user="Guest")
-    events.frappe.conf = {"raven_service_auth_mode": "signed"}
+    events.frappe.conf = {"raven_service_auth_mode": "signed", "raven_chat_bridge_enabled": 1}
     events.frappe.request = types.SimpleNamespace(method="POST", headers={"Content-Length": "12"})
     captured: list[dict[str, object]] = []
 
@@ -170,6 +170,32 @@ def test_callback_authentication_uses_only_the_service_request_verifier(monkeypa
         "owner_user_id": "student@example.invalid",
         "channel_id": "thread-1",
     }]
+
+
+@pytest.mark.parametrize("enabled", [None, False, 0, ""])
+def test_a_disabled_bridge_refuses_every_signed_callback_before_verifying_it(
+    monkeypatch: pytest.MonkeyPatch, enabled: object
+) -> None:
+    """After ``after_migrate`` switches the bridge off, the API may neither write nor read Raven."""
+
+    events = _events(monkeypatch, user="Guest")
+    events.frappe.conf = {"raven_service_auth_mode": "signed"}
+    if enabled is not None:
+        events.frappe.conf["raven_chat_bridge_enabled"] = enabled
+    events.frappe.request = types.SimpleNamespace(method="POST", headers={"Content-Length": "12"})
+    _stub_callback_identifiers(monkeypatch, events)
+    monkeypatch.setattr(events, "verify_frappe_request", lambda **_kwargs: pytest.fail("verified while disabled"))
+    monkeypatch.setattr(events, "_locked_current_callback_source", lambda **_kwargs: pytest.fail("read while disabled"))
+    monkeypatch.setattr(events, "_send_once_as_student_bot", lambda **_kwargs: pytest.fail("wrote while disabled"))
+    reader = importlib.import_module("raven_chat_bridge.native_reader")
+    monkeypatch.setattr(reader, "_verified_source", lambda **_kwargs: pytest.fail("read while disabled"))
+
+    with pytest.raises(PermissionError, match="Raven bridge is disabled"):
+        events.deliver_job_result(**_callback_fields(events))
+    with pytest.raises(PermissionError, match="Raven bridge is disabled"):
+        reader.resolve_native_source(
+            owner_user_id="student@example.invalid", channel_id="thread-1", message_id="question-1", expected_role="user",
+        )
 
 
 def test_callback_stale_revision_or_digest_is_denied_before_any_reply_write(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1148,3 +1174,39 @@ def test_a_broken_outside_sources_terminal_is_dropped(monkeypatch: pytest.Monkey
     valid = {"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"}
     assert events._safe_terminal_answer_metadata(valid) is not None
     assert events._safe_terminal_answer_metadata(valid | broken) is None
+
+
+@pytest.mark.parametrize("enabled", [None, 0, False, ""])
+def test_the_reconcile_cron_returns_at_once_while_the_bridge_is_off(
+    monkeypatch: pytest.MonkeyPatch, enabled: object
+) -> None:
+    """A disabled bridge (or one ``after_migrate`` switched off) never raises
+    every five minutes and never reads Raven messages or enqueues a job."""
+
+    events = _events(monkeypatch, user="Administrator")
+    if enabled is not None:
+        events.frappe.conf["raven_chat_bridge_enabled"] = enabled
+
+    def _must_not_run(*_args, **_kwargs):
+        raise AssertionError("a disabled bridge must not touch the schema, messages or queue")
+
+    monkeypatch.setattr(events, "require_message_handoff_custom_fields", _must_not_run)
+    events.frappe.get_all = _must_not_run
+    events.frappe.enqueue = _must_not_run
+
+    assert events.reconcile_pending_handoffs() is None
+
+
+def test_the_reconcile_cron_still_fails_closed_on_missing_fields_while_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events = _events(monkeypatch, user="Administrator")
+    events.frappe.conf["raven_chat_bridge_enabled"] = 1
+
+    def _missing() -> None:
+        raise ValueError("Raven Message rag_chat_handoff_state field is missing or invalid")
+
+    monkeypatch.setattr(events, "require_message_handoff_custom_fields", _missing)
+
+    with pytest.raises(ValueError, match="missing or invalid"):
+        events.reconcile_pending_handoffs()

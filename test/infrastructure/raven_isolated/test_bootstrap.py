@@ -16,9 +16,29 @@ def test_signed_bench_lease_is_not_overwritten_by_legacy_default() -> None:
 
 def test_ready_marker_does_not_skip_bridge_lifecycle_validation() -> None:
     marker_end = BOOTSTRAP.index("# Keep the runnable bridge aligned")
-    lifecycle = 'bench --site "$site" execute raven_chat_bridge.provisioning.after_migrate'
+    lifecycle = 'bench --site "$site" execute raven_chat_bridge.provisioning.provision_lifecycle_schema'
     assert lifecycle not in BOOTSTRAP[:marker_end]
     assert lifecycle in BOOTSTRAP[marker_end:]
+
+
+def test_bootstrap_runs_only_the_strict_lifecycle_and_then_re_enables_the_bridge() -> None:
+    """``after_migrate`` would switch the bridge off on a schema error and stay green.
+
+    The enable switch is otherwise written only on the first start (inside the
+    ready-marker block), so a restart after a repaired schema must write it
+    again, and drop the switch-off reason, right after the strict check.
+    """
+
+    assert "provisioning.after_migrate" not in BOOTSTRAP
+    strict = 'bench --site "$site" execute raven_chat_bridge.provisioning.provision_lifecycle_schema\n'
+    tail = BOOTSTRAP.split(strict, 1)[1]
+    assert tail.startswith(
+        '  bench --site "$site" set-config raven_chat_bridge_enabled 1\n'
+        '  bench --site "$site" set-config raven_chat_bridge_disabled_reason None\n'
+        "fi\n"
+    )
+    marker_end = BOOTSTRAP.index("# Keep the runnable bridge aligned")
+    assert BOOTSTRAP.index(strict) > marker_end
 
 
 def test_bridge_source_manifest_refreshes_the_message_edit_hook_without_staged_guard() -> None:
