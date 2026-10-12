@@ -285,7 +285,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261016_drop_trace_tables"
+    assert revision == "20261017_library_lms_content"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)

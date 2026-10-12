@@ -4,12 +4,18 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy import CHAR, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.mysql import LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..external_user import ERP_USER_NAME
 from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
+
+
+# The LMS component a public resource carries (``20261017_library_lms_content``).
+# One closed vocabulary, mirrored by the database CHECK and by
+# ``scr.stores.library.contracts.LMS_RESOURCE_COMPONENTS``.
+LMS_RESOURCE_COMPONENTS = ("notes", "slides", "document", "video_transcript")
 
 
 class RagLibraryNode(Base):
@@ -28,11 +34,23 @@ class RagLibraryNode(Base):
     course_source_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     study_level: Mapped[int | None] = mapped_column(Integer(), nullable=True)
     semester_ref: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # LMS catalogue facts (``20261017_library_lms_content``).  ``lms_course_ref``
+    # is the one stable key per LMS Course (decision ق7): content binds to it
+    # once, whichever programmes list the course.  ``sort_order`` is the
+    # node's position among its siblings in the LMS; ``source_modified`` and
+    # ``source_digest`` let a sync tell a changed catalogue row from an
+    # unchanged one without fetching its content.  All four are NULL for
+    # nodes that were not imported from the LMS.
+    sort_order: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    source_modified: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
+    source_digest: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    lms_course_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
     imported_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
 
     __table_args__ = (
         UniqueConstraint("source_system", "source_id", "source_context", name="uq_rag_library_nodes_source"),
         Index("ix_rag_library_nodes_course", "course_ref", "kind", "id"),
+        Index("ix_rag_library_nodes_lms_course", "lms_course_ref", "kind", "id"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
     )
 
@@ -50,6 +68,15 @@ class RagLibraryResource(Base):
     request_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     active_version_id: Mapped[UUID | None] = mapped_column(nullable=True)
     publication_state: Mapped[str] = mapped_column(String(16), nullable=False, default="draft", server_default=text("'draft'"))
+    # LMS content (``20261017_library_lms_content``); NULL for uploaded files.
+    # ``lms_source_key`` names the one LMS field the resource mirrors
+    # (``Course Lesson:<name>:body`` or ``File:<name>``) and is UNIQUE, so a
+    # re-sync lands on the same resource and stages a new version of it.
+    component: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    lesson_ref: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    lms_source_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    source_digest: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
+    source_modified: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
     created_by_user_id: Mapped[str] = mapped_column(ERP_USER_NAME, nullable=False)
     created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
     updated_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, onupdate=utc_now, server_default=utc_timestamp())
@@ -58,6 +85,12 @@ class RagLibraryResource(Base):
         Index("ix_rag_library_resources_scope_course", "scope", "course_ref", "id"),
         Index("ix_rag_library_resources_owner", "owner_user_id", "created_at", "id"),
         UniqueConstraint("created_by_user_id", "scope", "idempotency_key", name="uq_rag_library_resources_idempotency"),
+        UniqueConstraint("lms_source_key", name="uq_rag_library_resources_lms_source_key"),
+        Index("ix_rag_library_resources_lesson", "lesson_ref", "id"),
+        CheckConstraint(
+            "component IS NULL OR component IN ('notes', 'slides', 'document', 'video_transcript')",
+            name="ck_rag_library_resources_component",
+        ),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
     )
 

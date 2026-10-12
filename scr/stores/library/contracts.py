@@ -33,6 +33,25 @@ from scr.library_errors import (  # noqa: F401
 LibraryScope = Literal["private", "public"]
 OriginalRetention = Literal["private", "academic_ephemeral"]
 IndexProfile = Literal["dense-v1", "hybrid-v1"]
+AcademicNodeKind = Literal["program", "year", "semester", "course", "chapter", "lesson"]
+LmsResourceComponent = Literal["notes", "slides", "document", "video_transcript"]
+
+# The closed academic node vocabulary.  ``lesson`` (M13, revision
+# ``20261017_library_lms_content``) is an LMS ``Course Lesson`` and always sits
+# directly below a ``chapter`` of the same course.  ``rag_library_nodes.kind``
+# has no database CHECK, so this set is the whole rule.
+ACADEMIC_NODE_KINDS: FrozenSet[str] = frozenset({"program", "year", "semester", "course", "chapter", "lesson"})
+# The LMS component one public resource carries.  The database CHECK
+# ``ck_rag_library_resources_component`` and
+# ``scr.DB.models.rag_library.LMS_RESOURCE_COMPONENTS`` hold the same set.
+LMS_RESOURCE_COMPONENTS: FrozenSet[str] = frozenset({"notes", "slides", "document", "video_transcript"})
+# Library job kinds.  ``lms_sync`` is reserved for the LMS sync worker (T12);
+# a version-bound ``enqueue_job`` still accepts only the three version kinds,
+# because ``rag_library_jobs`` binds every row to one resource version and a
+# worker that cannot run a kind must never be handed one.
+VERSION_JOB_KINDS: FrozenSet[str] = frozenset({"index", "reindex", "cleanup"})
+LMS_SYNC_JOB_KIND = "lms_sync"
+LIBRARY_JOB_KINDS: FrozenSet[str] = VERSION_JOB_KINDS | {LMS_SYNC_JOB_KIND}
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +76,7 @@ class AcademicNodeInput:
     source_system: str
     source_id: str
     local_alias: str
-    kind: Literal["program", "year", "semester", "course", "chapter"]
+    kind: AcademicNodeKind
     title: str
     # Parent-program context makes a reused source Course identifier distinct.
     source_context: str = ""
@@ -67,6 +86,13 @@ class AcademicNodeInput:
     # A study level (for example 1..5), never a calendar academic year.
     study_level: int | None = None
     semester_ref: str | None = None
+    # LMS catalogue facts; all ``None`` for a node that is not from the LMS.
+    # ``lms_course_ref`` is ``canonical_lms_course_ref(<LMS Course name>)``:
+    # identity, set once.  The other three are refreshed by a re-import.
+    sort_order: int | None = None
+    source_modified: datetime | None = None
+    source_digest: str | None = None
+    lms_course_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +105,14 @@ class ResourceDraft:
     retention: OriginalRetention
     idempotency_key: str | None = None
     request_digest: str | None = None
+    # LMS content only (public scope).  ``lms_source_key`` is
+    # ``Course Lesson:<name>:body`` or ``File:<name>`` and is unique across
+    # the library, so a re-sync finds the same resource.
+    component: LmsResourceComponent | None = None
+    lesson_ref: str | None = None
+    lms_source_key: str | None = None
+    source_digest: str | None = None
+    source_modified: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +179,53 @@ def canonical_course_ref(program: str, study_level: int, semester_ref: str, sour
     return "course/" + sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def canonical_lms_course_ref(lms_course: str) -> str:
+    """Stable opaque key for one LMS Course, whatever programmes list it (ق7).
+
+    ``canonical_course_ref`` is per (programme, level, semester, course), so
+    binding LMS content to it would index each lesson once per programme.
+    This key is the LMS Course ``name`` alone; it has its own ``lms-course/``
+    prefix so it can never equal a programme-scoped ``course/`` key.
+    """
+    if not isinstance(lms_course, str) or not lms_course.strip() or len(lms_course) > 255 or any(ord(char) < 32 for char in lms_course):
+        raise LibraryConflict("LMS course reference component is invalid")
+    return "lms-course/" + sha256(quote(lms_course, safe="").encode("utf-8")).hexdigest()
+
+
+_LMS_COURSE_REF_PREFIX = "lms-course/"
+
+
+def is_lms_course_ref(value: object) -> bool:
+    """Exactly the shape ``canonical_lms_course_ref`` produces.
+
+    ``lms-course/`` plus 64 lowercase hex characters: a free-text value would
+    become an immutable identity, and could collide with a ``course/`` key in
+    the title lookups that match either column.
+    """
+    if not isinstance(value, str) or not value.startswith(_LMS_COURSE_REF_PREFIX):
+        return False
+    digest = value[len(_LMS_COURSE_REF_PREFIX):]
+    return len(digest) == 64 and all(char in "0123456789abcdef" for char in digest)
+
+
+def is_lms_source_key(value: object) -> bool:
+    """``Course Lesson:<name>:body`` or ``File:<name>``, at most 255 characters.
+
+    The name is a Frappe document name: non-blank, no control character, no
+    surrounding whitespace (``utf8mb4_unicode_ci`` ignores trailing spaces, so
+    ``"x "`` and ``"x"`` would be one key to MariaDB and two to Python).
+    """
+    if not isinstance(value, str) or len(value) > 255:
+        return False
+    if value.startswith("Course Lesson:") and value.endswith(":body"):
+        name = value[len("Course Lesson:"):-len(":body")]
+    elif value.startswith("File:"):
+        name = value[len("File:"):]
+    else:
+        return False
+    return bool(name) and name == name.strip() and not any(ord(char) < 32 or ord(char) == 127 for char in name)
+
+
 @dataclass(frozen=True, slots=True)
 class ClaimedIndexContext:
     job_id: UUID
@@ -168,6 +249,14 @@ class ClaimedIndexContext:
     # Server-selected index mapping; the worker must never derive a physical
     # collection from a browser/API value.
     index_profile: IndexProfile = "dense-v1"
+    # LMS placement and display titles, copied into the Qdrant payload
+    # (``PAYLOAD_VERSION`` 2).  The titles are for display and the prompt
+    # only; no filter or authorization decision may read them.
+    lesson_ref: str | None = None
+    component: str | None = None
+    resource_title: str | None = None
+    lesson_title: str | None = None
+    course_title: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

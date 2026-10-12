@@ -70,6 +70,8 @@ from qdrant_client.models import (
 from scr.helper import QDRANT_TIMEOUT_SECONDS, _integer
 from scr.shared.env_flags import strict_environment_boolean
 
+from .contracts import LMS_RESOURCE_COMPONENTS
+
 
 VECTOR_SIZE = 1024
 MAX_QDRANT_UPSERT_POINTS = 64
@@ -90,6 +92,14 @@ STUDENT_COLLECTION = "student_materials"
 # existing payload index would require ``provision`` to issue a destructive
 # ``delete_payload_index`` on every worker startup — but it is listed in the
 # P13 audit as the one index that buys nothing.
+#
+# ``lesson_ref`` and ``component`` (payload version 2, M13) are indexed on the
+# university collection only: LMS content is public, and a private upload
+# never carries either.  ``provision`` adds them to an existing collection
+# (it creates only what is absent), so the one-shot
+# ``raven-library-qdrant-init`` must run before an API whose ``verify_ready``
+# requires them.  No filter uses them yet; they exist so the lesson/component
+# filters that follow (T15/T20) are index-driven from their first query.
 _COLLECTION_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
     UNIVERSITY_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
@@ -98,6 +108,8 @@ _COLLECTION_INDEXES: dict[str, dict[str, PayloadSchemaType]] = {
         "resource_id": PayloadSchemaType.KEYWORD,
         "extraction_manifest_digest": PayloadSchemaType.KEYWORD,
         "chunk_index": PayloadSchemaType.INTEGER,
+        "lesson_ref": PayloadSchemaType.KEYWORD,
+        "component": PayloadSchemaType.KEYWORD,
     },
     STUDENT_COLLECTION: {
         "version_id": PayloadSchemaType.KEYWORD,
@@ -361,6 +373,49 @@ def close_library_qdrant_client(client: object) -> None:
         close()
 
 
+# Payload-version-2 LMS fields: each is absent (version 1), ``None``, or a
+# bounded non-blank string.  The titles are display text only.
+_LMS_PAYLOAD_LIMITS: dict[str, int] = {
+    "lesson_ref": 255,
+    "component": 24,
+    "resource_title": 512,
+    "lesson_title": 512,
+    "course_title": 512,
+}
+
+
+# LMS content is public: a private upload's point never names a lesson, a
+# component or a resource title (``core.get_claimed_index_context``).
+_PUBLIC_ONLY_LMS_PAYLOAD_FIELDS = ("lesson_ref", "component", "resource_title", "lesson_title")
+
+
+def validate_lms_payload_fields(
+    payload: Mapping[str, object],
+    *,
+    private: bool = False,
+    error_type: type[LibraryQdrantError] | None = None,
+) -> None:
+    """Refuse a malformed LMS field; a version-1 point simply lacks them.
+
+    ``component`` must be one of the closed ``LMS_RESOURCE_COMPONENTS`` the
+    database CHECK holds.  A point is private when its collection is a student
+    collection (``private``) or its payload says ``scope == "private"``.
+    """
+
+    error = error_type or LibraryQdrantError
+    for name, limit in _LMS_PAYLOAD_LIMITS.items():
+        value = payload.get(name)
+        if value is not None and (not isinstance(value, str) or not value.strip() or len(value) > limit):
+            raise error(f"library payload {name} is invalid")
+    component = payload.get("component")
+    if component is not None and component not in LMS_RESOURCE_COMPONENTS:
+        raise error("library payload component is invalid")
+    if private or payload.get("scope") == "private":
+        for name in _PUBLIC_ONLY_LMS_PAYLOAD_FIELDS:
+            if payload.get(name) is not None:
+                raise error(f"library private payload must not carry {name}")
+
+
 def require_known_collection(
     collection_name: str,
     *,
@@ -518,6 +573,7 @@ class LibraryQdrantStore:
             payload = dict(point.payload)
             version_id = self._payload_uuid(payload, "version_id")
             text_digest = self._payload_digest(payload, "text_digest")
+            validate_lms_payload_fields(payload, private=collection_name == STUDENT_COLLECTION)
             # Force a JSON-safe, canonical payload before it crosses the
             # vector boundary.  Readback compares all provenance fields,
             # including the text and scope—not merely identity hashes.

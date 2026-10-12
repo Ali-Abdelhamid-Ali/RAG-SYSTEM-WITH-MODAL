@@ -81,7 +81,12 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # names them), but readiness pins the schema the code is written for, so a
 # deployment that has not applied ``20261016_drop_trace_tables`` reports not
 # ready.  The compatible set is therefore the new head alone.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261016_drop_trace_tables"
+#
+# M13 (``20261017_library_lms_content``): the library ORM now reads and
+# writes the LMS columns of ``rag_library_nodes`` and
+# ``rag_library_resources``, so a schema at ``20261016`` would fail the
+# first library query; the head moves with it.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261017_library_lms_content"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

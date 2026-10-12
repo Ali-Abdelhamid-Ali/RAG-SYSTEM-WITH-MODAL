@@ -72,7 +72,25 @@ EMBEDDING_MODEL = "bge-m3"
 #: mix with the new query vectors until it is re-indexed.
 DENSE_EMBEDDING_MODEL_REVISION = HYBRID_MODEL_REVISION
 HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
-PAYLOAD_VERSION = 1
+# 2 (M13, T8): every point also carries the LMS placement (``lesson_ref``,
+# ``component``) and three display titles (``resource_title``,
+# ``lesson_title``, ``course_title``); each is ``None`` when it does not
+# apply.  Version-1 points lack the five keys and stay readable: every reader
+# uses ``payload.get``, and no filter or authorization check reads them.
+PAYLOAD_VERSION = 2
+LMS_PAYLOAD_FIELDS = ("lesson_ref", "component", "resource_title", "lesson_title", "course_title")
+
+
+def lms_payload_fields(context: ClaimedIndexContext) -> dict[str, str | None]:
+    """The version-2 LMS placement and display fields of one claimed version."""
+
+    return {
+        "lesson_ref": context.lesson_ref,
+        "component": context.component,
+        "resource_title": context.resource_title,
+        "lesson_title": context.lesson_title,
+        "course_title": context.course_title,
+    }
 _POINT_NAMESPACE = NAMESPACE_URL
 _MAX_DOCX_MEMBERS = 2_000
 _MAX_DOCX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
@@ -344,6 +362,7 @@ def build_vector_points(
             # ``dense_point_provenance`` on every dense search.
             "embedding_model": EMBEDDING_MODEL,
             "embedding_model_revision": DENSE_EMBEDDING_MODEL_REVISION,
+            **lms_payload_fields(context),
         }
         if context.scope == "private":
             payload["owner_user_id"] = context.owner_user_id
@@ -409,6 +428,7 @@ def build_hybrid_vector_points(
             "pages": list(chunk.pages),
             "source_spans": [span.as_dict() for span in chunk.source_spans],
             "text": chunk.text,
+            **lms_payload_fields(context),
         }
         if context.scope == "private":
             payload["owner_user_id"] = context.owner_user_id

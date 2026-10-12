@@ -105,19 +105,28 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "rag_library_nodes": {
         "key": ("id",),
+        # ``lms_course_ref`` (M13): the stable key of the node's LMS Course.
         "locator": ("source_system", "source_id", "source_context", "local_alias", "parent_id", "course_ref",
-                    "course_source_id", "semester_ref"),
-        "time": ("imported_at",),
-        "state": ("kind", "study_level"),
+                    "course_source_id", "semester_ref", "lms_course_ref"),
+        # ``source_modified``: the LMS ``modified`` timestamp of THIS node.
+        "time": ("imported_at", "source_modified"),
+        # ``sort_order``: THIS node's position among its siblings in the LMS,
+        # a property of one catalogue row, not a ranking or a count.
+        "state": ("kind", "study_level", "sort_order"),
         "content": ("title", "display_title"),
+        "digest": ("source_digest",),
     },
     "rag_library_resources": {
-        "key": ("id", "idempotency_key"),
-        "locator": ("owner_user_id", "course_ref", "chapter_ref", "active_version_id", "created_by_user_id"),
-        "time": ("created_at", "updated_at"),
-        "state": ("scope", "publication_state"),
+        # ``lms_source_key`` (M13): the UNIQUE natural key of the LMS field
+        # this resource mirrors.
+        "key": ("id", "idempotency_key", "lms_source_key"),
+        "locator": ("owner_user_id", "course_ref", "chapter_ref", "active_version_id", "created_by_user_id",
+                    "lesson_ref"),
+        "time": ("created_at", "updated_at", "source_modified"),
+        # ``component``: closed vocabulary (notes|slides|document|video_transcript).
+        "state": ("scope", "publication_state", "component"),
         "content": ("title",),
-        "digest": ("request_digest",),
+        "digest": ("request_digest", "source_digest"),
     },
     "rag_library_versions": {
         "key": ("id", "idempotency_key"),

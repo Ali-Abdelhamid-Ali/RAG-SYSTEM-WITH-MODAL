@@ -43,7 +43,7 @@ def test_native_answer_decision_column_is_nullable_text_at_current_head(migrated
         ).upper()
     assert column["nullable"] is True
     assert str(column["type"]).upper() == expected_type
-    assert revision == "20261016_drop_trace_tables"
+    assert revision == "20261017_library_lms_content"
 
 
 def test_native_answer_decision_downgrade_refuses_written_metadata(monkeypatch) -> None:
@@ -258,6 +258,6 @@ def test_repeated_round_trips_no_longer_exhaust_the_row_size_budget(migrated_nat
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261016_drop_trace_tables"
+        ).scalar_one() == "20261017_library_lms_content"
     assert scratch not in columns()
     assert "answer_decision_json" in columns()
