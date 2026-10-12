@@ -59,6 +59,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/main.py": "application_lifecycle",
     # The Raven chat composition (API wiring + the standalone chat app).
     "scr/integrations/raven_chat_app.py": "application_lifecycle",
+    # M13 T12: the LMS sync wiring (reader -> service, requester on app.state)
+    # and the LMS-enabled worker run mode.
+    "scr/integrations/lms_sync_app.py": "application_lifecycle",
     "scr/controllers/": "legacy_controller",
     # The HTTP surface ``scr/main.py`` mounts through ``register_rag_routes``.
     # Every route here is the isolated library API (CLAUDE.md section 5.8); the
@@ -148,6 +151,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/evaluation_runtime.py": "evaluation_runner",
     "scr/stores/library/hybrid_qdrant.py": "library_vector_storage",
     "scr/stores/library/lms_import.py": "library_catalogue",
+    # M13 T12: the LMS sync job (catalogue, lesson bodies and files -> staged
+    # versions) and its debounced notice requester.
+    "scr/stores/library/lms_sync.py": "library_ingestion",
     # M13: the library's read port onto the LMS, satisfied by lms_reader.py.
     "scr/stores/library/lms_ports.py": "library_contract",
     "scr/stores/library/management.py": "library_core",
@@ -2470,6 +2476,12 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # a sibling edge to three others.  Flagged for review: it is a reader, not
     # an entry point, so the note below applies if it ever grows behaviour.
     "scr/integrations/raven_job_trace_loader.py": COMPOSITION_ROOT_MODULE,
+    # M13 T12: the LMS sync wiring.  ``lms_sync.py`` (``library``) may not
+    # import the bridge reader (``raven``) without a sibling edge, so this
+    # module binds ``FrappeLmsReader`` to ``LmsSyncService`` for the worker,
+    # runs the LMS-enabled worker mode, and installs the notice requester on
+    # ``app.state`` for the API.  Wiring only: it owns no behaviour.
+    "scr/integrations/lms_sync_app.py": COMPOSITION_ROOT_MODULE,
     # `composition_root` is reserved strictly for `scr/main.py` and the
     # run-mode entry points above. `scr/stores/library/evaluation_entrypoint.py`
     # reads like wiring -- its docstring is "Explicit, isolated construction
@@ -2622,6 +2634,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     "scr/stores/library/hybrid_qdrant.py": "library",
     # The LMS catalogue importer (M13, T11): writes library nodes only.
     "scr/stores/library/lms_import.py": "library",
+    # The LMS sync job and its notice requester (M13, T12).
+    "scr/stores/library/lms_sync.py": "library",
     "scr/stores/library/management.py": "library",
     "scr/stores/library/pipeline.py": "library",
     "scr/stores/library/qdrant.py": "library",

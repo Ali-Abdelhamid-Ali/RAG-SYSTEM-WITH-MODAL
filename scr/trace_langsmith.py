@@ -152,6 +152,7 @@ def refuse_ambient_langchain_tracing(environ: Mapping[str, str]) -> None:
 _RUN_TYPES: Mapping[str, str] = {
     "job": "chain",
     "ingestion_job": "chain",
+    "lms_sync_job": "chain",
     "queue_wait": "chain",
     "retrieval": "retriever",
     "embedding": "embedding",
@@ -167,7 +168,9 @@ _RUN_TYPES: Mapping[str, str] = {
     "qdrant_upsert": "tool",
     "publish": "chain",
 }
-_RUN_NAMES: Mapping[str, str] = {"job": "rag_answer_job", "ingestion_job": "library_ingestion_job"}
+_RUN_NAMES: Mapping[str, str] = {
+    "job": "rag_answer_job", "ingestion_job": "library_ingestion_job", "lms_sync_job": "library_lms_sync_job",
+}
 #: Spans folded into their parent's outputs as LangSmith documents.
 _DOCUMENT_SPANS: Mapping[str, str] = {"evidence": "retrieval", "chunk": "chunking"}
 _EVIDENCE_METADATA = (
@@ -410,6 +413,13 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
         run.outputs["ingestion_outcome"] = attributes.get("ingestion_outcome")
         if attributes.get("ingestion_outcome") == "failed":
             run.error = str(attributes.get("ingestion_failure_code") or "failed")
+    elif name == "lms_sync_job":
+        # M13 T12: the run's counts are its outputs; nothing else to split.
+        for key in ("lms_staged", "lms_unchanged", "lms_reindexed", "lms_withdrawn", "lms_failed", "ingestion_outcome"):
+            if key in attributes:
+                run.outputs[key] = attributes[key]
+        if attributes.get("ingestion_outcome") == "failed":
+            run.error = str(attributes.get("ingestion_failure_code") or "failed")
     elif name == "model_run":
         messages = _messages(take("prompt_messages"))
         if messages is not None:
@@ -454,7 +464,7 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
         messages = _messages(take("prompt_messages"))
         if messages is not None:
             run.outputs["messages"] = messages
-    if name not in {"job", "ingestion_job", "model_run"} and attributes.get("outcome") == "failure":
+    if name not in {"job", "ingestion_job", "lms_sync_job", "model_run"} and attributes.get("outcome") == "failure":
         run.error = "stage_failure"
     for key, value in attributes.items():
         if key not in consumed:

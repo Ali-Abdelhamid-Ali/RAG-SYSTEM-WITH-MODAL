@@ -16,6 +16,14 @@ from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
 # One closed vocabulary, mirrored by the database CHECK and by
 # ``scr.stores.library.contracts.LMS_RESOURCE_COMPONENTS``.
 LMS_RESOURCE_COMPONENTS = ("notes", "slides", "document", "video_transcript")
+# A library job targets one resource version, except the LMS sync job
+# (``20261019_library_lms_sync_job``), which targets none and alone may carry
+# a sync scope.  Mirrored verbatim by that revision's CHECK.
+LMS_SYNC_JOB_TARGET_PREDICATE = (
+    "(kind = 'lms_sync' AND resource_id IS NULL AND version_id IS NULL)"
+    " OR (kind <> 'lms_sync' AND resource_id IS NOT NULL AND version_id IS NOT NULL"
+    " AND lms_sync_targets IS NULL)"
+)
 
 
 class RagLibraryNode(Base):
@@ -148,10 +156,15 @@ class RagLibraryJob(Base):
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     job_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    resource_id: Mapped[UUID] = mapped_column(ForeignKey("rag_library_resources.id", ondelete="CASCADE"), nullable=False)
-    version_id: Mapped[UUID] = mapped_column(ForeignKey("rag_library_versions.id", ondelete="CASCADE"), nullable=False)
+    # NULL only for an ``lms_sync`` job (M13 T12, ``20261019_library_lms_sync_job``):
+    # the LMS sync targets no resource version.  ``ck_rag_library_jobs_lms_sync_target``.
+    resource_id: Mapped[UUID | None] = mapped_column(ForeignKey("rag_library_resources.id", ondelete="CASCADE"), nullable=True)
+    version_id: Mapped[UUID | None] = mapped_column(ForeignKey("rag_library_versions.id", ondelete="CASCADE"), nullable=True)
     kind: Mapped[str] = mapped_column(String(24), nullable=False)
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default=text("'pending'"))
+    # An ``lms_sync`` job's scope: NULL = the whole catalogue, otherwise one
+    # canonical JSON object of LMS document names to re-read.  Never content.
+    lms_sync_targets: Mapped[str | None] = mapped_column(Text(), nullable=True)
     attempts: Mapped[int] = mapped_column(Integer(), nullable=False, default=0, server_default=text("0"))
     max_attempts: Mapped[int] = mapped_column(Integer(), nullable=False, default=3, server_default=text("3"))
     lease_fence: Mapped[int] = mapped_column(Integer(), nullable=False, default=0, server_default=text("0"))
@@ -167,6 +180,7 @@ class RagLibraryJob(Base):
     __table_args__ = (
         Index("ix_rag_library_jobs_claim", "state", "available_at", "created_at", "id"),
         Index("ix_rag_library_jobs_version", "version_id", "kind", "state"),
+        CheckConstraint(LMS_SYNC_JOB_TARGET_PREDICATE, name="ck_rag_library_jobs_lms_sync_target"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
     )
 

@@ -26,6 +26,7 @@ from zipfile import BadZipFile, ZipFile
 from langchain_core.documents import Document
 
 from scr.helper import MAX_UPLOAD_BYTES
+from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS
 from scr.stores.documents.ingestion_graph import build_document_ingestion_graph
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
@@ -148,6 +149,11 @@ def extract_staged_file(
     graph=None,
 ) -> tuple[VersionDraft, list[LibraryExtractedChunk]]:
     workflow = graph or build_document_ingestion_graph()
+    # Decision ق-K: an LMS-mirrored version is extracted tolerantly (an
+    # unreadable page is left out, not the file).  The key is sent only then,
+    # so an upload's graph input -- and its manifest -- is unchanged.
+    tolerant = context.extraction_policy == "lms_tolerant"
+    policy_state = {"extraction_policy": "lms_tolerant"} if tolerant else {}
     if context.source_kind == "file":
         if not isinstance(context.original_relative_path, str) or not isinstance(context.original_digest, str):
             raise LibraryConflict("library file source metadata is invalid")
@@ -164,14 +170,14 @@ def extract_staged_file(
             source.write_bytes(content)
             source.chmod(0o600)
             state = workflow.invoke(
-                {"source": str(source), "content_type": context.source_media_type, "requested_kind": "auto"}
+                {"source": str(source), "content_type": context.source_media_type, "requested_kind": "auto", **policy_state}
             )
     elif context.source_kind == "url" and isinstance(context.source_url, str) and context.source_url:
         # The router performs pinned, public-only URL retrieval.  The first
         # successful response becomes this version's retained extraction; a
         # retry/reindex uses that snapshot and never fetches the URL again.
         state = workflow.invoke(
-            {"source": context.source_url, "content_type": context.source_media_type, "requested_kind": "auto"}
+            {"source": context.source_url, "content_type": context.source_media_type, "requested_kind": "auto", **policy_state}
         )
     else:
         raise LibraryConflict("library source metadata is invalid")
@@ -190,6 +196,16 @@ def extract_staged_file(
         documents=document_boundaries,
         extracted_length=len(extracted),
     )
+    tolerant_facts: dict[str, object] = {}
+    if tolerant:
+        # Which pages the tolerant extraction left out, and why (closed
+        # reasons, never text): the record ``tools/lms_sync report`` and the
+        # ingestion trace read.  Only an LMS version's manifest carries it.
+        tolerant_facts = {
+            "extraction_policy": "lms_tolerant",
+            "skipped_pages": _skipped_pages(state.get("skipped_pages")),
+            "source_page_count": _page_count(state.get("source_page_count")),
+        }
     manifest = json.dumps(
         {
             "format": "library-extraction-v3",
@@ -203,6 +219,7 @@ def extract_staged_file(
             # reuses the exact persisted chunk list below.
             "documents": document_boundaries,
             "chunks": [_manifest_chunk(item) for item in extracted_chunks],
+            **tolerant_facts,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -213,6 +230,49 @@ def extract_staged_file(
         text_digest=sha256(extracted.encode("utf-8")).hexdigest(),
         extraction_manifest=manifest,
     ), extracted_chunks
+
+
+def _skipped_pages(value: object) -> list[dict[str, object]]:
+    """Validate the tolerant loader's skipped-page record before it is persisted."""
+
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise LibraryConflict("library skipped-page record is invalid")
+    pages: list[dict[str, object]] = []
+    for item in value:
+        page = item.get("page") if isinstance(item, dict) else None
+        reason = item.get("reason") if isinstance(item, dict) else None
+        if (
+            not isinstance(page, int) or isinstance(page, bool) or page < 0
+            or reason not in LMS_PAGE_SKIP_REASONS or set(item) != {"page", "reason"}
+        ):
+            raise LibraryConflict("library skipped-page record is invalid")
+        pages.append({"page": page, "reason": reason})
+    return pages
+
+
+def _page_count(value: object) -> int | None:
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise LibraryConflict("library source page count is invalid")
+    return value
+
+
+def manifest_skipped_pages(extraction_manifest: str | None) -> tuple[tuple[int, str], ...]:
+    """``(page, reason)`` of every page a tolerant extraction left out, from a manifest.
+
+    Empty for a strict (upload) manifest.  Never raises on a well-formed
+    manifest; a malformed record is reported as nothing skipped.
+    """
+
+    try:
+        manifest = json.loads(extraction_manifest or "")
+        records = manifest.get("skipped_pages", []) if isinstance(manifest, dict) else []
+        return tuple((item["page"], item["reason"]) for item in _skipped_pages(records))
+    except (TypeError, ValueError, LibraryConflict, KeyError):
+        return ()
 
 
 def extract_retained_snapshot(context: ClaimedIndexContext) -> tuple[VersionDraft, list[LibraryExtractedChunk]]:

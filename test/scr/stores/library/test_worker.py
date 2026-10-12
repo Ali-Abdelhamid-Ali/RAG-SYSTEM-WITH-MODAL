@@ -104,6 +104,37 @@ def _worker(monkeypatch, *, job, context):
     return worker, repo, pipeline, originals, sessions
 
 
+def test_only_a_worker_with_the_lms_sync_claims_lms_sync_jobs(monkeypatch) -> None:
+    """M13 T12: a plain worker never asks for ``lms_sync`` jobs; an LMS worker does."""
+
+    seen: list[dict] = []
+
+    class _ClaimRepo(_Repo):
+        def claim_next_job(self, **kwargs):
+            seen.append(kwargs)
+            return None
+
+    repo = _ClaimRepo(None, None)
+    monkeypatch.setattr(worker_module, "LibraryRepository", lambda session: repo)
+    common = dict(
+        session_factory=lambda: _Session(repo), pipeline=_Pipeline(), originals=_Originals(),
+        qdrant=SimpleNamespace(), lease_seconds=60,
+    )
+    LibraryWorker(**common).run_once()
+    LibraryWorker(**common, lms_sync=SimpleNamespace(run=lambda *a, **k: None)).run_once()
+
+    assert "include_lms_sync" not in seen[0]
+    assert seen[1]["include_lms_sync"] is True
+
+
+def test_an_lms_sync_interval_needs_the_lms_sync_service() -> None:
+    with pytest.raises(ValueError, match="LMS sync"):
+        LibraryWorker(
+            session_factory=lambda: None, pipeline=_Pipeline(), originals=_Originals(), qdrant=SimpleNamespace(),
+            lms_sync_interval_seconds=3600,
+        )
+
+
 def test_worker_observability_uses_the_signed_runtime_environment(monkeypatch) -> None:
     captured: dict[str, str] = {}
     monkeypatch.setenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "isolated")

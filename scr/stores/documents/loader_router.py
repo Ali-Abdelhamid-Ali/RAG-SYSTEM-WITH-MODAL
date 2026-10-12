@@ -9,7 +9,14 @@ from langchain_core.documents import Document
 
 from scr.helper import MAX_DIRECTORY_FILES, MAX_EXTRACTED_CHARACTERS, MAX_PDF_PAGES
 
-from .extraction import load_docx_documents, load_pdf_documents, load_pptx_documents
+from .extraction import (
+    TolerantExtraction,
+    load_docx_documents,
+    load_pdf_documents,
+    load_pdf_documents_tolerant,
+    load_pptx_documents,
+    load_pptx_documents_tolerant,
+)
 from .safe_web import load_public_webpage
 
 
@@ -70,6 +77,25 @@ class DocumentLoaderRouter:
         if path.suffix.lower() in self.text_extensions or (content_type or "").startswith("text/"):
             return InputKind.TEXT
         return InputKind.UNSTRUCTURED
+
+    def load_tolerant(self, *, kind: InputKind, source: str) -> TolerantExtraction | list[Document]:
+        """LMS content only (decision ق-K): paginated files leave unreadable pages out.
+
+        A PDF or PPTX is read by the tolerant loader, which returns the
+        readable pages and the pages it left out; every other kind is the
+        ordinary ``load`` (one document, nothing to leave out).
+        """
+        if kind is InputKind.PDF:
+            loaded = load_pdf_documents_tolerant(source)
+        elif kind is InputKind.PPTX:
+            loaded = load_pptx_documents_tolerant(source)
+        else:
+            return self.load(kind=kind, source=source)
+        return TolerantExtraction(
+            documents=_bounded_documents(loaded.documents, max_pages=MAX_PDF_PAGES),
+            skipped=loaded.skipped,
+            page_count=loaded.page_count,
+        )
 
     def load(self, *, kind: InputKind, source: str) -> list[Document]:
         """Load into LangChain Documents; splitting deliberately happens later."""

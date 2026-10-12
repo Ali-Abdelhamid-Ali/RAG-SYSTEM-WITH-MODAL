@@ -91,7 +91,11 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # dispatcher read and write ``user_memory_facts.rag_library_course_selection``
 # (the courses a student picked by chat command), so ``20261017`` would fail
 # the first conversation-state read; the head moves again.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261018_course_selection"
+#
+# M13 T12 (``20261019_library_lms_sync_job``): the library ORM maps
+# ``rag_library_jobs.lms_sync_targets`` (the LMS sync job's scope), so
+# ``20261018`` would fail the first library job query.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261019_library_lms_sync_job"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

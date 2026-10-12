@@ -791,7 +791,58 @@ def test_an_ingestion_root_is_accepted_and_a_chunk_cannot_be_a_root() -> None:
     assert trace is not None and [span.name for span in trace.spans] == ["ingestion_job", "chunking", "chunk"]
     assert trace.spans[2].attributes["chunk_text"] == QUESTION
     assert redactor().redact_trace(RawTrace(TRACE_ID, (RawSpan("chunk", "1" * 16, None, None, None, {}),))) is None
-    assert redaction.ROOT_SPAN_NAMES == frozenset({"job", "ingestion_job"})
+    # M13 T12 adds the LMS sync job's one counts-only span.
+    assert redaction.ROOT_SPAN_NAMES == frozenset({"job", "ingestion_job", "lms_sync_job"})
+
+
+def test_the_lms_sync_vocabularies_mirror_their_sources() -> None:
+    """M13 T12: the trace keys per skip reason and per sync failure code are exactly the library's."""
+    from scr.stores.documents.extraction import LMS_PAGE_SKIP_REASONS
+    from scr.stores.library.lms_sync import LMS_SYNC_FAILURE_CODES
+
+    assert frozenset(redaction.LMS_PAGE_SKIP_REASONS) == LMS_PAGE_SKIP_REASONS
+    assert frozenset(redaction.LMS_SYNC_FAILURE_CODES) == LMS_SYNC_FAILURE_CODES
+    sync_source = (Path(__file__).parents[2] / "scr" / "stores" / "library" / "lms_sync.py").read_text(encoding="utf-8")
+    assert set(re.findall(r'code="([a-z_]+)"', sync_source)) <= redaction._INGESTION_FAILURE_CODES
+
+
+def test_an_lms_sync_trace_carries_counts_and_never_text() -> None:
+    from scr.trace_export import LmsSyncTraceRecord, build_lms_sync_trace
+
+    started = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    record = LmsSyncTraceRecord(
+        job_id=uuid4(), attempts=1, started_at=started, completed_at=started, full=True,
+        catalogue_courses=2, catalogue_chapters=3, catalogue_lessons=4, lessons_read=4,
+        staged=3, unchanged=1, reindexed=0, withdrawn=1, failed=1,
+        failure_codes=(("lms_file_rejected", 1), ("not-a-code", 9)),
+    )
+    for mode in (IDENTIFIERS_ONLY, FULL):
+        trace = redactor(mode).redact_trace(build_lms_sync_trace(record))
+        assert trace is not None and [span.name for span in trace.spans] == ["lms_sync_job"]
+        attributes = trace.spans[0].attributes
+        assert attributes["lms_staged"] == 3 and attributes["lms_withdrawn"] == 1
+        assert attributes["lms_failure_lms_file_rejected"] == 1
+        assert attributes["lms_sync_full"] is True
+        assert not any(isinstance(value, str) and value not in {"completed"} for key, value in attributes.items()
+                       if key not in {"job_id", "trace_id", "span_id"})
+
+
+def test_an_lms_ingestion_trace_reports_skipped_pages_by_reason() -> None:
+    from scr.trace_export import IngestionTraceRecord, build_ingestion_trace
+
+    started = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    record = IngestionTraceRecord(
+        job_id=uuid4(), kind="index", resource_id=uuid4(), version_id=uuid4(), started_at=started,
+        completed_at=started, chunk_count=2, skipped_pages=((1, "no_text"), (4, "mojibake"), (5, "no_text")),
+        source_page_count=6,
+    )
+    trace = redactor().redact_trace(build_ingestion_trace(record))
+    assert trace is not None
+    attributes = trace.spans[0].attributes
+    assert attributes["skipped_page_count"] == 3
+    assert attributes["skipped_pages"] == (2, 5, 6)
+    assert attributes["skipped_no_text"] == 2 and attributes["skipped_mojibake"] == 1
+    assert attributes["source_page_count"] == 6
 
 
 def test_the_new_mirrored_vocabularies_cover_their_sources() -> None:

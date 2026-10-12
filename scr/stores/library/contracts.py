@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import FrozenSet, Literal
 from hashlib import sha256
+import json
 from urllib.parse import quote
 from uuid import UUID
 
@@ -60,6 +61,15 @@ LMS_SOURCE_SYSTEM = "lms"
 # binds an LMS key only to programme course nodes of this importer.
 ACADEMIC_SNAPSHOT_SOURCE_SYSTEM = "motc"
 LIBRARY_JOB_KINDS: FrozenSet[str] = VERSION_JOB_KINDS | {LMS_SYNC_JOB_KIND}
+# ``approved_by_user_id`` of a version the LMS sync published by itself
+# (decision ق-D: LMS content is published automatically once its index is
+# verified; an uploaded file still needs a moderator).  Also the
+# ``owner_user_id`` of the sync's system actor.
+LMS_SYNC_APPROVER = "lms-sync"
+# How a claimed version is extracted.  ``lms_tolerant`` (decision ق-K) skips
+# an unreadable page instead of refusing the whole file; it is chosen by the
+# core for an LMS-mirrored resource only, never by a caller.
+ExtractionPolicy = Literal["strict", "lms_tolerant"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,14 +157,101 @@ class SourceVersionDraft:
 @dataclass(frozen=True, slots=True)
 class ClaimedLibraryJob:
     id: UUID
-    resource_id: UUID
-    version_id: UUID
+    #: ``None`` only for an ``lms_sync`` job, which targets no version.
+    resource_id: UUID | None
+    version_id: UUID | None
     kind: str
     lease_fence: int
     attempts: int
     request_id: str | None = None
     trace_id: str | None = None
     traceparent: str | None = None
+    #: An ``lms_sync`` job's scope (``LmsSyncTargets``); ``None`` = everything.
+    lms_sync_targets: "LmsSyncTargets | None" = None
+
+
+_MAX_LMS_DOCUMENT_NAME = 140
+
+
+def _lms_document_name(value: object) -> str:
+    """A Frappe document name as the LMS contract allows it (never echoed in errors)."""
+
+    if (
+        not isinstance(value, str) or not value or len(value) > _MAX_LMS_DOCUMENT_NAME
+        or value != value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
+        raise LibraryConflict("LMS sync target name is invalid")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class LmsSyncTargets:
+    """What one ``lms_sync`` job re-reads, by LMS document name.
+
+    ``None`` in place of a value of this class means the whole catalogue.
+    The catalogue itself is always re-imported (it is the only complete view,
+    so withdrawals are decided against it); the targets only bound which
+    lessons' bodies and attachments are fetched again.  Names only: never a
+    title, a body or a student's identity.
+    """
+
+    courses: FrozenSet[str] = frozenset()
+    chapters: FrozenSet[str] = frozenset()
+    lessons: FrozenSet[str] = frozenset()
+    files: FrozenSet[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        for field_name in ("courses", "chapters", "lessons", "files"):
+            values = getattr(self, field_name)
+            if not isinstance(values, frozenset):
+                raise LibraryConflict("LMS sync targets are invalid")
+            for value in values:
+                _lms_document_name(value)
+        if self.size() > MAX_LMS_SYNC_TARGET_NAMES:
+            raise LibraryConflict("LMS sync targets are too many")
+
+    def size(self) -> int:
+        return len(self.courses) + len(self.chapters) + len(self.lessons) + len(self.files)
+
+    def merged(self, other: "LmsSyncTargets") -> "LmsSyncTargets | None":
+        """The union of two scopes, or ``None`` (everything) past the name cap."""
+
+        union = (
+            self.courses | other.courses, self.chapters | other.chapters,
+            self.lessons | other.lessons, self.files | other.files,
+        )
+        if sum(len(values) for values in union) > MAX_LMS_SYNC_TARGET_NAMES:
+            return None
+        return LmsSyncTargets(*union)
+
+    def to_json(self) -> str:
+        return json.dumps(
+            {name: sorted(getattr(self, name)) for name in ("courses", "chapters", "lessons", "files")},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, raw: str | None) -> "LmsSyncTargets | None":
+        if raw is None:
+            return None
+        try:
+            document = json.loads(raw)
+        except (TypeError, ValueError) as error:
+            raise LibraryConflict("LMS sync targets are invalid") from error
+        names = ("chapters", "courses", "files", "lessons")
+        if not isinstance(document, dict) or sorted(document) != list(names):
+            raise LibraryConflict("LMS sync targets are invalid")
+        values = {}
+        for name in names:
+            items = document[name]
+            if not isinstance(items, list) or len(set(items)) != len(items) or any(not isinstance(item, str) for item in items):
+                raise LibraryConflict("LMS sync targets are invalid")
+            values[name] = frozenset(items)
+        return cls(**values)
+
+
+#: More names than this in one ``lms_sync`` job are read as "everything".
+MAX_LMS_SYNC_TARGET_NAMES = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,6 +362,9 @@ class ClaimedIndexContext:
     resource_title: str | None = None
     lesson_title: str | None = None
     course_title: str | None = None
+    #: ``lms_tolerant`` for an LMS-mirrored resource (decision ق-K), set by
+    #: the core from ``lms_source_key``; ``strict`` for every upload.
+    extraction_policy: ExtractionPolicy = "strict"
 
 
 @dataclass(frozen=True, slots=True)

@@ -4,6 +4,13 @@ The worker deliberately keeps database transactions short: claiming, recording
 the immutable extraction, proving Qdrant write, and completion are separate
 fenced transactions.  Model and Qdrant I/O never run while a database lock is
 held.  A stale fence cannot activate, delete, or complete a version.
+
+M13 T12: a worker handed an ``LmsSyncService`` also claims ``lms_sync`` jobs
+(one at a time, under the same lease and fence) and, when idle, queues a full
+LMS reconciliation every ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``.  The sync only
+stages versions and queues their ``index`` jobs; this same loop then indexes
+them exactly like an upload.  A worker without the service never claims an
+``lms_sync`` job.
 """
 
 from __future__ import annotations
@@ -50,12 +57,20 @@ from scr.trace_export import (
     NULL_INGESTION_TRACE_SINK,
     IngestionChunkFact,
     IngestionTraceRecord,
+    LmsSyncTraceRecord,
     StageTimingFact,
     ingestion_trace_sink_from_environment,
 )
 from scr.trace_langsmith import langsmith_trace_exporter_factory
 
-from .contracts import ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryConflict, LibraryNotFound
+from .contracts import (
+    LMS_SYNC_JOB_KIND,
+    ClaimedCleanupContext,
+    ClaimedIndexContext,
+    ClaimedLibraryJob,
+    LibraryConflict,
+    LibraryNotFound,
+)
 from .core import LibraryRepository
 from .hybrid_qdrant import (
     HYBRID_INDEX_PROFILE,
@@ -64,7 +79,8 @@ from .hybrid_qdrant import (
     HybridQdrantError,
     LibraryHybridQdrantStore,
 )
-from .pipeline import LibraryIndexPipeline
+from .lms_sync import LmsSyncError, LmsSyncReport, LmsSyncService
+from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
 from .qdrant import LibraryQdrantError, LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
 from .storage import LibraryOriginalStore
 
@@ -101,6 +117,8 @@ BACKPRESSURE_MAX_WAIT_SECONDS = 120.0
 BACKPRESSURE_DEFAULT_RETRY_AFTER_SECONDS = 5.0
 #: Never re-send sooner than this, even if the gateway says ``0``.
 BACKPRESSURE_MIN_RETRY_AFTER_SECONDS = 1.0
+#: How often an idle LMS worker asks whether the periodic full sync is due.
+_LMS_SYNC_CHECK_SECONDS = 60.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,6 +362,8 @@ class _IngestionTrace:
         self._chunks: tuple[IngestionChunkFact, ...] = ()
         self._chunk_count: int | None = None
         self._extracted_characters: int | None = None
+        self._skipped_pages: tuple[tuple[int, str], ...] = ()
+        self._source_page_count: int | None = None
 
     def stage(self, name: str, started: datetime, ended: datetime, outcome: str = "success") -> None:
         self._stages.append(StageTimingFact(stage=name, started_at=started, ended_at=ended, outcome=outcome))
@@ -352,6 +372,15 @@ class _IngestionTrace:
         text = getattr(draft, "extracted_text", None)
         self._extracted_characters = len(text) if isinstance(text, str) else None
         self._chunk_count = len(chunks)
+        # M13 T12: what a tolerant (LMS) extraction left out, read back from
+        # the manifest it just wrote: pages and closed reasons, never text.
+        manifest = getattr(draft, "extraction_manifest", None)
+        self._skipped_pages = manifest_skipped_pages(manifest)
+        try:
+            count = json.loads(manifest or "{}").get("source_page_count")
+        except (TypeError, ValueError, AttributeError):
+            count = None
+        self._source_page_count = count if isinstance(count, int) and not isinstance(count, bool) else None
         self._chunks = tuple(
             IngestionChunkFact(
                 index=chunk.index,
@@ -362,6 +391,14 @@ class _IngestionTrace:
                 pages=tuple(getattr(chunk, "pages", None) or ()),
             )
             for chunk in chunks[:MAX_INGESTION_CHUNK_SPANS]
+        )
+
+    def skipped(self, pages: tuple) -> None:
+        """Pages a refused tolerant extraction had left out (``extraction_needs_review``)."""
+
+        self._skipped_pages = tuple(
+            (item.page, item.reason) for item in pages
+            if isinstance(getattr(item, "page", None), int) and isinstance(getattr(item, "reason", None), str)
         )
 
     def record(self, *, outcome: str, failure_code: str | None) -> IngestionTraceRecord:
@@ -387,6 +424,8 @@ class _IngestionTrace:
             chunk_count=self._chunk_count,
             chunks=self._chunks,
             stages=tuple(self._stages),
+            skipped_pages=self._skipped_pages,
+            source_page_count=self._source_page_count,
         )
 
 
@@ -404,9 +443,13 @@ class LibraryWorker:
         hybrid_qdrant: LibraryHybridQdrantStore | None = None,
         allowed_job_ids: frozenset[UUID] | None = None,
         trace_sink=None,
+        lms_sync: LmsSyncService | None = None,
+        lms_sync_interval_seconds: int | None = None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
+        if lms_sync_interval_seconds is not None and lms_sync is None:
+            raise ValueError("an LMS sync interval needs an LMS sync service")
         if allowed_job_ids is not None and (not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids)):
             raise ValueError("library job allowlist is invalid")
         self._allowed_job_ids = allowed_job_ids
@@ -419,6 +462,14 @@ class LibraryWorker:
         # M8.1: ingestion traces.  The null sink (the default) collects nothing.
         self._trace_sink = trace_sink if trace_sink is not None else NULL_INGESTION_TRACE_SINK
         self._active_trace: _IngestionTrace | None = None
+        # M13 T12: the LMS sync, when this worker runs it.
+        self._lms_sync = lms_sync
+        self._lms_sync_interval_seconds = lms_sync_interval_seconds
+        self._lms_sync_started: datetime | None = None
+        self._lms_sync_report: LmsSyncReport | None = None
+        # The periodic check is two small queries; an idle worker polls every
+        # second, so it is asked at most once per ``_LMS_SYNC_CHECK_SECONDS``.
+        self._next_lms_sync_check: float | None = None
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
         self._active_trace = None
@@ -463,6 +514,14 @@ class LibraryWorker:
                 self._transaction(
                     lambda repository: repository.reconcile_pending_resource_deletions(limit=8)
                 )
+                if self._lms_sync is not None and self._lms_sync_interval_seconds is not None and (
+                    self._next_lms_sync_check is None or monotonic() >= self._next_lms_sync_check
+                ):
+                    self._next_lms_sync_check = monotonic() + _LMS_SYNC_CHECK_SECONDS
+                    interval = self._lms_sync_interval_seconds
+                    self._transaction(
+                        lambda repository: repository.ensure_periodic_lms_sync(interval_seconds=interval)
+                    )
             except Exception as error:
                 SafeStageTimer.begin("sql_transaction").fail(error)
                 return LibraryWorkerResult(job_id=None, outcome="failed")
@@ -482,8 +541,14 @@ class LibraryWorker:
                 elif job.kind == "cleanup":
                     assert isinstance(context, ClaimedCleanupContext)
                     self._run_cleanup(context, trace_id=span.trace_id)
+                elif job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:
+                    self._run_lms_sync(job)
                 else:  # Core rejects this too; preserve an explicit worker boundary.
                     raise LibraryConflict("library job kind is unsupported")
+            except LmsSyncError as error:
+                # The bridge was unavailable (retried with backoff) or refused
+                # the catalogue (fixed code; the next periodic sync retries).
+                return self._failure_result(job, failure_code=error.code, retryable=error.retryable)
             except DocumentExtractionUnavailable:
                 # Missing OCR/PPTX capability or an OCR command timeout is a
                 # deployment condition. Retrying is safe after that condition
@@ -492,6 +557,14 @@ class LibraryWorker:
             except DocumentExtractionRejected as error:
                 # Unsafe, malformed, unsupported, or empty documents are
                 # deterministic source failures and must not consume retries.
+                # ``extraction_needs_review`` (an LMS file with too little
+                # readable text, ق-K) is one of them: it waits for the LMS
+                # content to change.
+                if self._active_trace is not None and error.skipped_pages:
+                    try:
+                        self._active_trace.skipped(error.skipped_pages)
+                    except Exception:
+                        pass
                 return self._failure_result(job, failure_code=error.code, retryable=False)
             except _CleanupUnavailable:
                 # Qdrant deletion, original unlink, or a following durable
@@ -500,7 +573,11 @@ class LibraryWorker:
                 return self._failure_result(job, failure_code="cleanup_unavailable", retryable=True)
             except (LibraryConflict, LibraryNotFound, ValueError, OSError):
                 # A stale lease must never be converted into a competing mutation.
-                return self._failure_result(job, failure_code="library_contract", retryable=False)
+                # An LMS sync conflict (two imports racing on a new node) is
+                # retried: the sync re-reads everything and is idempotent.
+                return self._failure_result(
+                    job, failure_code="library_contract", retryable=job.kind == LMS_SYNC_JOB_KIND,
+                )
             except (LibraryQdrantError, HybridQdrantError, ApiException, ResponseHandlingException):
                 return self._failure_result(job, failure_code="qdrant_unavailable", retryable=True)
             except IngestionGatewayBackpressure:
@@ -526,7 +603,53 @@ class LibraryWorker:
                 # supervisor and strand this fenced job in processing forever.
                 return self._failure_result(job, failure_code="worker_failure", retryable=False)
         self._finish_ingestion_trace(outcome="completed")
+        self._finish_lms_sync_trace(job, outcome="completed")
         return LibraryWorkerResult(job_id=str(job.id), outcome="completed", kind=job.kind)
+
+    def _run_lms_sync(self, job: ClaimedLibraryJob) -> None:
+        """Run one fenced LMS sync, then complete it under the same fence.
+
+        The sync only reads the LMS and stages versions in short transactions
+        of its own; the background heartbeat keeps the lease, and the service
+        checks it between lessons, so a sync whose fence was lost stops early
+        rather than racing a newer claim.
+        """
+
+        assert self._lms_sync is not None
+        self._lms_sync_started = datetime.now(UTC)
+        self._lms_sync_report = None
+        with _LeaseHeartbeat(self, job_id=job.id, lease_fence=job.lease_fence) as lease:
+            lease.renew_now()
+            self._lms_sync_report = self._lms_sync.run(job.lms_sync_targets, heartbeat=lease.assert_live)
+            lease.assert_live()
+            self._transaction(
+                lambda repository: repository.complete_job(job_id=job.id, lease_fence=job.lease_fence)
+            )
+
+    def _finish_lms_sync_trace(self, job: ClaimedLibraryJob, *, outcome: str, failure_code: str | None = None) -> None:
+        """Hand one LMS sync attempt's counts to the trace sink.  Never raises."""
+
+        if job.kind != LMS_SYNC_JOB_KIND or self._lms_sync_started is None:
+            return
+        started, report = self._lms_sync_started, self._lms_sync_report
+        self._lms_sync_started, self._lms_sync_report = None, None
+        if getattr(self._trace_sink, "enabled", False) is not True:
+            return
+        try:
+            record = LmsSyncTraceRecord(
+                job_id=job.id, attempts=job.attempts, traceparent=job.traceparent,
+                started_at=started, completed_at=datetime.now(UTC), outcome=outcome, failure_code=failure_code,
+                **({} if report is None else {
+                    "full": report.full, "catalogue_courses": report.catalogue_courses,
+                    "catalogue_chapters": report.catalogue_chapters, "catalogue_lessons": report.catalogue_lessons,
+                    "lessons_read": report.lessons_read, "staged": report.staged, "unchanged": report.unchanged,
+                    "reindexed": report.reindexed, "withdrawn": report.withdrawn, "failed": report.failed,
+                    "failure_codes": report.failure_codes,
+                }),
+            )
+            self._trace_sink.submit_lms_sync(record)
+        except Exception:
+            pass
 
     def _run_index(self, context: ClaimedIndexContext, *, trace_id: str) -> None:
         with _LeaseHeartbeat(self, job_id=context.job_id, lease_fence=context.lease_fence) as lease:
@@ -640,11 +763,14 @@ class LibraryWorker:
         except (OSError, SQLAlchemyError, httpx.HTTPError, LibraryQdrantError, ApiException, ResponseHandlingException) as error:
             raise _CleanupUnavailable("library cleanup dependency is unavailable") from error
 
-    def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext] | None:
+    def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
         def claim(repository: LibraryRepository):
-            job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids)
+            options = {"include_lms_sync": True} if self._lms_sync is not None else {}
+            job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids, **options)
             if job is None:
                 return None
+            if job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:
+                return job, None
             if job.kind in {"index", "reindex"}:
                 return job, repository.get_claimed_index_context(job_id=job.id, lease_fence=job.lease_fence)
             if job.kind == "cleanup":
@@ -664,6 +790,7 @@ class LibraryWorker:
 
     def _failure_result(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> LibraryWorkerResult:
         self._finish_ingestion_trace(outcome="failed", failure_code=failure_code)
+        self._finish_lms_sync_trace(job, outcome="failed", failure_code=failure_code)
         transition = self._fail(job, failure_code=failure_code, retryable=retryable)
         # A durable-store outage must not stop the supervisor. The current
         # fenced processing lease will expire and be reclaimed by core later;
@@ -709,8 +836,17 @@ def _configure_worker_observability() -> None:
     )
 
 
-def run_library_worker_from_environment() -> None:
-    """Run the isolated worker forever; no HTTP route starts this process."""
+def run_library_worker_from_environment(
+    *, lms_sync_factory: Callable[..., tuple[LmsSyncService, int] | None] | None = None,
+) -> None:
+    """Run the isolated worker forever; no HTTP route starts this process.
+
+    ``lms_sync_factory`` (M13 T12) is passed only by the composition root
+    (``scr/integrations/lms_sync_app.py``), which owns the LMS reader: called
+    with ``session_factory=`` and ``originals=``, it returns the sync service
+    and the reconciliation interval, or ``None`` when the sync is disabled.
+    ``python -m scr.stores.library.worker`` passes none and never syncs.
+    """
 
     _configure_worker_observability()
     original_root_value = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
@@ -756,8 +892,14 @@ def run_library_worker_from_environment() -> None:
             hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
             settings=LibrarySemanticIngestionSettings.from_environment(),
         )
+        session_factory = create_session_factory(DatabaseSettings.from_environment())
+        lms_sync = None if lms_sync_factory is None else lms_sync_factory(
+            session_factory=session_factory, originals=originals,
+        )
+        if lms_sync is not None and hybrid_qdrant is None:
+            raise RuntimeError("the LMS sync indexes hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
         worker = LibraryWorker(
-            session_factory=create_session_factory(DatabaseSettings.from_environment()),
+            session_factory=session_factory,
             originals=originals,
             qdrant=qdrant,
             hybrid_qdrant=hybrid_qdrant,
@@ -770,6 +912,8 @@ def run_library_worker_from_environment() -> None:
             lease_seconds=runtime.lease_seconds,
             allowed_job_ids=runtime.allowed_job_ids,
             trace_sink=trace_sink,
+            lms_sync=None if lms_sync is None else lms_sync[0],
+            lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
         )
         qdrant.provision()
         if hybrid_qdrant is not None:

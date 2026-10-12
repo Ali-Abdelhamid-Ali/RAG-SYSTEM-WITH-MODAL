@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261018_conversation_course_selection.py"
 PREVIOUS = "20261017_library_lms_content"
 HEAD = "20261018_course_selection"
+# ``20261019_library_lms_sync_job`` (M13 T12) follows it; the migrated fixture is there.
+SCHEMA_HEAD = "20261019_library_lms_sync_job"
 COLUMN = "rag_library_course_selection"
 
 
@@ -105,7 +107,7 @@ def test_offline_the_upgrade_renders_and_the_downgrade_refuses(monkeypatch) -> N
 @pytest.mark.non_rag_mariadb
 def test_the_head_has_the_nullable_course_selection_column(migrated_native_schema) -> None:
     state = _state(migrated_native_schema)
-    assert state["version"] == HEAD
+    assert state["version"] == SCHEMA_HEAD
     type_name, nullable, default = state["columns"][COLUMN]
     assert type_name.upper() == "TEXT" and nullable is True and default is None
 
@@ -161,6 +163,9 @@ def test_the_downgrade_refuses_while_a_course_choice_exists_and_changes_nothing(
             selection=CourseSelectionState(menu=(CourseMenuEntry(ref, "Anatomy"),), selected=(ref,)),
             clear_library_binding=False,
         )
+    # Step back over ``20261019_library_lms_sync_job`` first, so the refusal
+    # under test is this revision's alone.
+    command.downgrade(_config(), HEAD)
     at_head = _state(engine)
     with pytest.raises(RuntimeError, match="course selection exists"):
         command.downgrade(_config(), PREVIOUS)

@@ -36,6 +36,7 @@ from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
+from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
@@ -759,6 +760,9 @@ async def _lifespan(app: FastAPI):
             )
         resources = initialize_raven_chat_service(app)
         library_runtime = initialize_isolated_library_runtime(app)
+        # M13 T12: the LMS change-notice requester the notify route (T13)
+        # reads; ``None`` while the library runtime is not mounted.
+        install_lms_sync_requester(app)
         if library_runtime is not None:
             library_settings = getattr(app.state, "raven_service_auth_settings", None)
             library_readiness = _initialize_library_search_pipeline(library_settings)

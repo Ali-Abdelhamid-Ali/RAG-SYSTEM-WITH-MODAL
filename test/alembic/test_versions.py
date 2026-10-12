@@ -36,7 +36,8 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     assert revisions["20261016_drop_trace_tables"] == "20261015_retrieval_cited"
     assert revisions["20261017_library_lms_content"] == "20261016_drop_trace_tables"
     assert revisions["20261018_course_selection"] == "20261017_library_lms_content"
-    assert heads == {"20261018_course_selection"}
+    assert revisions["20261019_library_lms_sync_job"] == "20261018_course_selection"
+    assert heads == {"20261019_library_lms_sync_job"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"
