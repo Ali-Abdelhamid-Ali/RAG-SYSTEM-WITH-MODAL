@@ -52,13 +52,22 @@ def test_the_default_hybrid_policy_is_the_reviewed_one_and_cannot_be_flipped_by_
     import yaml
 
     services = yaml.safe_load(HYBRID)["services"]
-    assert set(services) == {"raven-isolated-api", "rag-chat-native-dispatcher", "raven-library-worker"}
+    assert set(services) == {
+        "raven-isolated-api",
+        "rag-chat-native-dispatcher",
+        "raven-library-worker",
+        "raven-library-qdrant-init",
+    }
     for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
         assert services[name]["environment"] == FIRST_QUESTION_RUN_OVERLAY, name
     # The worker indexes uploads and reads only the hybrid switch (no query
     # policy); it must agree with the API's hybrid policy or it refuses hybrid
     # index jobs (2d86a23).
     assert services["raven-library-worker"] == {"environment": {"RAVEN_LIBRARY_HYBRID_ENABLED": "true"}}
+    # The provisioning step must create the hybrid collection and payload
+    # indexes the dispatcher's read-only verify_ready requires; dense-only
+    # provisioning made the dispatcher refuse to start (2026-10-12).
+    assert services["raven-library-qdrant-init"] == {"environment": {"RAVEN_LIBRARY_HYBRID_ENABLED": "true"}}
     for name, service in services.items():
         assert "volumes" not in service, name
     # Literals only: a ${...} default could be flipped by a sourced private file.
@@ -82,3 +91,28 @@ def test_the_dense_opt_in_is_a_dense_only_runtime() -> None:
     for name in ("raven-isolated-api", "rag-chat-native-dispatcher"):
         assert services[name]["environment"]["RAVEN_LIBRARY_HYBRID_ENABLED"] == "false", name
     assert services["raven-isolated-api"]["environment"]["RAVEN_LIBRARY_INGEST_INDEX_PROFILE"] == "dense-v1"
+
+
+def test_every_library_service_that_reads_the_hybrid_switch_is_pinned_by_the_default_policy() -> None:
+    """A service in library.activate.compose.yml whose hybrid switch is an
+    interpolated default can be flipped to false by a sourced runtime file, so
+    the default overlay pins every one of them (set equality): the API, the
+    dispatcher, the worker and the Qdrant provisioning step."""
+
+    import yaml
+
+    activate = yaml.safe_load(
+        (ROOT / "infrastructure/raven_isolated/library.activate.compose.yml").read_text(encoding="utf-8")
+    )["services"]
+    readers = {
+        name
+        for name, service in activate.items()
+        if "RAVEN_LIBRARY_HYBRID_ENABLED" in (service.get("environment") or {})
+    }
+    assert "raven-library-qdrant-init" in readers  # anti-vacuity
+    pinned = {
+        name
+        for name, service in yaml.safe_load(HYBRID)["services"].items()
+        if service["environment"].get("RAVEN_LIBRARY_HYBRID_ENABLED") == "true"
+    }
+    assert pinned == readers

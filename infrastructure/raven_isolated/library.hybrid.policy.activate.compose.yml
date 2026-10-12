@@ -47,3 +47,11 @@ services:
   raven-library-worker:
     environment:
       RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+  # The one-shot Qdrant provisioning step must create the hybrid collection and
+  # its payload indexes before the dispatcher's read-only verify_ready runs.
+  # With the interpolated default flipped to false by a sourced runtime file,
+  # it provisioned dense only and the dispatcher refused to start
+  # (HybridQdrantError: payload indexes incomplete, 2026-10-12).
+  raven-library-qdrant-init:
+    environment:
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"

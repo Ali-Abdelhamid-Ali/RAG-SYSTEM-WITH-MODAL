@@ -264,6 +264,13 @@ def test_qdrant_init_provisions_the_hybrid_collections_after_qdrant_is_healthy()
     assert definition["depends_on"] == {"qdrant": {"condition": "service_healthy"}}
     environment = _environment("qdrant-init")
     assert environment["RAVEN_LIBRARY_HYBRID_ENABLED"] == "true"
+    # The same hybrid policy the services run: provisioning dense only while
+    # the dispatcher verifies the hybrid indexes is a refused start (the
+    # isolated stack hit it on 2026-10-12).  A literal, so app.env (an
+    # env_file, which `environment` overrides) cannot flip it.
+    for service in sorted(APPLICATION):
+        assert _environment(service)["RAVEN_LIBRARY_HYBRID_ENABLED"] == environment["RAVEN_LIBRARY_HYBRID_ENABLED"], service
+    assert _SERVICES["qdrant-init"]["environment"]["RAVEN_LIBRARY_HYBRID_ENABLED"] == "true"
     assert environment["RAVEN_LIBRARY_QDRANT_URL"] == _environment("api")["RAVEN_LIBRARY_QDRANT_URL"]
 
 
