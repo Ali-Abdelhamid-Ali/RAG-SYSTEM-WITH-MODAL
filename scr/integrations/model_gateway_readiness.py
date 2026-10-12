@@ -147,6 +147,25 @@ def classify_readiness_response(status_code: int, payload: object) -> GatewayMod
     return "starting" if starting else "unknown"
 
 
+def is_verified_ready(status_code: int, payload: object) -> bool:
+    """Whether a ``/readyz`` answer *proves* every model upstream is serving.
+
+    Stricter than ``classify_readiness_response``'s ``ready``: the gateway
+    must have probed (``verified`` is true) and every pool must report its
+    upstream ``ready``.  A 200 built from breaker state alone (``unverified``),
+    a non-JSON 200, or any other shape proves nothing about the upstream.
+    """
+
+    if status_code != 200 or not isinstance(payload, dict) or payload.get("verified") is not True:
+        return False
+    pools = payload.get("pools")
+    return (
+        isinstance(pools, dict)
+        and bool(pools)
+        and all(isinstance(pool, dict) and pool.get("upstream") == "ready" for pool in pools.values())
+    )
+
+
 class ModelGatewayReadiness:
     """Ask the gateway, without credentials or a body, whether the model is up."""
 
@@ -164,7 +183,17 @@ class ModelGatewayReadiness:
         self._owns_client = http_client is None
         self._client = http_client or httpx.AsyncClient(follow_redirects=False)
 
-    async def state(self) -> GatewayModelState:
+    async def state(self, *, require_verified: bool = False) -> GatewayModelState:
+        """The gateway's verdict on the model upstream.
+
+        ``require_verified`` is for a caller that has already seen this model
+        cold (the dispatcher, once an answer has waited): then only a verified
+        ``ready`` (``is_verified_ready``) is ``ready`` and any other 200 is
+        ``unknown``, because an unprobed or shallow 200 once let a first
+        question through while the upstream still refused connections
+        (M13 T4, 2026-10-12).
+        """
+
         try:
             response = await self._client.get(
                 self._url,
@@ -183,6 +212,8 @@ class ModelGatewayReadiness:
         except ValueError:
             payload = None
         state = classify_readiness_response(response.status_code, payload)
+        if require_verified and state == "ready" and not is_verified_ready(response.status_code, payload):
+            state = "unknown"
         LOGGER.info("model_gateway_readiness outcome=%s status=%s", state, response.status_code)
         return state
 

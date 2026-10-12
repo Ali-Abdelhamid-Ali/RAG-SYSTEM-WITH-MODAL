@@ -205,6 +205,65 @@ def test_a_question_arriving_cold_waits_for_the_model_instead_of_failing(db, sta
     assert outcome.get("terminal") is not None
 
 
+def test_a_ready_gateway_whose_upstream_still_refuses_defers_the_first_retrieval_and_delivers(db, start_api):
+    """M13 T4: /readyz said ready, the first two query embeddings met a gateway 502.
+
+    Measured on 2026-10-12: the first question after idle failed
+    ``library_context_unavailable``.  Within the cold-start budget it now
+    waits, with no provider rejection counted and no answer call made, and is
+    delivered once the upstream serves.
+    """
+
+    api = start_api("native+library", workers=True, env={
+        "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "60", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",
+    })
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    j.submit_document(ctx)
+    api.settle()
+    gateway = api.world.gateway
+    start = _units()
+    embeddings_before = len(gateway.embedding_inputs)
+    gateway.embedding_failure_script = [502, 502]
+
+    message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
+
+    assert outcome["status"] == "delivered", outcome
+    assert gateway.embedding_failure_script == []
+    with api.app.state.raven_chat_session_factory() as session:
+        state, failure, rejections = session.execute(text(
+            "SELECT state, failure_kind, pre_dispatch_retry_count FROM rag_chat_jobs"
+            " WHERE question_message_id = :m AND kind = 'answer'"
+        ), {"m": message_id}).one()
+    assert (state, failure, rejections) == ("delivered", None, 0)
+    # No extra paid call: the two refused query embeddings and the one that
+    # was served, then one answer (and the conversation's title).
+    assert len(gateway.embedding_inputs) - embeddings_before == 3
+    spent = _delta(_units(), start)
+    assert spent["answer"] == 1 and spent["embedding"] == 3, spent
+    assert FAILURE_NOTICE_LIBRARY not in [d["reply"] for d in api.world.bridge.deliveries]
+
+
+def test_a_cold_upstream_beyond_the_budget_still_fails_as_before(db, start_api):
+    api = start_api("native+library", workers=True, env={"RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "0"})
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    j.submit_document(ctx)
+    api.settle()
+    api.world.gateway.embedding_failure_script = [502]
+    start = _units()
+
+    message_id, outcome = _ask(ctx, "What does my note say about diuretics?", selection=True)
+
+    assert outcome["status"] == "failed", outcome
+    with api.app.state.raven_chat_session_factory() as session:
+        failure = session.execute(text(
+            "SELECT failure_kind FROM rag_chat_jobs WHERE question_message_id = :m AND kind = 'answer'"
+        ), {"m": message_id}).scalar_one()
+    assert failure == "library_context_unavailable"
+    assert _delta(_units(), start)["answer"] == 0
+
+
 def test_a_cold_start_longer_than_the_budget_proceeds_rather_than_waiting_forever(db, start_api):
     api = start_api("native", workers=True, env={
         "RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS": "1", "RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS": "0.5",

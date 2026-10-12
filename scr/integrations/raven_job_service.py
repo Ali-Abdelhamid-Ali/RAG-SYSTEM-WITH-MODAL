@@ -846,6 +846,17 @@ class NativeRavenJobGenerationHandler:
             raise ValueError("native preview handler is already attached")
         self._preview_dispatcher = dispatcher
 
+    async def _defer_for_cold_upstream(self, job: Any) -> bool:
+        """Hand a cold-upstream retrieval failure to the owning dispatcher.
+
+        The dispatcher owns the cold-start budget and the readiness probe; a
+        handler with no dispatcher attached (isolated tests) never waits.
+        """
+
+        if self._preview_dispatcher is None:
+            return False
+        return await self._preview_dispatcher.defer_for_cold_upstream(job)
+
     def _preview(
         self,
         job: Any,
@@ -1737,6 +1748,10 @@ class NativeRavenJobGenerationHandler:
                     failure_kind="library_context_failure",
                 )
                 self._preview(job, "uncertain", state="uncertain")
+            elif _is_cold_model_upstream_failure(error) and await self._defer_for_cold_upstream(job):
+                # The model upstream is still starting: wait it out within the
+                # cold-start budget instead of failing the first question.
+                pass
             elif _is_transient_library_transport_failure(error):
                 exhausted = await self._reschedule_pre_dispatch(
                     job,
@@ -2802,15 +2817,47 @@ class RavenJobDispatcher:
         480 s), after which the job proceeds and the normal failure paths
         apply; the durable pre-dispatch budget and the native library
         deadline still fence it independently.  A deferral never counts as a
-        provider rejection.  Any other readiness answer -- ready, unknown,
-        unreachable, circuit open -- proceeds immediately, exactly as before.
+        provider rejection.  For a job that has not waited yet, any other
+        readiness answer -- ready, unknown, unreachable, circuit open --
+        proceeds immediately, exactly as before.
+
+        Once a job has waited (a ``starting`` answer here, or a cold upstream
+        failure of its retrieval, ``defer_for_cold_upstream``), only a
+        *verified* ``ready`` lets it proceed within the budget: an unprobed,
+        cached or unparseable 200 is not proof, and the first question after
+        idle once went on to a gateway 502 that way (M13 T4, 2026-10-12).
         """
 
         budget = self._settings.model_cold_start_budget_seconds
         if self._model_readiness is None or budget <= 0 or getattr(job, "kind", None) != "answer":
             return False
-        if await self._model_readiness.state() != "starting":
+        waited_before = job.id in self._cold_start_announced
+        state = await self._model_readiness.state(require_verified=waited_before)
+        if state == "ready" or (state != "starting" and not waited_before):
             return False
+        return await self._reschedule_for_cold_model(job)
+
+    async def defer_for_cold_upstream(self, job: Any) -> bool:
+        """Requeue an answer whose retrieval met a cold model upstream.
+
+        Called by the native handler before any model generation, when the
+        embedding or rerank request failed because the gateway could not
+        reach a ready upstream (``_is_cold_model_upstream_failure``).  Within
+        the cold-start budget, measured from the job's first claim, the job
+        is rescheduled exactly like a ``starting`` readiness answer: no
+        provider rejection is counted and no worker, owner slot or lease is
+        held, and its next claim proceeds only on a verified ``ready``.
+        Returns ``False`` (the caller keeps its normal failure path) when the
+        wait is disabled, the job is not an answer, or the budget is spent.
+        """
+
+        budget = self._settings.model_cold_start_budget_seconds
+        if self._model_readiness is None or budget <= 0 or getattr(job, "kind", None) != "answer":
+            return False
+        return await self._reschedule_for_cold_model(job)
+
+    async def _reschedule_for_cold_model(self, job: Any) -> bool:
+        budget = self._settings.model_cold_start_budget_seconds
         first_claim = getattr(job, "first_pre_dispatch_at", None)
         now = datetime.now(timezone.utc)
         if isinstance(first_claim, datetime):
@@ -3521,6 +3568,46 @@ def _safe_failure_kind(error: BaseException) -> str:
     # can contain student content or an upstream address.
     name = type(error).__name__.lower()
     return (name[:60] or "runtime_failure")
+
+
+#: Gateway answers that mean its model upstream is not serving yet: 502
+#: unreachable, 503 not ready (marked ``not-dispatched`` or not), 504 not
+#: ready before the gateway's retry deadline (``scr/gpu_modal/gateway/app.py``
+#: ``_failure_reason``).
+COLD_MODEL_GATEWAY_STATUSES = frozenset({502, 503, 504})
+#: ``scr.stores.embeddings.gateway_admission.GATEWAY_STATUS_ATTRIBUTE``, read
+#: by name: ``answering`` may not import the gateway clients' module.
+_GATEWAY_STATUS_ATTRIBUTE = "gateway_status_code"
+
+
+def _is_cold_model_upstream_failure(error: LibraryRetrievalUnavailable) -> bool:
+    """Return true when retrieval failed because the model upstream is not up.
+
+    Two causes qualify: a connection that never opened
+    (``httpx.ConnectError``, so nothing was sent), and a gateway answer of
+    502/503/504, which the embedding and rerank clients record on their error
+    as ``gateway_status_code``.  The chain is followed through ``__cause__``
+    and, where a wrapper raised ``from None`` (the reranker), through the
+    suppressed ``__context__``.  Anything else -- a malformed response,
+    a configuration or provenance error, a read timeout -- keeps its
+    existing path.
+    """
+
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, httpx.ConnectError):
+            return True
+        if getattr(current, _GATEWAY_STATUS_ATTRIBUTE, None) in COLD_MODEL_GATEWAY_STATUSES:
+            return True
+        if current.__cause__ is not None:
+            current = current.__cause__
+        elif current.__suppress_context__:
+            current = current.__context__
+        else:
+            current = None
+    return False
 
 
 def _is_transient_library_transport_failure(error: LibraryRetrievalUnavailable) -> bool:

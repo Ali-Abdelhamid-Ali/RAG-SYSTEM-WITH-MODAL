@@ -4848,9 +4848,11 @@ class _Readiness:
     def __init__(self, *states: str) -> None:
         self.states = list(states)
         self.calls = 0
+        self.require_verified: list[bool] = []
 
-    async def state(self) -> str:
+    async def state(self, *, require_verified: bool = False) -> str:
         self.calls += 1
+        self.require_verified.append(require_verified)
         return self.states.pop(0) if self.states else "ready"
 
 
@@ -4963,6 +4965,311 @@ def test_runtime_settings_refuse_a_cold_budget_that_would_eat_the_pre_dispatch_b
     monkeypatch.delenv("RAVEN_JOB_MAX_PRE_DISPATCH_ELAPSED_SECONDS")
     monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS")
     assert RavenJobRuntimeSettings.from_environment().model_cold_start_budget_seconds == 360.0
+
+
+def test_a_job_that_waited_proceeds_only_on_a_verified_ready() -> None:
+    """After one cold wait, an unknown or unprobed answer is not proof (M13 T4)."""
+    readiness = _Readiness("starting", "unknown", "unavailable", "ready")
+    dispatcher, calls, previews = _cold_dispatcher(readiness)
+    job = _cold_job()
+
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # starting
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # unknown: still waiting
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True   # circuit open: still waiting
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False  # verified ready
+    # The first claim asks the ordinary question; every later one demands proof.
+    assert readiness.require_verified == [False, True, True, True]
+    assert [kwargs["failure_kind"] for _, kwargs in calls] == ["model_cold_start"] * 3
+    assert all(kwargs["counts_as_provider_rejection"] is False for _, kwargs in calls)
+    assert previews == [("snapshot", "starting")]
+
+
+def test_a_job_that_waited_still_proceeds_once_the_budget_is_spent() -> None:
+    readiness = _Readiness("starting", "unknown")
+    dispatcher, calls, _ = _cold_dispatcher(readiness)
+    job = _cold_job(waited_seconds=10.0)
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is True
+    from datetime import UTC, datetime, timedelta
+    job.first_pre_dispatch_at = datetime.now(UTC) - timedelta(seconds=361.0)
+    assert asyncio.run(dispatcher._defer_for_cold_model(job)) is False
+    assert len(calls) == 1
+
+
+def _hybrid_gateway_error(status: int, *, marked: bool = False) -> BaseException:
+    """The real hybrid client's error for one gateway answer of ``status``."""
+    import json
+
+    import httpx
+    from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
+
+    headers = {"X-RAG-Dispatch-State": "not-dispatched", "Retry-After": "2"} if marked else {}
+    client = httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(status, json={"error": "x"}, headers=headers, request=request)
+    ))
+    provider = ModalBGEHybridEmbeddingProvider(http_client=client)
+    provider.gateway_url = "https://gateway.example"
+    provider._gateway_request = lambda payload: (  # type: ignore[method-assign]
+        json.dumps(payload, separators=(",", ":")).encode(), {"content-type": "application/json"}
+    )
+    try:
+        provider.embed_texts_with_provenance(["question"], timeout_seconds=5)
+    except Exception as error:  # noqa: BLE001 - the error is the subject
+        return error
+    finally:
+        client.close()
+    raise AssertionError("the gateway failure did not raise")
+
+
+def _wrapped(cause: BaseException, *, suppress: bool = False):
+    """Wrap ``cause`` the way ``retrieval_context`` does (``from None`` for rerank)."""
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+
+    try:
+        try:
+            raise cause
+        except BaseException:
+            if suppress:
+                raise LibraryRetrievalUnavailable("library reranker unavailable") from None
+            raise LibraryRetrievalUnavailable("library retrieval is unavailable") from cause
+    except LibraryRetrievalUnavailable as error:
+        return error
+
+
+@pytest.mark.parametrize(("status", "marked"), [(502, False), (503, False), (503, True), (504, False)])
+def test_a_gateway_502_503_504_from_the_real_embedding_client_is_a_cold_upstream(monkeypatch, status, marked) -> None:
+    import scr.integrations.raven_job_service as jobs
+    from scr.model_cost_ledger import LEDGER_PATH_ENV
+
+    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+    assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status, marked=marked))) is True
+
+
+@pytest.mark.parametrize("status", [400, 401, 429, 500])
+def test_other_gateway_statuses_keep_their_existing_path(monkeypatch, status) -> None:
+    import scr.integrations.raven_job_service as jobs
+    from scr.model_cost_ledger import LEDGER_PATH_ENV
+
+    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+    assert jobs._is_cold_model_upstream_failure(_wrapped(_hybrid_gateway_error(status))) is False
+
+
+def test_a_reranker_502_is_a_cold_upstream_even_behind_a_from_none_wrapper(monkeypatch) -> None:
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+    from scr.model_cost_ledger import LEDGER_PATH_ENV
+    from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
+
+    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
+    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
+    signing = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="api.internal:8080",
+        keys=(ServiceKey("api-gateway", ServicePurpose.GATEWAY, "raven.localhost", b"g" * 32),),
+        replay_redis_url="redis://replay:6379/0", allow_insecure_same_host_http=True,
+    )
+
+    def failure(status: int) -> BaseException:
+        http = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(status, json={})))
+        try:
+            ModalBGEReranker(http_client=http, service_auth_settings=signing).score("q", ["d"])
+        except Exception as error:  # noqa: BLE001 - the error is the subject
+            return error
+        finally:
+            http.close()
+        raise AssertionError("the gateway failure did not raise")
+
+    assert jobs._is_cold_model_upstream_failure(_wrapped(failure(502), suppress=True)) is True
+    assert jobs._is_cold_model_upstream_failure(_wrapped(failure(500), suppress=True)) is False
+
+
+def test_only_a_connect_error_among_transport_failures_is_a_cold_upstream() -> None:
+    import httpx
+    import scr.integrations.raven_job_service as jobs
+
+    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ConnectError("refused"))) is True
+    assert jobs._is_cold_model_upstream_failure(_wrapped(httpx.ReadTimeout("slow"))) is False
+    assert jobs._is_cold_model_upstream_failure(_wrapped(ValueError("bad provenance"))) is False
+    # An implicit context (an unrelated error raised while handling another)
+    # is not followed: only ``__cause__`` and a suppressed ``from None``.
+    from scr.stores.library.retrieval_context import LibraryRetrievalUnavailable
+    try:
+        try:
+            raise httpx.ConnectError("refused")
+        except httpx.ConnectError:
+            raise LibraryRetrievalUnavailable("native library selection digest is invalid")
+    except LibraryRetrievalUnavailable as error:
+        assert jobs._is_cold_model_upstream_failure(error) is False
+
+
+def _cold_upstream_world(monkeypatch, *, failures: int, readiness, waited_seconds: float = 10.0):
+    """One answer job whose first ``failures`` retrievals meet a gateway 502."""
+    from datetime import UTC, datetime, timedelta
+
+    import scr.integrations.raven_job_service as jobs
+    from scr.DB.crud.jobs import PreDispatchRescheduleResult
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_chat_service import ModelAnswer
+    from scr.integrations.raven_native_source import VerifiedRavenSource
+    from scr.stores.library.retrieval_context import (
+        LibraryRetrievalUnavailable, LibrarySelection, PreparedNativeLibraryContext,
+        RetrievalDecision, SourceGroundedPrompt,
+    )
+
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    source = VerifiedRavenSource(
+        owner_user_id="student-a", assigned_bot_id="bot-a", site="raven.localhost",
+        conversation_channel_id="thread-a", message_channel_id="thread-a", source_title=None,
+        channel_created_at=now, channel_last_activity_at=now, last_activity_is_creation_fallback=False,
+        message_id="library-cold-upstream", content="question", message_created_at=now,
+        role="user", source_key="c" * 64, source_revision=1,
+    )
+    selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+    prepared = PreparedNativeLibraryContext(
+        decision=RetrievalDecision(LibrarySelection(selection.course_ref), (), "not_configured", False),
+        prompt=SourceGroundedPrompt(
+            messages=(("system", "source policy"), ("user", source.content)),
+            sources=(), max_answer_tokens=2_000, language="en",
+        ),
+        no_context_answer=None, query=source.content,
+    )
+
+    class History:
+        def history_through_source(self, **_kwargs):
+            return (source,)
+
+    class Lease:
+        async def assert_held(self): return None
+        async def release(self): return None
+
+    class Leases:
+        async def acquire(self, **_kwargs): return Lease()
+
+    class Context:
+        # One ``prepare`` is one query embedding: the paid retrieval call.
+        embeddings = 0
+
+        def prepare(self, **_kwargs):
+            self.embeddings += 1
+            if self.embeddings <= failures:
+                raise _wrapped(_hybrid_gateway_error(502))
+            return prepared
+
+    generated: list[object] = []
+
+    async def generate(_llm, *, messages, **_kwargs):
+        generated.append(messages)
+        return ModelAnswer(text="one answer")
+
+    from scr.model_cost_ledger import LEDGER_PATH_ENV
+    monkeypatch.delenv(LEDGER_PATH_ENV, raising=False)
+    monkeypatch.setattr(jobs, "_generate_with_telemetry", generate)
+    context = Context()
+    handler = jobs.NativeRavenJobGenerationHandler(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(
+            _leases=Leases(), _memory=SQLChatMemoryOrchestrator(token_budget=6_000), _llm=object(),
+            _settings=SimpleNamespace(history_limit=20, request_timeout_seconds=60, medmo_model="medmo-test"),
+        ),
+        history_provider=History(), native_store_factory=lambda: SimpleNamespace(),
+        library_context_assembler=context,
+    )
+    handler._load_native_memory = lambda **_kwargs: SimpleNamespace(
+        summary=None, summary_watermark_message_id=None, facts=(),
+    )
+    dispatcher = RavenJobDispatcher(
+        session_factory=lambda: None,
+        chat_service=SimpleNamespace(_llm=object()),
+        delivery_client=SimpleNamespace(),
+        settings=RavenJobRuntimeSettings(model_cold_start_budget_seconds=360.0, model_cold_start_poll_seconds=5.0),
+        native_worker_store_factory=lambda: SimpleNamespace(),
+        native_generation_handler=handler,
+        native_only=True,
+        model_readiness=readiness,
+    )
+    handler.attach_preview_dispatcher(dispatcher)
+    calls: list[tuple[str, dict]] = []
+    persisted: list[dict] = []
+    previews: list[tuple[str, str | None]] = []
+
+    async def repo_call(method, **kwargs):
+        calls.append((method, kwargs))
+        if method in {"fail_pre_dispatch_if_budget_exhausted", "fail_native_library_pre_dispatch_if_deadline_exhausted"}:
+            return False
+        if method == "reschedule_pre_dispatch":
+            return PreDispatchRescheduleResult.REQUEUED
+        return None
+
+    async def native_call(method, **kwargs):
+        if method == "reconcile_native_persisted_answer":
+            return False
+        if method == "persist_native_answer_if_fenced":
+            persisted.append(kwargs)
+            return None
+        raise AssertionError(method)
+
+    handler._repo_call = repo_call
+    handler._native_call = native_call
+    dispatcher._repo_call = repo_call  # type: ignore[method-assign]
+    dispatcher._schedule_job_preview = lambda job, event, **kwargs: previews.append((event, kwargs.get("state")))  # type: ignore[method-assign]
+    job = SimpleNamespace(
+        id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest,
+        question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site,
+        channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1,
+        rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest,
+        rag_library_selection_version=1,
+        first_pre_dispatch_at=datetime.now(UTC) - timedelta(seconds=waited_seconds),
+    )
+    return SimpleNamespace(
+        dispatcher=dispatcher, job=job, calls=calls, persisted=persisted, previews=previews,
+        generated=generated, context=context,
+    )
+
+
+def test_a_ready_gateway_whose_upstream_still_answers_502_defers_the_answer_and_delivers_it_later(monkeypatch) -> None:
+    """M13 T4: the gateway says ready, the upstream refuses twice, the student still gets the answer."""
+    world = _cold_upstream_world(monkeypatch, failures=2, readiness=_Readiness())
+
+    for fence in (1, 2, 3):  # three durable claims
+        world.job.lease_fence = fence
+        asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
+
+    reschedules = [kwargs for method, kwargs in world.calls if method == "reschedule_pre_dispatch"]
+    assert [(kwargs["lease_fence"], kwargs["failure_kind"], kwargs["counts_as_provider_rejection"]) for kwargs in reschedules] == [
+        (1, "model_cold_start", False), (2, "model_cold_start", False),
+    ]
+    assert all(0 < kwargs["delay_seconds"] <= 5.0 for kwargs in reschedules)
+    assert not any(method == "fail_pre_dispatch" for method, _ in world.calls)
+    assert [method for method, _ in world.calls].count("mark_generation_started") == 1
+    # No extra paid call: one query embedding per claim (two refused by the
+    # gateway, one served), and exactly one answer generation.
+    assert world.context.embeddings == 3
+    assert len(world.generated) == 1 and len(world.persisted) == 1
+    assert world.previews.count(("snapshot", "starting")) == 1
+    assert ("failed", "failed") not in world.previews
+    assert world.dispatcher._active_owners == set()
+
+
+def test_a_cold_upstream_outside_the_budget_fails_as_before(monkeypatch) -> None:
+    world = _cold_upstream_world(monkeypatch, failures=1, readiness=_Readiness(), waited_seconds=361.0)
+
+    asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
+
+    assert [method for method, _ in world.calls if not method.endswith("_exhausted")] == ["fail_pre_dispatch"]
+    assert world.calls[-1][1]["failure_kind"] == "library_context_unavailable"
+    assert world.context.embeddings == 1 and world.generated == []
+    assert ("failed", "failed") in world.previews
+
+
+def test_a_cold_upstream_with_the_wait_disabled_fails_as_before(monkeypatch) -> None:
+    world = _cold_upstream_world(monkeypatch, failures=1, readiness=None)
+
+    asyncio.run(world.dispatcher._run_claimed_generation_in_span(world.job))
+
+    assert world.calls[-1] == (
+        "fail_pre_dispatch",
+        {"job_id": world.job.id, "lease_fence": 1, "failure_kind": "library_context_unavailable"},
+    )
+    assert world.generated == []
 
 
 # Every failure kind a native answer can end ``failed`` with (dispatcher and

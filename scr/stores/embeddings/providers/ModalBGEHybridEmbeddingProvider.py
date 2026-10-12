@@ -22,7 +22,11 @@ from scr.shared.service_auth import (
 )
 from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION
 
-from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch, refusal_before_dispatch
+from scr.stores.embeddings.gateway_admission import (
+    GatewayRefusedBeforeDispatch,
+    refusal_before_dispatch,
+    with_gateway_status,
+)
 from scr.stores.embeddings.batching import (
     MAX_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
     EmbeddingBatchInvalid,
@@ -293,12 +297,15 @@ class ModalBGEHybridEmbeddingProvider:
             if response.status_code != 200:
                 refusal = refusal_before_dispatch(response.status_code, response.headers)
                 if refusal is not None:
-                    raise HybridEmbeddingNotDispatched(
+                    raise with_gateway_status(HybridEmbeddingNotDispatched(
                         f"hybrid gateway refused before dispatch with status {response.status_code}",
                         status_code=refusal[0],
                         retry_after_seconds=refusal[1],
-                    )
-                raise HybridEmbeddingUnavailable(f"hybrid gateway request failed with status {response.status_code}")
+                    ), response.status_code)
+                raise with_gateway_status(
+                    HybridEmbeddingUnavailable(f"hybrid gateway request failed with status {response.status_code}"),
+                    response.status_code,
+                )
             payload = response.json()
             if (
                 not isinstance(payload, dict)

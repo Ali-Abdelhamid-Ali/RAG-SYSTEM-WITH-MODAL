@@ -132,6 +132,48 @@ def test_a_non_json_answer_is_classified_by_status_only() -> None:
     assert asyncio.run(scenario()) == "ready"
 
 
+_VERIFIED = {"status": "ready", "verified": True, "pools": {POOL: {"upstream": "ready", "circuit": "closed"}}}
+
+
+@pytest.mark.parametrize(("status", "payload", "expected"), [
+    (200, _VERIFIED, True),
+    (200, {**_VERIFIED, "verified": False}, False),
+    (200, {**_VERIFIED, "verified": "true"}, False),
+    (200, {"status": "ready", "verified": True, "pools": {POOL: {"upstream": "unverified"}}}, False),
+    (200, {"status": "ready", "verified": True, "pools": {}}, False),
+    (200, {"status": "ready", "verified": True, "pools": {POOL: "ready"}}, False),
+    (200, {"status": "ready", "pools": {POOL: {"upstream": "ready"}}}, False),
+    (200, None, False),
+    (503, {**_VERIFIED, "status": "not_ready"}, False),
+])
+def test_only_a_probed_all_ready_answer_is_verified(status, payload, expected) -> None:
+    assert readiness_module.is_verified_ready(status, payload) is expected
+
+
+@pytest.mark.parametrize(("response", "plain", "strict"), [
+    (httpx.Response(200, json=_VERIFIED), "ready", "ready"),
+    (httpx.Response(200, json={**_VERIFIED, "verified": False}), "ready", "unknown"),
+    (httpx.Response(200, content=b"<html>ok</html>"), "ready", "unknown"),
+    (httpx.Response(503, json=_pools("not_ready")), "starting", "starting"),
+])
+def test_a_caller_that_saw_the_model_cold_can_demand_a_verified_ready(response, plain, strict) -> None:
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return response
+
+    async def scenario(require_verified: bool) -> str:
+        probe = ModelGatewayReadiness(
+            gateway_url="http://gateway.internal:8000",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        )
+        try:
+            return await probe.state(require_verified=require_verified)
+        finally:
+            await probe.close()
+
+    assert asyncio.run(scenario(False)) == plain
+    assert asyncio.run(scenario(True)) == strict
+
+
 def test_cold_start_settings_have_defaults_bounds_and_an_off_switch(monkeypatch) -> None:
     monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_BUDGET_SECONDS", raising=False)
     monkeypatch.delenv("RAVEN_JOB_MODEL_COLD_START_POLL_SECONDS", raising=False)
