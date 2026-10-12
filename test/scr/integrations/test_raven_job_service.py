@@ -1823,7 +1823,7 @@ def test_dispatcher_process_sets_fixed_observability_identity_before_native_bran
 
     identities: list[dict[str, str]] = []
 
-    async def native_runner() -> None:
+    async def native_runner(**_trace_ports) -> None:  # M8.1: the entry point forwards the trace ports
         return None
 
     monkeypatch.setenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", "true")

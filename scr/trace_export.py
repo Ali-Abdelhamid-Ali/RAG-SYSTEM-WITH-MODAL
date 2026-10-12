@@ -14,10 +14,18 @@ records durably (plan rule ق-د: extend, do not build a second path):
   scores);
 * ``feedback``    -- the student's rating, when one exists.
 
-Per-stage durations (embedding, dense, sparse, RRF, rerank, prompt build) are
-**not** stored anywhere durable today -- they exist only as log stage timings
--- so no node is invented for them.  See
-``docs/implementation/p11-raw-business-events-proposal-20261006.md``.
+Per-stage durations (embedding, Qdrant search, rerank, retrieval, delivery)
+are **not** stored anywhere durable -- they exist only as the safe
+``stage_end``/``stage_failure`` metric events.  M8.1 (2026-10-12) taps those
+events in the same process (:class:`JobTraceFactBuffer`, registered on
+``scr.operational_metrics`` only while a bounded sink runs) and adds the
+stage spans ``retrieval`` (with ``embedding``, ``qdrant_search``, ``rerank``,
+``neighbor_lookup`` beneath it), ``prompt_build`` and ``delivery``.  A stage
+the process did not observe (another worker, a restart) is simply absent: no
+node is invented.  The search query and rewrite text are captured the same
+way, because neither is stored; everything else comes from the database.
+Tracing is a mirror of the database, never a replacement: nothing here
+writes, and no database write was removed for it.
 
 The local database is the source of truth; an exporter is a mirror for viewing
 (plan P11 "موضع الحقيقة").  A lost trace is acceptable; a delayed student
@@ -36,31 +44,33 @@ Tracing is off unless ``RAG_TRACE_EXPORT_ENABLED=true``.  While it is off,
 :func:`job_trace_sink_from_environment` returns :data:`NULL_JOB_TRACE_SINK` and
 calls neither factory, so **no exporter and no loader is ever constructed**.
 
-No exporter backend ships yet
------------------------------
-``langsmith`` is present only *transitively* (``langchain-core==1.6.6``
-requires ``langsmith>=0.3.45,<1.0.0``; the dev venv resolved ``0.14.4``) and is
-pinned in no ``requirements-*.txt``.  Adding it is a dependency decision, and
-the cloud-versus-self-hosted choice is a user decision (plan "القرار الوحيد
-المطلوب").  So the production entry point passes no exporter factory, and
-``RAG_TRACE_EXPORT_ENABLED=true`` refuses startup with a message saying so.
-The :class:`TraceExporter` protocol is the whole contract a backend must meet,
-and it can only ever be handed a :class:`~scr.trace_redaction.RedactedTrace`.
+The exporter backend (M8.1, 2026-10-12)
+--------------------------------------
+``scr/trace_langsmith.py`` is the one backend: the LangSmith SDK, pinned in
+``requirements-api.txt``.  The composition root passes it, with the database
+loader, to the dispatcher; the library worker composes it for ingestion
+traces (:class:`BoundedIngestionTraceSink`).  A process that is handed no
+exporter or no loader still refuses ``RAG_TRACE_EXPORT_ENABLED=true``.  The
+:class:`TraceExporter` protocol is the whole contract a backend must meet, and
+it can only ever be handed a :class:`~scr.trace_redaction.RedactedTrace`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, field
-from datetime import datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 import hashlib
 from queue import Empty, Full, Queue
+import threading
 import time
 from typing import Protocol, runtime_checkable
 from uuid import UUID
 
+from scr.operational_metrics import add_safe_event_observer, remove_safe_event_observer
 from scr.trace_redaction import (
     RawSpan,
     RawTrace,
@@ -79,6 +89,22 @@ _POLL_SECONDS = 0.5
 # Recorded facts.  A loader fills these from the tables that already exist;
 # every field maps to a column named in its comment.
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StageTimingFact:
+    """One stage the process observed for a job (a safe ``stage_end`` event).
+
+    ``stage`` is already a trace span name (``retrieval``, ``embedding``,
+    ``qdrant_search``, ``rerank``, ``neighbor_lookup``, ``delivery`` for an
+    answer; ``extraction``, ``embeddings``, ``qdrant_upsert``, ``publish`` for
+    an ingestion).  Times are UTC wall clock.
+    """
+
+    stage: str
+    started_at: datetime
+    ended_at: datetime
+    outcome: str = "success"
 
 
 @dataclass(frozen=True)
@@ -123,6 +149,16 @@ class EvidenceFact:
     reranker_score: float | None = None
     score_basis: str | None = None
     recorded_at: datetime | None = None
+    # M8.1 -- ``retrieval_results.cited`` and the chunk the row points at.
+    cited: bool | None = None
+    chunk_index: int | None = None
+    pages: tuple[int, ...] | None = None
+    # The exact chunk text from ``rag_library_versions.extraction_manifest``,
+    # the resource title and the version's file name -- ``full`` mode only.
+    chunk_text: str | None = field(default=None, repr=False)
+    text_origin: str | None = None
+    source_title: str | None = field(default=None, repr=False)
+    source_name: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -166,6 +202,13 @@ class JobTraceRecord:
     model_runs: tuple[ModelRunFact, ...] = ()
     evidence: tuple[EvidenceFact, ...] = ()
     feedback: FeedbackFact | None = None
+    # M8.1.  ``query_rewrite_status`` is ``answer_decision_json.query_status``;
+    # the two texts and the stage timings are captured in process (they are
+    # stored nowhere) -- ``full`` mode carries the texts.
+    query_rewrite_status: str | None = None
+    search_query: str | None = field(default=None, repr=False)
+    rewritten_query: str | None = field(default=None, repr=False)
+    stage_timings: tuple[StageTimingFact, ...] = ()
 
 
 def _span_id(job_id: UUID, *parts: object) -> str:
@@ -217,8 +260,11 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "cited_sentence_count": record.cited_sentence_count,
                 "answer_sentence_count": record.answer_sentence_count,
                 "rated": record.feedback is not None and record.feedback.feedback is not None,
+                "query_rewrite_status": record.query_rewrite_status,
                 "question_text": record.question_text,
                 "answer_text": record.answer_text,
+                "search_query": record.search_query,
+                "rewritten_query": record.rewritten_query,
             },
         )
     ]
@@ -233,6 +279,21 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 attributes={"job_id": record.job_id},
             )
         )
+    stages = _last_stage_by_name(record.stage_timings)
+    retrieval_span: str | None = None
+    retrieval = stages.get("retrieval")
+    if retrieval is not None:
+        retrieval_span = _span_id(record.job_id, "retrieval")
+        spans.append(_stage_span(record.job_id, retrieval, parent=root_id, span_id=retrieval_span, extra={
+            "search_query": record.search_query,
+            "query_rewrite_status": record.query_rewrite_status,
+        }))
+    for name in ("embedding", "qdrant_search", "rerank", "neighbor_lookup"):
+        stage = stages.get(name)
+        if stage is not None:
+            spans.append(_stage_span(
+                record.job_id, stage, parent=retrieval_span or root_id, span_id=_span_id(record.job_id, name),
+            ))
     run_spans: dict[UUID, str] = {}
     for run in sorted(record.model_runs, key=lambda item: (item.started_at is None, item.started_at or datetime.min, str(item.run_id))):
         run_span = _span_id(record.job_id, "model_run", run.run_id)
@@ -265,8 +326,28 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 },
             )
         )
+    answer_run = _answer_run(record.model_runs)
+    if answer_run is not None and answer_run.started_at is not None:
+        prompt_start = answer_run.started_at
+        if retrieval is not None and _not_after(retrieval.ended_at, answer_run.started_at):
+            prompt_start = retrieval.ended_at
+        spans.append(RawSpan(
+            name="prompt_build",
+            span_id=_span_id(record.job_id, "prompt_build"),
+            parent_span_id=root_id,
+            start=prompt_start,
+            end=answer_run.started_at,
+            attributes={
+                "prompt_version": answer_run.prompt_version,
+                "prompt_message_count": len(answer_run.prompt_messages) if answer_run.prompt_messages else None,
+                "prompt_messages": answer_run.prompt_messages,
+            },
+        ))
     for evidence in sorted(record.evidence, key=lambda item: (str(item.model_run_id), item.selected_rank)):
-        parent = run_spans.get(evidence.model_run_id, root_id) if evidence.model_run_id is not None else root_id
+        if retrieval_span is not None:
+            parent = retrieval_span
+        else:
+            parent = run_spans.get(evidence.model_run_id, root_id) if evidence.model_run_id is not None else root_id
         spans.append(
             RawSpan(
                 name="evidence",
@@ -286,9 +367,20 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     "fused_rank_score": evidence.fused_rank_score,
                     "reranker_score": evidence.reranker_score,
                     "score_basis": evidence.score_basis,
+                    "cited": evidence.cited,
+                    "chunk_index": evidence.chunk_index,
+                    "pages": evidence.pages,
+                    "text_origin": evidence.text_origin,
+                    "chunk_text": evidence.chunk_text,
+                    "chunk_characters": len(evidence.chunk_text) if evidence.chunk_text is not None else None,
+                    "source_title": evidence.source_title,
+                    "source_name": evidence.source_name,
                 },
             )
         )
+    delivery = stages.get("delivery")
+    if delivery is not None:
+        spans.append(_stage_span(record.job_id, delivery, parent=root_id, span_id=_span_id(record.job_id, "delivery")))
     if record.feedback is not None:
         spans.append(
             RawSpan(
@@ -301,6 +393,192 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
             )
         )
     return RawTrace(trace_id=_trace_id(record), spans=tuple(spans))
+
+
+def _not_after(first: datetime, second: datetime) -> bool:
+    """``first <= second``; ``False`` when one is naive and the other aware."""
+
+    try:
+        return first <= second
+    except TypeError:
+        return False
+
+
+def _answer_run(runs: tuple[ModelRunFact, ...]) -> ModelRunFact | None:
+    answers = [run for run in runs if run.invocation_kind == "answer"]
+    if not answers:
+        return None
+    return max(answers, key=lambda item: (item.started_at is not None, item.started_at or datetime.min.replace(tzinfo=UTC)))
+
+
+def _last_stage_by_name(stages: tuple[StageTimingFact, ...]) -> dict[str, StageTimingFact]:
+    """The last observed occurrence of each stage (a retry supersedes)."""
+
+    result: dict[str, StageTimingFact] = {}
+    for stage in stages:
+        if isinstance(stage, StageTimingFact):
+            result[stage.stage] = stage
+    return result
+
+
+def _stage_span(
+    job_id: UUID, stage: StageTimingFact, *, parent: str, span_id: str, extra: Mapping[str, object] | None = None,
+) -> RawSpan:
+    duration = max(0, int((stage.ended_at - stage.started_at).total_seconds() * 1000))
+    return RawSpan(
+        name=stage.stage,
+        span_id=span_id,
+        parent_span_id=parent,
+        start=stage.started_at,
+        end=stage.ended_at,
+        attributes={"job_id": job_id, "outcome": stage.outcome, "duration_ms": duration, **(extra or {})},
+    )
+
+
+# ---------------------------------------------------------------------------
+# M8.1: in-process stage timings and the search query, keyed by job id
+# ---------------------------------------------------------------------------
+
+#: ``log_metric`` ``stage`` values that become answer-trace spans.
+_STAGE_SPAN_BY_METRIC: Mapping[str, str] = {
+    "query_embedding": "embedding",
+    "qdrant_query": "qdrant_search",
+    "rerank": "rerank",
+    "neighbor_lookup": "neighbor_lookup",
+    "library_retrieval": "retrieval",
+}
+#: ``job_phase`` values (``raven_job_service._stage_timing``) that do.
+_STAGE_SPAN_BY_JOB_PHASE: Mapping[str, str] = {
+    "delivery_callback": "delivery",
+    "delivery_receipt": "delivery",
+}
+#: Stages whose several events merge into one span (first start, last end).
+_MERGED_STAGES = frozenset({"delivery"})
+_MAX_FACT_JOBS = 2_048
+_MAX_STAGES_PER_JOB = 64
+_MAX_CAPTURED_QUERY_CHARACTERS = 8_192
+
+
+@dataclass
+class _JobFacts:
+    stages: list[StageTimingFact] = field(default_factory=list)
+    search_query: str | None = field(default=None, repr=False)
+    rewritten_query: str | None = field(default=None, repr=False)
+
+    def apply(self, record: JobTraceRecord) -> JobTraceRecord:
+        merged: dict[str, StageTimingFact] = {}
+        ordered: list[StageTimingFact] = []
+        for stage in self.stages:
+            if stage.stage in _MERGED_STAGES and stage.stage in merged:
+                first = merged[stage.stage]
+                combined = StageTimingFact(
+                    stage=stage.stage,
+                    started_at=min(first.started_at, stage.started_at),
+                    ended_at=max(first.ended_at, stage.ended_at),
+                    outcome="failure" if "failure" in {first.outcome, stage.outcome} else stage.outcome,
+                )
+                merged[stage.stage] = combined
+                ordered = [combined if item is first else item for item in ordered]
+                continue
+            merged[stage.stage] = stage
+            ordered.append(stage)
+        return replace(
+            record,
+            stage_timings=tuple(ordered) or record.stage_timings,
+            search_query=self.search_query if self.search_query is not None else record.search_query,
+            rewritten_query=self.rewritten_query if self.rewritten_query is not None else record.rewritten_query,
+        )
+
+
+class JobTraceFactBuffer:
+    """A bounded, thread-safe, in-process side channel keyed by job id.
+
+    It holds only what the database does not: stage timings observed from
+    the safe metric stream and the search query a job actually used.  Old
+    jobs are evicted first; nothing here ever blocks, raises or persists.
+    """
+
+    def __init__(
+        self,
+        *,
+        max_jobs: int = _MAX_FACT_JOBS,
+        max_stages_per_job: int = _MAX_STAGES_PER_JOB,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._max_jobs = max_jobs
+        self._max_stages = max_stages_per_job
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._jobs: OrderedDict[UUID, _JobFacts] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._jobs)
+
+    def _facts_for(self, job_id: UUID) -> _JobFacts:
+        facts = self._jobs.get(job_id)
+        if facts is None:
+            facts = _JobFacts()
+            self._jobs[job_id] = facts
+            while len(self._jobs) > self._max_jobs:
+                self._jobs.popitem(last=False)
+        else:
+            self._jobs.move_to_end(job_id)
+        return facts
+
+    def observe_safe_event(self, payload: Mapping[str, object]) -> None:
+        """A ``scr.operational_metrics`` observer.  Never raises."""
+
+        try:
+            if payload.get("event") not in {"stage_end", "stage_failure"}:
+                return
+            job_id = _job_uuid(payload.get("job_id"))
+            if job_id is None:
+                return
+            stage = payload.get("stage")
+            phase = payload.get("job_phase")
+            name = _STAGE_SPAN_BY_METRIC.get(stage) if isinstance(stage, str) else None
+            if name is None and isinstance(phase, str):
+                name = _STAGE_SPAN_BY_JOB_PHASE.get(phase)
+            if name is None:
+                return
+            duration = payload.get("duration_ms")
+            if isinstance(duration, bool) or not isinstance(duration, int) or duration < 0:
+                return
+            ended = self._clock()
+            outcome = payload.get("outcome")
+            fact = StageTimingFact(
+                stage=name,
+                started_at=ended - timedelta(milliseconds=duration),
+                ended_at=ended,
+                outcome=outcome if outcome in {"success", "failure", "cancelled"} else "success",
+            )
+            with self._lock:
+                facts = self._facts_for(job_id)
+                if len(facts.stages) < self._max_stages:
+                    facts.stages.append(fact)
+        except Exception:
+            return
+
+    def record_retrieval_query(
+        self, job_id: UUID | str, *, search_query: object, query_rewrite_status: object,
+    ) -> None:
+        """Remember the query a job searched with.  Never raises."""
+
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None or not isinstance(search_query, str):
+                return
+            text = search_query[:_MAX_CAPTURED_QUERY_CHARACTERS]
+            with self._lock:
+                facts = self._facts_for(parsed)
+                facts.search_query = text
+                facts.rewritten_query = text if query_rewrite_status == "rewrite_used" else None
+        except Exception:
+            return
+
+    def take(self, job_id: UUID) -> _JobFacts | None:
+        with self._lock:
+            return self._jobs.pop(job_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +601,13 @@ class JobTraceLoader(Protocol):
 
 
 @runtime_checkable
+class SyncTraceExporter(Protocol):
+    """A tracing backend callable from a plain thread (the library worker)."""
+
+    def export_sync(self, trace: RedactedTrace) -> None: ...
+
+
+@runtime_checkable
 class JobTraceSink(Protocol):
     """What the dispatcher calls at job completion.  Must never block or raise."""
 
@@ -335,12 +620,18 @@ class NullTraceExporter:
     async def export(self, trace: RedactedTrace) -> None:
         return None
 
+    def export_sync(self, trace: RedactedTrace) -> None:
+        return None
+
 
 class NullJobTraceSink:
     """The default sink: tracing is disabled, nothing is queued or built."""
 
     def submit_job_completed(self, job_id: UUID | str) -> bool:
         return False
+
+    def record_retrieval_query(self, job_id: UUID | str, *, search_query: object, query_rewrite_status: object) -> None:
+        return None
 
 
 NULL_JOB_TRACE_SINK = NullJobTraceSink()
@@ -397,6 +688,18 @@ class BoundedJobTraceSink:
         # ``put_nowait`` / ``get_nowait`` are ever used, so nothing waits on it.
         self._queue: Queue[tuple[UUID, float]] = Queue(maxsize=capacity)
         self.counters = TraceSinkCounters()
+        #: In-process facts the database does not hold (M8.1).
+        self.facts = JobTraceFactBuffer(max_jobs=max(_MAX_FACT_JOBS, capacity * 4))
+
+    def observe_safe_event(self, payload: Mapping[str, object]) -> None:
+        """Feed one safe metric event to the fact buffer.  Never raises."""
+
+        self.facts.observe_safe_event(payload)
+
+    def record_retrieval_query(self, job_id: UUID | str, *, search_query: object, query_rewrite_status: object) -> None:
+        """Remember the search query one job used.  Never raises or blocks."""
+
+        self.facts.record_retrieval_query(job_id, search_query=search_query, query_rewrite_status=query_rewrite_status)
 
     @property
     def capacity(self) -> int:
@@ -445,10 +748,13 @@ class BoundedJobTraceSink:
         if self._clock() - enqueued_at > self._max_age_seconds:
             self.counters.dropped_stale += 1
             return
+        facts = self.facts.take(job_id)
         record = await asyncio.to_thread(self._loader.load_job_trace, job_id)
         if record is None:
             self.counters.not_found += 1
             return
+        if facts is not None:
+            record = facts.apply(record)
         redacted = self._redactor.redact_trace(build_job_trace(record))
         if redacted is None:
             self.counters.failed += 1
@@ -478,10 +784,13 @@ async def running_job_trace_sink(sink: JobTraceSink) -> AsyncIterator[JobTraceSi
         yield sink
         return
     stop = asyncio.Event()
+    observer = sink.observe_safe_event
+    add_safe_event_observer(observer)
     task = asyncio.create_task(sink.run(stop), name="p11-trace-export")
     try:
         yield sink
     finally:
+        remove_safe_event_observer(observer)
         stop.set()
         task.cancel()
         with suppress(asyncio.CancelledError, Exception):
@@ -503,39 +812,340 @@ def job_trace_sink_from_environment(
     settings = TraceExportSettings.from_environment(environ)
     if not settings.enabled:
         return NULL_JOB_TRACE_SINK
+    require_trace_ports(exporter_factory=exporter_factory, loader_factory=loader_factory, needs_loader=True)
+    assert exporter_factory is not None and loader_factory is not None
+    return job_trace_sink_from_settings(settings, loader=loader_factory(), exporter=exporter_factory(settings))
+
+
+def require_trace_ports(*, exporter_factory: object, loader_factory: object = None, needs_loader: bool) -> None:
+    """Refuse an enabled tracing configuration this process cannot serve."""
+
     if exporter_factory is None:
         raise TraceConfigurationRefused(
-            "RAG_TRACE_EXPORT_ENABLED=true but this build ships no approved trace exporter backend; "
-            "the LangSmith dependency and the cloud/self-hosted choice are pending decisions"
+            "RAG_TRACE_EXPORT_ENABLED=true but no trace exporter backend is composed for this process"
         )
-    if loader_factory is None:
+    if needs_loader and loader_factory is None:
         raise TraceConfigurationRefused(
             "RAG_TRACE_EXPORT_ENABLED=true but no job-trace loader is composed for this process"
         )
+
+
+def job_trace_sink_from_settings(
+    settings: TraceExportSettings, *, loader: JobTraceLoader, exporter: TraceExporter,
+) -> JobTraceSink:
+    """Build the bounded sink from already validated settings and ports."""
+
+    if not settings.enabled:
+        return NULL_JOB_TRACE_SINK
     return BoundedJobTraceSink(
-        loader=loader_factory(),
-        exporter=exporter_factory(settings),
+        loader=loader,
+        exporter=exporter,
         redactor=TraceRedactor.from_settings(settings),
         capacity=settings.queue_capacity,
         max_age_seconds=settings.max_age_seconds,
     )
 
 
+# ---------------------------------------------------------------------------
+# M8.1: library ingestion traces (one per index/reindex job attempt)
+# ---------------------------------------------------------------------------
+
+#: Each ingested chunk's text is cut to this many characters in the trace.
+INGESTION_CHUNK_TEXT_LIMIT = 2_000
+#: At most this many chunk spans per trace; ``chunk_count`` keeps the total.
+MAX_INGESTION_CHUNK_SPANS = 500
+
+
+@dataclass(frozen=True)
+class IngestionChunkFact:
+    """One chunk the worker produced, as it was embedded and upserted."""
+
+    index: int
+    text: str = field(repr=False)
+    characters: int = 0
+    token_count: int | None = None
+    page: int | None = None
+    pages: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class IngestionTraceRecord:
+    """One library index/reindex job attempt, observed by the worker in process."""
+
+    job_id: UUID
+    kind: str
+    resource_id: UUID
+    version_id: UUID
+    scope: str | None = None
+    owner_user_id: str | None = field(default=None, repr=False)
+    index_profile: str | None = None
+    source_kind: str | None = None
+    source_name: str | None = field(default=None, repr=False)
+    source_media_type: str | None = field(default=None, repr=False)
+    traceparent: str | None = None
+    attempts: int | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    outcome: str = "completed"
+    failure_code: str | None = None
+    extracted_characters: int | None = None
+    chunk_count: int | None = None
+    chunks: tuple[IngestionChunkFact, ...] = ()
+    stages: tuple[StageTimingFact, ...] = ()
+
+
+def build_ingestion_trace(record: IngestionTraceRecord) -> RawTrace:
+    """Assemble the unredacted tree for one ingestion attempt.
+
+    ``ingestion_job`` -> ``extraction`` -> ``chunking`` -> one ``chunk`` per
+    chunk (text cut to :data:`INGESTION_CHUNK_TEXT_LIMIT`), then
+    ``embeddings``, ``qdrant_upsert`` and ``publish`` -- each only when the
+    worker observed it.  Chunking runs inside the extraction graph, so its
+    interval is the extraction's.
+    """
+
+    attempt = record.attempts if isinstance(record.attempts, int) else 0
+    root_id = _span_id(record.job_id, "ingestion", attempt)
+    linked = trace_id_from_traceparent(record.traceparent)
+    trace_id = linked or hashlib.sha256(f"m81-ingestion-trace-v1\x1f{record.job_id}".encode("utf-8")).hexdigest()[:32]
+    chunk_total = record.chunk_count if record.chunk_count is not None else len(record.chunks)
+    spans: list[RawSpan] = [
+        RawSpan(
+            name="ingestion_job",
+            span_id=root_id,
+            parent_span_id=None,
+            start=record.started_at,
+            end=record.completed_at,
+            attributes={
+                "job_id": record.job_id,
+                "ingestion_kind": record.kind,
+                "resource_id": record.resource_id,
+                "version_id": record.version_id,
+                "library_scope": record.scope,
+                "student_user_id": record.owner_user_id,
+                "index_profile": record.index_profile,
+                "source_kind": record.source_kind,
+                "source_name": record.source_name,
+                "source_media_type": record.source_media_type,
+                "ingestion_outcome": record.outcome,
+                "ingestion_failure_code": record.failure_code,
+                "attempts": record.attempts,
+                "chunk_count": chunk_total,
+                "extracted_characters": record.extracted_characters,
+            },
+        )
+    ]
+    stages = _last_stage_by_name(record.stages)
+    extraction = stages.get("extraction")
+    extraction_span = None
+    if extraction is not None:
+        extraction_span = _span_id(record.job_id, "ingestion", attempt, "extraction")
+        spans.append(_stage_span(record.job_id, extraction, parent=root_id, span_id=extraction_span, extra={
+            "extracted_characters": record.extracted_characters,
+        }))
+    if record.chunks:
+        chunking_span = _span_id(record.job_id, "ingestion", attempt, "chunking")
+        spans.append(RawSpan(
+            name="chunking",
+            span_id=chunking_span,
+            parent_span_id=extraction_span or root_id,
+            start=extraction.started_at if extraction is not None else record.started_at,
+            end=extraction.ended_at if extraction is not None else record.started_at,
+            attributes={"job_id": record.job_id, "chunk_count": chunk_total},
+        ))
+        for chunk in record.chunks[:MAX_INGESTION_CHUNK_SPANS]:
+            spans.append(RawSpan(
+                name="chunk",
+                span_id=_span_id(record.job_id, "ingestion", attempt, "chunk", chunk.index),
+                parent_span_id=chunking_span,
+                start=extraction.ended_at if extraction is not None else record.started_at,
+                end=extraction.ended_at if extraction is not None else record.started_at,
+                attributes={
+                    "chunk_index": chunk.index,
+                    "chunk_characters": chunk.characters,
+                    "token_count": chunk.token_count,
+                    "page": chunk.page,
+                    "pages": chunk.pages,
+                    "chunk_text": chunk.text[:INGESTION_CHUNK_TEXT_LIMIT],
+                },
+            ))
+    for name in ("embeddings", "qdrant_upsert", "publish"):
+        stage = stages.get(name)
+        if stage is not None:
+            spans.append(_stage_span(
+                record.job_id, stage, parent=root_id, span_id=_span_id(record.job_id, "ingestion", attempt, name),
+                extra={"chunk_count": chunk_total} if name != "publish" else None,
+            ))
+    return RawTrace(trace_id=trace_id, spans=tuple(spans))
+
+
+class NullIngestionTraceSink:
+    """Ingestion tracing is disabled: nothing is collected, queued or built."""
+
+    enabled = False
+
+    def submit_ingestion(self, record: IngestionTraceRecord) -> bool:
+        return False
+
+    def close(self) -> None:
+        return None
+
+
+NULL_INGESTION_TRACE_SINK = NullIngestionTraceSink()
+
+
+class BoundedIngestionTraceSink:
+    """A bounded, drop-when-full queue drained by one daemon thread.
+
+    The library worker is synchronous, so the drain is a thread, not a task.
+    :meth:`submit_ingestion` is one ``put_nowait``; building, redaction and
+    export happen on the thread, and a failure there is counted, never raised.
+    """
+
+    enabled = True
+
+    def __init__(
+        self,
+        *,
+        exporter: SyncTraceExporter,
+        redactor: TraceRedactor,
+        capacity: int,
+        poll_seconds: float = _POLL_SECONDS,
+    ) -> None:
+        if not isinstance(capacity, int) or isinstance(capacity, bool) or capacity < 1:
+            raise ValueError("trace queue capacity must be a positive integer")
+        self._exporter = exporter
+        self._redactor = redactor
+        self._capacity = capacity
+        self._poll_seconds = poll_seconds
+        self._queue: Queue[IngestionTraceRecord] = Queue(maxsize=capacity)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.counters = TraceSinkCounters()
+
+    @property
+    def capacity(self) -> int:
+        return self._capacity
+
+    def pending(self) -> int:
+        return self._queue.qsize()
+
+    def submit_ingestion(self, record: IngestionTraceRecord) -> bool:
+        """Queue one finished attempt.  ``False`` means it was dropped.  Never raises."""
+
+        try:
+            if not isinstance(record, IngestionTraceRecord):
+                self.counters.dropped_invalid += 1
+                return False
+            self._queue.put_nowait(record)
+        except Full:
+            self.counters.dropped_full += 1
+            return False
+        except Exception:
+            self.counters.dropped_invalid += 1
+            return False
+        self.counters.submitted += 1
+        return True
+
+    def drain_once(self) -> int:
+        """Export what is queued now (at most ``capacity`` items).  Never raises."""
+
+        processed = 0
+        for _ in range(self._capacity):
+            try:
+                record = self._queue.get_nowait()
+            except Empty:
+                break
+            processed += 1
+            try:
+                redacted = self._redactor.redact_trace(build_ingestion_trace(record))
+                if redacted is None:
+                    self.counters.failed += 1
+                    continue
+                self._exporter.export_sync(redacted)
+                self.counters.exported += 1
+            except Exception:
+                self.counters.failed += 1
+        return processed
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="m81-ingestion-trace-export", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            if self.drain_once():
+                continue
+            self._stop.wait(self._poll_seconds)
+
+    def close(self, *, timeout: float = 2.0) -> None:
+        """Stop the drain thread; whatever is still queued is dropped."""
+
+        self._stop.set()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=timeout)
+        closer = getattr(self._exporter, "close", None)
+        if callable(closer):
+            with suppress(Exception):
+                closer()
+
+
+def ingestion_trace_sink_from_environment(
+    *,
+    exporter_factory: Callable[[TraceExportSettings], SyncTraceExporter] | None,
+    environ: Mapping[str, str] | None = None,
+) -> NullIngestionTraceSink | BoundedIngestionTraceSink:
+    """Compose the worker's ingestion-trace sink, or refuse to start.
+
+    Disabled (the default): the null sink, and the factory is never called.
+    """
+
+    settings = TraceExportSettings.from_environment(environ)
+    if not settings.enabled:
+        return NULL_INGESTION_TRACE_SINK
+    require_trace_ports(exporter_factory=exporter_factory, needs_loader=False)
+    assert exporter_factory is not None
+    sink = BoundedIngestionTraceSink(
+        exporter=exporter_factory(settings),
+        redactor=TraceRedactor.from_settings(settings),
+        capacity=settings.queue_capacity,
+    )
+    sink.start()
+    return sink
+
+
 __all__ = [
+    "BoundedIngestionTraceSink",
     "BoundedJobTraceSink",
     "EvidenceFact",
     "FeedbackFact",
+    "INGESTION_CHUNK_TEXT_LIMIT",
+    "IngestionChunkFact",
+    "IngestionTraceRecord",
+    "JobTraceFactBuffer",
     "JobTraceLoader",
     "JobTraceRecord",
     "JobTraceSink",
+    "MAX_INGESTION_CHUNK_SPANS",
     "ModelRunFact",
+    "NULL_INGESTION_TRACE_SINK",
     "NULL_JOB_TRACE_SINK",
+    "NullIngestionTraceSink",
     "NullJobTraceSink",
     "NullTraceExporter",
+    "StageTimingFact",
+    "SyncTraceExporter",
     "TraceExporter",
     "TraceSinkCounters",
+    "build_ingestion_trace",
     "build_job_trace",
+    "ingestion_trace_sink_from_environment",
     "job_trace_sink_from_environment",
+    "job_trace_sink_from_settings",
+    "require_trace_ports",
     "running_job_trace_sink",
 ]
 

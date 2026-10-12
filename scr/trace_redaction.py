@@ -21,7 +21,9 @@ Two modes, one boundary
     timestamp this module formatted, or a member of a finite set.
 ``full``
     The same allowlist plus a closed set of text keys (question, answer,
-    prompt messages).  Allowed **only** when the endpoint is self-hosted.
+    prompt messages, search query, rewrite, retrieved and ingested chunk
+    text, source titles).  Allowed on a self-hosted endpoint, and on a cloud
+    endpoint **only** with the data owner's explicit approval literal (below).
 
 Unknown keys are dropped in both modes: this is an allowlist, not a denylist.
 
@@ -39,6 +41,22 @@ provably ours, and ``full`` with a ``cloud`` endpoint refuses startup:
    it is where cloud metadata services live.
 3. Every other host is ``cloud`` unless ``RAG_TRACE_ENDPOINT_SELF_HOSTED=true``
    explicitly declares it self-hosted.
+
+The owner's opt-in for cloud full text (M8.1, 2026-10-12)
+----------------------------------------------------------
+The data owner (the project owner) explicitly approved sending full student
+text to hosted LangSmith on 2026-10-12, replacing the earlier decision ق-ش
+("identifiers only").  The approval is an opt-in, not a loosened default:
+``full`` with a ``cloud`` endpoint still refuses startup unless
+``RAG_TRACE_CLOUD_FULL_TEXT`` holds exactly
+``student-text-to-langsmith-approved``.  Any other non-empty value (``true``,
+``1``, ``yes``, a near miss) refuses startup in every mode, so a typo is loud
+rather than silently ignored.  A self-hosted endpoint needs no approval.
+
+Endpoint resolution: ``RAG_TRACE_ENDPOINT``, else ``LANGSMITH_ENDPOINT``, else
+(only when export is enabled) the hosted default ``https://api.smith.langchain.com``.
+When both variables are set they must name the same URL, so the classified
+endpoint is always the one the exporter sends to.
 
 Pseudonymous identity
 ---------------------
@@ -116,6 +134,13 @@ ENV_SELF_HOSTED = "RAG_TRACE_ENDPOINT_SELF_HOSTED"
 ENV_KEY_FILE = "RAG_TRACE_PSEUDONYM_KEY_FILE"
 ENV_QUEUE_CAPACITY = "RAG_TRACE_QUEUE_CAPACITY"
 ENV_MAX_AGE = "RAG_TRACE_MAX_AGE_SECONDS"
+#: The data owner's explicit opt-in for ``full`` on a cloud endpoint (M8.1).
+ENV_CLOUD_FULL_TEXT = "RAG_TRACE_CLOUD_FULL_TEXT"
+#: The only value that opts in.  Compared exactly: no case folding, no strip.
+CLOUD_FULL_TEXT_APPROVAL = "student-text-to-langsmith-approved"
+#: The LangSmith SDK's own endpoint variable, honoured as a fallback.
+ENV_LANGSMITH_ENDPOINT = "LANGSMITH_ENDPOINT"
+DEFAULT_LANGSMITH_ENDPOINT = "https://api.smith.langchain.com"
 
 _MIN_KEY_BYTES = 32
 _MAX_KEY_BYTES = 4_096
@@ -128,6 +153,7 @@ _PSEUDONYM_HEX_CHARACTERS = 32
 _HEX16 = re.compile(r"^[0-9a-f]{16}$")
 _HEX32 = re.compile(r"^[0-9a-f]{32}$")
 _MAX_INTEGER = 2**53
+_MAX_INTEGER_TUPLE = 256
 
 # ---------------------------------------------------------------------------
 # Closed vocabularies owned elsewhere.  The ``scr/DB/validation.py`` sets are
@@ -147,6 +173,23 @@ _PROMPT_VERSIONS = frozenset({
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
 _LIBRARY_SCOPES = frozenset({"public", "private"})
 _SCORE_BASES = frozenset({"raw_dense_cosine", "rrf-v1"})
+# ``NativeAnswerDecision.query_status`` (``scr/DB/schemas/native_library.py``).
+_QUERY_STATUSES = frozenset({
+    "deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable",
+})
+_INDEX_PROFILES = frozenset({"dense-v1", "hybrid-v1"})
+_SOURCE_KINDS = frozenset({"file", "url"})
+_INGESTION_KINDS = frozenset({"index", "reindex"})
+_INGESTION_OUTCOMES = frozenset({"completed", "failed"})
+# The library worker's literal failure codes (``scr/stores/library/worker.py``)
+# plus ``DocumentExtractionRejected._SAFE_CODES``.
+_INGESTION_FAILURE_CODES = frozenset({
+    "cleanup_unavailable", "embedding_unavailable", "extraction_unavailable", "gateway_backpressure",
+    "library_contract", "paid_budget_unavailable", "qdrant_unavailable", "worker_failure",
+    "extraction_rejected", "extraction_invalid_document", "extraction_unsupported_content",
+    "extraction_resource_limit", "extraction_timeout", "extraction_quality_uncertain",
+})
+_TEXT_ORIGINS = frozenset({"extraction_manifest", "unavailable"})
 _TRACE_FAILURE_KINDS = frozenset({
     # The logging policy's ``failure_kind`` set ...
     "cancelled", "gateway_admission", "incomplete_provider_output", "invalid_provider_response", "source_denied",
@@ -166,7 +209,15 @@ _TRACE_FAILURE_KINDS = frozenset({
 })
 
 #: Span names an exporter may receive.  Anything else is dropped.
-SPAN_NAMES: frozenset[str] = frozenset({"job", "queue_wait", "model_run", "evidence", "feedback"})
+SPAN_NAMES: frozenset[str] = frozenset({
+    # answer job (P11, extended by M8.1 with the per-stage children)
+    "job", "queue_wait", "model_run", "evidence", "feedback",
+    "retrieval", "embedding", "qdrant_search", "rerank", "neighbor_lookup", "prompt_build", "delivery",
+    # library ingestion job (M8.1)
+    "ingestion_job", "extraction", "chunking", "chunk", "embeddings", "qdrant_upsert", "publish",
+})
+#: The only names a trace root may carry.
+ROOT_SPAN_NAMES: frozenset[str] = frozenset({"job", "ingestion_job"})
 
 # Kinds.  ``obs`` delegates to ``scr.observability.safe_field_value`` alone;
 # ``obs+uuid`` and ``obs+hex16`` must pass the logging policy AND the narrower
@@ -198,6 +249,8 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "attempts": "obs",
     "retry_count": "obs",
     "retrieved_candidates": "obs",
+    "input_candidates": "obs",
+    "chunk_count": "obs",
     "selected": "obs",
     "queue_delay_ms": "obs",
     "source_revision": "obs",
@@ -227,6 +280,21 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "reranker_score": "float",
     "refused": "bool",
     "rated": "bool",
+    # -- M8.1: retrieval, prompt and ingestion shape (numbers and flags only) --
+    "cited": "bool",
+    "chunk_index": "int",
+    "chunk_characters": "int",
+    "token_count": "int",
+    "extracted_characters": "int",
+    "prompt_message_count": "int",
+    "pages": "int_tuple",
+    "query_rewrite_status": "enum:query_status",
+    "index_profile": "enum:index_profile",
+    "source_kind": "enum:source_kind",
+    "ingestion_kind": "enum:ingestion_kind",
+    "ingestion_outcome": "enum:ingestion_outcome",
+    "ingestion_failure_code": "enum:ingestion_failure_code",
+    "text_origin": "enum:text_origin",
     "job_kind": "enum:job_kind",
     "job_state": "enum:job_state",
     "invocation_kind": "enum:invocation_kind",
@@ -253,6 +321,13 @@ FULL_TEXT_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "question_text": "text",
     "answer_text": "text",
     "prompt_messages": "messages",
+    # M8.1 (the owner's approval, 2026-10-12): the rest of the RAG path.
+    "search_query": "text",
+    "rewritten_query": "text",
+    "chunk_text": "text",
+    "source_title": "text",
+    "source_name": "text",
+    "source_media_type": "text",
 })
 
 _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
@@ -269,6 +344,13 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "library_scope": _LIBRARY_SCOPES,
     "score_basis": _SCORE_BASES,
     "failure_kind": _TRACE_FAILURE_KINDS,
+    "query_status": _QUERY_STATUSES,
+    "index_profile": _INDEX_PROFILES,
+    "source_kind": _SOURCE_KINDS,
+    "ingestion_kind": _INGESTION_KINDS,
+    "ingestion_outcome": _INGESTION_OUTCOMES,
+    "ingestion_failure_code": _INGESTION_FAILURE_CODES,
+    "text_origin": _TEXT_ORIGINS,
 })
 _MESSAGE_ROLES = frozenset({"system", "user", "assistant"})
 
@@ -354,14 +436,20 @@ class TraceExportSettings:
     queue_capacity: int = _DEFAULT_QUEUE_CAPACITY
     max_age_seconds: float = _DEFAULT_MAX_AGE_SECONDS
     pseudonym_key: bytes = field(default=b"", repr=False, compare=False)
+    #: True only when ``RAG_TRACE_CLOUD_FULL_TEXT`` held the exact approval
+    #: literal.  A boolean, so it can never carry the text it guards.
+    cloud_full_text_approved: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in TRACE_REDACTION_MODES:
             raise TraceConfigurationRefused(f"{ENV_MODE} must be identifiers_only or full")
-        if self.mode == FULL and self.endpoint_class == "cloud":
+        if not isinstance(self.cloud_full_text_approved, bool):
+            raise TraceConfigurationRefused(f"{ENV_CLOUD_FULL_TEXT} must be unset or the exact approval literal")
+        if self.mode == FULL and self.endpoint_class == "cloud" and self.cloud_full_text_approved is not True:
             raise TraceConfigurationRefused(
                 f"{ENV_MODE}=full is refused for a cloud trace endpoint; full mode is allowed only on a "
-                "self-hosted endpoint"
+                f"self-hosted endpoint, or on a cloud endpoint when {ENV_CLOUD_FULL_TEXT} holds the data "
+                "owner's exact approval literal"
             )
         if self.enabled:
             if self.endpoint is None or self.endpoint_class is None:
@@ -382,7 +470,8 @@ class TraceExportSettings:
     def __repr__(self) -> str:  # the key never appears, not even its length
         return (
             f"TraceExportSettings(enabled={self.enabled!r}, mode={self.mode!r}, "
-            f"endpoint_class={self.endpoint_class!r}, queue_capacity={self.queue_capacity!r})"
+            f"endpoint_class={self.endpoint_class!r}, queue_capacity={self.queue_capacity!r}, "
+            f"cloud_full_text_approved={self.cloud_full_text_approved!r})"
         )
 
     @classmethod
@@ -401,7 +490,8 @@ class TraceExportSettings:
         if raw_mode not in TRACE_REDACTION_MODES:
             raise TraceConfigurationRefused(f"{ENV_MODE} must be identifiers_only or full")
         declared = strict_boolean(ENV_SELF_HOSTED, env.get(ENV_SELF_HOSTED), default=False)
-        endpoint = (env.get(ENV_ENDPOINT) or "").strip() or None
+        approved = _cloud_full_text_approval(env.get(ENV_CLOUD_FULL_TEXT))
+        endpoint = _resolve_endpoint(env, enabled=enabled)
         endpoint_class: TraceEndpointClass | None = None
         if endpoint is not None:
             endpoint_class = classify_trace_endpoint(endpoint, self_hosted_declared=declared)
@@ -419,7 +509,46 @@ class TraceExportSettings:
             queue_capacity=capacity,
             max_age_seconds=max_age,
             pseudonym_key=key,
+            cloud_full_text_approved=approved,
         )
+
+
+def _cloud_full_text_approval(raw: str | None) -> bool:
+    """``True`` only for the exact literal; refuse every other non-empty value.
+
+    The value is compared byte for byte and is never echoed: a near miss is a
+    configuration error, not a quiet "no".
+    """
+
+    if raw is None or raw == "":
+        return False
+    if hmac.compare_digest(raw.encode("utf-8", "surrogatepass"), CLOUD_FULL_TEXT_APPROVAL.encode("ascii")):
+        return True
+    raise TraceConfigurationRefused(
+        f"{ENV_CLOUD_FULL_TEXT} must be unset or exactly the data owner's approval literal; any other value is refused"
+    )
+
+
+def _resolve_endpoint(env: Mapping[str, str], *, enabled: bool) -> str | None:
+    """``RAG_TRACE_ENDPOINT``, else ``LANGSMITH_ENDPOINT``, else the hosted default when enabled.
+
+    A disagreement between the two is refused only while export is enabled:
+    then it would be ambiguous where student text goes.  While disabled the
+    first one set is still classified, so ``full`` on a cloud endpoint stays
+    loud the day it is written.
+    """
+
+    own = (env.get(ENV_ENDPOINT) or "").strip() or None
+    langsmith = (env.get(ENV_LANGSMITH_ENDPOINT) or "").strip() or None
+    if enabled and own is not None and langsmith is not None and own.rstrip("/") != langsmith.rstrip("/"):
+        raise TraceConfigurationRefused(
+            f"{ENV_ENDPOINT} and {ENV_LANGSMITH_ENDPOINT} must name the same endpoint when both are set"
+        )
+    if own is not None:
+        return own
+    if langsmith is not None:
+        return langsmith
+    return DEFAULT_LANGSMITH_ENDPOINT if enabled else None
 
 
 def _bounded_int(raw: str | None, name: str, default: int) -> int:
@@ -562,7 +691,7 @@ class RedactedSpan:
     parent_span_id: str | None
     start_time_utc: str | None
     end_time_utc: str | None
-    attributes: Mapping[str, int | float | str | bool | tuple[Mapping[str, str], ...]]
+    attributes: Mapping[str, int | float | str | bool | tuple[int, ...] | tuple[Mapping[str, str], ...]]
     _mint: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -617,6 +746,18 @@ def _non_negative_int(value: object) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < _MAX_INTEGER:
         return None
     return value
+
+
+def _int_tuple(value: object) -> tuple[int, ...] | None:
+    if not isinstance(value, (list, tuple)) or len(value) > _MAX_INTEGER_TUPLE:
+        return None
+    result: list[int] = []
+    for item in value:
+        number = _non_negative_int(item)
+        if number is None:
+            return None
+        result.append(number)
+    return tuple(result)
 
 
 def _bounded_text(value: object) -> str | None:
@@ -689,6 +830,8 @@ class TraceRedactor:
             return _canonical_uuid(value)
         if kind == "int":
             return _non_negative_int(value)
+        if kind == "int_tuple":
+            return _int_tuple(value)
         if kind == "float":
             return _finite_float(value)
         if kind == "bool":
@@ -746,7 +889,7 @@ class TraceRedactor:
             if span.span_id in known:
                 continue
             if index == 0:
-                if span.parent_span_id is not None or span.name != "job":
+                if span.parent_span_id is not None or span.name not in ROOT_SPAN_NAMES:
                     return None
             elif span.parent_span_id not in known:
                 continue
@@ -779,7 +922,11 @@ __all__ = [
     "FULL_TEXT_FIELDS",
     "IDENTIFIERS_ONLY",
     "IDENTIFIER_FIELDS",
+    "CLOUD_FULL_TEXT_APPROVAL",
+    "DEFAULT_LANGSMITH_ENDPOINT",
+    "ENV_CLOUD_FULL_TEXT",
     "KNOWN_HOSTED_TRACE_DOMAINS",
+    "ROOT_SPAN_NAMES",
     "RawSpan",
     "RawTrace",
     "RedactedSpan",

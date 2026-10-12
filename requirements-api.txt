@@ -20,6 +20,10 @@ langgraph==1.2.12
 langgraph-checkpoint==4.2.0
 langgraph-checkpoint-mysql[pymysql]==3.0.0
 langchain-core==1.6.6
+# The trace exporter backend (M8.1, scr/trace_langsmith.py).  Exact pin of the
+# version langchain-core==1.6.6 already resolves (it requires
+# langsmith>=0.3.45,<1.0.0); it was transitive before and is direct now.
+langsmith==0.14.4
 langchain-community>=0.3,<1.0
 langchain-text-splitters>=0.3,<2.0
 # SemanticChunker is experimental: pin its behavior and verify source-span adaptation.

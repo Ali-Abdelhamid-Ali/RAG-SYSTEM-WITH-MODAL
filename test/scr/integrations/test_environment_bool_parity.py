@@ -125,7 +125,7 @@ def test_no_input_is_decided_differently_by_the_api_and_the_dispatcher(
     # but only after the mode check -- which is the point of checking first.
     monkeypatch.delenv("RAVEN_CHAT_SITE", raising=False)
 
-    async def native_runner() -> None:
+    async def native_runner(**_trace_ports) -> None:  # M8.1: the entry point forwards the trace ports
         return None
 
     monkeypatch.setattr(jobs, "run_native_dispatcher_from_environment", native_runner)

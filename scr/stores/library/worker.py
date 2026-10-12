@@ -9,6 +9,7 @@ held.  A stale fence cannot activate, delete, or complete a version.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import os
 import sys
 from time import monotonic, sleep
@@ -44,6 +45,15 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     HybridEmbeddingUnavailable,
     ModalBGEHybridEmbeddingProvider,
 )
+from scr.trace_export import (
+    MAX_INGESTION_CHUNK_SPANS,
+    NULL_INGESTION_TRACE_SINK,
+    IngestionChunkFact,
+    IngestionTraceRecord,
+    StageTimingFact,
+    ingestion_trace_sink_from_environment,
+)
+from scr.trace_langsmith import langsmith_trace_exporter_factory
 
 from .contracts import ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryConflict, LibraryNotFound
 from .core import LibraryRepository
@@ -318,6 +328,68 @@ class _LeaseHeartbeat:
             raise LibraryConflict("library job lease renewal failed") from self._failure
 
 
+class _IngestionTrace:
+    """What one index/reindex attempt did, collected in process (M8.1).
+
+    Built only while ingestion tracing is enabled.  It copies chunk text cut
+    to the trace limit, never more, and is handed to the trace sink once the
+    attempt ends -- completed or failed.  It writes nothing anywhere.
+    """
+
+    def __init__(self, job: ClaimedLibraryJob, context: ClaimedIndexContext) -> None:
+        self._job = job
+        self._context = context
+        self._started_at = datetime.now(UTC)
+        self._stages: list[StageTimingFact] = []
+        self._chunks: tuple[IngestionChunkFact, ...] = ()
+        self._chunk_count: int | None = None
+        self._extracted_characters: int | None = None
+
+    def stage(self, name: str, started: datetime, ended: datetime, outcome: str = "success") -> None:
+        self._stages.append(StageTimingFact(stage=name, started_at=started, ended_at=ended, outcome=outcome))
+
+    def chunks(self, draft: object, chunks: list) -> None:
+        text = getattr(draft, "extracted_text", None)
+        self._extracted_characters = len(text) if isinstance(text, str) else None
+        self._chunk_count = len(chunks)
+        self._chunks = tuple(
+            IngestionChunkFact(
+                index=chunk.index,
+                text=chunk.text[:2_000],
+                characters=len(chunk.text),
+                token_count=getattr(chunk, "token_count", None),
+                page=getattr(chunk, "page", None),
+                pages=tuple(getattr(chunk, "pages", None) or ()),
+            )
+            for chunk in chunks[:MAX_INGESTION_CHUNK_SPANS]
+        )
+
+    def record(self, *, outcome: str, failure_code: str | None) -> IngestionTraceRecord:
+        context = self._context
+        return IngestionTraceRecord(
+            job_id=self._job.id,
+            kind=self._job.kind,
+            resource_id=context.resource_id,
+            version_id=context.version_id,
+            scope=context.scope,
+            owner_user_id=context.owner_user_id,
+            index_profile=context.index_profile,
+            source_kind=context.source_kind,
+            source_name=context.source_name,
+            source_media_type=context.source_media_type,
+            traceparent=self._job.traceparent,
+            attempts=self._job.attempts,
+            started_at=self._started_at,
+            completed_at=datetime.now(UTC),
+            outcome=outcome,
+            failure_code=failure_code,
+            extracted_characters=self._extracted_characters,
+            chunk_count=self._chunk_count,
+            chunks=self._chunks,
+            stages=tuple(self._stages),
+        )
+
+
 class LibraryWorker:
     """Runs one durable job at a time against the isolated database only."""
 
@@ -331,6 +403,7 @@ class LibraryWorker:
         lease_seconds: int = 300,
         hybrid_qdrant: LibraryHybridQdrantStore | None = None,
         allowed_job_ids: frozenset[UUID] | None = None,
+        trace_sink=None,
     ) -> None:
         if not 1 <= lease_seconds <= 3_600:
             raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
@@ -343,6 +416,39 @@ class LibraryWorker:
         self._qdrant = qdrant
         self._hybrid_qdrant = hybrid_qdrant
         self._lease_seconds = lease_seconds
+        # M8.1: ingestion traces.  The null sink (the default) collects nothing.
+        self._trace_sink = trace_sink if trace_sink is not None else NULL_INGESTION_TRACE_SINK
+        self._active_trace: _IngestionTrace | None = None
+
+    def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
+        self._active_trace = None
+        if getattr(self._trace_sink, "enabled", False) is not True:
+            return
+        if job.kind in {"index", "reindex"} and isinstance(context, ClaimedIndexContext):
+            try:
+                self._active_trace = _IngestionTrace(job, context)
+            except Exception:
+                self._active_trace = None
+
+    def _finish_ingestion_trace(self, *, outcome: str, failure_code: str | None = None) -> None:
+        """Hand the finished attempt to the sink: one ``put_nowait``, never a raise."""
+
+        trace, self._active_trace = self._active_trace, None
+        if trace is None:
+            return
+        try:
+            self._trace_sink.submit_ingestion(trace.record(outcome=outcome, failure_code=failure_code))
+        except Exception:
+            pass
+
+    def _trace_stage(self, name: str, started: datetime, ended: datetime | None = None) -> None:
+        trace = self._active_trace
+        if trace is None:
+            return
+        try:
+            trace.stage(name, started, ended or datetime.now(UTC))
+        except Exception:
+            pass
 
     def run_once(self) -> LibraryWorkerResult:
         try:
@@ -362,6 +468,7 @@ class LibraryWorker:
                 return LibraryWorkerResult(job_id=None, outcome="failed")
             return LibraryWorkerResult(job_id=None, outcome="idle")
         job, context = claimed
+        self._begin_ingestion_trace(job, context)
         with start_observability_span(
             "library_worker",
             traceparent=job.traceparent,
@@ -418,6 +525,7 @@ class LibraryWorker:
                 # A programming or third-party client exception must not kill the
                 # supervisor and strand this fenced job in processing forever.
                 return self._failure_result(job, failure_code="worker_failure", retryable=False)
+        self._finish_ingestion_trace(outcome="completed")
         return LibraryWorkerResult(job_id=str(job.id), outcome="completed", kind=job.kind)
 
     def _run_index(self, context: ClaimedIndexContext, *, trace_id: str) -> None:
@@ -425,8 +533,15 @@ class LibraryWorker:
             # Reset the full lease before potentially slow loader/provider I/O;
             # the background heartbeat keeps it current thereafter.
             lease.renew_now()
+            extraction_started = datetime.now(UTC)
             with SafeStageTimer.begin("preparing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
                 draft, chunks = self._pipeline.prepare(context)
+            self._trace_stage("extraction", extraction_started)
+            if self._active_trace is not None:
+                try:
+                    self._active_trace.chunks(draft, chunks)
+                except Exception:
+                    pass
             # A first extraction persists its immutable v2 manifest exactly
             # once. Reindex uses core's copied retained manifest verbatim.
             lease.assert_live()
@@ -446,7 +561,11 @@ class LibraryWorker:
                     chunks=chunks,
                     extraction_manifest=draft.extraction_manifest or "",
                     heartbeat=lease.renew_now,
+                    # Passed only while tracing, so a pipeline double without
+                    # the keyword keeps working with tracing off.
+                    **({"stage_observer": self._trace_stage} if self._active_trace is not None else {}),
                 )
+            publish_started = datetime.now(UTC)
             lease.assert_live()
             self._transaction(
                 lambda repository: repository.verify_claimed_index(
@@ -476,6 +595,7 @@ class LibraryWorker:
                     index_profile=context.index_profile,
                 )
             )
+            self._trace_stage("publish", publish_started)
 
     def _run_cleanup(self, context: ClaimedCleanupContext, *, trace_id: str) -> None:
         try:
@@ -543,6 +663,7 @@ class LibraryWorker:
         )
 
     def _failure_result(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> LibraryWorkerResult:
+        self._finish_ingestion_trace(outcome="failed", failure_code=failure_code)
         transition = self._fail(job, failure_code=failure_code, retryable=retryable)
         # A durable-store outage must not stop the supervisor. The current
         # fenced processing lease will expire and be reclaimed by core later;
@@ -595,6 +716,9 @@ def run_library_worker_from_environment() -> None:
     original_root_value = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
     if not original_root_value:
         raise RuntimeError("RAVEN_LIBRARY_ORIGINAL_ROOT is required")
+    # M8.1: refuse a forbidden tracing configuration before any resource is
+    # opened.  Disabled (the default) is the null sink; the factory is not called.
+    trace_sink = ingestion_trace_sink_from_environment(exporter_factory=langsmith_trace_exporter_factory)
     original_root = Path(original_root_value).expanduser()
     runtime = LibraryWorkerRuntimeSettings.from_environment()
     originals = LibraryOriginalStore(original_root)
@@ -645,6 +769,7 @@ def run_library_worker_from_environment() -> None:
             ),
             lease_seconds=runtime.lease_seconds,
             allowed_job_ids=runtime.allowed_job_ids,
+            trace_sink=trace_sink,
         )
         qdrant.provision()
         if hybrid_qdrant is not None:
@@ -660,6 +785,7 @@ def run_library_worker_from_environment() -> None:
                     delay = min(5.0, delay * 2)
                 sleep(delay + uniform(0, min(0.25, delay * 0.1)))
     finally:
+        trace_sink.close()
         qdrant.close()
         embedder.close()
         http_client.close()

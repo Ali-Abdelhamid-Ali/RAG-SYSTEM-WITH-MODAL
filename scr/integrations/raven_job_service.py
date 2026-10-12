@@ -93,9 +93,11 @@ from scr.prompt_budget import (
 from scr.trace_export import (
     NULL_JOB_TRACE_SINK,
     JobTraceSink,
-    job_trace_sink_from_environment,
+    job_trace_sink_from_settings,
+    require_trace_ports,
     running_job_trace_sink,
 )
+from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryConflict
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
@@ -854,9 +856,13 @@ class NativeRavenJobGenerationHandler:
         native_memory: Any | None = None,
         max_provider_rejections: int = 3,
         max_pre_dispatch_elapsed_seconds: float = 900.0,
+        trace_sink: JobTraceSink | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._chat = chat_service
+        # M8.1: the search query is stored nowhere, so the trace sink keeps it
+        # in process.  The null sink (tracing disabled) records nothing.
+        self._trace_sink: JobTraceSink = trace_sink if trace_sink is not None else NULL_JOB_TRACE_SINK
         self._history = history_provider
         self._native_store_factory = native_store_factory
         self._repository_factory = repository_factory
@@ -874,6 +880,24 @@ class NativeRavenJobGenerationHandler:
         self._max_provider_rejections = max_provider_rejections
         self._max_pre_dispatch_elapsed_seconds = float(max_pre_dispatch_elapsed_seconds)
         self._preview_dispatcher: RavenJobDispatcher | None = None
+
+    def _record_trace_retrieval_query(self, job: Any, library_context: Any) -> None:
+        """Hand the search query this job used to the trace sink (M8.1).
+
+        One in-memory store under a lock: it cannot block generation, and any
+        failure is swallowed because a lost trace detail is acceptable.
+        """
+
+        try:
+            recorder = getattr(self._trace_sink, "record_retrieval_query", None)
+            if callable(recorder):
+                recorder(
+                    job.id,
+                    search_query=getattr(library_context, "query", None),
+                    query_rewrite_status=getattr(library_context, "query_rewrite_status", None),
+                )
+        except Exception:
+            pass
 
     def attach_preview_dispatcher(self, dispatcher: "RavenJobDispatcher") -> None:
         """Attach bounded preview publication to an explicitly native worker.
@@ -1173,6 +1197,7 @@ class NativeRavenJobGenerationHandler:
                     # fail-closed behavior instead of treating them as a
                     # temporary provider outage.
                     raise LibraryRetrievalUnavailable("native library context is invalid") from error
+                self._record_trace_retrieval_query(job, library_context)
                 if image_reference is not None:
                     # Resolve library authority first, then re-read the image
                     # immediately before the model boundary.  The bridge
@@ -3325,6 +3350,7 @@ def create_native_raven_dispatcher(
         native_memory=native_memory,
         max_provider_rejections=settings.max_provider_rejections,
         max_pre_dispatch_elapsed_seconds=settings.max_pre_dispatch_elapsed_seconds,
+        trace_sink=trace_sink,
     )
     dispatcher = RavenJobDispatcher(
         session_factory=session_factory,
@@ -3847,8 +3873,16 @@ def _worker_model_client(chat_settings: Any, session_factory: Any, service_auth_
     )
 
 
-async def run_dispatcher_from_environment() -> None:
+async def run_dispatcher_from_environment(
+    *,
+    trace_loader_factory: Callable[..., Any] | None = None,
+    trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
+) -> None:
     """Process entrypoint for the durable worker; it is never mounted in FastAPI.
+
+    The composition root (``scr/integrations/raven_job_dispatcher.py``) passes
+    the trace loader and exporter (M8.1); both stay unused unless
+    ``RAG_TRACE_EXPORT_ENABLED=true``.
 
     Compose or the service supervisor runs this module separately from the API.
     Both processes share only MariaDB/Redis/Gateway configuration, not an
@@ -3872,10 +3906,16 @@ async def run_dispatcher_from_environment() -> None:
     from scr.integrations.raven_persistence import require_native_persistence_mode
 
     require_native_persistence_mode()
-    await run_native_dispatcher_from_environment()
+    await run_native_dispatcher_from_environment(
+        trace_loader_factory=trace_loader_factory, trace_exporter_factory=trace_exporter_factory,
+    )
 
 
-async def run_native_dispatcher_from_environment() -> None:
+async def run_native_dispatcher_from_environment(
+    *,
+    trace_loader_factory: Callable[..., Any] | None = None,
+    trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
+) -> None:
     """Run only native Raven jobs with the callback-token evidence reader.
 
     The worker owns no Frappe credential or browser identity.  It reconstructs
@@ -3895,11 +3935,20 @@ async def run_native_dispatcher_from_environment() -> None:
     from scr.integrations.raven_persistence import require_native_persistence_mode
 
     require_native_persistence_mode()
-    # P11: refuse startup on a forbidden tracing configuration before any
-    # resource is opened.  Disabled (the default) returns the null sink and
-    # constructs no exporter; enabled refuses until an exporter backend and a
-    # job-trace loader are approved and composed here.
-    trace_sink = job_trace_sink_from_environment(loader_factory=None, exporter_factory=None)
+    # P11/M8.1: refuse startup on a forbidden tracing configuration before any
+    # resource is opened.  Disabled (the default) constructs no exporter and
+    # no loader.  Enabled needs both ports from the composition root; the
+    # exporter is built here (it validates LANGSMITH_* without any network
+    # call) and the loader once the session factory exists.
+    trace_settings = TraceExportSettings.from_environment()
+    trace_exporter: Any | None = None
+    if trace_settings.enabled:
+        require_trace_ports(
+            exporter_factory=trace_exporter_factory, loader_factory=trace_loader_factory, needs_loader=True,
+        )
+        assert trace_exporter_factory is not None
+        trace_exporter = trace_exporter_factory(trace_settings)
+    trace_sink: JobTraceSink = NULL_JOB_TRACE_SINK
 
     from scr.DB.config import DatabaseSettings
     from scr.DB.database import create_session_factory
@@ -3921,6 +3970,12 @@ async def run_native_dispatcher_from_environment() -> None:
     chat_settings = RavenChatServiceSettings.from_environment()
     service_auth_settings = ServiceAuthSettings.from_environment()
     session_factory = create_session_factory(DatabaseSettings.from_environment())
+    if trace_exporter is not None and trace_loader_factory is not None:
+        trace_sink = job_trace_sink_from_settings(
+            trace_settings,
+            loader=trace_loader_factory(session_factory, include_text=trace_settings.mode == TRACE_FULL_TEXT_MODE),
+            exporter=trace_exporter,
+        )
     leases = RedisLeaseManager(chat_settings.redis_url)
     llm = _worker_model_client(chat_settings, session_factory, service_auth_settings)
     delivery: RavenBridgeDeliveryClient | None = None
@@ -3996,6 +4051,11 @@ async def run_native_dispatcher_from_environment() -> None:
         if model_readiness is not None:
             with suppress(Exception):
                 await model_readiness.close()
+        if trace_exporter is not None:
+            closer = getattr(trace_exporter, "close", None)
+            if callable(closer):
+                with suppress(Exception):
+                    await anyio.to_thread.run_sync(closer)
         await _close_native_runner_resources(
             delivery=delivery,
             stream_store=stream_store,
