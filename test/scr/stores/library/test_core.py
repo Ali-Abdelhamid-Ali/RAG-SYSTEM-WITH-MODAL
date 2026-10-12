@@ -19,6 +19,10 @@ from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibrarySearchLease, RagLibraryVersion
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict, LibraryNotFound, ResourceDraft, SourceVersionDraft, VersionDraft
 from scr.stores.library.core import LibraryRepository
+from scr.stores.library.hybrid_qdrant import (
+    HYBRID_INDEX_PROFILE, HYBRID_MODEL, HYBRID_MODEL_REVISION, HYBRID_STUDENT_COLLECTION,
+    HybridLibraryVectorPoint, LibraryHybridQdrantStore,
+)
 from scr.stores.library.pipeline import LibraryExtractedChunk, LibraryIndexPipeline
 from scr.stores.library.qdrant import STUDENT_COLLECTION, UNIVERSITY_COLLECTION, VECTOR_SIZE, LibraryQdrantStore
 from scr.stores.library.storage import LibraryOriginalStore
@@ -820,6 +824,12 @@ class _MemoryDenseStore(LibraryQdrantStore):
         return None
 
 
+class _MemoryHybridStore(LibraryHybridQdrantStore):
+    # Same local-mode allowance as ``test_hybrid_qdrant.py``.
+    def _validate_indexes(self, *_args) -> None:
+        return None
+
+
 class _HashEmbedder:
     def embed_texts(self, texts):
         vectors = []
@@ -852,12 +862,19 @@ def cleanup_env(migrated_native_schema, tmp_path, monkeypatch):
         client = QdrantClient(":memory:")
         store = _MemoryDenseStore(client=client)
         store.provision()
+        hybrid = _MemoryHybridStore(client=client)
+        hybrid.provision()
     originals = LibraryOriginalStore(tmp_path)
     env = SimpleNamespace(
         factory=factory, client=client, store=store, originals=originals, root=tmp_path,
         writer=LibraryIndexPipeline(originals=SimpleNamespace(), qdrant=store, embedder=_HashEmbedder()),
         worker=LibraryWorker(
             session_factory=factory, pipeline=SimpleNamespace(), originals=originals, qdrant=store, lease_seconds=60,
+        ),
+        hybrid=hybrid,
+        hybrid_worker=LibraryWorker(
+            session_factory=factory, pipeline=SimpleNamespace(), originals=originals, qdrant=store,
+            hybrid_qdrant=hybrid, lease_seconds=60,
         ),
         student=LibraryActor("student", frozenset(), frozenset({"course/a"})),
         moderator=LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/a"})),
@@ -883,7 +900,7 @@ def _run_claimed_index(env, *, job_id, content: str) -> None:
 
     with env.factory.begin() as session:
         repository = LibraryRepository(session)
-        claim = repository.claim_next_job(lease_seconds=60)
+        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job_id}))
         assert claim is not None and claim.id == job_id
         context = repository.get_claimed_index_context(job_id=claim.id, lease_fence=claim.lease_fence)
     words = content.split()
@@ -1077,6 +1094,216 @@ def test_resource_deletion_after_a_replacement_reuses_the_queued_cleanup(cleanup
 
     assert _points(env, STUDENT_COLLECTION, old_id) == 0
     assert _points(env, STUDENT_COLLECTION, new_id) == 0
+    assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
+
+
+# --- M13 T10 review fixes -------------------------------------------------
+
+
+def _replaced_private_resource(env):
+    resource_id = _private_resource(env)
+    old_id, old_path = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="the uvea iris ciliary body and choroid")
+    new_id, new_path = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="the vitreous humour fills the posterior chamber")
+    return resource_id, old_id, old_path, new_id, new_path
+
+
+@pytest.mark.parametrize(("dead_state", "failure_code", "attempts"), [
+    ("failed", "attempt_budget_exhausted", 3),
+    ("failed", "library_contract", 1),
+    ("cancelled", "superseded_cleanup", 0),
+])
+def test_resource_deletion_requeues_a_dead_automatic_cleanup_and_finishes(cleanup_env, dead_state, failure_code, attempts) -> None:
+    env = cleanup_env
+    resource_id, old_id, old_path, new_id, new_path = _replaced_private_resource(env)
+    queued = _cleanup_job(env, old_id)
+    with env.factory.begin() as session:
+        job = session.get(RagLibraryJob, queued.id)
+        job.state, job.failure_code, job.attempts, job.available_at = dead_state, failure_code, attempts, utc_now()
+        fence_before = job.lease_fence
+    # A dead job is never claimed: the superseded version would stay
+    # ``deletion_pending`` with its text, vectors and original forever.
+    assert env.worker.run_once().outcome == "idle"
+
+    with env.factory.begin() as session:
+        jobs = LibraryRepository(session).request_resource_deletion(actor=env.student, resource_id=resource_id)
+        revived = next(item for item in jobs if item.version_id == old_id)
+        assert revived.id == queued.id
+        assert (revived.state, revived.attempts, revived.failure_code, revived.lease_expires_at) == ("pending", 0, None, None)
+        assert revived.lease_fence == fence_before + 1
+        assert revived.available_at <= utc_now()
+
+    assert env.worker.run_once().outcome == "completed"
+    assert env.worker.run_once().outcome == "completed"
+    assert env.worker.run_once().outcome == "idle"
+
+    assert _points(env, STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, STUDENT_COLLECTION, new_id) == 0
+    assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
+    with env.factory.begin() as session:
+        old = session.get(RagLibraryVersion, old_id)
+        assert (old.state, old.extracted_text, old.extraction_manifest, old.original_relative_path) == ("deleted", None, None, None)
+        assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
+
+
+def test_resource_deletion_keeps_a_live_cleanup_job_as_it_is(cleanup_env) -> None:
+    env = cleanup_env
+    resource_id, old_id, _, _, _ = _replaced_private_resource(env)
+    queued = _cleanup_job(env, old_id)
+    with env.factory.begin() as session:
+        jobs = LibraryRepository(session).request_resource_deletion(actor=env.student, resource_id=resource_id)
+        kept = next(item for item in jobs if item.version_id == old_id)
+        assert (kept.id, kept.state, kept.lease_fence, kept.available_at) == (queued.id, "pending", queued.lease_fence, queued.available_at)
+
+
+def test_a_revived_cleanup_still_waits_for_a_live_search_lease(cleanup_env) -> None:
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    old_id, _ = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="the conjunctiva lines the eyelids")
+    with env.factory.begin() as session:
+        LibraryRepository(session).acquire_search_lease(
+            actor=env.student, resource_id=resource_id, version_id=old_id, holder="search-1", seconds=600,
+        )
+    _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="the sclera is the white outer coat")
+    queued = _cleanup_job(env, old_id)
+    with env.factory.begin() as session:
+        session.get(RagLibraryJob, queued.id).state = "failed"
+        lease_until = session.scalars(select(RagLibrarySearchLease.expires_at).where(RagLibrarySearchLease.version_id == old_id)).one()
+    with env.factory.begin() as session:
+        jobs = LibraryRepository(session).request_resource_deletion(actor=env.student, resource_id=resource_id)
+        revived = next(item for item in jobs if item.version_id == old_id)
+        assert revived.state == "pending" and revived.available_at >= lease_until > utc_now()
+
+
+def test_an_older_reindex_finishing_late_never_replaces_or_cleans_a_newer_upload(cleanup_env) -> None:
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    content = "aqueous humour drains through the trabecular meshwork"
+    source_id, source_path = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content=content)
+    # A reindex is staged (version 2) but its job has not run yet ...
+    with env.factory.begin() as session:
+        repository = LibraryRepository(session)
+        reindexed = repository.stage_reindex_version(actor=env.student, resource_id=resource_id, source_version_id=source_id)
+        reindex_job_id = repository.accept_index_job(actor=env.student, resource_id=resource_id, version_id=reindexed.id).id
+        reindexed_id = reindexed.id
+    # ... when the student uploads version 3, which finishes first.
+    newer_id, newer_path = _upload_version(env, actor=env.student, resource_id=resource_id, scope="private", content="the optic chiasm crosses nasal fibres")
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryVersion, reindexed_id).version_number < session.get(RagLibraryVersion, newer_id).version_number
+        assert session.get(RagLibraryResource, resource_id).active_version_id == newer_id
+
+    _run_claimed_index(env, job_id=reindex_job_id, content=content)
+
+    # The newer upload stays active and is never queued for cleanup; the
+    # stale reindex result is the one cleaned up.
+    assert _cleanup_job(env, newer_id) is None
+    stale_cleanup = _cleanup_job(env, reindexed_id)
+    assert stale_cleanup is not None and stale_cleanup.state == "pending"
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryResource, resource_id).active_version_id == newer_id
+        assert session.get(RagLibraryVersion, newer_id).state == "active"
+        assert session.get(RagLibraryVersion, reindexed_id).state == "deletion_pending"
+        assert session.get(RagLibraryJob, reindex_job_id).state == "completed"
+
+    while env.worker.run_once().outcome != "idle":
+        pass
+
+    assert _points(env, STUDENT_COLLECTION, newer_id) > 0
+    assert _points(env, STUDENT_COLLECTION, reindexed_id) == 0
+    assert _points(env, STUDENT_COLLECTION, source_id) == 0
+    assert (env.root / newer_path).exists()
+    assert not (env.root / source_path).exists()
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryVersion, newer_id).state == "active"
+        assert session.get(RagLibraryVersion, reindexed_id).state == "deleted"
+        assert session.get(RagLibraryResource, resource_id).publication_state == "private"
+
+
+def _upload_hybrid_version(env, *, resource_id, content: str):
+    """Stage, index and complete one ``hybrid-v1`` private version with real hybrid points."""
+
+    version_id = uuid4()
+    relative, digest = env.originals.write_private_original(
+        resource_id=resource_id, version_id=version_id, filename="notes.txt", content=content.encode(),
+    )
+    manifest = json.dumps({"format": "library-extraction-v2", "chunks": [{"index": 0, "page": 1, "text": content}]})
+    with env.factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.stage_source_version(
+            actor=env.student, resource_id=resource_id, version_id=version_id, index_profile=HYBRID_INDEX_PROFILE,
+            draft=SourceVersionDraft(relative, digest, "notes.txt", "text/plain"),
+        )
+        job_id = repository.accept_index_job(actor=env.student, resource_id=resource_id, version_id=version_id).id
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        env.hybrid.upsert_verified(collection_name=HYBRID_STUDENT_COLLECTION, points=[HybridLibraryVectorPoint(
+            id=uuid4(), dense=(0.1,) * VECTOR_SIZE, sparse_indices=(3, 7), sparse_values=(0.2, 0.4),
+            payload={
+                "resource_id": str(resource_id), "version_id": str(version_id), "text": content,
+                "text_digest": _digest(content), "extraction_manifest_digest": _digest(manifest),
+                "index_profile": HYBRID_INDEX_PROFILE, "embedding_model": HYBRID_MODEL,
+                "embedding_model_revision": HYBRID_MODEL_REVISION, "course_ref": "course/a",
+                "chapter_ref": None, "chunk_index": 0, "page": 1, "scope": "private", "owner_user_id": "student",
+            },
+        )])
+    with env.factory.begin() as session:
+        repository = LibraryRepository(session)
+        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job_id}))
+        assert claim is not None and claim.id == job_id
+        repository.record_extracted_text(job_id=claim.id, lease_fence=claim.lease_fence, draft=VersionDraft(content, _digest(content), manifest))
+        repository.verify_claimed_index(job_id=claim.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile=HYBRID_INDEX_PROFILE)
+        repository.complete_job(job_id=claim.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest(content), index_profile=HYBRID_INDEX_PROFILE)
+    return version_id, relative
+
+
+def test_a_hybrid_replacement_cleans_the_superseded_hybrid_points(cleanup_env) -> None:
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    old_id, old_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on the lacrimal gland")
+    new_id, new_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on the extraocular muscles")
+    assert _cleanup_job(env, old_id) is not None
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 1
+
+    result = env.hybrid_worker.run_once()
+
+    assert (result.outcome, result.kind) == ("completed", "cleanup")
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) == 1
+    assert not (env.root / old_path).exists() and (env.root / new_path).exists()
+    with env.factory.begin() as session:
+        assert session.get(RagLibraryVersion, old_id).state == "deleted"
+        assert session.get(RagLibraryVersion, new_id).state == "active"
+
+
+def test_a_hybrid_cleanup_on_a_dense_only_worker_fails_and_resource_deletion_recovers_it(cleanup_env) -> None:
+    env = cleanup_env
+    resource_id = _private_resource(env)
+    old_id, old_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on the pupillary reflex")
+    new_id, new_path = _upload_hybrid_version(env, resource_id=resource_id, content="hybrid notes on colour vision")
+    queued = _cleanup_job(env, old_id)
+
+    # A worker without the hybrid store cannot clean a hybrid version: the
+    # job fails as a non-retryable contract error and nothing is removed.
+    result = env.worker.run_once()
+    assert (result.outcome, result.kind, result.job_id) == ("failed", "cleanup", str(queued.id))
+    with env.factory.begin() as session:
+        job = session.get(RagLibraryJob, queued.id)
+        assert (job.state, job.failure_code) == ("failed", "library_contract")
+        assert session.get(RagLibraryVersion, old_id).state == "deletion_pending"
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 1
+    assert (env.root / old_path).exists()
+
+    # Deleting the resource requeues that failed job, and a hybrid worker
+    # finishes it, so the resource reaches its tombstone.
+    with env.factory.begin() as session:
+        jobs = LibraryRepository(session).request_resource_deletion(actor=env.student, resource_id=resource_id)
+        assert next(item for item in jobs if item.version_id == old_id).state == "pending"
+    while env.hybrid_worker.run_once().outcome != "idle":
+        pass
+
+    assert _points(env, HYBRID_STUDENT_COLLECTION, old_id) == 0
+    assert _points(env, HYBRID_STUDENT_COLLECTION, new_id) == 0
     assert not (env.root / old_path).exists() and not (env.root / new_path).exists()
     with env.factory.begin() as session:
         assert session.get(RagLibraryResource, resource_id).publication_state == "deleted"
