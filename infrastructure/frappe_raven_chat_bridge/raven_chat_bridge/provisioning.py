@@ -34,6 +34,10 @@ ENABLED_CONFIG = "raven_chat_bridge_enabled"
 DISABLED_REASON_CONFIG = "raven_chat_bridge_disabled_reason"
 RECONCILE_JOB_METHOD = "raven_chat_bridge.events.reconcile_pending_handoffs"
 RAVEN_USER_ROLE = "Raven User"
+# Set on the User document by the bridge's own grant, before ``add_roles``
+# saves it, so the ``User.validate`` keeper can tell the bridge's grant from a
+# role the university gave (review fix, M13 B3).
+BRIDGE_GRANT_FLAG = "raven_chat_bridge_grant"
 
 # Roles that make an account staff rather than a plain student.  The bridge
 # grants Raven's access role only to a Website User holding a configured
@@ -471,7 +475,31 @@ def has_configured_student_role(user: str) -> bool:
     return any(isinstance(role, str) and role in roles for role in current)
 
 
+def _require_non_staff_student_account(user: str) -> None:
+    """Refuse staff, whether or not they already hold a Raven identity.
+
+    A student is a Website User holding a configured student role and none of
+    :data:`PRIVILEGED_ROLES`.  The grant path checks the same thing on the
+    loaded User document; this check runs first and also covers the account
+    that already has a ``Raven User`` record -- every System User on a site
+    with Raven's ``auto_add_system_users``, e.g. an Instructor who is also
+    enrolled with ``LMS Student`` -- which would otherwise get a student bot.
+    """
+
+    if frappe.db.get_value("User", user, "user_type") != "Website User":
+        raise frappe.PermissionError("Only a student website account may be given a Raven assistant")
+    privileged = frappe.get_all(
+        "Has Role",
+        filters={"parent": user, "parenttype": "User", "role": ["in", sorted(PRIVILEGED_ROLES)]},
+        pluck="role",
+        limit_page_length=1,
+    )
+    if privileged:
+        raise frappe.PermissionError("Staff accounts are provisioned for Raven by the university")
+
+
 def _current_student_raven_user(user: str) -> str:
+    _require_non_staff_student_account(user)
     existing = frappe.db.get_value("Raven User", {"user": user}, ["name", "type", "enabled"], as_dict=True)
     if existing and (existing.get("type") != "User" or not existing.get("enabled")):
         raise frappe.PermissionError("The current user's Raven identity is disabled or invalid")
@@ -521,6 +549,9 @@ def _provision_current_student_raven_user(user: str) -> str:
     # This changes neither User.user_type nor any ERP role beyond Raven's
     # documented access role. The installed Raven hook creates type=User.
     student.flags.ignore_permissions = True
+    # Marks this save as the bridge's grant for keep_bridge_student_website_user;
+    # the Raven Bot that records ownership does not exist yet.
+    setattr(student.flags, BRIDGE_GRANT_FLAG, True)
     student.add_roles(RAVEN_USER_ROLE)
     if frappe.db.get_value("User", user, "user_type") != "Website User":
         raise frappe.ValidationError("Granting the Raven User role would give this student Desk access")
@@ -534,22 +565,33 @@ def _provision_current_student_raven_user(user: str) -> str:
 
 
 def keep_bridge_student_website_user(doc, method=None) -> None:
-    """``User.validate`` hook: Raven's role alone never promotes a student to Desk.
+    """``User.validate`` hook: the bridge's Raven grant never promotes a student to Desk.
 
     Frappe runs the controller's ``validate`` first and the ``doc_events``
     hooks after it, so this sees the type ``set_system_user`` just chose.  It
-    acts only in the one case the bridge's grant creates: an existing Website
-    User just turned into a System User, holding ``Raven User`` and a
-    configured student role, none of :data:`PRIVILEGED_ROLES`, and whose
-    *only* Desk-granting role is ``Raven User``.  Then it restores
-    ``Website User``.  Any other promotion -- a university admin adding
-    Instructor, System Manager or any other Desk role -- is left exactly as
-    Frappe decided.
+    acts only when all of these hold:
+
+    * an existing Website User just turned into a System User, holds
+      ``Raven User`` and none of :data:`PRIVILEGED_ROLES`;
+    * the Raven access is the bridge's: this save is the bridge's own grant
+      (:data:`BRIDGE_GRANT_FLAG`), or a ``Raven Bot`` is owned by the account
+      (``student_user``).  Ownership, not the current student role, decides,
+      so a bridge student whose LMS/Student role the university later removes
+      is still not promoted by Raven's role, and a Website User the
+      university itself gave ``Raven User`` is left exactly as Frappe
+      decides;
+    * ``Raven User`` is the account's only Desk-granting role.
+
+    Then it restores ``Website User``.  Any other promotion -- a university
+    admin adding Instructor, System Manager or any other Desk role -- is left
+    as Frappe decided.  It does not consult ``raven_chat_bridge_enabled``: a
+    disabled bridge must not let the next save of its students open Desk.
 
     It never raises: it runs inside the university's own User saves, which it
-    must not be able to fail.  A lookup error is logged and the save proceeds
-    unchanged; :func:`_provision_current_student_raven_user` re-reads the
-    stored type, so the bridge's own grant still fails closed.
+    must not be able to fail.  If the ownership or Desk lookup fails for an
+    account of the shape above, it fails closed for Desk -- it keeps the
+    account a Website User and logs "Desk check failed" for an operator to
+    review -- rather than letting Raven's role alone promote it.
     """
 
     try:
@@ -562,7 +604,11 @@ def keep_bridge_student_website_user(doc, method=None) -> None:
         roles.discard(None)
         if RAVEN_USER_ROLE not in roles or roles & PRIVILEGED_ROLES:
             return
-        if not roles & set(configured_student_roles()):
+    except Exception:  # noqa: BLE001 - must never fail the university's save
+        _log_bridge_error("raven_chat_bridge: reading a User save for the Desk check failed")
+        return
+    try:
+        if not _bridge_granted_raven_access(doc):
             return
         desk_roles = set(
             frappe.get_all(
@@ -575,7 +621,19 @@ def keep_bridge_student_website_user(doc, method=None) -> None:
         if desk_roles == {RAVEN_USER_ROLE}:
             doc.user_type = "Website User"
     except Exception:  # noqa: BLE001 - must never fail the university's save
-        _log_bridge_error("raven_chat_bridge: keeping a student a Website User failed")
+        _log_bridge_error(
+            "raven_chat_bridge: Desk check failed during a User save; kept the account a Website User"
+        )
+        doc.user_type = "Website User"
+
+
+def _bridge_granted_raven_access(doc) -> bool:
+    if getattr(getattr(doc, "flags", None), BRIDGE_GRANT_FLAG, False) is True:
+        return True
+    name = getattr(doc, "name", None)
+    if not isinstance(name, str) or not name:
+        return False
+    return bool(frappe.db.exists("Raven Bot", {STUDENT_USER_FIELD: name}))
 
 
 def _get_student_bot(user: str):
@@ -754,9 +812,12 @@ def after_migrate() -> None:
     logged, the bridge is switched off in ``site_config.json``
     (``raven_chat_bridge_enabled: false`` plus
     ``raven_chat_bridge_disabled_reason``), and migrate continues.  The
-    feature fails closed, the site does not: with the switch off every bridge
-    hook returns early, ``ensure_assistant`` refuses and the reconcile cron
-    does nothing.  Nothing re-enables it automatically: an operator fixes the
+    feature fails closed, the site does not: with the switch off the message
+    hooks return early, ``ensure_assistant`` refuses, the reconcile cron does
+    nothing, and every signed API-to-bridge callback and reader
+    (``events._require_callback_request``) refuses.  One hook deliberately
+    keeps running: :func:`keep_bridge_student_website_user`, so a disabled
+    bridge never lets a later save promote its students to Desk.  Nothing re-enables it automatically: an operator fixes the
     cause, runs ``bench --site <site> execute
     raven_chat_bridge.provisioning.provision_lifecycle_schema`` (strict) and
     sets ``raven_chat_bridge_enabled`` again.
@@ -852,6 +913,41 @@ def remove_reconcile_scheduled_job() -> list[str]:
     return list(names)
 
 
+def revoke_bridge_student_raven_access() -> list[str]:
+    """Take back the ``Raven User`` role the bridge gave its students.
+
+    Only accounts that own a bridge ``Raven Bot`` (``student_user``) and are
+    still a Website User with none of :data:`PRIVILEGED_ROLES`; anyone the
+    university made staff keeps what the university gave.  The role row is
+    deleted directly, not through ``User.save``: a save would run
+    ``User.validate``, whose ``set_system_user`` is exactly the promotion
+    this prevents.  The student's ``Raven User`` record is disabled (no row
+    is deleted), as Raven itself does when the role goes.  Returns the users
+    revoked.
+    """
+
+    owners = frappe.get_all("Raven Bot", filters={STUDENT_USER_FIELD: ["is", "set"]}, pluck=STUDENT_USER_FIELD)
+    revoked: list[str] = []
+    for user in dict.fromkeys(owners):
+        if not isinstance(user, str) or not user:
+            continue
+        if frappe.db.get_value("User", user, "user_type") != "Website User":
+            continue
+        privileged = frappe.get_all(
+            "Has Role",
+            filters={"parent": user, "parenttype": "User", "role": ["in", sorted(PRIVILEGED_ROLES)]},
+            pluck="role",
+            limit_page_length=1,
+        )
+        if privileged:
+            continue
+        frappe.db.delete("Has Role", {"parent": user, "parenttype": "User", "role": RAVEN_USER_ROLE})
+        frappe.db.set_value("Raven User", {"user": user, "type": "User"}, "enabled", 0, update_modified=False)
+        frappe.clear_cache(user=user)
+        revoked.append(user)
+    return revoked
+
+
 def before_uninstall() -> None:
     """Remove what this app created that is safe to remove; keep student data.
 
@@ -862,7 +958,14 @@ def before_uninstall() -> None:
       would point at functions that no longer exist;
     * the five library-selection ``Custom Field`` records, if a patched
       install created them;
-    * the ``Scheduled Job Type`` of the reconcile cron.
+    * the ``Scheduled Job Type`` of the reconcile cron;
+    * the Raven access the bridge granted (:func:`revoke_bridge_student_raven_access`):
+      for every student that owns a bridge ``Raven Bot`` and is still a plain
+      Website User, its ``Raven User`` *role row* and the *enabled* flag of
+      its ``Raven User`` record.  Without the ``User.validate`` hook, which
+      leaves with the app, Raven's role (``desk_access=1`` on Raven 3) would
+      make the student a System User with Desk on its next save.  This
+      revokes a permission; it deletes no record and no message.
 
     Kept, by decision: the eight core fields -- ``Raven Bot.student_user``
     and the seven ``rag_chat_*`` handoff fields on ``Raven Message`` -- with
@@ -870,8 +973,8 @@ def before_uninstall() -> None:
     delivery state of every question); deleting them is deleting data, which
     this project may not do on the university's tables.  Hidden and
     read-only, they are inert once the app is gone.  Also kept: the student
-    bots, their ``Raven User`` rows, DMs, threads and messages, and the
-    ``Raven User`` role granted to students -- all Raven data.
+    bots, their ``Raven User`` records (disabled, see above), DMs, threads
+    and messages -- all Raven data.
 
     Optional, manual, only after a fresh ``bench backup`` and with the
     owner's approval (never run by this hook)::
@@ -887,10 +990,15 @@ def before_uninstall() -> None:
 
     Note: Frappe calls ``before_uninstall`` even for ``uninstall-app
     --dry-run`` (``frappe/installer.py`` ``remove_app``), so a dry run also
-    performs these removals.
+    performs these removals, the access revocation included.
     """
 
-    for step in (remove_bridge_message_actions, remove_library_selection_custom_fields, remove_reconcile_scheduled_job):
+    for step in (
+        remove_bridge_message_actions,
+        remove_library_selection_custom_fields,
+        remove_reconcile_scheduled_job,
+        revoke_bridge_student_raven_access,
+    ):
         try:
             removed = step()
             print(f"raven_chat_bridge: {step.__name__}: removed {len(removed)}")

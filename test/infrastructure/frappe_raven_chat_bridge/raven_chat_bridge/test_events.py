@@ -151,7 +151,7 @@ def _stub_callback_identifiers(monkeypatch: pytest.MonkeyPatch, events) -> None:
 
 def test_callback_authentication_uses_only_the_service_request_verifier(monkeypatch: pytest.MonkeyPatch) -> None:
     events = _events(monkeypatch, user="Guest")
-    events.frappe.conf = {"raven_service_auth_mode": "signed"}
+    events.frappe.conf = {"raven_service_auth_mode": "signed", "raven_chat_bridge_enabled": 1}
     events.frappe.request = types.SimpleNamespace(method="POST", headers={"Content-Length": "12"})
     captured: list[dict[str, object]] = []
 
@@ -170,6 +170,32 @@ def test_callback_authentication_uses_only_the_service_request_verifier(monkeypa
         "owner_user_id": "student@example.invalid",
         "channel_id": "thread-1",
     }]
+
+
+@pytest.mark.parametrize("enabled", [None, False, 0, ""])
+def test_a_disabled_bridge_refuses_every_signed_callback_before_verifying_it(
+    monkeypatch: pytest.MonkeyPatch, enabled: object
+) -> None:
+    """After ``after_migrate`` switches the bridge off, the API may neither write nor read Raven."""
+
+    events = _events(monkeypatch, user="Guest")
+    events.frappe.conf = {"raven_service_auth_mode": "signed"}
+    if enabled is not None:
+        events.frappe.conf["raven_chat_bridge_enabled"] = enabled
+    events.frappe.request = types.SimpleNamespace(method="POST", headers={"Content-Length": "12"})
+    _stub_callback_identifiers(monkeypatch, events)
+    monkeypatch.setattr(events, "verify_frappe_request", lambda **_kwargs: pytest.fail("verified while disabled"))
+    monkeypatch.setattr(events, "_locked_current_callback_source", lambda **_kwargs: pytest.fail("read while disabled"))
+    monkeypatch.setattr(events, "_send_once_as_student_bot", lambda **_kwargs: pytest.fail("wrote while disabled"))
+    reader = importlib.import_module("raven_chat_bridge.native_reader")
+    monkeypatch.setattr(reader, "_verified_source", lambda **_kwargs: pytest.fail("read while disabled"))
+
+    with pytest.raises(PermissionError, match="Raven bridge is disabled"):
+        events.deliver_job_result(**_callback_fields(events))
+    with pytest.raises(PermissionError, match="Raven bridge is disabled"):
+        reader.resolve_native_source(
+            owner_user_id="student@example.invalid", channel_id="thread-1", message_id="question-1", expected_role="user",
+        )
 
 
 def test_callback_stale_revision_or_digest_is_denied_before_any_reply_write(monkeypatch: pytest.MonkeyPatch) -> None:

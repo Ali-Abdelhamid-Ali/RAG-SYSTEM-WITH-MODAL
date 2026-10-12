@@ -195,6 +195,12 @@ class _Site:
         self.indexes: list[tuple[str, tuple[str, ...], str]] = []
         self.deleted: list[tuple[str, str]] = []
         self.fail_delete: set[str] = set()
+        # Uninstall access revocation: user -> {"user_type", "roles", "raven_enabled"}.
+        self.users: dict[str, dict] = {}
+        self.bot_owners: list[str | None] = []
+        self.role_deletes: list[dict] = []
+        self.raven_user_updates: list[tuple[dict, str, object, bool]] = []
+        self.cleared: list[str] = []
 
     # frappe.db
     def exists(self, doctype: str, filters: dict) -> bool:
@@ -210,7 +216,21 @@ class _Site:
                 if row["action_name"] == filters["action_name"]:
                     return dict(row)
             return None
+        if doctype == "User":
+            assert fields == "user_type"
+            return self.users.get(filters, {}).get("user_type")
         raise AssertionError(doctype)
+
+    def delete(self, doctype: str, filters: dict) -> None:
+        assert doctype == "Has Role" and filters["parenttype"] == "User"
+        self.role_deletes.append(dict(filters))
+        user = self.users[filters["parent"]]
+        user["roles"] = [role for role in user["roles"] if role != filters["role"]]
+
+    def set_value(self, doctype: str, filters: dict, field: str, value: object, update_modified: bool = True) -> None:
+        assert doctype == "Raven User"
+        self.raven_user_updates.append((dict(filters), field, value, update_modified))
+        self.users[filters["user"]]["raven_enabled"] = value
 
     def add_index(self, doctype: str, fields: list[str], name: str) -> None:
         self.indexes.append((doctype, tuple(fields), name))
@@ -231,6 +251,12 @@ class _Site:
         return _Doc()
 
     def get_all(self, doctype: str, *, filters: dict, pluck: str, **_kwargs) -> list[str]:
+        if doctype == "Raven Bot":
+            assert pluck == "student_user" and filters == {"student_user": ["is", "set"]}
+            return [owner for owner in self.bot_owners if owner]
+        if doctype == "Has Role":
+            assert pluck == "role" and filters["parenttype"] == "User" and filters["role"][0] == "in"
+            return [role for role in self.users[filters["parent"]]["roles"] if role in filters["role"][1]]
         assert pluck == "name"
         if doctype == "Raven Message Action":
             return [
@@ -267,6 +293,7 @@ def _lifecycle(monkeypatch: pytest.MonkeyPatch, *, conf: dict | None = None):
     frappe.get_doc = site.get_doc
     frappe.get_all = site.get_all
     frappe.delete_doc = site.delete_doc
+    frappe.clear_cache = lambda user=None: site.cleared.append(user)
     frappe.ValidationError = type("ValidationError", (Exception,), {})
     frappe.PermissionError = type("PermissionError", (Exception,), {})
     frappe.DuplicateEntryError = type("DuplicateEntryError", (Exception,), {})
@@ -431,6 +458,76 @@ def test_one_failing_uninstall_step_neither_blocks_the_others_nor_the_uninstall(
     assert any("remove_bridge_message_actions" in entry["title"] for entry in module.frappe.logged)
 
 
+def test_before_uninstall_revokes_the_raven_role_the_bridge_gave_its_plain_students(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without the validate hook, Raven's Desk role would promote them on their next save."""
+
+    module, site, _ = _lifecycle(monkeypatch)
+    site.users = {
+        "student@example.invalid": {"user_type": "Website User", "roles": ["LMS Student", "Raven User"]},
+        "graduate@example.invalid": {"user_type": "Website User", "roles": ["Raven User"]},
+        "instructor@example.invalid": {"user_type": "System User", "roles": ["LMS Student", "Raven User", "Instructor"]},
+        "moderator@example.invalid": {"user_type": "Website User", "roles": ["Student", "Raven User", "Moderator"]},
+        "colleague@example.invalid": {"user_type": "Website User", "roles": ["Student", "Raven User"]},
+    }
+    site.bot_owners = [
+        "student@example.invalid",
+        "graduate@example.invalid",
+        "instructor@example.invalid",
+        "moderator@example.invalid",
+        "student@example.invalid",
+        None,
+    ]
+
+    module.before_uninstall()
+
+    revoked = ["student@example.invalid", "graduate@example.invalid"]
+    assert site.role_deletes == [
+        {"parent": user, "parenttype": "User", "role": "Raven User"} for user in revoked
+    ]
+    assert site.raven_user_updates == [
+        ({"user": user, "type": "User"}, "enabled", 0, False) for user in revoked
+    ]
+    assert site.cleared == revoked
+    assert site.users["student@example.invalid"]["roles"] == ["LMS Student"]
+    # Staff, and a student the bridge never gave a bot, keep what the university gave.
+    assert "Raven User" in site.users["instructor@example.invalid"]["roles"]
+    assert "Raven User" in site.users["moderator@example.invalid"]["roles"]
+    assert "Raven User" in site.users["colleague@example.invalid"]["roles"]
+    # Revoking a permission deletes no record.
+    assert site.deleted == []
+
+
+def test_the_uninstall_revocation_never_saves_the_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``User.save`` would run ``set_system_user``: the very promotion being prevented."""
+
+    source = _MODULE_PATH.read_text(encoding="utf-8")
+    body = source[source.index("def revoke_bridge_student_raven_access"):source.index("def before_uninstall")]
+    assert 'frappe.db.delete("Has Role"' in body
+    assert "get_doc(" not in body and ".save(" not in body and "remove_roles" not in body
+
+
+def test_a_failing_revocation_neither_blocks_the_other_steps_nor_the_uninstall(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module, site, _ = _lifecycle(monkeypatch, conf={"raven_chat_bridge_patch_features": True})
+    module.after_install()
+    site.jobs = {"job": module.RECONCILE_JOB_METHOD}
+    site.bot_owners = ["unknown@example.invalid"]
+    site.users = {"unknown@example.invalid": {"user_type": "Website User", "roles": ["Raven User"]}}
+
+    def _down(*_args, **_kwargs):
+        raise RuntimeError("database unavailable")
+
+    site.delete = _down
+
+    module.before_uninstall()
+
+    assert site.actions == {} and site.jobs == {}
+    assert any("revoke_bridge_student_raven_access" in entry["title"] for entry in module.frappe.logged)
+
+
 def test_before_uninstall_documents_the_kept_core_columns_and_the_manual_removal() -> None:
     source = _MODULE_PATH.read_text(encoding="utf-8")
     doc = source[source.index("def before_uninstall"):]
@@ -455,6 +552,7 @@ class _Student:
         return self.roles
 
     def add_roles(self, *roles: str) -> None:
+        self.flags_at_grant = dict(vars(self.flags))
         self.added.extend(roles)
         self.roles.extend(types.SimpleNamespace(role=role) for role in roles)
         self.store["user_type"] = self.store["after_save_user_type"]
@@ -495,6 +593,7 @@ def test_a_plain_student_gets_raven_access_whatever_desk_access_the_raven_role_h
 
     assert module._provision_current_student_raven_user("student@example.invalid") == "raven-user-1"
     assert student.added == ["Raven User"]
+    assert student.flags_at_grant == {"ignore_permissions": True, "raven_chat_bridge_grant": True}
     assert raven_hook.calls == [student]
 
 
@@ -549,7 +648,20 @@ def test_the_grant_fails_closed_if_it_would_leave_the_student_on_desk(monkeypatc
 
 
 class _UserDoc:
-    def __init__(self, *, user_type: str, before: str | None, roles: list[str], new: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        user_type: str,
+        before: str | None,
+        roles: list[str],
+        new: bool = False,
+        name: str = "student@example.invalid",
+        bridge_grant: bool = False,
+    ) -> None:
+        self.name = name
+        self.flags = types.SimpleNamespace()
+        if bridge_grant:
+            self.flags.raven_chat_bridge_grant = True
         self.user_type = user_type
         self._before = None if before is None else types.SimpleNamespace(user_type=before)
         self.roles = [types.SimpleNamespace(role=role) for role in roles]
@@ -566,14 +678,21 @@ class _UserDoc:
         return self.roles
 
 
-def _keeper(monkeypatch: pytest.MonkeyPatch, *, desk_roles: set[str]):
+def _keeper(monkeypatch: pytest.MonkeyPatch, *, desk_roles: set[str], bot_owners: set[str] | None = None):
     module, _, _ = _lifecycle(monkeypatch, conf={"raven_chat_bridge_student_roles": ["LMS Student", "Student"]})
+    owners = {"student@example.invalid"} if bot_owners is None else bot_owners
 
     def _get_all(doctype, *, filters, pluck, limit_page_length):
         assert doctype == "Role" and filters["desk_access"] == 1 and pluck == "name"
         return [role for role in filters["name"][1] if role in desk_roles]
 
+    class _DB:
+        def exists(self, doctype, filters):
+            assert doctype == "Raven Bot" and set(filters) == {"student_user"}
+            return filters["student_user"] in owners
+
     module.frappe.get_all = _get_all
+    module.frappe.db = _DB()
     return module
 
 
@@ -584,6 +703,39 @@ def test_the_validate_hook_keeps_a_student_given_raven_a_website_user(monkeypatc
     module.keep_bridge_student_website_user(doc, "validate")
 
     assert doc.user_type == "Website User"
+
+
+def test_the_validate_hook_recognises_the_bridge_grant_before_its_bot_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _keeper(monkeypatch, desk_roles={"Raven User"}, bot_owners=set())
+    doc = _UserDoc(
+        user_type="System User", before="Website User", roles=["LMS Student", "Raven User"], bridge_grant=True
+    )
+
+    module.keep_bridge_student_website_user(doc, "validate")
+
+    assert doc.user_type == "Website User"
+
+
+def test_a_bridge_student_who_loses_the_student_role_stays_a_website_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ownership decides, not the current role: a graduate's next save must not open Desk."""
+
+    module = _keeper(monkeypatch, desk_roles={"Raven User"})
+    doc = _UserDoc(user_type="System User", before="Website User", roles=["Raven User"])
+
+    module.keep_bridge_student_website_user(doc, "validate")
+
+    assert doc.user_type == "Website User"
+
+
+def test_a_raven_role_the_university_gave_is_left_to_frappe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No bridge bot and no bridge grant on this save: not ours to change."""
+
+    module = _keeper(monkeypatch, desk_roles={"Raven User"}, bot_owners=set())
+    doc = _UserDoc(user_type="System User", before="Website User", roles=["LMS Student", "Raven User"])
+
+    module.keep_bridge_student_website_user(doc, "validate")
+
+    assert doc.user_type == "System User"
 
 
 @pytest.mark.parametrize(
@@ -610,9 +762,9 @@ def test_the_validate_hook_keeps_a_student_given_raven_a_website_user(monkeypatc
             id="new-user",
         ),
         pytest.param(
-            {"user_type": "System User", "before": "Website User", "roles": ["Raven User"]},
+            {"user_type": "System User", "before": "Website User", "roles": ["LMS Student", "Raven User"], "name": "other@example.invalid"},
             {"Raven User"},
-            id="not-a-student",
+            id="not-a-bridge-student",
         ),
         pytest.param(
             {"user_type": "Website User", "before": "Website User", "roles": ["LMS Student", "Raven User"]},
@@ -633,16 +785,108 @@ def test_the_validate_hook_leaves_every_other_promotion_to_frappe(
     assert doc.user_type == expected
 
 
-def test_the_validate_hook_never_fails_the_universitys_user_save(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("failing", ["get_all", "exists"])
+def test_a_failed_desk_lookup_fails_closed_without_failing_the_universitys_save(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    module = _keeper(monkeypatch, desk_roles=set())
+
+    def _down(*_args, **_kwargs):
+        raise RuntimeError("database unavailable")
+
+    if failing == "get_all":
+        module.frappe.get_all = _down
+    else:
+        module.frappe.db.exists = _down
+    doc = _UserDoc(user_type="System User", before="Website User", roles=["LMS Student", "Raven User"])
+
+    module.keep_bridge_student_website_user(doc, "validate")
+
+    assert doc.user_type == "Website User"
+    assert [entry["title"] for entry in module.frappe.logged] == [
+        "raven_chat_bridge: Desk check failed during a User save; kept the account a Website User"
+    ]
+
+
+def test_a_failed_lookup_never_touches_an_account_the_bridge_could_not_have_promoted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     module = _keeper(monkeypatch, desk_roles=set())
 
     def _down(*_args, **_kwargs):
         raise RuntimeError("database unavailable")
 
     module.frappe.get_all = _down
-    doc = _UserDoc(user_type="System User", before="Website User", roles=["LMS Student", "Raven User"])
+    module.frappe.db.exists = _down
+    doc = _UserDoc(user_type="System User", before="Website User", roles=["LMS Student", "Raven User", "Instructor"])
+
+    module.keep_bridge_student_website_user(doc, "validate")
+
+    assert doc.user_type == "System User"
+    assert module.frappe.logged == []
+
+
+def test_the_validate_hook_never_fails_the_universitys_user_save(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _keeper(monkeypatch, desk_roles=set())
+
+    class _Broken(_UserDoc):
+        def get_doc_before_save(self):
+            raise RuntimeError("no snapshot")
+
+    doc = _Broken(user_type="System User", before="Website User", roles=["LMS Student", "Raven User"])
 
     module.keep_bridge_student_website_user(doc, "validate")
 
     assert doc.user_type == "System User"
     assert module.frappe.logged
+
+
+# --- ensure_assistant refuses staff that already hold a Raven identity ---
+
+
+def _existing_identity(monkeypatch: pytest.MonkeyPatch, *, user_type: str, roles: list[str]):
+    module, _, _ = _lifecycle(monkeypatch, conf={"raven_chat_bridge_student_roles": "LMS Student,Student"})
+    reads: list[str] = []
+
+    class _DB:
+        def get_value(self, doctype, filters, fields=None, *args, **kwargs):
+            reads.append(doctype)
+            if doctype == "User":
+                assert fields == "user_type"
+                return user_type
+            if doctype == "Raven User":
+                return {"name": "raven-user-1", "type": "User", "enabled": 1}
+            raise AssertionError(doctype)
+
+    def _get_all(doctype, *, filters, pluck, limit_page_length):
+        assert doctype == "Has Role" and pluck == "role" and filters["parenttype"] == "User"
+        return [role for role in roles if role in filters["role"][1]][:limit_page_length]
+
+    module.frappe.db = _DB()
+    module.frappe.get_all = _get_all
+    return module, reads
+
+
+@pytest.mark.parametrize(
+    ("user_type", "roles"),
+    [
+        pytest.param("System User", ["LMS Student", "Raven User"], id="auto-added-system-user"),
+        pytest.param("System User", ["LMS Student", "Raven User", "Instructor"], id="instructor"),
+        pytest.param("Website User", ["Student", "Raven User", "Moderator"], id="website-moderator"),
+    ],
+)
+def test_staff_with_an_existing_raven_identity_get_no_student_bot(
+    monkeypatch: pytest.MonkeyPatch, user_type: str, roles: list[str]
+) -> None:
+    module, reads = _existing_identity(monkeypatch, user_type=user_type, roles=roles)
+
+    with pytest.raises(module.frappe.PermissionError):
+        module._current_student_raven_user("someone@example.invalid")
+    # Refused before the existing Raven identity could short-circuit the check.
+    assert "Raven User" not in reads
+
+
+def test_a_plain_student_with_an_existing_raven_identity_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
+    module, _ = _existing_identity(monkeypatch, user_type="Website User", roles=["LMS Student", "Raven User"])
+
+    assert module._current_student_raven_user("student@example.invalid") == "raven-user-1"

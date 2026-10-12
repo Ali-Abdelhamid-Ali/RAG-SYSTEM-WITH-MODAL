@@ -300,3 +300,15 @@ def test_browser_credentials_refuse_a_nonfixture_user(monkeypatch):
     monkeypatch.setattr(library_fixture, "_require_isolated_fixture", lambda: fake)
     with pytest.raises(library_fixture.LibraryFixtureError, match="non-fixture"):
         library_fixture.provision_cohort_browser_credentials()
+
+
+def test_cohort_students_get_raven_access_only_through_ensure_assistant():
+    """A ``Raven User`` role added by the fixture would let Frappe promote the
+    student to a System User (Raven 3's role has desk_access), and
+    ensure_assistant refuses a System User as staff."""
+
+    import inspect
+
+    source = inspect.getsource(library_fixture.provision_six_student_cohort)
+    assert '_ensure_fixture_user(api, user_id=member.user_id, roles=("Student",))' in source
+    assert '"Raven User"' not in source

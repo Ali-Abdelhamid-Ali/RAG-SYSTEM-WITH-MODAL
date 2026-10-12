@@ -135,3 +135,40 @@ def test_the_local_offline_wheel_matches_the_service_auth_source() -> None:
                   if name.startswith("raven_service_auth/") and name.endswith(".py")}
     stale = sorted(name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name))
     assert not stale, f"rerun tools/dev/build_raven_offline_wheels.sh; stale wheel members: {stale}"
+
+
+@pytest.mark.skipif(not any(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl")),
+                    reason="no local .cache/raven-offline-wheels service-auth wheel to compare")
+def test_the_local_offline_wheel_declares_the_source_dependencies() -> None:
+    """The byte comparison above sees only `*.py` members, not METADATA.
+
+    A wheel built before a `scr/shared/pyproject.toml` dependency change
+    (e.g. `redis>=5,<7` -> `redis>=5,<8` in M13 B3) passes it, and its stale
+    `Requires-Dist` then disagrees with the source (`pip check` complains, and
+    an install that resolves dependencies would downgrade the bench's redis).
+    Rerun `tools/dev/build_raven_offline_wheels.sh` when this fails.
+    """
+
+    import tomllib
+    import zipfile
+
+    from packaging.requirements import Requirement
+
+    def normalized(values) -> set[tuple[str, str, str]]:
+        parsed = (Requirement(value) for value in values)
+        return {(req.name.lower().replace("_", "-"), str(req.specifier), str(req.marker or "")) for req in parsed}
+
+    project = tomllib.loads((ROOT / "scr/shared/pyproject.toml").read_text(encoding="utf-8"))["project"]
+    wheels = list(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        [metadata_name] = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]
+        metadata = wheel.read(metadata_name).decode("utf-8")
+    headers = metadata.split("\n\n", 1)[0].splitlines()
+    declared = [line.split(":", 1)[1].strip() for line in headers if line.startswith("Requires-Dist:")]
+    version = [line.split(":", 1)[1].strip() for line in headers if line.startswith("Version:")]
+
+    assert version == [project["version"]]
+    assert normalized(declared) == normalized(project["dependencies"]), (
+        "rerun tools/dev/build_raven_offline_wheels.sh; the wheel's Requires-Dist is stale"
+    )

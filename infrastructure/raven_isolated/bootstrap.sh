@@ -382,14 +382,19 @@ fi
 #
 # This bench applies the Raven patches, so it opts in to the patch-only
 # selection fields and message actions (off by default, decision ق-O).
-# ``after_migrate`` never raises -- on a university site a provisioning error
-# disables the bridge instead of failing their migrate -- so the strict
-# ``provision_lifecycle_schema`` runs after it to keep this bootstrap
-# fail-fast.
+# Only the strict ``provision_lifecycle_schema`` runs here, never
+# ``after_migrate``: on a provisioning error the latter writes
+# ``raven_chat_bridge_enabled: false`` instead of failing, and the enable
+# switch above is written only on the first start, so a later restart would
+# come up green with the bridge silently off.  Once the strict call succeeds
+# the switch is written again and any earlier switch-off reason removed
+# (``set-config ... None`` deletes the key), so a repaired schema re-enables
+# the bridge.
 if grep -qxF raven_chat_bridge sites/apps.txt; then
   bench --site "$site" set-config --parse raven_chat_bridge_patch_features True
-  bench --site "$site" execute raven_chat_bridge.provisioning.after_migrate
   bench --site "$site" execute raven_chat_bridge.provisioning.provision_lifecycle_schema
+  bench --site "$site" set-config raven_chat_bridge_enabled 1
+  bench --site "$site" set-config raven_chat_bridge_disabled_reason None
 fi
 
 # A container restart can leave the relay's known Unix socket in the named

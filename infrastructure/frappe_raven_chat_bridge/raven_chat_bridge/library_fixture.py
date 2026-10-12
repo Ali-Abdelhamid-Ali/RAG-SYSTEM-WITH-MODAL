@@ -411,8 +411,12 @@ def provision_six_student_cohort() -> CohortProvisionResult:
     for number in range(1, COHORT_SIZE + 1):
         member = _cohort_member(number)
         # Raven itself creates the student Raven User through ensure_assistant;
-        # this fixture never inserts raw Raven identity rows.
-        _ensure_fixture_user(api, user_id=member.user_id, roles=("Student", "Raven User"))
+        # this fixture never inserts raw Raven identity rows.  It does not
+        # grant the ``Raven User`` role either: ensure_assistant grants it and
+        # keeps the student a Website User, whereas a role added here would
+        # let Frappe promote the student to a System User (Raven 3's role has
+        # desk_access), which ensure_assistant refuses as staff.
+        _ensure_fixture_user(api, user_id=member.user_id, roles=("Student",))
         student_id, enrollment_id = _ensure_student_enrollment(api, member=member)
         resolved_member = replace(member, student_id=student_id, enrollment_id=enrollment_id)
         bot_name, assistant_raven_user, channel_id = _provision_student_assistant(api, member=resolved_member)
