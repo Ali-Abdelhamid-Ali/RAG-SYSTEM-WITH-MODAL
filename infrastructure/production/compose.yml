@@ -135,6 +135,21 @@ x-app-environment: &app-environment
   RAVEN_LIBRARY_NEIGHBOR_SEEDS: "3"
   RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
   RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+  # LMS sync (M13 T12/T13).  One switch for the API and the library worker,
+  # set once here so the two can never disagree: the API installs the notice
+  # requester (POST /v1/admin/lms-sync/notify) only when it is "true", and the
+  # worker (scr.integrations.lms_sync_app) claims lms_sync jobs and queues the
+  # periodic reconciliation only when it is "true".  Off unless
+  # RAG_LMS_SYNC_ENABLED says otherwise.  The principal is an identifier, not
+  # a secret: it must equal the bench's raven_chat_bridge_lms_sync_principal
+  # (<label>@service.invalid).  The API compares every notice's signed owner
+  # claim with it (503 lms_sync_not_configured without it); the worker signs
+  # every LMS read with it, through the same native-read keyring, bridge URL
+  # and RAVEN_BRIDGE_CALLBACK_TOKEN (app.env) as the other bridge calls, and
+  # refuses to start when the switch is on and the principal is malformed.
+  RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-false}
+  RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}
+  RAVEN_LMS_SYNC_PRINCIPAL: ${RAG_LMS_SYNC_PRINCIPAL:-}
 
 # Secrets as environment (the code reads these names from the environment and
 # has no *_FILE form).  LangSmith is optional and off without its file.
@@ -244,8 +259,9 @@ services:
   library-worker:
     <<: [*app-image, *hardening]
     # M13 T12: the LMS-capable run mode of scr.stores.library.worker; it is
-    # the same worker unless RAVEN_LMS_SYNC_ENABLED=true in the shared env
-    # file (the API reads the same variable for the notify route).
+    # the same worker unless RAVEN_LMS_SYNC_ENABLED is "true" (x-app-environment
+    # above, from RAG_LMS_SYNC_ENABLED; the API reads the same value for the
+    # notify route).  RUNBOOK.md §11 turns it on and off.
     command: ["python", "-m", "scr.integrations.lms_sync_app"]
     environment:
       <<: *app-environment

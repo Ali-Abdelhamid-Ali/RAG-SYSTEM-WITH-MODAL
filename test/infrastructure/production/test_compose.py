@@ -46,7 +46,12 @@ from scr.DB.config import (
 from scr.gpu_modal.gateway.config import GatewaySettings
 from scr.integrations import library_access, raven_job_service
 from scr.integrations.frappe_native_reader import RavenDeliverySettings
+from scr.integrations.lms_contract import validate_lms_sync_principal
+from scr.integrations.lms_reader import LmsReaderSettings
+from scr.integrations.lms_sync_app import install_lms_sync_requester
+from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 from scr.shared.env_flags import library_runtime_enabled_from_environment
+from scr.stores.library.lms_sync import LmsSyncSettings
 
 
 _ROOT = Path(__file__).parents[3]
@@ -669,3 +674,105 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follow
     assert definition["command"] == ["python", "-m", "scr.integrations.lms_sync_app"]
     probe = definition["healthcheck"]["test"][-1]
     assert "b'scr.integrations.lms_sync_app'" in probe and "scr.stores.library.worker" not in probe
+
+
+# --- M13: the LMS sync wiring (RUNBOOK.md §11) ------------------------------
+
+_LMS_SYNC_WIRING = {
+    "RAVEN_LMS_SYNC_ENABLED": "${RAG_LMS_SYNC_ENABLED:-false}",
+    "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}",
+    "RAVEN_LMS_SYNC_PRINCIPAL": "${RAG_LMS_SYNC_PRINCIPAL:-}",
+}
+
+
+@pytest.mark.parametrize("service", ["api", "library-worker"])
+def test_the_api_and_the_worker_read_one_lms_sync_switch_and_principal(service: str) -> None:
+    # One definition in x-app-environment: the API's notify route and the
+    # worker's sync can never be configured apart.
+    shared = _COMPOSE["x-app-environment"]
+    for name, reference in _LMS_SYNC_WIRING.items():
+        assert shared[name] == reference, name
+        assert _environment(service)[name] == reference, f"{service}: {name}"
+
+
+def test_the_lms_sync_is_off_unless_the_operator_turns_it_on() -> None:
+    values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
+    rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
+    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=False, interval_seconds=3600)
+    assert rendered["RAVEN_LMS_SYNC_PRINCIPAL"] == ""
+
+
+def test_the_example_turns_the_lms_sync_on_with_a_well_formed_principal() -> None:
+    values = _example_values()
+    rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
+    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(
+        enabled=True, interval_seconds=int(values["RAG_LMS_SYNC_INTERVAL_SECONDS"])
+    )
+    assert validate_lms_sync_principal(rendered["RAVEN_LMS_SYNC_PRINCIPAL"]) == values["RAG_LMS_SYNC_PRINCIPAL"]
+
+
+def _production_reader_auth(rendered: dict[str, str]) -> ServiceAuthSettings:
+    # The production values of this file; a synthetic native-read key stands
+    # in for the keyring file (not a real credential).
+    return ServiceAuthSettings(
+        mode=rendered["RAVEN_SERVICE_AUTH_MODE"],
+        environment=rendered["RAVEN_SERVICE_AUTH_ENVIRONMENT"],
+        authority=rendered["RAVEN_SERVICE_AUTH_AUTHORITY"],
+        keys=(ServiceKey("production-native-read-test", ServicePurpose.NATIVE_READ, rendered["RAVEN_CHAT_SITE"], b"r" * 32),),
+        replay_redis_url=rendered["RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL"],
+        allow_insecure_same_host_http=rendered["RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP"] == "true",
+    )
+
+
+def test_the_worker_environment_builds_the_signed_lms_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
+    rendered = _apply_environment("library-worker", monkeypatch)
+    settings = LmsReaderSettings.from_environment(service_auth_settings=_production_reader_auth(rendered))
+    bench = _example_values()["RAG_BENCH_BASE_URL"]
+    for url in (settings.catalog_url, settings.lesson_content_url, settings.file_url):
+        assert url.startswith(bench + "/api/method/raven_chat_bridge.lms_read.")
+    assert settings.principal == _example_values()["RAG_LMS_SYNC_PRINCIPAL"]
+    assert settings.site == rendered["RAVEN_CHAT_SITE"]
+    assert settings.bridge_host is None
+
+
+@pytest.mark.parametrize(
+    ("name", "weaken", "refusal"),
+    [
+        ("RAVEN_LMS_SYNC_PRINCIPAL", lambda value: "", "RAVEN_LMS_SYNC_PRINCIPAL must be"),
+        ("RAVEN_LMS_SYNC_PRINCIPAL", lambda value: value.replace("@service.invalid", "@example.edu"), "RAVEN_LMS_SYNC_PRINCIPAL must be"),
+        ("RAVEN_BRIDGE_CALLBACK_URL", lambda value: value.replace("https://", "http://"), "RAVEN_BRIDGE_CALLBACK_URL must be HTTPS"),
+    ],
+)
+def test_the_lms_reader_probe_is_not_vacuous(name: str, weaken, refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Controls for the test above: the same environment with one value
+    # weakened is refused, so that test passes because of what this file sets.
+    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
+    rendered = _apply_environment("library-worker", monkeypatch)
+    monkeypatch.setenv(name, weaken(rendered[name]))
+    with pytest.raises(RuntimeError, match=re.escape(refusal)):
+        LmsReaderSettings.from_environment(service_auth_settings=_production_reader_auth(rendered))
+
+
+def test_the_api_installs_the_notify_requester_from_this_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    rendered = _apply_environment("api", monkeypatch)
+    app = SimpleNamespace(state=SimpleNamespace(raven_chat_session_factory=lambda: None, rag_library_runtime=object()))
+    install_lms_sync_requester(app, environ=rendered)
+    assert app.state.lms_sync_requester is not None
+    rendered["RAVEN_LMS_SYNC_ENABLED"] = "false"
+    install_lms_sync_requester(app, environ=rendered)
+    assert app.state.lms_sync_requester is None
+
+
+def test_the_runbook_documents_the_lms_sync_settings_on_both_sides() -> None:
+    section = _RUNBOOK.split("## 11. ", 1)[1]
+    for needle in (
+        "raven_chat_bridge_lms_sync_principal",
+        "set-config --parse raven_chat_bridge_enabled true",
+        "raven_chat_service_url",
+        "RAVEN_LMS_SYNC_PRINCIPAL",
+        "RAG_LMS_SYNC_ENABLED=false",
+        "tools/lms_sync",
+        "lms_sync_job",
+    ):
+        assert needle in section, needle

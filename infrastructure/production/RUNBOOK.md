@@ -1,7 +1,7 @@
 # Runbook الإنتاج: مساعد Raven على سيرفر الجامعة
 
 الدليل ده لصاحب المشروع ومدير المشروع. بيشرح إزاي نرفع الـstack على سيرفر الجامعة `72.60.94.29`،
-وإزاي نرجع لنسخة سابقة، ونعمل backup وrestore، ونوقف Modal في الطوارئ، ونغيّر المفاتيح.
+وإزاي نرجع لنسخة سابقة، ونعمل backup وrestore، ونوقف Modal في الطوارئ، ونغيّر المفاتيح، ونشغّل مزامنة الـLMS (§11).
 
 - **الملف اللي بيتشغّل:** `infrastructure/production/compose.yml` (compose واحد، project اسمه `rag-assistant`).
 - **القيم:** `infrastructure/production/.env.production.example` (عناوين وأسماء بس، **مفيش ولا سر**).
@@ -436,7 +436,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 2. الـdependency بتاعة التوقيع: `bench pip install <raven_service_auth wheel>` (من `tools/dev/build_raven_offline_wheels.sh`).
 3. `bench get-app <repo-url-or-path-of-the-bridge-app>` (أو `pip install -e apps/raven_chat_bridge` + سطر في `sites/apps.txt` زي `bootstrap.sh`).
 4. الإعدادات في `site_config.json` (`bench --site <site> set-config ...`، القايمة كاملة في `docs/env-contract.md` §8):
-   `raven_chat_bridge_enabled 1`، و`raven_chat_service_url https://<RAG_API_AUTHORITY>`،
+   `raven_chat_bridge_enabled true` (بـ`set-config --parse`، عشان إشعارات الـLMS بتشترط JSON `true`، §11.1)، و`raven_chat_service_url https://<RAG_API_AUTHORITY>`،
    و`raven_chat_service_token` و`raven_chat_callback_token` (نفس قيم `app.env`)، و`raven_service_auth_mode signed`،
    و`raven_service_auth_environment production`، و`raven_service_auth_api_authority <RAG_API_AUTHORITY>`،
    و`raven_service_auth_bridge_authority <host الـbench>`، و`raven_service_auth_replay_redis_url` (Redis **مخصّص**
@@ -514,3 +514,84 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
   بالـdigest.
 - **الـhealthchecks:** الـapi والـgateway بـHTTPS على loopback، وMariaDB بـ`healthcheck.sh`، وRedis بـ`PING`،
   وQdrant بـ`/healthz`. الـdispatcher والـworker مالهمش HTTP، فالـhealthcheck بيثبت إن الـprocess عايش بس.
+
+---
+
+## 11. تشغيل مزامنة الـLMS
+
+المزامنة بتقرا الكورسات والدروس والملفات من الـLMS (عن طريق الـbridge، بطلبات موقّعة بس) وبتحطها في المكتبة.
+بتشتغل جوه `library-worker` نفسه (`python -m scr.integrations.lms_sync_app` = الـworker العادي + المزامنة)، ومفيش
+service جديدة. مفتاح واحد بيشغّلها أو بيوقفها في الـAPI والـworker مع بعض: `RAVEN_LMS_SYNC_ENABLED`
+(في `x-app-environment`، من `RAG_LMS_SYNC_ENABLED` في `.env.production`؛ لو مش متحط = `false`).
+
+### 11.1 على الـbench (`site_config.json`)
+
+بعد §7، وبنفس الـbackup بتاع §7 خطوة 1:
+
+```bash
+bench --site <site> set-config raven_chat_bridge_lms_sync_principal 'rag-lms-sync@service.invalid'
+bench --site <site> set-config --parse raven_chat_bridge_enabled true
+bench --site <site> set-config raven_chat_service_url 'https://<RAG_API_AUTHORITY>'
+```
+
+- `raven_chat_bridge_lms_sync_principal`: **نفس القيمة بالظبط** اللي في `RAG_LMS_SYNC_PRINCIPAL` (الشكل
+  `<label>@service.invalid`؛ ده اسم مش سر). الـbridge بيرفض أي طلب قراءة LMS من صاحب تاني، والـAPI بيرفض أي
+  إشعار من صاحب تاني.
+- `raven_chat_bridge_enabled` لازم يبقى JSON `true` (بـ`--parse`). إشعارات الـLMS (`lms_sync_notify`) بتشترط
+  `is True` بالظبط، فـ`1` أو `"1"` بيشغّل الشات بس ويقفل الإشعارات من غير أي رسالة.
+- `raven_chat_service_url`: عنوان الـAPI زي §7 (الإشعار بيروح على `<url>/v1/admin/lms-sync/notify`).
+
+### 11.2 على سيرفرنا (`.env.production`)
+
+```bash
+grep -E '^RAG_LMS_SYNC_(ENABLED|INTERVAL_SECONDS|PRINCIPAL)=' /opt/rag-assistant/config/.env.production
+```
+
+- `RAG_LMS_SYNC_PRINCIPAL` = نفس قيمة الـbench (بيوصل للـAPI والـworker كـ`RAVEN_LMS_SYNC_PRINCIPAL`). الـAPI
+  بيقارن بيها توقيع كل إشعار (من غيرها: `503 lms_sync_not_configured`)، والـworker بيوقّع بيها كل قراءة.
+- `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `3600`، من 300 لـ604800): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
+  ما بتطلعش إشعار (ترتيب الدروس، مسح chapter).
+- `RAG_LMS_SYNC_ENABLED=true`، وبعدين:
+
+```bash
+dc config --quiet && library_gate_ready && dc up -d api library-worker
+dc ps api library-worker            # healthy
+dc logs --since 5m library-worker   # لو الـprincipal غلط أو ناقص الـworker بيرفض يقوم وبيقول اسم المتغير (من غير القيمة)
+```
+
+الـworker بيقرا نفس `RAVEN_BRIDGE_CALLBACK_URL` والـkeyring (`native-read`) و`RAVEN_BRIDGE_CALLBACK_TOKEN` (`app.env`)
+اللي باقي نداءات الـbridge بتستخدمها؛ مفيش سر جديد.
+
+### 11.3 التحميل الأول
+
+أول ما الـworker يقوم والمفتاح `true`، بيحط مزامنة كاملة في الطابور لوحده (مفيش مزامنة قبل كده)، وبعدين كل
+`RAG_LMS_SYNC_INTERVAL_SECONDS`. عشان تشغّل التحميل الأول بإيدك وتتابعه، استخدم `tools/lms_sync` (أداة بتتبني
+دلوقتي ضمن M13؛ الأوامر والـflags من `--help` بتاعها)، من جوه الـcontainer عشان تاخد نفس الإعدادات:
+
+```bash
+dc exec library-worker python -m tools.lms_sync --help
+```
+
+الكورسات الكبيرة بتاخد وقت (كل ملف بيتعمله index بـembedding على Modal، وده بيحاسب بالثانية، §9). اعمل التحميل
+الأول في وقت هادي، وبص على الـbudget في Modal قبله.
+
+### 11.4 المتابعة في LangSmith
+
+لو `langsmith.env` موجود (M8.1)، كل مزامنة بتطلع trace واحد في الـproject بتاع `LANGSMITH_PROJECT`، الـroot span
+اسمه **`lms_sync_job`**، وفيه أعداد بس (من غير نص من الـLMS): `lms_catalogue_courses`/`_chapters`/`_lessons`،
+و`lms_lessons_read`، و`lms_staged` (اتضاف أو اتغيّر)، و`lms_unchanged`، و`lms_reindexed`، و`lms_withdrawn`،
+و`lms_failed`، و`lms_failure_<code>` لكل سبب فشل. الملفات اللي اتضافت بيبان لها `ingestion_job` trace عادي.
+فلتر على اسم الـrun `lms_sync_job`. لو `lms_failure_lms_reader_unavailable` بيتكرر: الـbench مش واصل (الشبكة،
+الفايروول §3، أو `raven_chat_bridge_enabled`). لو `lms_reader_rejected`: الـprincipal أو الـkeyring مش متطابقين في الطرفين.
+
+### 11.5 الإيقاف
+
+```bash
+sed -i 's/^RAG_LMS_SYNC_ENABLED=.*/RAG_LMS_SYNC_ENABLED=false/' /opt/rag-assistant/config/.env.production
+dc config --quiet && library_gate_ready && dc up -d api library-worker
+```
+
+بعدها الـworker بيبطّل ياخد مزامنات وما بيحطش مزامنات دورية، والـAPI بيرفض الإشعارات صراحةً (مش بيقبل شغل
+محدش هيعمله). الـchat والمكتبة بيكمّلوا عادي، واللي اتعمله index قبل كده بيفضل موجود (الإيقاف مش بيمسح حاجة).
+عشان توقف الإشعارات من ناحية الـbench كمان: `bench --site <site> set-config raven_chat_bridge_lms_sync_principal ''`.
+الرجوع: نفس 11.2 بـ`true`.

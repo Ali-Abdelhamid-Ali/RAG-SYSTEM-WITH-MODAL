@@ -20,10 +20,12 @@ import pytest
 import yaml
 
 from scr.DB.config import DatabaseSettings
+from scr.integrations.lms_reader import LmsReaderSettings
 from scr.integrations.raven_chat_service import RavenChatServiceSettings
 from scr.integrations.raven_job_service import RavenJobRuntimeSettings
 from scr.integrations.streaming.contracts import RavenStreamSettings
 from scr.prompt_budget import MAX_ANSWER_TOKENS
+from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
 from scr.stores.library.worker import LibraryWorkerRuntimeSettings
 from scr.stores.library.lms_sync import LmsSyncSettings
 
@@ -210,3 +212,46 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_shares_the_switch_with
     settings = LmsSyncSettings.from_environment(_rendered_environment(runtime))
     assert settings == LmsSyncSettings(enabled=False, interval_seconds=3600)
     assert "RAVEN_LMS_SYNC_PRINCIPAL" in worker["environment"]
+
+
+def test_the_api_reads_the_same_lms_sync_principal_as_the_worker() -> None:
+    """The notify route compares a notice's owner claim with the principal the worker signs with."""
+
+    payload = _api_payload()
+    runtime = payload["x-native-runtime"]
+    assert runtime["RAVEN_LMS_SYNC_PRINCIPAL"] == "${RAVEN_ISOLATED_LMS_SYNC_PRINCIPAL:-}"
+    for service in ("raven-isolated-api", "raven-library-worker"):
+        environment = payload["services"][service]["environment"]
+        assert environment["RAVEN_LMS_SYNC_PRINCIPAL"] == runtime["RAVEN_LMS_SYNC_PRINCIPAL"], service
+    activation = yaml.safe_load(_LIBRARY_ACTIVATE.read_text(encoding="utf-8"))["services"]
+    for service in ("raven-isolated-api", "raven-library-worker"):
+        # No overlay may give one side a different switch or principal.
+        overrides = activation[service].get("environment", {})
+        assert not {name for name in overrides if name.startswith("RAVEN_LMS_SYNC_")}, service
+
+
+def test_the_opted_in_isolated_worker_builds_the_lms_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T17: with the switch on and a principal set, the activated worker composes the signed reader."""
+
+    worker = _api_payload()["services"]["raven-library-worker"]["environment"]
+    activated = yaml.safe_load(_LIBRARY_ACTIVATE.read_text(encoding="utf-8"))["services"]["raven-library-worker"]
+    environment = _rendered_environment({**worker, **activated["environment"]})
+    environment["RAVEN_LMS_SYNC_ENABLED"] = "true"
+    environment["RAVEN_LMS_SYNC_PRINCIPAL"] = "rag-lms-sync@service.invalid"
+    assert LmsSyncSettings.from_environment(environment).enabled
+    _apply(monkeypatch, environment)
+    auth = ServiceAuthSettings(
+        mode=environment["RAVEN_SERVICE_AUTH_MODE"],
+        environment=environment["RAVEN_SERVICE_AUTH_ENVIRONMENT"],
+        authority=environment["RAVEN_SERVICE_AUTH_AUTHORITY"],
+        # Synthetic stand-in for the keyring file; not a real credential.
+        keys=(ServiceKey("isolated-native-read-test", ServicePurpose.NATIVE_READ, environment["RAVEN_CHAT_SITE"], b"r" * 32),),
+        replay_redis_url=environment["RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL"],
+        allow_insecure_same_host_http=environment["RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP"] == "true",
+    )
+    settings = LmsReaderSettings.from_environment(service_auth_settings=auth)
+    assert settings.catalog_url == "http://raven-bridge:8000/api/method/raven_chat_bridge.lms_read.lms_catalog"
+    assert settings.bridge_host == "raven.localhost"
+    monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", "")
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL must be"):
+        LmsReaderSettings.from_environment(service_auth_settings=auth)
