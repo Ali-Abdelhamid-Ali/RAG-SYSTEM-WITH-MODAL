@@ -272,7 +272,8 @@ def test_the_name_table_and_its_exclusions_equal_what_the_serving_code_actually_
                                | set(table.AUXILIARY_APPS) | set(table.PREPARATION_APPS))
     assert table.PREPARE2_APP not in executed["App"] and not set(table.RETIRED_APPS) & executed["App"]
     assert module.account_mismatches() == []
-    assert len(executed["Volume"]) >= 2 and len(executed["App"]) >= 7  # anti-vacuity
+    # anti-vacuity: the live app and its diagnostic since the standalone apps were deleted (2026-10-11)
+    assert len(executed["Volume"]) >= 2 and executed["App"] >= {table.LIVE_APP, *table.AUXILIARY_APPS}
 
 
 def test_no_account_workspace_or_environment_name_is_stored_or_required(monkeypatch, isolated_modules) -> None:
@@ -293,14 +294,16 @@ def test_no_account_workspace_or_environment_name_is_stored_or_required(monkeypa
      ["folder in medmo-model: spelling differs -- table 'MedMO_8B_FP8'", "vs code 'MedMO-8B-FP8' (scr/gpu_modal/query_path_inference/runtime.py:"]),
     ("SERVING_APPS", ("rag-query-path-inference", "rag-extra-app"),
      ["serving app: table has 'rag-extra-app' (scr/gpu_modal/account_names.py)"]),
-    ("SERVING_APPS", ("rag-query-path-inference", "bge-m3-hybrid-inference"),
-     ["serving app: 'bge-m3-hybrid-inference' is both deployed and excluded"]),
+    ("INTENTIONALLY_NOT_RECREATED", {"rag-query-path-inference": "planted exclusion of the live app"},
+     ["serving app: 'rag-query-path-inference' is both deployed and excluded"]),
+    ("INTENTIONALLY_NOT_RECREATED", {"bge-m3-hybrid-inference": "planted exclusion of a deleted app"},
+     ["not-recreated app: table lists 'bge-m3-hybrid-inference'", "the code declares no such serving app"]),
     ("VOLUME_FOLDERS", {"medmo-model": ("MedMO-8B-FP8",),
                         "rag-models": ("source/bge-m3", "source/bge-m3-hybrid-5617a9f61b028005", "source/bge-reranker-v2-m3")},
      ["folder in rag-models: table has 'source/bge-m3-hybrid-5617a9f61b028005'"]),
     ("SECRETS", ("hf-token",), ["secret: table has 'hf-token' (scr/gpu_modal/account_names.py)"]),
-    ("PREPARATION_APPS", ("bge-m3-preparation", "bge-m3-hybrid-preparation", "bge-reranker-v2-m3-preparation"),
-     ["preparation app: code declares 'medmo-8b-fp8-preparation' (scr/gpu_modal/medmo_8b_fp8_inference/prepare.py:10)"]),
+    ("PREPARATION_APPS", ("medmo-8b-fp8-preparation",),
+     ["preparation app: table has 'medmo-8b-fp8-preparation' (scr/gpu_modal/account_names.py)"]),
     ("ENDPOINT_VARIABLES", {"MEDMO_SERVER_URL": "rag-query-path-inference", "BGE_SERVER_URL": "rag-query-path-inference",
                             "RERANKER_SERVER_URL": "rag-query-path-inference", "HYBRID_BGE_SERVER_URL": "bge-m3-hybrid-inference"},
      ["endpoint: HYBRID_BGE_SERVER_URL points at 'bge-m3-hybrid-inference', which run does not deploy"]),
@@ -430,8 +433,7 @@ def test_one_app_serves_every_gateway_route_and_the_duplicate_folder_is_listed_n
     assert [item["app"] for item in plan["deploy"]] == ["rag-query-path-inference"]
     assert set(table.ENDPOINT_VARIABLES.values()) == {"rag-query-path-inference"}
     assert plan["deploy"][0]["gateway_variables"] == sorted(table.ENDPOINT_VARIABLES)
-    not_deployed = {item["app"]: item["reason"] for item in plan["intentionally_not_recreated"]}
-    assert "bge-m3-hybrid-inference" in not_deployed and "self-check" in not_deployed["bge-m3-hybrid-inference"]
+    assert plan["intentionally_not_recreated"] == []  # the standalone apps were deleted from the code (2026-10-11)
     duplicate = "source/bge-m3-hybrid-5617a9f61b028005"
     assert ("rag-models", duplicate) not in {(item["volume"], item["path"]) for item in plan["artifacts"]}
     (unserved,) = [item for item in plan["unserved_paths_not_recreated"] if item["path"] == duplicate]
@@ -648,6 +650,8 @@ def test_plan_contacts_nothing(monkeypatch, isolated_modules, argv) -> None:
         assert json.loads(out.text)["contacts_modal"] is False
     else:
         assert "Modal and Hugging Face were not contacted" in out.text
+        # No empty "Superseded (...): " line once no preparation app is left (account_names.PREPARATION_APPS).
+        assert ("Superseded" in out.text) == bool(module.NAMES.preparation_apps)
 
 
 def test_a_run_without_yes_and_without_a_terminal_refuses_before_contact(monkeypatch, isolated_modules, tmp_path) -> None:
@@ -704,7 +708,6 @@ def test_a_run_prepares_deploys_scale_to_zero_writes_urls_and_a_private_token(mo
 def test_no_warm_floor_is_deployed_whatever_the_local_environment_says(monkeypatch, isolated_modules, tmp_path) -> None:
     module, _log = _load(monkeypatch)
     from scr.gpu_modal.query_path_inference.config import QueryPathSettings
-    from scr.gpu_modal.shared.modal_config import HttpServiceConfig
 
     warm = {"RAG_QUERY_MIN_CONTAINERS": "1", "RAG_QUERY_ALLOW_SCALE_TO_ZERO": "false", "RAG_QUERY_BUFFER_CONTAINERS": "1",
             "RAG_QUERY_SCALEDOWN_WINDOW_SECONDS": "1200", "UNRELATED": "kept"}
@@ -717,11 +720,69 @@ def test_no_warm_floor_is_deployed_whatever_the_local_environment_says(monkeypat
     assert (live.min_containers, live.buffer_containers, live.allow_scale_to_zero) == (0, 0, True)
     assert live.scaledown_window_seconds == module.LIVE_SCALEDOWN_WINDOW_SECONDS == 300
     assert ops.deployed_env["rag-query-path-inference"]["UNRELATED"] == "kept"
-    # The standalone-app branch still pins any other app's floor to zero.
-    hybrid_app = next(app for app in module.NAMES.serving_apps if app.app_name == "bge-m3-hybrid-inference")
-    hybrid = HttpServiceConfig.from_env("HYBRID_BGE_SERVER", module.deploy_environment(
-        hybrid_app, {"HYBRID_BGE_SERVER_MIN_CONTAINERS": "2", "HYBRID_BGE_SERVER_BUFFER_CONTAINERS": "1"}))
-    assert (hybrid.min_containers, hybrid.buffer_containers) == (0, 0)
+
+
+def _with_a_planted_standalone_app(module, env_prefix: str = "PLANTED_SERVER_",
+                                   model_path: str | None = "/models/source/bge-m3"):
+    """NAMES plus one non-live serving app, as a new ``*/modal_app.py`` would add."""
+
+    import dataclasses
+
+    extra = module.ServingApp(
+        app_name="planted-standalone-app", module="scr.gpu_modal.planted.modal_app",
+        source="scr/gpu_modal/planted/modal_app.py", package="planted", volumes=(("rag-models", "/models"),),
+        live=False, env_prefix=env_prefix, model_path=model_path, model_path_line=1,
+    )
+    return dataclasses.replace(module.NAMES, serving_apps=(*module.NAMES.serving_apps, extra)), extra
+
+
+# "_" is what the name reader builds for a module that declares no PREFIX (prepare2.py `env_prefix=`).
+@pytest.mark.parametrize("env_prefix", ["PLANTED_SERVER_", "_"])
+def test_a_non_live_serving_app_is_refused_with_a_clear_reason_never_a_traceback(
+        monkeypatch, isolated_modules, tmp_path, env_prefix) -> None:
+    """No settings class can prove a standalone app's floor any more, so prepare2 refuses it."""
+
+    module, log = _load(monkeypatch)
+    names, extra = _with_a_planted_standalone_app(module, env_prefix)
+    reason = "only the live app's settings can prove min_containers=0"
+
+    assert module.scale_to_zero_overrides(extra) == {}  # nothing to force: the proof refuses it
+    with pytest.raises(module.Refused, match=reason):
+        module.scale_to_zero_proof(extra, module.deploy_environment(extra, {}))
+
+    plan = module.build_plan(names, environ={})  # `plan`: reported as a line, not raised
+    assert plan["deploy_settings_error"].startswith("Refused: planted-standalone-app: " + reason)
+    assert "REFUSED at run time: Refused: planted-standalone-app" in module.render_plan(plan)
+    assert plan["cost"] is None
+    assert plan["deploy"][-1]["app"] == "planted-standalone-app" and plan["deploy"][-1]["forced_env"] == {}
+
+    monkeypatch.setattr(module, "NAMES", names)  # `run`: refused before anything is contacted
+    monkeypatch.setattr(module, "account_mismatches", lambda *args, **kwargs: [])
+    code, text = _run(module, monkeypatch, tmp_path, ["run", "--yes"], _forbidden(module))
+    assert code == module.EXIT_REFUSED and f"REFUSED: planted-standalone-app: {reason}" in text
+    assert "Traceback" not in text and log == []
+
+
+# A planted app whose MODEL_PATH is missing, or pinned by nothing, fails in `build_artifacts`, before any plan
+# exists (prepare2.py `declares no MODEL_PATH` / `nothing pins to a revision`).
+@pytest.mark.parametrize(("model_path", "reason"), [
+    pytest.param(None, "scr/gpu_modal/planted/modal_app.py declares no MODEL_PATH", id="no-model-path"),
+    pytest.param("/models/source/unpinned", "scr/gpu_modal/planted/modal_app.py reads /models/source/unpinned, "
+                 "which nothing pins to a revision", id="unpinned-model-path"),
+])
+@pytest.mark.parametrize("argv", [["plan"], ["plan", "--json"]], ids=["text", "json"])
+def test_plan_reports_an_unpinned_non_live_app_as_one_line_never_a_traceback(
+        monkeypatch, isolated_modules, tmp_path, model_path, reason, argv) -> None:
+    module, log = _load(monkeypatch)
+    names, _extra = _with_a_planted_standalone_app(module, model_path=model_path)
+    with pytest.raises(module.PlanError, match=reason):
+        module.build_artifacts(names)
+
+    monkeypatch.setattr(module, "NAMES", names)
+    code, text = _run(module, monkeypatch, tmp_path, argv, _forbidden(module))
+    assert code == module.EXIT_FAILED
+    assert text == f"REFUSED: {reason}\n"
+    assert "Traceback" not in text and log == []
 
 
 def test_a_deploy_env_that_would_keep_a_warm_floor_is_refused_before_contact(monkeypatch, isolated_modules, tmp_path) -> None:

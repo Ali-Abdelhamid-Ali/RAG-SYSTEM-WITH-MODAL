@@ -29,10 +29,6 @@ _MAX_IDENTITY_ROLES = 64
 _MAX_IDENTITY_COURSES = 512
 _MAX_NATIVE_IMAGE_BYTES = 10 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
-_SOURCE_FIELDS = [
-    "name", "channel_id", "owner", "is_bot_message", "bot", "text", "message_type", "creation",
-    "rag_chat_source_revision",
-]
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -665,10 +661,6 @@ def _canonical_bridge_reply_text(raw) -> str:
     if "<" in body or ">" in body:
         return ""
     return unescape(body)
-
-
-def _message_key(source) -> tuple[datetime, str]:
-    return _utc(getattr(source, "creation", None), "message creation"), str(getattr(source, "name", ""))
 
 
 def _db_message_key(source) -> tuple[datetime, str]:

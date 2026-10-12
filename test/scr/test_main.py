@@ -45,28 +45,23 @@ def test_library_search_initialization_selects_hybrid_only_after_its_readiness(m
         def check_ready(self): calls.append("check_ready")
         def close(self): calls.append("close_readiness")
 
-    class _Search:
-        def __init__(self, *, qdrant, embedder):
-            assert isinstance(qdrant, _Store)
-            assert isinstance(embedder, _Embedder)
-            calls.append("search")
-
     monkeypatch.setenv("RAVEN_LIBRARY_HYBRID_ENABLED", "true")
     monkeypatch.setattr(main, "LibraryQdrantStore", _Store)
     monkeypatch.setattr(main, "ModalBGEEmbeddingProvider", _Embedder)
     monkeypatch.setattr(main, "LibraryPipelineReadiness", _Readiness)
-    monkeypatch.setattr(main, "LibrarySearchPipeline", _Search)
     monkeypatch.setattr(main, "LibraryHybridQdrantStore", _Store)
     monkeypatch.setattr(main, "ModalBGEHybridEmbeddingProvider", _Embedder)
     monkeypatch.setattr(main, "HybridLibraryPipelineReadiness", _Readiness)
-    monkeypatch.setattr(main, "HybridLibrarySearchPipeline", _Search)
-    readiness, search = main._initialize_library_search_pipeline("settings")
+    readiness = main._initialize_library_search_pipeline("settings")
 
+    # The API builds readiness only: its one retrieval route,
+    # ``POST /v1/nlp/search`` (no caller), was removed on 2026-10-11, and the
+    # answer path builds its own search pipelines in the job dispatcher.
     assert isinstance(readiness, main._LibraryProfileReadiness)
-    assert isinstance(search, main._ProfileRoutedLibrarySearchPipeline)
+    assert not hasattr(main, "_ProfileRoutedLibrarySearchPipeline")
     assert calls == [
-        "store", "embedder", "readiness", "store", "embedder", "search",
-        "store", "embedder", "readiness", "store", "embedder", "search",
+        "store", "embedder", "readiness",
+        "store", "embedder", "readiness",
         "check_ready", "check_ready",
     ]
 
@@ -83,42 +78,17 @@ def test_library_search_initialization_does_not_construct_hybrid_dependencies_by
         def __init__(self, *, qdrant, embedder): pass
         def check_ready(self): pass
         def close(self): pass
-    class _Search:
-        def __init__(self, *, qdrant, embedder): pass
 
     monkeypatch.delenv("RAVEN_LIBRARY_HYBRID_ENABLED", raising=False)
     monkeypatch.setattr(main, "LibraryHybridQdrantStore", _UnexpectedHybrid)
     monkeypatch.setattr(main, "ModalBGEHybridEmbeddingProvider", _UnexpectedHybrid)
+    monkeypatch.setattr(main, "HybridLibraryPipelineReadiness", _UnexpectedHybrid)
     monkeypatch.setattr(main, "LibraryQdrantStore", _Store)
     monkeypatch.setattr(main, "ModalBGEEmbeddingProvider", _Embedder)
     monkeypatch.setattr(main, "LibraryPipelineReadiness", _Readiness)
-    monkeypatch.setattr(main, "LibrarySearchPipeline", _Search)
 
-    readiness, search = main._initialize_library_search_pipeline("settings")
+    readiness = main._initialize_library_search_pipeline("settings")
     assert isinstance(readiness, main._LibraryProfileReadiness)
-    assert isinstance(search, main._ProfileRoutedLibrarySearchPipeline)
-
-
-def test_profile_routed_library_search_keeps_dense_available_when_hybrid_is_enabled() -> None:
-    calls: list[str] = []
-
-    class _Search:
-        def __init__(self, name): self._name = name
-        def search(self, *, candidates, **_kwargs):
-            calls.append(self._name)
-            return [self._name]
-        def close(self): calls.append(f"close_{self._name}")
-
-    dense = _Search("dense")
-    hybrid = _Search("hybrid")
-    routed = main._ProfileRoutedLibrarySearchPipeline(dense=dense, hybrid=hybrid)
-    dense_candidate = SimpleNamespace(index_profile="dense-v1")
-    hybrid_candidate = SimpleNamespace(index_profile="hybrid-v1")
-    assert routed.search(candidates=[dense_candidate]) == ["dense"]
-    assert routed.search(candidates=[hybrid_candidate]) == ["hybrid"]
-    with pytest.raises(RuntimeError, match="mix"):
-        routed.search(candidates=[dense_candidate, hybrid_candidate])
-    assert calls == ["dense", "hybrid"]
 
 
 def test_documentation_is_disabled_when_auth_environment_is_unset(monkeypatch) -> None:
@@ -544,10 +514,6 @@ def _openapi_fixture_app(*, library: bool = False) -> FastAPI:
         async def library_process(job_id: str):
             return {"job_id": job_id}
 
-        @router.post("/v1/nlp/search", tags=["nlp"], operation_id="library_search")
-        async def library_search():
-            return {"items": []}
-
         @router.post("/v1/admin/academic-resources", tags=["admin-academic-resources"], operation_id="submit_academic_resource")
         async def library_public_resource():
             return {"status": "pending"}
@@ -658,7 +624,6 @@ def test_native_library_openapi_uses_distinct_scoped_signatures_without_hiding_r
     schemes = schema["components"]["securitySchemes"]
     assert schema["paths"]["/v1/data/documents"]["post"]["security"] == [{"RavenLibrarySignature": []}]
     assert schema["paths"]["/v1/processes/{job_id}"]["get"]["security"] == [{"RavenLibrarySignature": []}]
-    assert schema["paths"]["/v1/nlp/search"]["post"]["security"] == [{"RavenLibrarySignature": []}]
     assert schema["paths"]["/v1/admin/academic-resources"]["post"]["security"] == [{"RavenLibraryAdminSignature": []}]
     assert "RavenLibrarySignature" in schemes
     assert "RavenLibraryAdminSignature" in schemes
@@ -677,7 +642,6 @@ def test_openapi_tag_groups_cover_only_visible_tags_in_walk_through_order() -> N
     assert schema["x-tagGroups"] == [
         {"name": "0 \u00b7 Readiness", "tags": ["chat-health"]},
         {"name": "1 \u00b7 Library ingestion", "tags": ["data", "admin-academic-resources", "processes"]},
-        {"name": "2 \u00b7 Retrieval", "tags": ["nlp"]},
         {"name": "3 \u00b7 Ask a question", "tags": ["chat-jobs"]},
         {"name": "4 \u00b7 Conversation readback", "tags": ["chats", "chat-messages"]},
         {"name": "5 \u00b7 Memory, feedback, activity", "tags": ["chat-memory", "chat-feedback", "chat-activity"]},
@@ -698,10 +662,11 @@ def test_openapi_tag_groups_omit_a_group_whose_tags_are_all_hidden() -> None:
     # its group disappears instead of appearing empty.
     assert "1 \u00b7 Library ingestion" not in native_groups
     assert all(group["tags"] for group in native["x-tagGroups"])
-    # Group 8 ("Local development only") went with the retired local chat; the
+    # Group 8 ("Local development only") went with the retired local chat, and
+    # group 2 ("Retrieval") with ``POST /v1/nlp/search`` (2026-10-11); the
     # other numbers are unchanged, so the bridge's walk-through is too.
     assert [name for name, _tags in main._OPENAPI_TAG_GROUPS] == [
-        "0 \u00b7 Readiness", "1 \u00b7 Library ingestion", "2 \u00b7 Retrieval", "3 \u00b7 Ask a question",
+        "0 \u00b7 Readiness", "1 \u00b7 Library ingestion", "3 \u00b7 Ask a question",
         "4 \u00b7 Conversation readback", "5 \u00b7 Memory, feedback, activity", "6 \u00b7 Administrator authorities",
         "7 \u00b7 API health", "9 \u00b7 Identity retirement",
     ]
@@ -769,7 +734,8 @@ def test_native_openapi_security_requirements_match_an_explicit_expected_map() -
     # It is correct because the signed middleware's ``_route_policy`` does not
     # match that path, so no credential is in fact required there.  The
     # fixture's ``/v1/nlp/generate`` entry left with the route itself, which
-    # was removed from the application (it always answered 503).  Every other
+    # was removed from the application (it always answered 503), and its
+    # ``/v1/nlp/search`` entry with that route on 2026-10-11.  Every other
     # entry is byte-identical to before the fix.
     assert {
         path: {method: operation.get("security") for method, operation in methods.items()}
@@ -779,7 +745,6 @@ def test_native_openapi_security_requirements_match_an_explicit_expected_map() -
         "/v1/admin/academic-resources": {"post": [{"RavenLibraryAdminSignature": []}]},
         "/v1/data/documents": {"post": [{"RavenLibrarySignature": []}]},
         "/v1/processes/{job_id}": {"get": [{"RavenLibrarySignature": []}]},
-        "/v1/nlp/search": {"post": [{"RavenLibrarySignature": []}]},
         "/v1/raven/jobs": {"post": [{"RavenJobsSignature": []}]},
         "/v1/raven/jobs/status": {"post": [{"RavenJobsSignature": []}]},
         "/v1/raven/jobs/cancel-uncertain": {"post": [{"RavenJobsSignature": []}]},
@@ -826,7 +791,10 @@ def _middleware_requirement(path: str) -> list[dict[str, list[str]]]:
 # Every operation the signed middleware enforces that the native schema used
 # to leave without any ``security`` block while the isolated library runtime
 # was unmounted.  22 operations: a tester was told no credential was needed,
-# and the middleware then answered 401.
+# and the middleware then answered 401.  17 since 2026-10-11, when five of
+# them (``/v1/data/web``, ``/v1/data/my-files/{file_id}/download`` and
+# ``/reindex``, ``/v1/nlp/search``, ``/v1/processes/{job_id}/retry``) were
+# removed with no caller.
 _PREVIOUSLY_UNDOCUMENTED_NON_LIBRARY_OPERATIONS = {
     ("/v1/admin/academic-resources", "get"),
     ("/v1/admin/academic-resources", "post"),
@@ -844,12 +812,7 @@ _PREVIOUSLY_UNDOCUMENTED_NON_LIBRARY_OPERATIONS = {
     ("/v1/data/library/tree", "get"),
     ("/v1/data/my-files", "get"),
     ("/v1/data/my-files/{file_id}", "delete"),
-    ("/v1/data/my-files/{file_id}/download", "get"),
-    ("/v1/data/my-files/{file_id}/reindex", "post"),
-    ("/v1/data/web", "post"),
-    ("/v1/nlp/search", "post"),
     ("/v1/processes/{job_id}", "get"),
-    ("/v1/processes/{job_id}/retry", "post"),
 }
 
 
@@ -906,7 +869,7 @@ def test_native_non_library_openapi_documents_the_isolated_library_authorities()
         operation = schema["paths"][path][method]
         assert operation["security"] == _middleware_requirement(path), (path, method)
         assert operation["security"] != []
-    assert len(_PREVIOUSLY_UNDOCUMENTED_NON_LIBRARY_OPERATIONS) == 22
+    assert len(_PREVIOUSLY_UNDOCUMENTED_NON_LIBRARY_OPERATIONS) == 17
 
 
 def test_the_library_runtime_changes_no_documented_security_requirement() -> None:
@@ -949,16 +912,11 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
         "/v1/health/chat/ready": None,
         "/v1/health/live": None,
         "/v1/health/ready": None,
-        "/v1/nlp/search": "library",
         "/v1/data/documents": "library",
         "/v1/data/library/tree": "library",
         "/v1/data/my-files": "library",
         "/v1/data/my-files/{file_id}": "library",
-        "/v1/data/my-files/{file_id}/download": "library",
-        "/v1/data/my-files/{file_id}/reindex": "library",
-        "/v1/data/web": "library",
         "/v1/processes/{job_id}": "library",
-        "/v1/processes/{job_id}/retry": "library",
         "/v1/admin/academic-resources": "library-admin",
         "/v1/admin/academic-resources/chapters": "library-admin",
         "/v1/admin/academic-resources/nodes/{node_id}": "library-admin",
@@ -999,15 +957,18 @@ def test_documented_schemes_and_the_middleware_enforcement_surface_agree_route_b
     }
 
 
-# Measured 2026-10-06 after the legacy (non-native) persistence mode and the
-# local-anonymous chat were retired: ``create_app()`` mounts 49 operations and
-# renders the same 49.  The local runtime's four operations (``POST
-# /v1/local/session``, ``POST /v1/chats``, ``POST /v1/chats/{chat_id}/messages``
-# and ``GET /v1/analytics/summary``) used to be mounted whenever the ambient
+# Measured 2026-10-11 after the unused-code pass removed six operations with no
+# caller (``POST /v1/data/web``, ``GET /v1/data/my-files/{file_id}/download``,
+# ``POST /v1/data/my-files/{file_id}/reindex``, ``POST
+# /v1/processes/{job_id}/retry``, ``POST /v1/nlp/search`` and ``PATCH
+# /v1/chats/{chat_id}/memory/facts/{fact_id}``): ``create_app()`` mounts 43
+# operations and renders the same 43 (49 on 2026-10-06, after the legacy
+# persistence mode and the local-anonymous chat were retired; the local
+# runtime's four operations used to be mounted whenever the ambient
 # environment enabled them, which is where the earlier floor of 52 against 53
-# came from.  The floor stays one below the measurement, as it was: an
-# anti-vacuity guard, not a count assertion.
-_MINIMUM_MOUNTED_OPERATIONS = 48
+# came from).  The floor is the measurement itself: an anti-vacuity guard, not
+# a count assertion.
+_MINIMUM_MOUNTED_OPERATIONS = 43
 
 
 def _assert_the_scan_matched_something(operations, *, minimum: int) -> None:
@@ -1017,9 +978,9 @@ def _assert_the_scan_matched_something(operations, *, minimum: int) -> None:
     ``app.routes`` holds ``_IncludedRouter`` placeholders whose ``.path`` is
     ``None``.  A shallow walk of ``app.routes`` therefore sees *nothing* an
     installer mounted -- measured on this application: 0 entries with a path,
-    placeholders only, against 49 operations in the rendered schema (53 with
-    the retired local-development routes, 54 before the dead
-    ``/v1/nlp/generate`` route was removed).  A route
+    placeholders only, against 43 operations in the rendered schema (49 before
+    the 2026-10-11 unused-code pass, 53 with the retired local-development
+    routes, 54 before the dead ``/v1/nlp/generate`` route was removed).  A route
     assertion written that way passes by finding no routes at all.
 
     Every scan in this module is taken from the rendered schema rather than
@@ -1206,10 +1167,11 @@ def test_the_openapi_presentation_changes_no_middleware_accept_or_reject_decisio
     # an unsigned request reached the application, which decoded its body
     # before the resolver answered 404.  The gate now intercepts that family
     # unconditionally, so which operations are enforced no longer depends on
-    # what the caller presents.  The 45 enforced operations are the full set
-    # less the 4 health probes; the floor stays below that measurement as an
-    # anti-vacuity guard, not a count.
-    assert len(bare_rejected) >= 44
+    # what the caller presents.  The 39 enforced operations (45 before the
+    # 2026-10-11 unused-code pass removed six) are the full set less the 4
+    # health probes; the floor is that measurement, an anti-vacuity guard, not
+    # a count.
+    assert len(bare_rejected) >= 39
     assert bare_rejected == signed_rejected
     assert {(path, method) for path, method in operations if path.startswith("/v1/chats")} <= bare_rejected
     # Every signed jobs route rejects an unsigned caller outright.
@@ -1577,7 +1539,6 @@ def _ready_app(calls: list[str], *, library: bool = False, store_fail: str | Non
     # Every paid or GPU-backed client the lifespan composes sits on app.state
     # beside what the probe reads.  None of them may be touched.
     state.chat_service = _Untouchable("chat_service")
-    state.rag_library_search_pipeline = _Untouchable("rag_library_search_pipeline") if library else None
     state.rag_library_runtime = object() if library else None
     state.rag_library_pipeline_readiness = _RecordingLibraryReadiness(calls, fail=library_fail) if library else None
     return app
@@ -1647,7 +1608,7 @@ def test_the_readiness_route_answers_200_then_503_through_the_real_app(monkeypat
     app = create_app()
     ready = _ready_app(calls)
     for name in (*main._READINESS_CHAT_WIRING, *main._READINESS_NATIVE_WIRING,
-                 "chat_service", "rag_library_runtime", "rag_library_pipeline_readiness", "rag_library_search_pipeline"):
+                 "chat_service", "rag_library_runtime", "rag_library_pipeline_readiness"):
         setattr(app.state, name, getattr(ready.state, name))
     app.state.rag_readiness_probe = lambda: main._readiness_probe(app)
     client = TestClient(app)

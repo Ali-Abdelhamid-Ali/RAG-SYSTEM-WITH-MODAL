@@ -343,12 +343,6 @@ class QueryPathSettings(BaseModel):
             "Verify each SGLang CLI flag against the pinned v0.5.19 image help before launch.",
         )
 
-    @classmethod
-    def approved_test_profile(cls) -> "QueryPathSettings":
-        """Return the approved unmeasured L4 test profile without autotuning."""
-
-        return cls()
-
     def validate_runtime_measurements(self, measured: QueryRuntimeMeasurements) -> tuple[str, ...]:
         """Validate only observed data and return explicit remaining unknowns.
 
@@ -430,7 +424,7 @@ QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
     ParameterDoc("min_containers / max_containers / buffer_containers", "Warm-pool floor, ceiling, and active-load spare containers.", "Increase to reduce cold starts after cost/latency measurement.", "Decrease to reduce reserved GPU cost.", "The approved start is one fixed L4 container; schedules are disabled."),
     ParameterDoc("allow_scale_to_zero", "Explicit gate permitting a scale-to-zero (min=0) serving deployment for a non-serving phase.", "Enable only while nobody is being served, to stop a warm L4 billing continuously.", "Keep disabled for any student-facing serving deployment.", "Deployment requires min_containers=0 exactly when this is enabled; max=1/buffer=0 stay mandatory either way. Scaling to zero trades continuous idle cost for an unmeasured cold model load on the first request."),
     ParameterDoc("scaledown_window_seconds", "Idle time before excess containers scale down.", "Increase for less churn and fewer cold starts.", "Decrease for lower idle cost.", "Only affects containers above min_containers, so it is the idle-cost knob that matters once allow_scale_to_zero is enabled."),
-    ParameterDoc("request_timeout_seconds / startup_timeout_seconds", "Modal input and process-start limits.", "Increase only after measured slow but healthy work.", "Decrease to fail unhealthy work sooner.", "The approved test profile uses Modal 660s and startup 900s; E2E cannot exceed request timeout."),
+    ParameterDoc("request_timeout_seconds / startup_timeout_seconds", "Modal input and process-start limits.", "Increase only after measured slow but healthy work.", "Decrease to fail unhealthy work sooner.", "The default profile uses Modal 660s and startup 900s; E2E cannot exceed request timeout."),
     ParameterDoc("max_inputs / target_inputs", "Modal hard input limit and autoscaling target.", "Increase after concurrency/OOM measurements.", "Decrease when queueing or GPU contention grows.", "target_inputs is below max_inputs; max_inputs is at least SGLang running requests."),
     ParameterDoc("sglang_mem_fraction_static", "Fraction reserved for SGLang weights and KV pool.", "Increase for larger KV capacity.", "Decrease to leave GPU memory for BGE/reranker/activations.", "Requires measured combined L4 memory headroom."),
     ParameterDoc("sglang_max_running_requests / sglang_context_length / max_new_tokens", "Generation concurrency and per-request token envelope.", "Increase only after KV and latency measurements.", "Decrease to lower KV pressure and response latency.", "Together bound KV use; max_inputs must cover running requests."),

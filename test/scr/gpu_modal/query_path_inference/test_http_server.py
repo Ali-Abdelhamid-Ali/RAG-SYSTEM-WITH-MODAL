@@ -210,7 +210,9 @@ def test_module_entrypoint_constructs_the_complete_app_before_invoking_uvicorn(
 
     app = captured["app"]
     paths = {route.path for route in app.routes}
-    assert {"/health", "/readyz", "/v1/embeddings", "/v1/hybrid/embeddings", "/v1/rerank", "/v1/cancel", "/v1/chat/completions"} <= paths
+    assert {"/health", "/readyz", "/v1/embeddings", "/v1/hybrid/embeddings", "/v1/rerank", "/v1/chat/completions"} <= paths
+    # The gateway never forwarded a cancel, so the unreachable route was retired.
+    assert "/v1/cancel" not in paths
     assert captured["kwargs"] == {"host": "0.0.0.0", "port": 8080, "workers": 1}
     assert captured["app"].state.hybrid_parity.status == "not_measured"
 
@@ -531,29 +533,6 @@ def test_rerank_response_exposes_only_runtime_verified_revision() -> None:
     assert "model_revision" not in _rerank_response(results)
     assert _rerank_response(results, model_revision="a" * 40)["model_revision"] == "a" * 40
     assert "model_revision" not in _rerank_response(results, model_revision="not-a-revision")
-
-
-def test_cancel_forwards_only_a_valid_opaque_request_id_to_sglang() -> None:
-    async def scenario() -> None:
-        seen: list[dict[str, Any]] = []
-
-        async def handler(request: httpx.Request) -> httpx.Response:
-            seen.append({"url": str(request.url), "body": request.content})
-            return httpx.Response(200, json={"status": "ok"})
-
-        upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://127.0.0.1:8000")
-        try:
-            app = create_app(runtime=_Runtime(), sglang_client=upstream)
-            accepted = await _request(app, "POST", "/v1/cancel", json={"request_id": "chatcmpl-abc_1"})
-            invalid = await _request(app, "POST", "/v1/cancel", json={"request_id": "../not-a-request"})
-        finally:
-            await upstream.aclose()
-        assert accepted.status_code == 200
-        assert accepted.json() == {"status": "accepted"}
-        assert invalid.status_code == 400
-        assert seen == [{"url": "http://127.0.0.1:8000/abort_request", "body": b'{"rid":"chatcmpl-abc_1"}'}]
-
-    asyncio.run(scenario())
 
 
 def test_queue_rejection_is_visible_as_retryable_capacity_not_a_provider_trace() -> None:

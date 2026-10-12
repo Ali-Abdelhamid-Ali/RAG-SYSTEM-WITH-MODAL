@@ -1592,11 +1592,6 @@ def _stored_source_revision(question_id: str) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
-def _source_digest_matches(question_id: str, question: str) -> bool:
-    """Compatibility helper for legacy bridge callers and diagnostics."""
-    return _source_revision_is_current(question_id, question, _stored_source_revision(question_id) or 0)
-
-
 def _increment_handoff_attempts(question_id: str, *, source_revision: int) -> int | None:
     if not _source_revision_is_current(question_id, _text(frappe.get_doc("Raven Message", question_id)), source_revision):
         return None

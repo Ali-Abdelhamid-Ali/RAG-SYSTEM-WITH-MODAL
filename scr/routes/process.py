@@ -1,6 +1,6 @@
-"""Status and retry routes for isolated-library ingestion jobs.
+"""Status route for isolated-library ingestion jobs.
 
-Both routes resolve a signed library actor through
+The route resolves a signed library actor through
 ``scr.integrations.library_api.resolve_library_actor``; with no library runtime
 mounted that answers 503 ``library_not_configured`` in the canonical envelope.
 The legacy parent job-queue branches were retired on 2026-10-06.
@@ -36,22 +36,6 @@ async def get_process(request: Request, job_id: str) -> ProcessStatusResponse:
         subject_id=str(job.resource_id),
         subject_type="library_resource",
         error_code=job.failure_code,
-    )
-
-
-@router.post("/{job_id}/retry", response_model=ProcessStatusResponse)
-async def retry_process(request: Request, job_id: str) -> ProcessStatusResponse:
-    resolved = await resolve_library_actor(request, purpose=ServicePurpose.LIBRARY)
-    try:
-        accepted = await run_in_threadpool(
-            LibraryApiService(resolved.runtime).retry_job,
-            actor=resolved.actor, job_id=_library_uuid(job_id),
-        )
-    except Exception as error:
-        raise library_error_http(error) from error
-    return ProcessStatusResponse(
-        job_id=str(accepted.job_id), status=accepted.status,
-        subject_id=str(accepted.resource_id), subject_type="library_resource", error_code=None,
     )
 
 

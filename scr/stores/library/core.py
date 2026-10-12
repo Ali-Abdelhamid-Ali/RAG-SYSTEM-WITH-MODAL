@@ -18,7 +18,7 @@ from scr.DB.models.base import utc_now
 from .contracts import (
     AcademicNodeInput, ClaimedCleanupContext, ClaimedIndexContext, ClaimedLibraryJob, LibraryAccessDenied, LibraryActor,
     LibraryConflict, LibraryCorrelation, LibraryNotFound, ResourceDraft, SearchLease, VersionDraft,
-    SourceVersionDraft, LibraryPrivateDownload, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
+    SourceVersionDraft, LibraryPrivateResourceItem, LibraryPrivateResourcePage,
     LibraryVersionPreview, LibraryVersionPreviewChunk, LibraryVersionPreviewSourceSpan,
     validate_relative_original_path,
 )
@@ -179,23 +179,6 @@ class LibraryRepository:
         """Queue extraction/indexing for a source-staged version; HTTP never extracts."""
         return self.enqueue_job(actor=actor, resource_id=resource_id, version_id=version_id, kind="index", max_attempts=max_attempts, correlation=correlation)
 
-    def accept_reindex_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, max_attempts: int = 3) -> RagLibraryJob:
-        resource = self._resource_locked(resource_id)
-        self._require_resource_writer(actor, resource)
-        version = self._version_for_resource(version_id, resource.id, lock=True)
-        if version.extracted_text is None or version.text_digest is None:
-            raise LibraryConflict("reindex requires a retained verified text snapshot")
-        active = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.version_id == version.id, RagLibraryJob.kind == "reindex", RagLibraryJob.state.in_(("pending", "processing"))).with_for_update())
-        if active is not None:
-            return active
-        completed = self._session.scalar(select(RagLibraryJob.id).where(RagLibraryJob.version_id == version.id, RagLibraryJob.kind == "reindex").order_by(RagLibraryJob.created_at.desc()).limit(1))
-        key = sha256(f"reindex:{version.id}:{completed or uuid4()}".encode("utf-8")).hexdigest()
-        job = RagLibraryJob(job_key=key, resource_id=resource.id, version_id=version.id, kind="reindex", max_attempts=max_attempts)
-        self._session.add(job)
-        self._session.flush()
-        self._audit(actor, resource_id=resource.id, version_id=version.id, action="job_reindex_queued")
-        return job
-
     def stage_reindex_version(
         self, *, actor: LibraryActor, resource_id: UUID, source_version_id: UUID, index_profile: str = "dense-v1"
     ) -> RagLibraryVersion:
@@ -255,24 +238,6 @@ class LibraryRepository:
         version.extracted_text = draft.extracted_text
         version.text_digest = draft.text_digest
         version.extraction_manifest = draft.extraction_manifest
-        self._session.flush()
-        return version
-
-    def record_fetched_url_original(self, *, job_id: UUID, lease_fence: int, original_relative_path: str, original_digest: str) -> RagLibraryVersion:
-        """Fenced worker write that makes a URL snapshot immutable before extraction."""
-        job = self._job_fenced(job_id, lease_fence)
-        if job.kind != "index":
-            raise LibraryConflict("only an initial index job may snapshot a URL")
-        validate_relative_original_path(original_relative_path)
-        self._validate_digest(original_digest, "original digest")
-        version = self._version_for_resource(job.version_id, job.resource_id, lock=True)
-        if version.source_kind != "url":
-            raise LibraryConflict("source is not a URL")
-        if version.original_relative_path is not None:
-            if (version.original_relative_path, version.original_digest) == (original_relative_path, original_digest):
-                return version
-            raise LibraryConflict("URL original snapshot is immutable")
-        version.original_relative_path, version.original_digest = original_relative_path, original_digest
         self._session.flush()
         return version
 
@@ -608,18 +573,6 @@ class LibraryRepository:
         version.indexed_text_digest, version.index_verified_at = indexed_text_digest, utc_now()
         return version
 
-    def mark_academic_original_deleted(self, *, actor: LibraryActor, version_id: UUID) -> RagLibraryVersion:
-        version = self._session.scalar(select(RagLibraryVersion).where(RagLibraryVersion.id == version_id).with_for_update())
-        if version is None:
-            raise LibraryNotFound("library version not found")
-        resource = self._resource_locked(version.resource_id)
-        self._require_moderator(actor)
-        if resource.scope != "public" or version.original_retention != "academic_ephemeral" or version.indexed_text_digest != version.text_digest:
-            raise LibraryConflict("academic original is not verified for removal")
-        version.original_deleted_at = utc_now()
-        self._audit(actor, resource_id=resource.id, version_id=version.id, action="academic_original_deleted")
-        return version
-
     def mark_claimed_academic_original_deleted(self, *, job_id: UUID, lease_fence: int) -> RagLibraryVersion:
         """Fenced worker marker after it has removed a verified academic file."""
         job = self._job_fenced(job_id, lease_fence)
@@ -772,50 +725,6 @@ class LibraryRepository:
         resource = self._resource_locked(job.resource_id)
         self._require_resource_reader(actor, resource)
         return job
-
-    def retry_job(
-        self,
-        *,
-        actor: LibraryActor,
-        job_id: UUID,
-        max_attempts: int = 3,
-        correlation: LibraryCorrelation | None = None,
-    ) -> RagLibraryJob:
-        """Explicit owner/moderator retry of one terminal index job.
-
-        A retry reuses its immutable staged version and durable job ID; it
-        never regenerates a completed answer or creates a second job key.
-        """
-        if not 1 <= max_attempts <= 10:
-            raise LibraryConflict("library job policy is invalid")
-        job = self._session.scalar(select(RagLibraryJob).where(RagLibraryJob.id == job_id).with_for_update())
-        if job is None:
-            raise LibraryNotFound("library job not found")
-        resource = self._resource_locked(job.resource_id)
-        self._require_resource_writer(actor, resource)
-        version = self._version_for_resource(job.version_id, resource.id, lock=True)
-        if job.kind not in {"index", "reindex"} or job.state != "failed" or version.state in {"deleted", "deletion_pending"}:
-            raise LibraryConflict("library job is not eligible for explicit retry")
-        request_id, trace_id, traceparent = self._validated_correlation(correlation)
-        job.state, job.attempts, job.max_attempts = "pending", 0, max_attempts
-        job.available_at, job.lease_expires_at, job.failure_code, job.completed_at = utc_now(), None, None, None
-        job.lease_fence += 1
-        if correlation is not None:
-            job.request_id, job.trace_id, job.traceparent = request_id, trace_id, traceparent
-        self._audit(actor, resource_id=resource.id, version_id=version.id, action="job_explicit_retry")
-        self._session.flush()
-        return job
-
-    def get_private_download(self, *, actor: LibraryActor, resource_id: UUID) -> LibraryPrivateDownload:
-        """Return internal storage authorization for the caller to stream safely."""
-        resource = self._resource_locked(resource_id)
-        self._require_resource_reader(actor, resource)
-        if resource.scope != "private" or resource.owner_user_id != actor.owner_user_id or resource.active_version_id is None:
-            raise LibraryAccessDenied("private original is not available")
-        version = self._version_for_resource(resource.active_version_id, resource.id, lock=False)
-        if version.state != "active" or version.original_retention != "private" or version.original_relative_path is None or not version.original_relative_path.startswith("private/") or version.source_name is None or version.source_media_type is None:
-            raise LibraryNotFound("private original is unavailable")
-        return LibraryPrivateDownload(resource.id, version.id, version.original_relative_path, version.source_name, version.source_media_type)
 
     def get_claimed_index_context(self, *, job_id: UUID, lease_fence: int) -> ClaimedIndexContext:
         """Worker-only fence check; callers never query models around this port."""

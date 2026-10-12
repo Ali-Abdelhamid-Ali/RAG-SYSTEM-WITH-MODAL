@@ -22,7 +22,6 @@ from scr.integrations.api_contracts import (
     ApiErrorResponse,
     MemoryFactCreatePayload,
     MemoryFactDeletedResponse,
-    MemoryFactExpiryPatch,
     MemoryFactListResponse,
     MemoryFactResponse,
 )
@@ -180,67 +179,6 @@ async def approve_fact(
         timer.fail(exc)
         if "limit reached" in str(exc):
             raise HTTPException(status_code=409, detail="memory_fact_limit") from exc
-        raise HTTPException(status_code=422, detail="invalid_memory_fact") from exc
-    except Exception as exc:
-        timer.fail(exc)
-        raise
-    timer.end()
-    return response
-
-
-@router.patch(
-    "/v1/chats/{chat_id}/memory/facts/{fact_id}",
-    response_model=MemoryFactResponse,
-    tags=["chat-memory"],
-    operation_id="set_chat_memory_fact_expiry",
-    summary="Set or clear the expiry for one owner-scoped memory fact",
-    responses=_ERRORS,
-    openapi_extra={"security": _SECURITY},
-    dependencies=[Depends(document_chat_access_headers)],
-)
-async def set_fact_expiry(
-    chat_id: UUID,
-    fact_id: UUID,
-    payload: MemoryFactExpiryPatch,
-    request: Request,
-) -> dict[str, Any]:
-    access = await resolve_chat_access(request, chat_id, state_changing=True)
-    timer = SafeStageTimer.begin("memory_write", trace_id=getattr(request.state, "request_id", None))
-    try:
-        native = configured_native_read_facade(request, access=access)
-    except RuntimeError as exc:
-        timer.fail(exc)
-        raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
-
-    def write() -> dict[str, Any]:
-        from scr.DB.crud.memory import ChatMemoryRepository
-
-        with access.session_factory() as session:
-            with session.begin():
-                memory = ChatMemoryRepository(session)
-                owner, site, channel_id = _native_context(access, native)
-                fact = memory.set_native_fact_expiry(
-                    access=owner, site=site, fact_id=fact_id, expires_at=payload.expires_at
-                )
-                return _fact_response(fact)
-
-    try:
-        response = await anyio.to_thread.run_sync(write)
-    except asyncio.CancelledError:
-        timer.end(outcome="cancelled")
-        raise
-    except RavenNativeSourceUnavailable as exc:
-        timer.fail(exc)
-        raise HTTPException(
-            status_code=503,
-            detail="native_source_unavailable",
-            headers={"Retry-After": str(exc.retry_after_seconds)},
-        ) from exc
-    except (PermissionError, RavenNativeSourceDenied) as exc:
-        timer.fail(exc)
-        raise HTTPException(status_code=404, detail="not_found") from exc
-    except ValueError as exc:
-        timer.fail(exc)
         raise HTTPException(status_code=422, detail="invalid_memory_fact") from exc
     except Exception as exc:
         timer.fail(exc)

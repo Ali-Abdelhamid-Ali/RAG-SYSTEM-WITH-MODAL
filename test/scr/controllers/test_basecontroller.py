@@ -4,11 +4,9 @@ import pytest
 
 from scr.controllers.basecontroller import (
     BadRequest,
-    Conflict,
     DependencyUnavailable,
     DomainError,
     Forbidden,
-    NotFound,
 )
 
 
@@ -18,8 +16,6 @@ from scr.controllers.basecontroller import (
         (DomainError, 400, "bad_request"),
         (BadRequest, 400, "bad_request"),
         (Forbidden, 403, "forbidden"),
-        (NotFound, 404, "not_found"),
-        (Conflict, 409, "conflict"),
         (DependencyUnavailable, 503, "dependency_unavailable"),
     ],
 )

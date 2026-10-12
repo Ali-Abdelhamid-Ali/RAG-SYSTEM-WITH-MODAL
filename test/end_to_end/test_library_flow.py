@@ -42,11 +42,12 @@ from scr.integrations.library_access import (
     RavenLibraryIdentityResolver,
 )
 from scr.integrations.service_auth import SignedServiceAuthMiddleware
-from scr.routes import data, nlp, project
+from scr.routes import data, project
 from scr.shared.service_auth import ServiceAuthRequest, ServiceAuthSettings, ServiceKey, ServicePurpose, sign_http_request
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
-from scr.stores.library.contracts import AcademicNodeInput, canonical_course_ref
+from scr.stores.library.contracts import AcademicNodeInput, LibraryAccessDenied, LibraryNotFound, canonical_course_ref
 from scr.stores.library.core import LibraryRepository
+from scr.stores.library.management import LibraryManagementService
 from scr.stores.library.pipeline import LibraryIndexPipeline
 from scr.stores.library.search_pipeline import LibraryPipelineReadiness, LibrarySearchPipeline
 from scr.stores.library.qdrant import LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
@@ -217,18 +218,47 @@ def _headers(*, key: ServiceKey, purpose: ServicePurpose, owner: str, method: st
     return result
 
 
-def _app(*, runtime, sessions, settings, replay, search) -> FastAPI:
+def _app(*, runtime, sessions, settings, replay) -> FastAPI:
     app = FastAPI()
     app.state.raven_service_auth_settings = settings
     app.state.raven_service_auth_replay_store = replay
     app.state.raven_chat_settings = SimpleNamespace(site=_SITE, service_token=None)
     app.state.rag_library_runtime = runtime
-    app.state.rag_library_search_pipeline = search
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=98_304)
     app.include_router(data.router, prefix="/v1")
     app.include_router(project.router, prefix="/v1")
-    app.include_router(nlp.router, prefix="/v1")
     return app
+
+
+def _authorized_search(runtime, search, *, owner, course_ref, chapter_refs=(), private_resource_ids=(), query, limit=8):
+    """Lease SQL-authorized candidates, search them, release every lease.
+
+    The retrieval-only ``POST /v1/nlp/search`` (no caller) was removed on
+    2026-10-11; this is the same sequence it ran, called in process: the
+    resolver-derived actor, ``acquire_search_candidates`` (where a foreign
+    private resource is refused before any model request), the real search
+    pipeline over those candidates only, and ``release_search_candidate``.
+    Empty candidates return no hits without calling the embedder.
+    """
+
+    actor = runtime.identity_resolver.resolve(owner_user_id=owner)
+    management = LibraryManagementService(runtime.session_factory)
+    holder = str(uuid4())
+    candidates = management.acquire_search_candidates(
+        actor=actor, course_ref=course_ref, holder=holder,
+        chapter_refs=frozenset(chapter_refs), private_resource_ids=frozenset(private_resource_ids),
+    )
+    try:
+        if not candidates:
+            return candidates, []
+        hits = search.search(
+            query=query, candidates=candidates, owner_user_id=actor.owner_user_id,
+            deadline_seconds=120, per_version_limit=8, limit=limit,
+        )
+        return candidates, hits
+    finally:
+        for candidate in candidates:
+            management.release_search_candidate(lease_id=candidate.lease.id, holder=holder)
 
 
 @pytest.mark.skipif(os.getenv("RAVEN_LIBRARY_REAL_E2E") != "1", reason="explicit real BGE/Qdrant integration only")
@@ -268,7 +298,7 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
         pipeline = LibraryIndexPipeline(originals=originals, qdrant=qdrant, embedder=embedder)
         worker = LibraryWorker(session_factory=sessions, pipeline=pipeline, originals=originals, qdrant=qdrant, lease_seconds=720)
         settings, keys = _signed_settings()
-        app = _app(runtime=runtime, sessions=sessions, settings=settings, replay=_ReplayStore(), search=search)
+        app = _app(runtime=runtime, sessions=sessions, settings=settings, replay=_ReplayStore())
 
         public_bytes = b"Known public answer: synthetic anatomy page one."
         private_bytes = b"Known private answer: synthetic student note."
@@ -290,11 +320,13 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
             private_resource, private_version = UUID(private_data["resource_id"]), UUID(private_data["version_id"])
             created_versions.extend(((UNIVERSITY_COLLECTION, public_version), (STUDENT_COLLECTION, private_version)))
 
-            # An unpublished public source is absent before invoking BGE search.
-            empty_payload = {"course_ref": _COURSE_REF, "query": "known public answer", "chapter_refs": [_CHAPTER]}
-            empty_body = __import__("json").dumps(empty_payload, separators=(",", ":")).encode()
-            unpublished = client.post("/v1/nlp/search", content=empty_body, headers=_headers(key=keys[ServicePurpose.LIBRARY], purpose=ServicePurpose.LIBRARY, owner=_STUDENT_A, method="POST", path="/v1/nlp/search", body=empty_body, content_type="application/json"))
-            assert unpublished.status_code == 200 and unpublished.json() == {"items": []}
+            # An unpublished public source is absent before invoking BGE search:
+            # SQL authorization leases no candidate, so no query is embedded.
+            unpublished_candidates, unpublished = _authorized_search(
+                runtime, search, owner=_STUDENT_A, course_ref=_COURSE_REF, chapter_refs=(_CHAPTER,),
+                query="known public answer",
+            )
+            assert unpublished_candidates == [] and unpublished == []
 
             assert worker.run_once().outcome == "completed"
             assert worker.run_once().outcome == "completed"
@@ -303,21 +335,30 @@ def test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolatio
             approval = client.patch(f"/v1/admin/academic-resources/{public_resource}/publication", content=approval_body, headers=_headers(key=keys[ServicePurpose.LIBRARY_ADMIN], purpose=ServicePurpose.LIBRARY_ADMIN, owner=_MODERATOR, method="PATCH", path=f"/v1/admin/academic-resources/{public_resource}/publication", body=approval_body, content_type="application/json"))
             assert approval.status_code == 200 and approval.json()["published"] is True
 
-            query_payload = {"course_ref": _COURSE_REF, "query": "known answer", "chapter_refs": [_CHAPTER], "private_resource_ids": [str(private_resource)], "limit": 8}
-            query_body = __import__("json").dumps(query_payload, separators=(",", ":")).encode()
-            results = client.post("/v1/nlp/search", content=query_body, headers=_headers(key=keys[ServicePurpose.LIBRARY], purpose=ServicePurpose.LIBRARY, owner=_STUDENT_A, method="POST", path="/v1/nlp/search", body=query_body, content_type="application/json"))
-            assert results.status_code == 200
-            rows = results.json()["items"]
+            _candidates, hits = _authorized_search(
+                runtime, search, owner=_STUDENT_A, course_ref=_COURSE_REF, chapter_refs=(_CHAPTER,),
+                private_resource_ids=(private_resource,), query="known answer", limit=8,
+            )
+            rows = [dict(hit.payload) for hit in hits]
             assert {row["resource_id"] for row in rows} == {str(public_resource), str(private_resource)}
             assert {row["version_id"] for row in rows} == {str(public_version), str(private_version)}
-            assert all(isinstance(row["score"], float) and row["score"] == row["score"] for row in rows)
-            assert any(row["resource_id"] == str(public_resource) and row["page"] == 0 for row in rows)
-            assert all("owner_user_id" not in row for row in rows)
+            assert all(isinstance(hit.score, float) and hit.score == hit.score for hit in hits)
+            assert any(row["resource_id"] == str(public_resource) and row.get("page") == 0 for row in rows)
+            # Private evidence is A's own; public evidence carries no owner.
+            for row in rows:
+                expected_owner = _STUDENT_A if row["resource_id"] == str(private_resource) else None
+                assert row.get("owner_user_id") == expected_owner
 
-            foreign_payload = {"course_ref": _COURSE_REF, "query": "known private answer", "private_resource_ids": [str(private_resource)]}
-            foreign_body = __import__("json").dumps(foreign_payload, separators=(",", ":")).encode()
-            foreign = client.post("/v1/nlp/search", content=foreign_body, headers=_headers(key=keys[ServicePurpose.LIBRARY], purpose=ServicePurpose.LIBRARY, owner=_STUDENT_B, method="POST", path="/v1/nlp/search", body=foreign_body, content_type="application/json"))
-            assert foreign.status_code in {403, 404}
+            # B naming A's private resource is refused at SQL authorization,
+            # before any query embedding.
+            with pytest.raises((LibraryAccessDenied, LibraryNotFound)):
+                _authorized_search(
+                    runtime, search, owner=_STUDENT_B, course_ref=_COURSE_REF,
+                    private_resource_ids=(private_resource,), query="known private answer",
+                )
+            with sessions() as session:
+                held = session.execute(text("SELECT COUNT(*) FROM rag_library_search_leases")).scalar_one()
+            assert held == 0, "a search lease outlived its read"
 
         with sessions() as session:
             private_resource_row = session.get(RagLibraryResource, private_resource)

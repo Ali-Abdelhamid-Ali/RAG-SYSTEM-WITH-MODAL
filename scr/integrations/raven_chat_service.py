@@ -337,16 +337,6 @@ def select_summary_records(records: list[Any], *, source_byte_budget: int) -> li
     return selected
 
 
-def summary_chunk_count(transcript: list[ChatMessage], *, source_byte_budget: int) -> int:
-    """Return the exact shared chunk count; zero means bounded capture is impossible."""
-
-    chunks = _utf8_chunks(
-        _render_summary_transcript(transcript),
-        byte_budget=_summary_chunk_budget(source_byte_budget),
-    )
-    return len(chunks)
-
-
 def _utf8_chunks(value: str, *, byte_budget: int) -> list[str]:
     """Split text on character boundaries without losing or duplicating bytes."""
 

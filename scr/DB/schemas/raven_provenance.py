@@ -11,12 +11,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
-from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_raven_identifier
+from scr.DB.validation import validate_raven_identifier
 
 from ..models.base import normalize_utc
-
-
-MAX_RAVEN_IDENTIFIER_CHARS = MAX_RAVEN_IDENTIFIER_LENGTH
 
 
 class _StrictModel(BaseModel):

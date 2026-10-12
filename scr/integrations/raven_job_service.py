@@ -3551,20 +3551,6 @@ def _normalize_title(value: str) -> str | None:
     return title
 
 
-def _summary_records(records: list[Any], char_budget: int) -> list[Any]:
-    """Advance a summary watermark only across contiguous full messages."""
-
-    selected: list[Any] = []
-    used = 0
-    for record in records:
-        size = len(record.content)
-        if size > char_budget - used:
-            break
-        selected.append(record)
-        used += size
-    return selected
-
-
 def _summary_text_and_output_tokens(result: Any) -> tuple[str, int | None]:
     """Keep non-telemetry test clients compatible without fabricating usage."""
 

@@ -280,12 +280,6 @@ class RavenNativeJobLifecycle:
         self._job_service = job_service
         self._image_resolver = image_resolver
 
-    async def accept_question(
-        self, *, access: StudentAccessContext, channel_id: str, message_id: str
-    ) -> tuple[VerifiedRavenSource, object]:
-        source = self.resolve_question(access=access, channel_id=channel_id, message_id=message_id)
-        return source, await self.accept_verified_source(source)
-
     def resolve_question(
         self, *, access: StudentAccessContext, channel_id: str, message_id: str
     ) -> VerifiedRavenSource:

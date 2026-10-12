@@ -1572,25 +1572,6 @@ class RagChatJobRepository:
         job.completed_at = current
         job.updated_at = current
 
-    def renew_lease(
-        self, *, job_id: UUID, lease_fence: int, lease_seconds: float, now: datetime | None = None
-    ) -> None:
-        current = _now(now)
-        validate_uuid(job_id, "job_id")
-        if lease_fence <= 0:
-            raise ValueError("lease_fence must be positive")
-        job = self._session.scalar(select(RagChatJob).where(RagChatJob.id == job_id).with_for_update())
-        if (
-            job is None
-            or job.lease_fence != lease_fence
-            or job.state not in {"processing", "generating", "delivering"}
-            or job.lease_expires_at is None
-            or job.lease_expires_at <= current
-        ):
-            raise JobLeaseLost("job lease is no longer active")
-        job.lease_expires_at = _lease_deadline(now=current, lease_seconds=lease_seconds)
-        job.updated_at = current
-
     def quarantine_expired_generations(
         self, *, limit: int = 50, now: datetime | None = None
     ) -> int:

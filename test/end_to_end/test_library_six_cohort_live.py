@@ -2,15 +2,23 @@
 
 This test drives the running isolated API through its real RFC 9421 service
 boundary.  It is deliberately excluded from the normal suite because it uses
-the configured BGE Gateway and Qdrant collections.  It creates only
-``cohort-live-20261001`` resources and removes those same resources through
-the public API in ``finally``.  It does not invoke MedMo.
+the configured BGE Gateway and Qdrant collections (through ingestion).  It
+creates only ``cohort-live-20261001`` resources and removes those same
+resources through the public API in ``finally``.  It does not invoke MedMo.
+
+Since 2026-10-11 it makes no retrieval request: the retrieval-only ``POST
+/v1/nlp/search`` and the private download it used to read through were
+removed (no caller), and the only remaining retrieval caller is the paid
+answer path, which needs a Raven question message this test cannot create.
+Its ownership and course-grant assertions now go through the live private
+file list, job status and deletion routes; retrieval-level isolation on the
+real BGE/Qdrant services is proved in process by
+``test/end_to_end/test_library_flow.py``.
 """
 from __future__ import annotations
 
 import json
 import os
-from hashlib import sha256
 from pathlib import Path
 from time import monotonic, sleep, time
 from uuid import UUID, uuid4
@@ -30,6 +38,10 @@ _PREFIX = "rag-library-cohort-20261001-student"
 _MODERATOR = "rag-library-cohort-20261001-moderator@example.invalid"
 _MARKER = "cohort-live-20261001"
 _RESULT_DIRECTORY = Path(".cache")
+# The local catalog may hold other imported chapters under the cohort course
+# (a ``chapter:<uuid>`` import of 2026-10-04 did); the cohort's own nodes are
+# found by their fixture alias, never by assuming they are the only ones.
+_COHORT_ALIAS_PREFIX = "cohort-six:"
 _API_TIMEOUT = httpx.Timeout(130, connect=10)
 _CLEANUP_WAIT_SECONDS = 780
 
@@ -140,14 +152,40 @@ def _one_page_pdf(text: str) -> bytes:
     return bytes(content)
 
 
-def _tree_course(client: httpx.Client, settings: ServiceAuthSettings, *, owner: str) -> tuple[str, str]:
+def _tree_items(client: httpx.Client, settings: ServiceAuthSettings, *, owner: str) -> list[dict]:
     response = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=owner, method="GET", path="/v1/data/library/tree")
     assert response.status_code == 200, response.status_code
-    items = response.json()["items"]
+    return response.json()["items"]
+
+
+def _tree_course(client: httpx.Client, settings: ServiceAuthSettings, *, owner: str) -> str:
+    """The one course this student's enrolment grants."""
+
+    items = _tree_items(client, settings, owner=owner)
     courses = [item for item in items if item.get("kind") == "course" and isinstance(item.get("course_ref"), str)]
-    chapters = [item for item in items if item.get("kind") == "chapter" and isinstance(item.get("local_alias"), str)]
-    assert len(courses) == 1 and len(chapters) == 1
-    return courses[0]["course_ref"], chapters[0]["local_alias"]
+    assert len(courses) == 1
+    return courses[0]["course_ref"]
+
+
+def _cohort_chapter(client: httpx.Client, settings: ServiceAuthSettings, *, owner: str, course_ref: str) -> str:
+    """The cohort's own chapter in that course, found by its fixture alias."""
+
+    items = _tree_items(client, settings, owner=owner)
+    chapters = [
+        item for item in items
+        if item.get("kind") == "chapter"
+        and isinstance(item.get("local_alias"), str)
+        and item["local_alias"].startswith(_COHORT_ALIAS_PREFIX)
+        and item.get("course_ref") == course_ref
+    ]
+    assert len(chapters) == 1, [item.get("local_alias") for item in chapters]
+    return chapters[0]["local_alias"]
+
+
+def _listed_files(client: httpx.Client, settings: ServiceAuthSettings, *, owner: str, course_ref: str) -> dict[str, dict]:
+    response = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=owner, method="GET", path=f"/v1/data/my-files?course_ref={course_ref}")
+    assert response.status_code == 200, response.status_code
+    return {item["file_id"]: item for item in response.json()["items"]}
 
 
 def _wait_jobs(client: httpx.Client, settings: ServiceAuthSettings, jobs: list[tuple[ServicePurpose, str, UUID]], *, timeout_seconds: float = 720) -> None:
@@ -230,6 +268,10 @@ def _write_result(
     temporary.replace(result)
 
 
+# The suite runs with ``--disable-socket`` (pytest.ini); this live proof must
+# reach the running API on 127.0.0.1, so it re-enables sockets for itself only
+# (pytest-socket's marker) rather than needing ``--force-enable-socket``.
+@pytest.mark.enable_socket
 @pytest.mark.skipif(os.getenv(_OPT_IN) != "1", reason="explicit live six-cohort BGE/Qdrant proof only")
 def test_six_marker_students_public_private_crud_and_isolation() -> None:
     _require_live_opt_in()
@@ -256,24 +298,15 @@ def test_six_marker_students_public_private_crud_and_isolation() -> None:
     )
     try:
         with httpx.Client(timeout=_API_TIMEOUT) as client:
-            target_course, target_chapter = _tree_course(client, settings, owner=_actor(1))
-            course_two, _ = _tree_course(client, settings, owner=_actor(2))
-            course_three, _ = _tree_course(client, settings, owner=_actor(3))
-            course_four, _ = _tree_course(client, settings, owner=_actor(4))
-            course_five, _ = _tree_course(client, settings, owner=_actor(5))
-            course_six, _ = _tree_course(client, settings, owner=_actor(6))
+            target_course = _tree_course(client, settings, owner=_actor(1))
+            target_chapter = _cohort_chapter(client, settings, owner=_actor(1), course_ref=target_course)
+            course_two = _tree_course(client, settings, owner=_actor(2))
+            course_three = _tree_course(client, settings, owner=_actor(3))
+            course_four = _tree_course(client, settings, owner=_actor(4))
+            course_five = _tree_course(client, settings, owner=_actor(5))
+            course_six = _tree_course(client, settings, owner=_actor(6))
             assert target_course == course_two == course_six
             assert len({target_course, course_three, course_four, course_five}) == 4
-
-            # Warm the signed BGE/Qdrant path before creating marker
-            # resources. This has no MedMo dispatch and prevents a provider
-            # cold start from leaving cleanup work after an early failure.
-            warmed_search = _json_request(
-                client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1),
-                method="POST", path="/v1/nlp/search",
-                payload={"course_ref": target_course, "query": "myopia", "chapter_refs": [target_chapter], "limit": 8},
-            )
-            assert warmed_search.status_code == 200
 
             # Identical name/content in two owner-scoped resources must never deduplicate or disclose ownership.
             duplicate = b"cohort-private-duplicate-token"
@@ -285,6 +318,7 @@ def test_six_marker_students_public_private_crud_and_isolation() -> None:
                 (5, course_five, "cohort-live-five.txt", b"cohort-private-five-token"),
             ]
             private_ids: dict[int, UUID] = {}
+            private_jobs: dict[int, UUID] = {}
             for number, course_ref, filename, content in inputs:
                 body, content_type = _multipart(
                     fields={
@@ -300,6 +334,7 @@ def test_six_marker_students_public_private_crud_and_isolation() -> None:
                 assert response.status_code == 202, response.text
                 payload = response.json()
                 private_ids[number] = UUID(payload["resource_id"])
+                private_jobs[number] = UUID(payload["job_id"])
                 resource_ids[f"private_student_{number}"] = str(private_ids[number])
                 created.append((ServicePurpose.LIBRARY, _actor(number), private_ids[number]))
                 cleanup_jobs.append((ServicePurpose.LIBRARY, _actor(number), UUID(payload["job_id"])))
@@ -331,70 +366,49 @@ def test_six_marker_students_public_private_crud_and_isolation() -> None:
             durations_ms["index_wait"] = round((monotonic() - index_started) * 1000)
             job_counts["indexed"] = len(cleanup_jobs)
 
-            # The moderator list is allowed to show its own draft.  Once this
-            # version has actually indexed, the student search boundary must
-            # still exclude it until publication; unrelated published NEI
-            # resources may be present.
-            pre_publish = _json_request(
-                client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1),
-                method="POST", path="/v1/nlp/search",
-                payload={"course_ref": target_course, "query": "cohort-public-unique-token", "chapter_refs": [target_chapter], "limit": 8},
-            )
-            assert pre_publish.status_code == 200
-            assert str(public_id) not in {item["resource_id"] for item in pre_publish.json()["items"]}
-
             published = _json_request(client, settings, purpose=ServicePurpose.LIBRARY_ADMIN, owner=_MODERATOR, method="PATCH", path=f"/v1/admin/academic-resources/{public_id}/publication", payload={"published": True, "version_id": str(public_version)})
             assert published.status_code == 200 and published.json().get("published") is True
 
             search_started = monotonic()
-            for number in (1, 2, 6):
-                response = _json_request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(number), method="POST", path="/v1/nlp/search", payload={"course_ref": target_course, "query": "cohort-public-unique-token", "chapter_refs": [target_chapter], "limit": 8})
-                assert response.status_code == 200
-                assert str(public_id) in {item["resource_id"] for item in response.json()["items"]}
-
-            # Same course title in other program contexts and a valid other-course student cannot search the target course.
+            # Same course title in other program contexts and a valid
+            # other-course student cannot read the target course.  The secure
+            # API may conceal an ungranted course as an empty result instead of
+            # revealing its existence with 403/404.
             for number in (3, 4, 5):
-                denied = _json_request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(number), method="POST", path="/v1/nlp/search", payload={"course_ref": target_course, "query": "cohort-public-unique-token"})
-                # The secure API may conceal an ungranted course as an empty
-                # result instead of revealing its existence with 403/404.
+                denied = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(number), method="GET", path=f"/v1/data/my-files?course_ref={target_course}")
                 assert denied.status_code in {200, 403, 404}
                 if denied.status_code == 200:
-                    assert str(public_id) not in {item["resource_id"] for item in denied.json()["items"]}
+                    assert not {str(value) for value in private_ids.values()} & {item["file_id"] for item in denied.json()["items"]}
 
-            own_private = _json_request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1), method="POST", path="/v1/nlp/search", payload={"course_ref": target_course, "query": "cohort-private-duplicate-token", "private_resource_ids": [str(private_ids[1])], "limit": 8})
-            assert own_private.status_code == 200
-            assert str(private_ids[1]) in {item["resource_id"] for item in own_private.json()["items"]}
-            foreign_private = _json_request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="POST", path="/v1/nlp/search", payload={"course_ref": target_course, "query": "cohort-private-duplicate-token", "private_resource_ids": [str(private_ids[1])]})
-            assert foreign_private.status_code in {200, 403, 404}
-            if foreign_private.status_code == 200:
-                assert str(private_ids[1]) not in {item["resource_id"] for item in foreign_private.json()["items"]}
+            # Identical name/content under two owners stays two private
+            # resources, each listed only to its owner.
+            listed_one = _listed_files(client, settings, owner=_actor(1), course_ref=target_course)
+            listed_two = _listed_files(client, settings, owner=_actor(2), course_ref=target_course)
+            listed_six = _listed_files(client, settings, owner=_actor(6), course_ref=target_course)
+            assert private_ids[1] != private_ids[2]
+            assert str(private_ids[1]) in listed_one and str(private_ids[2]) not in listed_one
+            assert str(private_ids[2]) in listed_two and str(private_ids[1]) not in listed_two
+            assert listed_one[str(private_ids[1])]["source_size_bytes"] == len(duplicate)
+            assert listed_two[str(private_ids[2])]["source_size_bytes"] == len(duplicate)
+            assert listed_six == {}
 
-            listed_one = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1), method="GET", path=f"/v1/data/my-files?course_ref={target_course}")
-            listed_six = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(6), method="GET", path=f"/v1/data/my-files?course_ref={target_course}")
-            assert listed_one.status_code == listed_six.status_code == 200
-            assert str(private_ids[1]) in {item["file_id"] for item in listed_one.json()["items"]}
-            assert listed_six.json()["items"] == []
-
-            own_download = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1), method="GET", path=f"/v1/data/my-files/{private_ids[1]}/download")
-            foreign_download = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="GET", path=f"/v1/data/my-files/{private_ids[1]}/download")
-            assert own_download.status_code == 200 and sha256(own_download.content).hexdigest() == sha256(duplicate).hexdigest()
-            assert foreign_download.status_code in {403, 404}
-
+            # Another student can neither read the owner's index job nor
+            # delete the owner's resource.
+            foreign_status = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="GET", path=f"/v1/processes/{private_jobs[1]}")
+            assert foreign_status.status_code in {403, 404}
             foreign_delete = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="DELETE", path=f"/v1/data/my-files/{private_ids[1]}")
             assert foreign_delete.status_code in {403, 404}
 
             # A completed owner deletion removes only owner 1's resource.  The
-            # equal-content resource owned by student 2 remains readable and
-            # searchable, which proves no cross-owner content deduplication.
+            # equal-content resource owned by student 2 remains, which proves
+            # no cross-owner content deduplication.
             owner_delete = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1), method="DELETE", path=f"/v1/data/my-files/{private_ids[1]}")
             assert owner_delete.status_code == 202
             _wait_jobs(client, settings, _accepted_cleanup_jobs(owner_delete, purpose=ServicePurpose.LIBRARY, owner=_actor(1)))
-            listed_after_delete = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(1), method="GET", path=f"/v1/data/my-files?course_ref={target_course}")
-            assert str(private_ids[1]) not in {item["file_id"] for item in listed_after_delete.json()["items"]}
-            second_download = _request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="GET", path=f"/v1/data/my-files/{private_ids[2]}/download")
-            assert second_download.status_code == 200 and sha256(second_download.content).hexdigest() == sha256(duplicate).hexdigest()
-            second_private = _json_request(client, settings, purpose=ServicePurpose.LIBRARY, owner=_actor(2), method="POST", path="/v1/nlp/search", payload={"course_ref": target_course, "query": "cohort-private-duplicate-token", "private_resource_ids": [str(private_ids[2])], "limit": 8})
-            assert str(private_ids[2]) in {item["resource_id"] for item in second_private.json()["items"]}
+            assert str(private_ids[1]) not in _listed_files(client, settings, owner=_actor(1), course_ref=target_course)
+            remaining_two = _listed_files(client, settings, owner=_actor(2), course_ref=target_course)
+            assert str(private_ids[2]) in remaining_two
+            assert remaining_two[str(private_ids[2])]["source_size_bytes"] == len(duplicate)
             durations_ms["search_and_isolation"] = round((monotonic() - search_started) * 1000)
             outcome = "passed"
     except BaseException as error:
@@ -430,7 +444,7 @@ def test_six_marker_students_public_private_crud_and_isolation() -> None:
                 # resource is no longer listable to its former owner/moderator.
                 for purpose, owner, resource_id in already_withdrawn:
                     if purpose is ServicePurpose.LIBRARY:
-                        course_ref, _ = _tree_course(cleanup_client, settings, owner=owner)
+                        course_ref = _tree_course(cleanup_client, settings, owner=owner)
                         listed = _request(cleanup_client, settings, purpose=purpose, owner=owner, method="GET", path=f"/v1/data/my-files?course_ref={course_ref}")
                         assert listed.status_code == 200
                         assert str(resource_id) not in {item["file_id"] for item in listed.json()["items"]}

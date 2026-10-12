@@ -30,10 +30,8 @@ from scr.stores.library.pipeline import (
     build_vector_points,
     build_hybrid_vector_points,
     deterministic_point_id,
-    embedding_request_bytes,
     extract_retained_snapshot,
     extract_staged_file,
-    pack_embedding_batches,
     validate_docx_archive,
 )
 from scr.stores.library.qdrant import (
@@ -118,32 +116,6 @@ class _Embedder:
     def embed_texts(self, texts):
         self.batches.append(list(texts))
         return [[0.25] * VECTOR_SIZE for _ in texts]
-
-
-def test_embedding_batches_measure_exact_utf8_json_bytes_not_character_count() -> None:
-    # Arabic letters occupy multiple UTF-8 bytes; two values fit separately but
-    # exceed this deliberately small body budget when serialized together.
-    arabic = "أ" * 50
-    single_size = len(embedding_request_bytes([arabic]))
-    double_size = len(embedding_request_bytes([arabic, arabic]))
-
-    assert single_size < double_size
-    assert pack_embedding_batches([arabic, arabic], max_items=64, max_body_bytes=single_size) == [[arabic], [arabic]]
-
-
-def test_embedding_batches_reject_one_chunk_that_cannot_fit_without_dispatch() -> None:
-    with pytest.raises(LibraryConflict, match="one extracted chunk"):
-        pack_embedding_batches(["أ" * 100], max_body_bytes=32)
-
-
-def test_embedding_batches_preserve_order_and_count_cap() -> None:
-    assert pack_embedding_batches(["one", "two", "three"], max_items=2) == [["one", "two"], ["three"]]
-
-
-@pytest.mark.parametrize("value", ["", "   ", 7])
-def test_embedding_batches_reject_invalid_chunk_text(value) -> None:
-    with pytest.raises(LibraryConflict, match="chunk text"):
-        pack_embedding_batches([value])
 
 
 def test_extract_staged_file_verifies_immutable_bytes_and_records_safe_manifest(tmp_path: Path) -> None:
@@ -590,18 +562,6 @@ def test_real_docx_table_survives_manifest_and_vector_payload_without_fake_page(
 
     assert '1. Check dose before treatment\n2. Do not exceed 12.5 mg' in draft.extracted_text
     assert '1. Check dose before treatment' in points[0].payload['text']
-
-
-def test_hybrid_index_batches_enforce_signed_bytes_as_well_as_eight_inputs(monkeypatch):
-    import scr.stores.library.pipeline as module
-    texts = ["نص " * 20] * 9
-    monkeypatch.setattr(module, "MAX_SIGNED_BODY_BYTES", len(module.hybrid_embedding_request_bytes(texts[:2])))
-    batches = module.pack_hybrid_embedding_batches(texts)
-    assert list(map(len, batches)) == [2, 2, 2, 2, 1]
-    assert [text for batch in batches for text in batch] == texts
-    assert all(len(module.hybrid_embedding_request_bytes(batch)) <= module.MAX_SIGNED_BODY_BYTES for batch in batches)
-    with pytest.raises(LibraryConflict, match="one extracted chunk"):
-        module.pack_hybrid_embedding_batches(["نص " * 1000])
 
 
 def test_semantic_staging_preserves_boundary_whitespace_and_exact_source_spans(tmp_path: Path) -> None:

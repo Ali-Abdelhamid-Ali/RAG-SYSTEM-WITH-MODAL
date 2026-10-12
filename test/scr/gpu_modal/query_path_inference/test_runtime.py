@@ -10,7 +10,7 @@ import pytest
 
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference import runtime as runtime_module
-from scr.gpu_modal.query_path_inference.runtime import QueryModelPaths, QueryRuntime, local_hybrid_parity_ready, validate_hybrid_parity_receipt
+from scr.gpu_modal.query_path_inference.runtime import QueryModelPaths, QueryRuntime, validate_hybrid_parity_receipt
 
 
 def test_sglang_command_uses_checkpoint_auto_mode_and_single_gpu_flags(tmp_path: Path) -> None:
@@ -135,7 +135,7 @@ def test_start_refuses_mounted_bge_below_the_active_index_length(tmp_path: Path)
         asyncio.run(runtime.start())
 
 
-def test_hybrid_parity_receipt_requires_canonical_hash_and_exact_contract(tmp_path: Path) -> None:
+def test_hybrid_parity_receipt_requires_the_exact_contract_and_measured_parity() -> None:
     receipt = {
         "format_version": 1,
         "profile": "bge-m3-hybrid-v1",
@@ -156,17 +156,9 @@ def test_hybrid_parity_receipt_requires_canonical_hash_and_exact_contract(tmp_pa
             "sparse_values_exact": True,
         },
     }
-    path = tmp_path / "receipt.json"
-    path.write_text(json.dumps(receipt, indent=2))
-    canonical = json.dumps(receipt, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    settings = QueryPathSettings(
-        local_query_hybrid_parity_receipt_path=str(path),
-        local_query_hybrid_parity_receipt_sha256=hashlib.sha256(canonical).hexdigest(),
-    )
+    settings = QueryPathSettings()
 
-    assert local_hybrid_parity_ready(settings)
     assert validate_hybrid_parity_receipt(settings, receipt)
-    assert not local_hybrid_parity_ready(settings.model_copy(update={"local_query_hybrid_parity_receipt_sha256": "0" * 64}))
 
     receipt["parity"]["dense_cosine"] = -1.0
     assert not validate_hybrid_parity_receipt(settings, receipt)
@@ -175,8 +167,7 @@ def test_hybrid_parity_receipt_requires_canonical_hash_and_exact_contract(tmp_pa
     assert not validate_hybrid_parity_receipt(settings, receipt)
     receipt["parity"]["dense_max_abs_difference"] = 0.0
     receipt["parity"]["sparse_values_exact"] = False
-    path.write_text(json.dumps(receipt))
-    assert not local_hybrid_parity_ready(settings)
+    assert not validate_hybrid_parity_receipt(settings, receipt)
 
 
 def test_measurements_do_not_report_configured_auto_as_a_resolved_kv_dtype(

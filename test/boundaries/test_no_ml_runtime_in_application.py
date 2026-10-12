@@ -243,15 +243,18 @@ def test_the_scan_is_not_vacuous_and_the_allowlist_is_exact() -> None:
     paths, imports = _scan()
     in_scope = [path for path in paths if _in_application_scope(path.relative_to(PROJECT_ROOT).as_posix())]
     # Anti-vacuity: a refactor that points the scan at nothing, or loses a tree,
-    # must fail loudly.  Measured 2026-10-06: 144 files in scope (153 before the
-    # orphaned legacy retrieval stack, 9 files, was deleted), of which
-    # scr/DB 33, scr/integrations 30, scr/stores/library 26, scr/routes 14,
-    # scr/stores/documents 9, scr/stores/embeddings 7, top-level modules 6,
-    # and 19 more in trees of 1-4 files.  The floor is 144 - 7 + 1 = 138, so
-    # losing any one of the six trees of 7+ files trips it, while up to six
-    # files of dead code can still be deleted without touching it.  A larger
-    # deletion lowers it deliberately, with a new measurement here -- never by
-    # rounding down to a loose number (100 would have let all of
+    # must fail loudly.  Measured 2026-10-11, after M3.1 deleted
+    # scr/routes/{nlp,schemes/nlp}.py: 153 files in scope (155 before it), of
+    # which scr/DB 39, scr/integrations 32, scr/stores/library 27,
+    # scr/routes 12, scr/stores/documents 9, top-level modules 8,
+    # scr/stores/embeddings 7, and 19 more in trees of 1-4 files.  The floor
+    # was derived on 2026-10-06 as 144 - 7 + 1 = 138 (144 in scope then).
+    # Files added since have widened the margin to 15, so today losing a whole
+    # 7-file tree (scr/stores/embeddings) would NOT trip it; every larger tree
+    # still would.  The same derivation on today's count gives 153 - 7 + 1 =
+    # 147; raising the floor is a reviewed change, not part of a deletion pass.
+    # A deletion lowers it deliberately, with a new measurement here -- never
+    # by rounding down to a loose number (100 would have let all of
     # scr/integrations vanish unnoticed).
     assert len(in_scope) >= 138, len(in_scope)
     assert any(item.package == "sqlalchemy" for item in imports if _in_application_scope(item.path))

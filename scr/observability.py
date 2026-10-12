@@ -447,47 +447,6 @@ def suppress_unsafe_transport_loggers() -> None:
         target.addHandler(handler)
 
 
-def configure_optional_otel_batch_exporter(*, service_name: str, exporter: Any | None) -> bool:
-    """Install a bounded OpenTelemetry batch processor only when supplied.
-
-    The foundation never selects a hosted endpoint or exporter.  Deployment
-    code may pass an explicitly configured exporter; absent SDK dependencies
-    or an absent exporter leave local JSON logging fully functional.
-    """
-
-    if exporter is None or not isinstance(service_name, str) or not _SAFE_OPAQUE_ID.fullmatch(service_name):
-        return False
-    try:
-        from opentelemetry.sdk.resources import Resource
-        from opentelemetry.sdk.trace import TracerProvider
-        from opentelemetry.sdk.trace.export import BatchSpanProcessor
-        from opentelemetry import trace
-    except ImportError:
-        return False
-    try:
-        provider = trace.get_tracer_provider()
-        if provider.__class__.__name__ == "ProxyTracerProvider":
-            provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-            trace.set_tracer_provider(provider)
-        if not hasattr(provider, "add_span_processor"):
-            return False
-        installed = getattr(provider, "_raven_observability_exporters", set())
-        if id(exporter) in installed:
-            return True
-        provider.add_span_processor(
-            BatchSpanProcessor(
-                exporter,
-                max_queue_size=2_048,
-                max_export_batch_size=512,
-                schedule_delay_millis=5_000,
-            )
-        )
-        setattr(provider, "_raven_observability_exporters", {*installed, id(exporter)})
-    except Exception:
-        return False
-    return True
-
-
 def configure_safe_namespace_logging(*names: str, stream: Any | None = None) -> None:
     """Enable INFO for selected application namespaces with UTC console output.
 

@@ -10,7 +10,7 @@ from langchain_core.documents import Document
 from scr.helper import MAX_DIRECTORY_FILES, MAX_EXTRACTED_CHARACTERS, MAX_PDF_PAGES
 
 from .extraction import load_docx_documents, load_pdf_documents, load_pptx_documents
-from .safe_web import SafeWebFetchError, load_public_webpage, validate_public_url
+from .safe_web import load_public_webpage
 
 
 class InputKind(StrEnum):
@@ -124,11 +124,3 @@ class DocumentLoaderRouter:
                 "required local Unstructured extras/models during deployment; "
                 "the API will not download models at request time."
             ) from error
-
-    @staticmethod
-    def validate_public_http_url(url: str) -> None:
-        """Validate a URL with the same policy used by the pinned fetcher."""
-        try:
-            validate_public_url(url)
-        except SafeWebFetchError as error:
-            raise ValueError(str(error)) from error

@@ -35,7 +35,6 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/validation.py": "database_validation",
     "scr/DB/diagnose.py": "database_test_support",
     "scr/gpu_modal/gateway/": "gateway_http",
-    "scr/gpu_modal/medmo_8b_fp8_inference/": "model_serving",
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
     "scr/integrations/api_contracts.py": "api_contract",
@@ -164,13 +163,20 @@ RAG_ONLY_PATH_PARTS = (
     # (and through it ``loader_router``, ``chunker`` and ``safe_web``) via
     # ``scr/stores/library/semantic_ingestion.py``; ``library_api.py`` imports
     # ``safe_web`` directly.  They are classified above, not excluded.
+    # ``scr/routes/nlp.py`` and its scheme were deleted on 2026-10-11 (the
+    # unused-code pass): no caller reached ``POST /v1/nlp/search``.
     # ``scr/stores/embeddings/`` and ``scr/stores/rerankers/`` left this list on
     # 2026-10-06: what remains of both trees (the two BGE embedding providers,
     # the BGE reranker, both interfaces, ``batching.py`` and
     # ``gateway_admission.py``) is live -- ``scr/main.py``, the library
     # pipeline and worker, ``hybrid_qdrant.py`` and ``raven_job_service.py``
     # import it -- so it is classified below, not excluded as RAG runtime.
-    "scr/gpu_modal/bge_m3_embedding_inference/",
+    # The unused-code pass (2026-10-11) deleted the separately deployed BGE
+    # serving apps: ``bge_m3_embedding_inference/`` went whole, and the
+    # reranker tree kept only ``__init__.py`` and ``model_provenance.py``
+    # (live: the library's reranker calibration and ``prepare2`` read them).
+    # Moving that remainder into a classified scope changes what the mirror
+    # rule requires, so it stays excluded here until that is reviewed.
     "scr/gpu_modal/bge_reranker_v2_m3_inference/",
 )
 # Distribution/build copies are not a second source tree.  Their canonical
@@ -227,7 +233,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/config.py:DatabaseSettings.from_environment": "test/scr/DB/test_config.py::test_from_environment_reads_only_database_keys",
     "scr/DB/database.py:create_database_engine": "test/scr/DB/test_database.py::test_engine_factory_builds_a_hidden_parameter_mariadb_engine_without_connecting",
     "scr/DB/database.py:create_session_factory": "test/scr/DB/test_database.py::test_session_factory_uses_read_committed_without_opening_a_connection",
-    "scr/DB/database.py:get_db": "test/scr/DB/test_database.py::test_session_factory_is_lazy_and_get_db_closes_the_callers_session",
     "scr/DB/diagnose.py:main": "test/scr/DB/test_diagnose.py::test_diagnostic_checks_only_select_one_then_disposes",
     "scr/DB/alembic_ownership.py:owned_table_name": "test/scr/DB/test_alembic_ownership.py::test_owned_table_name_rejects_erp_tables",
     "scr/DB/external_user.py:ensure_standard_user_name_contract": "test/scr/DB/test_external_user.py::test_standard_external_user_contract_accepts_only_frappe_name_shape",
@@ -285,9 +290,7 @@ AUTHORED_BEHAVIOR_TESTS = {
     ),
     "scr/DB/crud/memory.py:ChatMemoryRepository.ensure_native_conversation_state": "test/scr/DB/crud/test_memory.py::test_ensure_native_state_commits_default_title_without_approval",
     "scr/DB/crud/memory.py:ChatMemoryRepository.add_native_approved_fact": "test/scr/DB/crud/test_memory.py::test_native_approved_fact_replays_exactly_and_cross_owner_expiry_is_denied",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.set_native_fact_expiry": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
     "scr/DB/crud/memory.py:ChatMemoryRepository.delete_native_fact": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
-    "scr/DB/crud/memory.py:ChatMemoryRepository.touch_native_facts_used_in_prompt": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
     "scr/DB/crud/memory.py:ChatMemoryRepository.load_native_conversation_memory": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
     "scr/DB/crud/memory.py:ChatMemoryRepository.set_native_title_if_not_manual": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
     "scr/DB/crud/memory.py:ChatMemoryRepository.compare_and_set_native_summary": "test/scr/DB/crud/test_memory.py::test_native_memory_fact_expiry_touch_delete_and_state_cas_are_owner_site_fenced",
@@ -322,7 +325,6 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/analytics.py:AnalyticsRepository.edit_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
     "scr/DB/schemas/native_analytics.py:NativeTrainingDraftCreate": "test/scr/DB/schemas/test_native_analytics.py::test_native_training_draft_requires_a_uuid_run_identifier_and_nonempty_dataset_version",
     "scr/stores/Orchestration/memory_store.py:SQLChatMemoryOrchestrator.assemble_with_metadata": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
-    "scr/stores/Orchestration/memory_store.py:preference_namespace": "test/scr/stores/Orchestration/test_memory_store.py::test_native_memory_load_owner_expiry_order_and_prompt_assembly",
     "tools/verify_medmo_stream.py:_settings": (
         "test/tools/test_verify_medmo_stream.py::test_settings_requires_explicit_gateway_credentials",
         "test/tools/test_verify_medmo_stream.py::test_settings_uses_only_probe_values_and_bounded_client_configuration",
@@ -354,16 +356,13 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/controllers/basecontroller.py:DomainError": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:BadRequest": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:Forbidden": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
-    "scr/controllers/basecontroller.py:NotFound": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
-    "scr/controllers/basecontroller.py:Conflict": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:DependencyUnavailable": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
-    "scr/stores/access/backend_client.py:StudentAccessContext": "test/scr/stores/access/test_backend_client.py::test_student_access_context_admin_boundary_is_exact_and_identity_is_immutable",
+    "scr/stores/access/backend_client.py:StudentAccessContext": "test/scr/stores/access/test_backend_client.py::test_student_access_context_keeps_its_role_verbatim_and_identity_is_immutable",
     "scr/integrations/raven_native_source.py:RavenNativeSourceAdapter": "test/scr/integrations/test_raven_native_source.py",
     "scr/integrations/raven_native_history.py:NativeRavenReadFacade": "test/scr/integrations/test_raven_native_history.py",
     "scr/integrations/chat_resources.py:NativeChatResourceService": "test/scr/integrations/test_chat_resources.py",
     "scr/integrations/chat_api.py:install_chat_api_routes": "test/scr/integrations/test_chat_api.py",
     "scr/integrations/chat_memory_api.py:approve_fact": "test/scr/integrations/test_chat_memory_api.py::test_signed_native_memory_routes_commit_list_expire_and_delete_against_disposable_mariadb",
-    "scr/integrations/chat_memory_api.py:set_fact_expiry": "test/scr/integrations/test_chat_memory_api.py::test_signed_native_memory_routes_commit_list_expire_and_delete_against_disposable_mariadb",
     "scr/integrations/chat_memory_api.py:delete_fact": "test/scr/integrations/test_chat_memory_api.py::test_signed_native_memory_routes_commit_list_expire_and_delete_against_disposable_mariadb",
     "scr/integrations/chat_metadata_api.py:record_chat_event": "test/scr/integrations/test_chat_metadata_api.py::test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_owner_deny",
     "scr/integrations/chat_metadata_api.py:set_chat_message_feedback": "test/scr/integrations/test_chat_metadata_api.py::test_signed_native_metadata_routes_commit_deduplicate_feedback_clear_and_owner_deny",
@@ -455,10 +454,10 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/observability.py:current_correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
     "scr/observability.py:correlation_context": "test/scr/test_observability.py::test_context_isolated_across_parallel_tasks_and_to_thread",
     "scr/observability.py:ObservabilitySpan.mark_error": "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
-    "scr/observability.py:ObservabilitySpan.end": "test/scr/test_observability.py::test_optional_otel_batch_exporter_receives_real_finished_span",
+    "scr/observability.py:ObservabilitySpan.end": "test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status",
     "scr/observability.py:start_observability_span": (
         "test/scr/test_observability.py::test_otel_parent_is_reconstructed_without_recording_exception_text",
-        "test/scr/test_observability.py::test_batch_exporter_attaches_to_existing_provider_after_a_span_exists",
+        "test/scr/test_observability.py::test_a_real_finished_span_reaches_a_span_processor_with_its_error_status",
     ),
     "scr/observability.py:outbound_trace_headers": "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_adds_active_traceparent_only_after_service_headers",
     "scr/observability.py:_JsonMetricFormatter.format": (
@@ -466,7 +465,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/scr/test_observability.py::test_json_formatter_preserves_only_safe_deferred_sql_fields",
     ),
     "scr/observability.py:configure_observability_identity": "test/scr/test_observability.py::test_safe_namespace_logging_is_idempotent_without_root_configuration",
-    "scr/observability.py:configure_optional_otel_batch_exporter": "test/scr/test_observability.py::test_batch_exporter_attaches_to_existing_provider_after_a_span_exists",
     "scr/observability.py:SafeStageTimer.fail": "test/scr/test_observability.py::test_stage_timer_context_manager_records_failure_class_without_suppressing",
     "scr/integrations/raven_chat_service.py:MedMoHttpChatClient._gateway_request": (
         "test/scr/integrations/test_raven_chat_service.py::test_signed_gateway_request_uses_one_exact_utf8_json_body",
@@ -621,13 +619,8 @@ AUTHORED_BEHAVIOR_TESTS.update({
 
 AUTHORED_BEHAVIOR_TESTS.update({
     "scr/DB/validation.py:validate_uuid": "test/scr/DB/test_validation.py::test_validate_uuid_requires_uuid_instance",
-    "scr/DB/validation.py:validate_message_role": "test/scr/DB/test_validation.py::test_validate_message_role_accepts_only_declared_roles",
-    "scr/DB/validation.py:validate_model_used": "test/scr/DB/test_validation.py::test_validate_model_used_enforces_string_length_without_inventing_default",
-    "scr/DB/validation.py:validate_feedback": "test/scr/DB/test_validation.py::test_validate_feedback_accepts_null_and_bounds_explicit_feedback",
-    "scr/DB/validation.py:validate_chat_title_source": "test/scr/DB/test_validation.py::test_validate_chat_title_source_allows_only_server_title_states",
     "scr/DB/validation.py:validate_job_site": "test/scr/DB/test_validation.py::test_validate_job_site_requires_nonempty_bounded_site",
     "scr/DB/validation.py:validate_job_failure_kind": "test/scr/DB/test_validation.py::test_validate_job_failure_kind_keeps_null_distinct_from_empty",
-    "scr/DB/validation.py:validate_bool": "test/scr/DB/test_validation.py::test_validate_bool_rejects_integer_lookalikes",
     "scr/DB/validation.py:validate_access_user_id": "test/scr/DB/test_validation.py::test_validate_access_user_id_enforces_erp_key_limit",
     "scr/DB/validation.py:validate_analytics_identifier": "test/scr/DB/test_validation.py::test_validate_analytics_identifier_distinguishes_nullable_from_required",
     "scr/DB/validation.py:validate_bounded_identifier": "test/scr/DB/test_validation.py::test_validate_bounded_identifier_enforces_per_field_ceiling",
@@ -635,7 +628,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
     # symbol (``_iter_symbols`` records classes and functions only), so it has
     # no key here; the same test pins it to 255.
     "scr/DB/validation.py:validate_raven_identifier": "test/scr/DB/test_validation.py::test_validate_raven_identifier_is_the_native_reference_rule_bounded_in_characters",
-    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_owned_activity_buckets": "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
+    "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_activity_peaks": "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
     "scr/DB/crud/analytics.py:AnalyticsRepository.aggregate_summary": (
         "test/scr/DB/crud/test_analytics.py::test_native_head_aggregate_summary_does_not_query_retired_projection_tables",
         "test/scr/DB/crud/test_analytics.py::test_native_aggregates_are_owner_scoped_across_distinct_verified_channels",
@@ -697,27 +690,15 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # mirror tests authored for them; the route handlers' own tests are at their
 # mirror paths but not yet mapped symbol by symbol.
 AUTHORED_BEHAVIOR_TESTS.update({
-    "scr/routes/__init__.py:register_rag_routes": "test/scr/routes/test___init__.py::test_register_rag_routes_mounts_exactly_the_five_routers_once_under_v1",
-    "scr/routes/schemes/data.py:WebIngestRequest": (
-        "test/scr/routes/schemes/test_data.py::test_web_ingest_request_no_longer_accepts_the_retired_chat_id_field",
-        "test/scr/routes/schemes/test_data.py::test_web_ingest_request_requires_an_http_url_and_bounds_its_optional_metadata",
-    ),
+    "scr/routes/__init__.py:register_rag_routes": "test/scr/routes/test___init__.py::test_register_rag_routes_mounts_exactly_the_four_routers_once_under_v1",
     "scr/routes/schemes/data.py:PrivateFileResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
     "scr/routes/schemes/data.py:PrivateFileListResponse": "test/scr/routes/schemes/test_data.py::test_private_file_list_reads_attributes_and_defaults_to_an_empty_unknown_page",
-    "scr/routes/schemes/nlp.py:LibrarySearchRequest": (
-        "test/scr/routes/schemes/test_nlp.py::test_search_request_takes_no_identity_or_history_from_the_client",
-        "test/scr/routes/schemes/test_nlp.py::test_search_request_bounds_are_enforced_at_validation",
-    ),
-    "scr/routes/schemes/nlp.py:LibrarySearchHitResponse": "test/scr/routes/schemes/test_nlp.py::test_search_hit_keeps_dense_score_nullable_and_the_score_basis_closed",
-    "scr/routes/schemes/nlp.py:LibrarySearchResponse": "test/scr/routes/schemes/test_nlp.py::test_search_hit_keeps_dense_score_nullable_and_the_score_basis_closed",
     "scr/routes/schemes/process.py:ProcessStatusResponse": "test/scr/routes/schemes/test_process.py::test_process_status_requires_its_subject_and_leaves_error_code_unset_by_default",
     "scr/routes/schemes/project.py:PublicationRequest": "test/scr/routes/schemes/test_project.py::test_publication_request_is_closed_and_types_the_optional_version",
     "scr/routes/schemes/project.py:AcademicResourceResponse": "test/scr/routes/schemes/test_project.py::test_academic_resource_response_leaves_exam_id_unset_by_default",
     "scr/routes/schemes/common.py:JobAcceptedResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
     "scr/routes/schemes/common.py:LibraryDeletionResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
-    "scr/routes/schemes/common.py:DeleteResponse": "test/scr/routes/schemes/test_common.py::test_acceptance_and_deletion_defaults_are_the_documented_states",
-    "scr/routes/schemes/common.py:MessageResponse": "test/scr/routes/schemes/test_common.py::test_message_response_is_closed_and_the_other_envelopes_require_their_fields",
-    "scr/routes/schemes/common.py:HealthResponse": "test/scr/routes/schemes/test_common.py::test_message_response_is_closed_and_the_other_envelopes_require_their_fields",
+    "scr/routes/schemes/common.py:HealthResponse": "test/scr/routes/schemes/test_common.py::test_the_shared_envelopes_require_their_fields",
 })
 
 # The eleven ``missing_required_mirror`` files, resolved on 2026-10-06 (last-fixes
@@ -728,18 +709,6 @@ AUTHORED_BEHAVIOR_TESTS.update({
 # written at the mirror path.  Only symbols a named test actually asserts are
 # mapped; the rest of ``extraction.py`` stays pending.
 AUTHORED_BEHAVIOR_TESTS.update({
-    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer": "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_the_app_declares_zero_warm_replicas_its_own_volume_path_and_both_adapter_files",
-    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer.start": (
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_starts_the_hybrid_http_adapter_after_artifact_and_provenance_validation",
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_a_provenance_mismatch_refuses_before_any_process_starts",
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_start_stops_the_adapter_on_health_failure_and_stop_tolerates_no_process",
-    ),
-    "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:BGEHybridServer.stop": "test/scr/gpu_modal/bge_m3_hybrid_inference/test_modal_app.py::test_start_stops_the_adapter_on_health_failure_and_stop_tolerates_no_process",
-    "scr/gpu_modal/bge_m3_hybrid_inference/prepare.py:prepare": (
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_prepare_pins_records_and_commits_the_immutable_model_revision",
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_the_recorded_provenance_is_what_the_server_validates",
-        "test/scr/gpu_modal/bge_m3_hybrid_inference/test_prepare.py::test_invalid_artifacts_refuse_before_provenance_is_written_or_the_volume_committed",
-    ),
     "scr/gpu_modal/gateway/telemetry.py:TenantLabels": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
     "scr/gpu_modal/gateway/telemetry.py:TenantLabels.__init__": "test/scr/gpu_modal/gateway/test_telemetry.py::test_tenant_labels_are_bounded_and_reject_unsafe_identifiers",
     "scr/gpu_modal/gateway/telemetry.py:TenantLabels.label": (

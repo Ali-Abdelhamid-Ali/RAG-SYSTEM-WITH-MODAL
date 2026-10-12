@@ -17,7 +17,7 @@ from .contracts import LibraryConflict
 #
 # These two are therefore a MIRROR of ``scr.stores.embeddings.batching``, not a
 # second declaration -- the same arrangement that module already uses for the
-# separately deployed hybrid service's limits, and for the same reason: the
+# hybrid route's limits, and for the same reason: the
 # constant cannot be imported here.  ``scr.prompt_budget`` imports
 # ``scr.stores.library.contracts``, so importing ``batching`` (which imports
 # ``prompt_budget``) from anywhere under ``scr/stores/library`` closes a cycle

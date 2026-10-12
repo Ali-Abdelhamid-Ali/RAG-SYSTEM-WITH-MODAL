@@ -24,10 +24,6 @@ class StudentAccessContext:
     role: str
     course_offering_ids: tuple[str, ...]
 
-    @property
-    def is_admin(self) -> bool:
-        return self.role == "admin"
-
 
 @dataclass(frozen=True)
 class ChatMessage:

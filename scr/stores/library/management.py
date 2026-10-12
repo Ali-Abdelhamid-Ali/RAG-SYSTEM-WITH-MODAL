@@ -155,14 +155,6 @@ class LibraryManagementService:
 
         return self._write(write)
 
-    # Compatibility for the initially exposed chapter-management seam.  The
-    # operation now has the safer display-only semantics for every catalog
-    # node, including imported program/course titles.
-    def rename_local_chapter(
-        self, *, actor: LibraryActor, node_id: UUID, title: str
-    ) -> RagLibraryNode:
-        return self.rename_node_display(actor=actor, node_id=node_id, title=title)
-
     def delete_empty_local_chapter(self, *, actor: LibraryActor, node_id: UUID) -> None:
         """Delete only an unreferenced local chapter; imported structure is immutable."""
 
@@ -205,16 +197,6 @@ class LibraryManagementService:
 
         return self._read(lambda repository, _session: repository.list_private_resources_page(
             actor=actor, course_ref=course_ref, cursor=cursor, limit=limit
-        ))
-
-    def retry_job(self, *, actor: LibraryActor, job_id: UUID, correlation: LibraryCorrelation | None = None):
-        return self._write(lambda repository, _session: repository.retry_job(
-            actor=actor, job_id=job_id, correlation=correlation
-        ))
-
-    def private_download(self, *, actor: LibraryActor, resource_id: UUID):
-        return self._read(lambda repository, _session: repository.get_private_download(
-            actor=actor, resource_id=resource_id
         ))
 
     def job_status(self, *, actor: LibraryActor, job_id: UUID):

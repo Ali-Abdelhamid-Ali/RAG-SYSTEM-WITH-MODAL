@@ -44,11 +44,9 @@ def test_budget_refuses_exposed_or_linked_ledgers(tmp_path):
         reserve_answer(link, attempt_id="second", policy_digest="a" * 64)
 
 
-def test_corrupt_private_ledger_and_absent_live_budget_are_controlled_refusals(tmp_path, monkeypatch):
-    from scr.stores.library.evaluation_budget import require_configured_budget
-    monkeypatch.delenv("RAVEN_EVALUATION_BUDGET_PATH", raising=False)
-    with pytest.raises(BudgetRefused, match="required"):
-        require_configured_budget()
+def test_corrupt_private_ledger_is_a_controlled_refusal(tmp_path):
+    # ``require_configured_budget`` (no caller) was removed on 2026-10-11; the
+    # corrupt-ledger refusal of ``reserve_answer`` is the live behaviour here.
     path = tmp_path / "budget.json"
     path.write_text(json.dumps({"version": 1, "limit": 60, "attempts": [{}]}))
     path.chmod(0o600)

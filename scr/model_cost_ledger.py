@@ -22,8 +22,8 @@ is kept sharp structurally:
 What it is for
 --------------
 Before this module existed there was no cost guard anywhere in the application:
-a single file upload, one ``/v1/nlp/search`` call, or one completed Raven job
-issued paid Modal calls with nothing in front of them.
+a single file upload, one ``/v1/nlp/search`` call (a route since removed), or one
+completed Raven job issued paid Modal calls with nothing in front of them.
 
 Invariants carried over from ``evaluation_budget.py``
 ----------------------------------------------------

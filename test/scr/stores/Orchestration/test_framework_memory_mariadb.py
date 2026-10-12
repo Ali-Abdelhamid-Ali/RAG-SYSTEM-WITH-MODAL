@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy.orm import sessionmaker
 
 from scr.DB.crud.memory import ChatMemoryRepository
+from scr.DB.models.user_memory_fact import UserMemoryFact
 from scr.DB.schemas.raven_provenance import RavenMessageRef
 from scr.stores.access.backend_client import StudentAccessContext
 from test.conftest import SYNTHETIC_MARIADB_HOSTS, SYNTHETIC_SCHEMA_PREFIX
@@ -120,12 +121,24 @@ def test_approved_fact_store_survives_process_restart_and_reflects_revocation(
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
     assert len(fresh_read((first, second))['facts']) == 2
+    # The expiry is given at approval, the only live writer of it since
+    # ``set_native_fact_expiry`` (no caller) was removed on 2026-10-11: a third
+    # fact is approved with a one-second expiry and must be filtered once it
+    # passes, while the row itself stays stored (expired, not deleted).
+    expiring = uuid4()
     expiry = datetime.now(UTC) + timedelta(seconds=1)
     with factory() as session, session.begin():
         repository = ChatMemoryRepository(session)
-        repository.set_native_fact_expiry(access=owner, site='synthetic.test', fact_id=first, expires_at=expiry)
+        repository.add_native_approved_fact(
+            access=owner, fact_id=expiring, content='Synthetic approved preference.', expires_at=expiry,
+            source=RavenMessageRef(owner_user_id=owner.user_id, site='synthetic.test',
+                channel_id='original-thread', message_id=f'source-{expiring.hex}'),
+        )
+        repository.delete_native_fact(access=owner, site='synthetic.test', fact_id=first)
         repository.delete_native_fact(access=owner, site='synthetic.test', fact_id=second)
     time.sleep(max(0, (expiry - datetime.now(UTC)).total_seconds()) + 0.05)
+    with factory() as session:
+        assert session.get(UserMemoryFact, expiring) is not None
     assert fresh_read(())['facts'] == []
 
 _MEMORY_PROCESS = _TRANSPORT_GUARD + r'''

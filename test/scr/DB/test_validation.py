@@ -16,14 +16,9 @@ from scr.DB.validation import (
     validate_analytics_choice,
     validate_access_user_id,
     validate_analytics_identifier,
-    validate_bool,
     validate_bounded_identifier,
-    validate_chat_title_source,
-    validate_feedback,
     validate_job_failure_kind,
     validate_job_site,
-    validate_message_role,
-    validate_model_used,
     validate_text_content,
     validate_uuid,
 )
@@ -79,30 +74,6 @@ def test_validate_uuid_requires_uuid_instance() -> None:
         validate_uuid(str(identifier), "id")
 
 
-def test_validate_message_role_accepts_only_declared_roles() -> None:
-    assert validate_message_role("tool") == "tool"
-    with pytest.raises(ValueError, match="role"):
-        validate_message_role("browser")
-
-
-def test_validate_model_used_enforces_string_length_without_inventing_default() -> None:
-    assert validate_model_used("") == ""
-    with pytest.raises(ValueError, match="model_used"):
-        validate_model_used("x" * 256)
-
-
-def test_validate_feedback_accepts_null_and_bounds_explicit_feedback() -> None:
-    assert validate_feedback(None) is None
-    with pytest.raises(ValueError, match="feedback"):
-        validate_feedback("x" * 65)
-
-
-def test_validate_chat_title_source_allows_only_server_title_states() -> None:
-    assert validate_chat_title_source("manual") == "manual"
-    with pytest.raises(ValueError, match="title_source"):
-        validate_chat_title_source("browser")
-
-
 def test_validate_job_site_requires_nonempty_bounded_site() -> None:
     assert validate_job_site("raven.localhost") == "raven.localhost"
     with pytest.raises(ValueError, match="site"):
@@ -113,12 +84,6 @@ def test_validate_job_failure_kind_keeps_null_distinct_from_empty() -> None:
     assert validate_job_failure_kind(None) is None
     with pytest.raises(ValueError, match="failure_kind"):
         validate_job_failure_kind("")
-
-
-def test_validate_bool_rejects_integer_lookalikes() -> None:
-    assert validate_bool(True, "enabled") is True
-    with pytest.raises(ValueError, match="boolean"):
-        validate_bool(1, "enabled")
 
 
 def test_validate_access_user_id_enforces_erp_key_limit() -> None:

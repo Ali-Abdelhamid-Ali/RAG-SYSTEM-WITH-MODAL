@@ -288,7 +288,6 @@ def _standalone_signed_middleware_intercepts(path: str) -> bool:
 
     return bool(
         path in PRE_PARSE_JOBS_PATHS
-        or path == "/v1/nlp/search"
         or path.startswith("/v1/data/")
         or path.startswith("/v1/processes/")
         # The isolated-library administrator prefix is a narrower case of this

@@ -95,10 +95,6 @@ ignore = [
 ban-relative-imports = "parents"
 
 [tool.ruff.lint.per-file-ignores]
-# Modal deployment stubs and prepare scripts intentionally import inside
-# remote container function bodies; those imports never execute locally.
-"scr/gpu_modal/**/prepare.py" = ["PLC0415"]
-"scr/gpu_modal/**/modal_app.py" = ["PLC0415"]
 # Test support may shadow and re-import freely.
 "test/**" = ["ARG", "PLC0415"]
 

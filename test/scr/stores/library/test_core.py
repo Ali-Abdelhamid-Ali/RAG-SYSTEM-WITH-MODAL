@@ -98,7 +98,10 @@ def test_hybrid_reindex_is_a_new_profiled_version_and_requires_matching_fenced_p
     hybrid = repository.stage_reindex_version(
         actor=actor, resource_id=resource.id, source_version_id=dense.id, index_profile="hybrid-v1",
     )
-    reindex = repository.accept_reindex_job(actor=actor, resource_id=resource.id, version_id=hybrid.id)
+    # ``accept_reindex_job`` (no caller) was removed on 2026-10-11; production
+    # (``LibraryManagementService.retry_index``) queues the staged version with
+    # ``accept_index_job``.
+    reindex = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=hybrid.id)
     claim = repository.claim_next_job(lease_seconds=30)
     assert claim is not None and claim.id == reindex.id
     context = repository.get_claimed_index_context(job_id=reindex.id, lease_fence=claim.lease_fence)
@@ -396,31 +399,6 @@ def test_private_resource_page_cannot_leak_another_allowed_course(library_sessio
     assert [item.title for item in page.items] == ["A"]
 
 
-def test_owner_can_explicitly_retry_only_a_failed_index_job_and_read_its_active_private_original(library_session) -> None:
-    session = library_session
-    owner = LibraryActor("student", frozenset(), frozenset({"course/a"}))
-    other = LibraryActor("moderator", frozenset({"moderator"}), frozenset({"course/a"}))
-    repository = LibraryRepository(session)
-    resource = repository.create_resource(actor=owner, draft=ResourceDraft("private", "course/a", None, "Notes", _digest("src"), "private"))
-    version = repository.stage_source_version(actor=owner, resource_id=resource.id, draft=SourceVersionDraft("private/resource/version/notes.txt", _digest("src"), "notes.txt", "text/plain"))
-    job = repository.accept_index_job(actor=owner, resource_id=resource.id, version_id=version.id, max_attempts=1)
-    claim = repository.claim_next_job(lease_seconds=30)
-    assert claim is not None
-    repository.fail_job(job_id=job.id, lease_fence=claim.lease_fence, failure_code="extract_failed", retryable=False)
-    with pytest.raises(LibraryAccessDenied):
-        repository.retry_job(actor=other, job_id=job.id)
-    retried = repository.retry_job(actor=owner, job_id=job.id, max_attempts=2)
-    assert (retried.id, retried.state, retried.attempts, retried.max_attempts) == (job.id, "pending", 0, 2)
-    claim = repository.claim_next_job(lease_seconds=30)
-    assert claim is not None
-    repository.record_extracted_text(job_id=job.id, lease_fence=claim.lease_fence, draft=VersionDraft("notes", _digest("notes")))
-    repository.complete_job(job_id=job.id, lease_fence=claim.lease_fence, indexed_text_digest=_digest("notes"))
-    download = repository.get_private_download(actor=owner, resource_id=resource.id)
-    assert (download.version_id, download.relative_path, download.source_name, download.source_media_type) == (version.id, "private/resource/version/notes.txt", "notes.txt", "text/plain")
-    with pytest.raises(LibraryAccessDenied):
-        repository.get_private_download(actor=other, resource_id=resource.id)
-
-
 def test_resource_deletion_tombstones_the_resource_but_preserves_its_audit_link(library_session) -> None:
     session = library_session
     actor = LibraryActor("student", frozenset(), frozenset({"course/a"}))
@@ -648,7 +626,7 @@ def test_private_resource_page_reports_failed_staged_job_and_current_attempt_sta
         actor=actor, resource_id=resource.id,
         draft=SourceVersionDraft("private/failed.txt", _digest("source"), "failed.txt", "text/plain"),
     )
-    job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
+    repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=version.id)
     claim = repository.claim_next_job(lease_seconds=30)
     assert claim is not None
     repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=False)
@@ -659,16 +637,24 @@ def test_private_resource_page_reports_failed_staged_job_and_current_attempt_sta
     assert "failure_code" not in asdict(item)
     assert "library_contract" not in json.dumps(asdict(item), default=str)
 
-    repository.retry_job(actor=actor, job_id=job.id)
-    assert repository.list_private_resources_page(actor=actor, course_ref="course/a").items[0].state == "processing"
-    claim = repository.claim_next_job(lease_seconds=30)
-    assert claim is not None
-    repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=False)
+    # A freshly staged version is the live way to try again: the explicit
+    # ``retry_job`` port (no caller) was removed on 2026-10-11.  The page
+    # reports the current attempt, whichever version it is on.
     replacement = repository.stage_source_version(
         actor=actor, resource_id=resource.id,
         draft=SourceVersionDraft("private/fresh.txt", _digest("source"), "fresh.txt", "text/plain"),
     )
-    repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=replacement.id)
+    replacement_job = repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=replacement.id)
+    assert repository.list_private_resources_page(actor=actor, course_ref="course/a").items[0].state == "processing"
+    claim = repository.claim_next_job(lease_seconds=30, allowed_job_ids=frozenset({replacement_job.id}))
+    assert claim is not None
+    repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=False)
+    assert repository.list_private_resources_page(actor=actor, course_ref="course/a").items[0].state == "failed"
+    second = repository.stage_source_version(
+        actor=actor, resource_id=resource.id,
+        draft=SourceVersionDraft("private/fresh-2.txt", _digest("source-2"), "fresh-2.txt", "text/plain"),
+    )
+    repository.accept_index_job(actor=actor, resource_id=resource.id, version_id=second.id)
     assert repository.list_private_resources_page(actor=actor, course_ref="course/a").items[0].state == "processing"
 
 

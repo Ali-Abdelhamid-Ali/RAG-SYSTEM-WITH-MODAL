@@ -14,7 +14,6 @@ import scr.gpu_modal.query_path_inference.providers as providers_module
 from scr.gpu_modal.query_path_inference.providers import (
     FlagEmbeddingQueryEmbedder,
     FlagEmbeddingQueryReranker,
-    HybridContractObservation,
     HybridParityReceipt,
     HYBRID_PARITY_PROBE_TEXTS,
     QueryAdmissionRejected,
@@ -264,62 +263,65 @@ def test_embedder_accepts_flag_embedding_numpy_scalars_like_the_existing_hybrid_
     asyncio.run(scenario())
 
 
-def test_same_model_hybrid_observation_proves_pinned_default_normalization_without_vectors(
+class _NonDefaultNormalizationProbeModel(_EmbedModel):
+    """Built without FlagEmbedding's default: the ``__init__`` default is False."""
+
+    def __init__(self, normalize_embeddings: bool = False) -> None:
+        super().__init__()
+        self.normalize_embeddings = normalize_embeddings
+
+
+class _DefaultNormalizationProbeModel(_EmbedModel):
+    """Keeps the pinned default (True) in its signature, so the instance decides."""
+
+    def __init__(self, normalize_embeddings: bool = True) -> None:
+        super().__init__()
+        self.normalize_embeddings = normalize_embeddings
+
+
+@pytest.mark.parametrize(
+    ("build_model", "refusal"),
+    [
+        pytest.param(
+            _NonDefaultNormalizationProbeModel,
+            "default normalization is incompatible",
+            id="signature-default-not-normalized",
+        ),
+        pytest.param(
+            lambda: _DefaultNormalizationProbeModel(normalize_embeddings=False),
+            "not normalized",
+            id="default-kept-but-instance-not-normalized",
+        ),
+    ],
+)
+def test_same_model_hybrid_parity_rejects_a_nondefault_or_non_normalized_model(
     monkeypatch: pytest.MonkeyPatch,
+    build_model: object,
+    refusal: str,
 ) -> None:
-    class _ProbeEmbedModel(_EmbedModel):
-        def __init__(self, normalize_embeddings: bool = True) -> None:
-            super().__init__(sparse_weights=[{"4": 0.75}])
-            self.normalize_embeddings = normalize_embeddings
+    """``/internal/hybrid-parity`` refuses before encoding on a non-default model.
+
+    ``measure_existing_hybrid_parity`` is the live caller of the pinned
+    default-normalization check. Both of its refusals are pinned: a model class
+    whose ``normalize_embeddings`` default is not True, and a model that keeps
+    the default in its signature but was loaded with ``normalize_embeddings=False``.
+    Either must be refused, never measured.
+    """
 
     monkeypatch.setattr(providers_module.importlib.metadata, "version", lambda _name: "1.4.2")
 
     async def scenario() -> None:
         settings = _settings()
         executor = QueryGpuExecutor(settings)
-        provider = FlagEmbeddingQueryEmbedder(
-            _ProbeEmbedModel(), settings=settings, executor=executor, token_counter=len
-        )
+        model = build_model()
+        provider = FlagEmbeddingQueryEmbedder(model, settings=settings, executor=executor, token_counter=len)
         try:
-            observation = await provider.observe_existing_hybrid_contract(("probe",))
+            with pytest.raises(RuntimeError, match=refusal):
+                await provider.measure_existing_hybrid_parity(HYBRID_PARITY_PROBE_TEXTS)
         finally:
             await provider.aclose()
             await executor.aclose()
-        assert observation == HybridContractObservation(
-            flag_embedding_version="1.4.2",
-            max_length=8192,
-            embedding_count=1,
-            dense_dimensions=(1024,),
-            dense_l2_norms=(1.0,),
-            sparse_term_counts=(1,),
-            sparse_indices_canonical=True,
-        )
-
-    asyncio.run(scenario())
-
-
-def test_same_model_hybrid_observation_rejects_a_nondefault_or_non_normalized_model(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class _UnnormalizedProbeModel(_EmbedModel):
-        def __init__(self, normalize_embeddings: bool = False) -> None:
-            super().__init__()
-            self.normalize_embeddings = normalize_embeddings
-
-    monkeypatch.setattr(providers_module.importlib.metadata, "version", lambda _name: "1.4.2")
-
-    async def scenario() -> None:
-        settings = _settings()
-        executor = QueryGpuExecutor(settings)
-        provider = FlagEmbeddingQueryEmbedder(
-            _UnnormalizedProbeModel(), settings=settings, executor=executor, token_counter=len
-        )
-        try:
-            with pytest.raises(RuntimeError, match="normalization"):
-                await provider.observe_existing_hybrid_contract(("probe",))
-        finally:
-            await provider.aclose()
-            await executor.aclose()
+        assert model.calls == []
 
     asyncio.run(scenario())
 

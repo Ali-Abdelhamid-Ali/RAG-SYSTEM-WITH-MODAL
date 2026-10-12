@@ -31,14 +31,15 @@ What this module guarantees
   downloaded; the MedMO mirror downloads exactly the pinned manifest's files.
 * **One app, one L4.**  Only ``rag-query-path-inference`` is deployed; it
   serves MedMO, ``/v1/embeddings``, ``/v1/hybrid/embeddings`` (enabled by its
-  own container-start self-check) and ``/v1/rerank``.  The standalone hybrid
-  app and its duplicate weights folder are listed as not recreated.
+  own container-start self-check) and ``/v1/rerank``.  The standalone
+  per-model apps were deleted from the code on 2026-10-11; the old hybrid
+  app's duplicate weights folder is listed as not recreated.
 * **No warm floor, ever.**  Deploys pass ``RAG_QUERY_ALLOW_SCALE_TO_ZERO=true``,
   ``RAG_QUERY_MIN_CONTAINERS=0`` and ``RAG_QUERY_SCALEDOWN_WINDOW_SECONDS=300``
-  (``<PREFIX>_MIN_CONTAINERS=0`` for any standalone app) to the deploy
-  subprocess whatever the local environment says, and prove from the serving
-  code's own settings classes that the result is ``min_containers=0`` with a
-  300-second idle scale-down before deploying.
+  to the deploy subprocess whatever the local environment says, and prove
+  from the serving code's own settings class that the result is
+  ``min_containers=0`` with a 300-second idle scale-down before deploying.
+  Any other serving app is refused: no settings class proves its floor.
 * **The MedMO weights are the ones the current code reads.**  The default
   ``mirror`` source downloads ``prithivMLmods/MedMO-8B-FP8`` at the revision
   pinned in ``query_path_inference/medmo_content_manifest.json`` and verifies
@@ -79,7 +80,6 @@ from .bge_m3_hybrid_inference import model_provenance as hybrid_provenance
 from .bge_reranker_v2_m3_inference import model_provenance as reranker_provenance
 from .query_path_inference.config import _ENV_PREFIX as QUERY_ENV_PREFIX, QueryPathSettings
 from .query_path_inference.runtime import default_query_model_paths
-from .shared.modal_config import HttpServiceConfig
 from .shared.model_files import validate_model_artifacts, verify_model_content
 
 GPU_MODAL_ROOT = Path(__file__).resolve().parent
@@ -779,7 +779,13 @@ def account_mismatches(names: AccountNames = NAMES, artifacts: Sequence[Artifact
 # --- scale-to-zero, enforced at deploy time --------------------------------
 
 def scale_to_zero_overrides(app: ServingApp) -> dict[str, str]:
-    """The env passed to ``modal deploy`` for this app, whatever the local env says."""
+    """The env passed to ``modal deploy`` for this app, whatever the local env says.
+
+    Only the live app has one.  A non-live app gets nothing to force: no
+    settings class can prove its floor, so ``scale_to_zero_proof`` refuses it
+    with a ``Refused`` (reported by `plan` as a line, by `run` as REFUSED)
+    before any deploy env is used.
+    """
 
     if app.live:
         return {
@@ -788,9 +794,7 @@ def scale_to_zero_overrides(app: ServingApp) -> dict[str, str]:
             f"{QUERY_ENV_PREFIX}BUFFER_CONTAINERS": "0",
             f"{QUERY_ENV_PREFIX}SCALEDOWN_WINDOW_SECONDS": str(LIVE_SCALEDOWN_WINDOW_SECONDS),
         }
-    if app.env_prefix in ("", "_"):
-        raise PlanError(f"{app.source} declares no PREFIX; its warm floor cannot be pinned to zero")
-    return {f"{app.env_prefix}MIN_CONTAINERS": "0", f"{app.env_prefix}BUFFER_CONTAINERS": "0"}
+    return {}
 
 
 def deploy_environment(app: ServingApp, base: Mapping[str, str]) -> dict[str, str]:
@@ -803,9 +807,10 @@ def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str]) -> dict
     """Evaluate the serving code's own settings with the deploy env; refuse any warm floor.
 
     The live app's ``server_options`` (query_path_inference/deployment.py:63-121)
-    and the standalone apps' ``HttpServiceConfig.server_options``
-    (shared/modal_config.py:56-65) take ``min_containers`` from exactly these
-    settings objects.
+    takes ``min_containers`` from exactly this settings object.  No other
+    serving app has a settings class prepare2 can evaluate (the standalone
+    apps and ``shared/modal_config.py`` were deleted on 2026-10-11), so any
+    other app is refused rather than deployed with an unproven floor.
     """
 
     try:
@@ -820,11 +825,8 @@ def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str]) -> dict
                      "startup_timeout_seconds": settings.startup_timeout_seconds,
                      "request_timeout_seconds": settings.request_timeout_seconds, "gpu": settings.modal_gpu}
         else:
-            config = HttpServiceConfig.from_env(app.env_prefix.rstrip("_"), environment)
-            ok = config.min_containers == 0 and config.buffer_containers == 0
-            proof = {"min_containers": config.min_containers, "buffer_containers": config.buffer_containers,
-                     "max_containers": config.max_containers, "scaledown_window_seconds": config.scaledown_window,
-                     "startup_timeout_seconds": config.startup_timeout, "gpu": config.gpu}
+            raise Refused(f"{app.app_name}: only the live app's settings can prove min_containers=0 "
+                          f"({app.source} is not {LIVE_DEPLOYMENT.relative_to(REPOSITORY_ROOT)}); refusing to deploy it")
     except ValueError as error:
         raise Refused(f"{app.app_name}: the serving settings do not parse with the deploy env ({type(error).__name__}: {error})") from None
     if not ok:
@@ -881,9 +883,12 @@ def cost_estimate(names: AccountNames, artifacts: Sequence[ArtifactSpec], proofs
 
 
 def _settings_or_error(factory: Callable[[], Any]) -> tuple[Any | None, str | None]:
+    # ``Refused`` and ``PlanError`` are RuntimeErrors: caught here so a deploy-proof refusal is reported inside the
+    # plan as a line, never a traceback.  A ``PlanError`` from ``build_artifacts`` (a non-live app with no pinned
+    # MODEL_PATH) comes before any plan exists; `main` reports that one as a single REFUSED line.
     try:
         return factory(), None
-    except ValueError as error:
+    except (ValueError, Refused, PlanError) as error:
         return None, f"{type(error).__name__}: {error}"
 
 
@@ -1034,7 +1039,9 @@ def render_plan(plan: Mapping[str, Any]) -> str:
     lines.append("")
     verify = plan["functions"]["verify_load"]
     lines.append(f"verify-load: {'ON' if verify['enabled'] else 'off'} -> {verify['command']}, timeout {verify['timeout_seconds']} s")
-    lines.append("Superseded (do not run on the new account): " + ", ".join(item["module"] for item in plan["superseded_preparation_apps"]))
+    if plan["superseded_preparation_apps"]:
+        lines.append("Superseded (do not run on the new account): "
+                     + ", ".join(item["module"] for item in plan["superseded_preparation_apps"]))
     if plan["medmo_content_manifest_sha256"]:
         lines.append(f"Optional serving content check: RAG_QUERY_VERIFY_MEDMO_CONTENT=true RAG_QUERY_MEDMO_CONTENT_MANIFEST_SHA256={plan['medmo_content_manifest_sha256']}")
     lines.append("")
@@ -1505,7 +1512,12 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
     environ = dict(os.environ if environ is None else environ)
     args = _parser().parse_args(argv)
     if args.command == "plan":
-        plan = build_plan(medmo_source=args.medmo_source, verify_load=args.verify_load, environ=environ)
+        try:
+            plan = build_plan(NAMES, medmo_source=args.medmo_source, verify_load=args.verify_load, environ=environ)
+        except (Refused, PlanError) as error:
+            # `build_artifacts` refuses an unpinned non-live app before a plan exists: one line, never a traceback.
+            _say(out, f"REFUSED: {error}")
+            return EXIT_FAILED
         _say(out, json.dumps(plan, indent=2, sort_keys=True) if args.json else render_plan(plan))
         return EXIT_FAILED if plan["mismatches"] or plan["deploy_settings_error"] else EXIT_OK
 

@@ -1,7 +1,8 @@
-"""Library job status/retry routes use a verified library actor; there is no other path.
+"""The library job status route uses a verified library actor; there is no other path.
 
 The legacy parent job-queue branches (and ``ProcessController``) were retired
-on 2026-10-06.
+on 2026-10-06; ``POST /v1/processes/{job_id}/retry`` (no caller) was removed on
+2026-10-11 with its test.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from scr.routes import process
 from scr.stores.library.contracts import LibraryActor
 
 
-@pytest.mark.parametrize(("method", "suffix"), [("GET", ""), ("POST", "/retry")], ids=["status", "retry"])
+@pytest.mark.parametrize(("method", "suffix"), [("GET", "")], ids=["status"])
 def test_without_a_library_runtime_job_routes_answer_503_library_not_configured(
     monkeypatch: pytest.MonkeyPatch, method: str, suffix: str
 ) -> None:
@@ -73,34 +74,6 @@ def test_library_job_status_uses_library_actor(
         "subject_type": "library_resource",
         "error_code": None,
     }
-
-
-def test_library_mode_retry_uses_fenced_library_job_port(monkeypatch) -> None:
-    runtime = object()
-    app = FastAPI()
-    app.state.rag_library_runtime = runtime
-    app.include_router(process.router, prefix="/v1")
-    job_id, resource_id, version_id = uuid4(), uuid4(), uuid4()
-
-    async def resolve(_request, *, purpose):
-        assert purpose.value == "library"
-        return ResolvedLibraryActor(
-            actor=LibraryActor("student@example.invalid", frozenset(), frozenset({"course/hash"})), runtime=runtime
-        )
-
-    class _LibraryService:
-        def __init__(self, actual_runtime): assert actual_runtime is runtime
-        def retry_job(self, **kwargs):
-            assert kwargs["job_id"] == job_id
-            return SimpleNamespace(job_id=job_id, resource_id=resource_id, version_id=version_id, status="pending")
-
-    monkeypatch.setattr(process, "resolve_library_actor", resolve)
-    monkeypatch.setattr(process, "LibraryApiService", _LibraryService)
-    with TestClient(app) as client:
-        response = client.post(f"/v1/processes/{job_id}/retry")
-
-    assert response.status_code == 200
-    assert response.json()["status"] == "pending"
 
 
 @pytest.mark.parametrize("code", ["extraction_unsupported_content", "extraction_quality_uncertain"])

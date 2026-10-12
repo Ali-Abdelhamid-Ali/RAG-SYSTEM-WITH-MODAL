@@ -498,53 +498,6 @@ class AnalyticsRepository:
         ).all()
         return tuple(ActivityBucket(*row) for row in rows)
 
-    def aggregate_owned_activity_buckets(
-        self,
-        *,
-        owner: StudentAccessContext | DevSessionOwner,
-        start_at: datetime,
-        end_at: datetime,
-        limit: int,
-    ) -> tuple[ActivityBucket, ...]:
-        """Return bounded UTC buckets; presentation converts them to Africa/Khartoum."""
-
-        start, end = _analytics_window(start_at, end_at, limit)
-        event_rows = self._event_rows(owner=owner, start_at=start, end_at=end)
-        session_buckets = (
-            select(
-                event_rows.c.bucket_started_at,
-                event_rows.c.scope_kind,
-                event_rows.c.chat_id,
-                event_rows.c.raven_owner_user_id,
-                event_rows.c.raven_site,
-                event_rows.c.raven_channel_id,
-                event_rows.c.ui_session_id,
-                func.count().label("event_count"),
-            )
-            .group_by(
-                event_rows.c.bucket_started_at,
-                event_rows.c.scope_kind,
-                event_rows.c.chat_id,
-                event_rows.c.raven_owner_user_id,
-                event_rows.c.raven_site,
-                event_rows.c.raven_channel_id,
-                event_rows.c.ui_session_id,
-            )
-            .subquery("analytics_owned_bucket_sessions")
-        )
-        rows = self._session.execute(
-            select(
-                session_buckets.c.bucket_started_at,
-                func.sum(session_buckets.c.event_count).label("event_count"),
-                func.count().label("active_sessions"),
-            )
-            .select_from(session_buckets)
-            .group_by(session_buckets.c.bucket_started_at)
-            .order_by(session_buckets.c.bucket_started_at.desc())
-            .limit(limit)
-        ).all()
-        return tuple(ActivityBucket(*row) for row in rows)
-
     def list_training_examples(
         self,
         *,
@@ -586,21 +539,6 @@ class AnalyticsRepository:
 
 def _optional_int(value: object | None) -> int | None:
     return None if value is None else int(value)
-
-
-def _sum_optional(first: int | None, second: int | None) -> int | None:
-    if first is None and second is None:
-        return None
-    return (first or 0) + (second or 0)
-
-
-def _weighted_average(
-    first: float | None, first_count: int | None, second: float | None, second_count: int | None
-) -> float | None:
-    left, right = first_count or 0, second_count or 0
-    if not left and not right:
-        return None
-    return (((first or 0) * left) + ((second or 0) * right)) / (left + right)
 
 
 def _database_utc(value: datetime) -> datetime:

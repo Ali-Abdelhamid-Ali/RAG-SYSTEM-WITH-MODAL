@@ -40,9 +40,7 @@ from scr.integrations.library_access import initialize_isolated_library_runtime
 from scr.stores.access.identity_retirement import install_identity_retirement_route
 from scr.stores.library.search_pipeline import (
     HybridLibraryPipelineReadiness,
-    HybridLibrarySearchPipeline,
     LibraryPipelineReadiness,
-    LibrarySearchPipeline,
 )
 from scr.stores.library.qdrant import LibraryQdrantStore
 from scr.stores.library.hybrid_qdrant import LibraryHybridQdrantStore
@@ -109,44 +107,6 @@ def _library_hybrid_enabled() -> bool:
 
 
 
-class _ProfileRoutedLibrarySearchPipeline:
-    """Choose a profile from leased server candidates, never a request flag."""
-
-    def __init__(self, *, dense: object, hybrid: object | None = None) -> None:
-        self._dense = dense
-        self._hybrid = hybrid
-
-    @staticmethod
-    def _select(candidates: object) -> object:
-        profiles = {getattr(candidate, "index_profile", "dense-v1") for candidate in candidates}
-        if not profiles or profiles == {"dense-v1"}:
-            return "dense-v1"
-        if profiles == {"hybrid-v1"}:
-            return "hybrid-v1"
-        raise RuntimeError("library search candidates mix unsupported index profiles")
-
-    def search(self, *, candidates: object, **kwargs: object) -> object:
-        profile = self._select(candidates)
-        if profile == "dense-v1":
-            return self._dense.search(candidates=candidates, **kwargs)
-        if self._hybrid is None:
-            raise RuntimeError("hybrid library retrieval is unavailable")
-        return self._hybrid.search(candidates=candidates, **kwargs)
-
-    def close(self) -> None:
-        first_error: BaseException | None = None
-        for resource in (self._hybrid, self._dense):
-            if resource is None:
-                continue
-            try:
-                resource.close()
-            except BaseException as error:
-                if first_error is None:
-                    first_error = error
-        if first_error is not None:
-            raise first_error
-
-
 class _LibraryProfileReadiness:
     """Own both non-mutating profile readiness checks and their shutdown."""
 
@@ -173,40 +133,33 @@ class _LibraryProfileReadiness:
             raise first_error
 
 
-def _initialize_library_search_pipeline(service_auth_settings: object) -> tuple[object, object]:
-    """Build dense search and, only when enabled, the additional hybrid port.
+def _initialize_library_search_pipeline(service_auth_settings: object) -> object:
+    """Build the dense readiness check and, only when enabled, the hybrid one.
 
-    The selected profile comes from SQL-leased version metadata at search time.
-    A deployment flag may make the hybrid port available, but can neither turn
-    dense uploads into hybrid versions nor make a mixed selection comparable.
-    Both readiness checks are non-mutating; no model request is made here.
+    The API process serves no retrieval route of its own: the answer path
+    builds its own search pipelines in the job dispatcher.  This returns only
+    the readiness the orchestrator probes.  A deployment flag may add the
+    hybrid check, but can neither turn dense uploads into hybrid versions nor
+    make a mixed selection comparable.  Both readiness checks are
+    non-mutating; no model request is made here.
     """
 
     dense_readiness = LibraryPipelineReadiness(
         qdrant=LibraryQdrantStore(),
         embedder=ModalBGEEmbeddingProvider(service_auth_settings=service_auth_settings),
     )
-    dense_search = LibrarySearchPipeline(
-        qdrant=LibraryQdrantStore(),
-        embedder=ModalBGEEmbeddingProvider(service_auth_settings=service_auth_settings),
-    )
     hybrid_readiness = None
-    hybrid_search = None
     try:
         if _library_hybrid_enabled():
             hybrid_readiness = HybridLibraryPipelineReadiness(
                 qdrant=LibraryHybridQdrantStore(),
                 embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
             )
-            hybrid_search = HybridLibrarySearchPipeline(
-                qdrant=LibraryHybridQdrantStore(),
-                embedder=ModalBGEHybridEmbeddingProvider(service_auth_settings=service_auth_settings),
-            )
         readiness = _LibraryProfileReadiness(dense=dense_readiness, hybrid=hybrid_readiness)
         readiness.check_ready()
-        return readiness, _ProfileRoutedLibrarySearchPipeline(dense=dense_search, hybrid=hybrid_search)
+        return readiness
     except BaseException:
-        for resource in (hybrid_search, hybrid_readiness, dense_search, dense_readiness):
+        for resource in (hybrid_readiness, dense_readiness):
             if resource is None:
                 continue
             try:
@@ -264,8 +217,6 @@ def _request_route_label(path: str) -> str:
         return "chat_header"
     if path.startswith("/v1/data/"):
         return "rag_data"
-    if path.startswith("/v1/nlp/"):
-        return "rag_nlp"
     if path.startswith("/v1/processes/"):
         return "rag_processes"
     if path.startswith("/v1/admin/academic-resources"):
@@ -283,8 +234,7 @@ OPENAPI_TAGS = [
     {"name": "chat-health", "description": "Check Raven chat liveness and native-schema readiness before a trusted service flow."},
     {"name": "data", "description": "Deferred RAG data and private-file operations; outside the isolated Raven chat flow."},
     {"name": "admin-academic-resources", "description": "Deferred RAG academic-resource administration."},
-    {"name": "processes", "description": "Deferred RAG process status and retry."},
-    {"name": "nlp", "description": "Retrieval-only search over SQL-authorized, leased library versions; it calls no answer model."},
+    {"name": "processes", "description": "Deferred RAG process status."},
     {"name": "chat-jobs", "description": "Trusted service job acceptance, status, and uncertain-job recovery."},
     {"name": "chats", "description": "Canonical conversation header and manual title operations."},
     {"name": "chat-messages", "description": "Canonical message history. Raven message submission happens in Raven before job acceptance."},
@@ -306,8 +256,7 @@ _TAG_TEST_STEP: dict[str, str] = {
     "data": "Step 1a · needs step 0 ready",
     "admin-academic-resources": "Step 1b · needs step 0 ready",
     "processes": "Step 1c · needs a job from step 1a or 1b",
-    "nlp": "Step 2 · needs a published, index-verified version from step 1",
-    "chat-jobs": "Step 3 · needs step 2 retrievable and a Raven selection snapshot",
+    "chat-jobs": "Step 3 · needs a published, index-verified version from step 1 and a Raven selection snapshot",
     "chats": "Step 4a · needs a delivered reply from step 3",
     "chat-messages": "Step 4b · needs a delivered reply from step 3",
     "chat-memory": "Step 5a · needs a resolver-proven message from step 4b",
@@ -325,7 +274,9 @@ _TAG_TEST_STEP: dict[str, str] = {
 _OPENAPI_TAG_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("0 · Readiness", ("chat-health", )),
     ("1 · Library ingestion", ("data", "admin-academic-resources", "processes", )),
-    ("2 · Retrieval", ("nlp", )),
+    # Group 2 was "Retrieval" (the retrieval-only ``/v1/nlp/search`` route,
+    # removed on 2026-10-11 with no caller).  The remaining numbers are kept
+    # as they were, as when group 8 (local development) was retired below.
     ("3 · Ask a question", ("chat-jobs", )),
     ("4 · Conversation readback", ("chats", "chat-messages", )),
     ("5 · Memory, feedback, activity", ("chat-memory", "chat-feedback", "chat-activity", )),
@@ -354,13 +305,9 @@ OPENAPI_PATH_ORDER = (
     "/v1/admin/academic-resources/{resource_id}/reindex",
     "/v1/admin/academic-resources/{resource_id}",
     "/v1/data/documents",
-    "/v1/data/web",
     "/v1/data/my-files",
     "/v1/data/my-files/{file_id}",
     "/v1/processes/{job_id}",
-    "/v1/processes/{job_id}/retry",
-    # Step 2 - retrieval reads before the question that depends on it.
-    "/v1/nlp/search",
     # Step 3 - ask a question through the signed bridge.
     "/v1/raven/jobs",
     "/v1/raven/jobs/status",
@@ -457,7 +404,6 @@ def _render_openapi_for_runtime(app: FastAPI) -> dict:
                 operation["security"] = [{"RavenAdminSignature": []}]
             elif (
                 tags & {"data", "processes"}
-                or path == "/v1/nlp/search"
                 or path.startswith("/v1/data/")
                 or path.startswith("/v1/processes/")
             ):
@@ -511,7 +457,7 @@ def _render_openapi_for_runtime(app: FastAPI) -> dict:
             {
                 "data": "Bridge-only isolated-library private source staging and list operations. Uploads create a durable pending job; they do not extract or embed in HTTP.",
                 "admin-academic-resources": "Bridge-only isolated-library moderator staging, publication, and reindex operations. A service signature alone never proves moderator authority.",
-                "processes": "Bridge-only isolated-library job status/retry operations; extraction and vector work remain worker-owned.",
+                "processes": "Bridge-only isolated-library job status operations; extraction and vector work remain worker-owned.",
             }
         )
     presented_tags: list[dict] = []
@@ -785,7 +731,7 @@ def _readiness_probe(app: FastAPI) -> None:
     if getattr(state, "rag_library_runtime", None) is None:
         return
     library_readiness = getattr(state, "rag_library_pipeline_readiness", None)
-    if library_readiness is None or getattr(state, "rag_library_search_pipeline", None) is None:
+    if library_readiness is None:
         logger.error("rag_readiness_failed reason=library_wiring_missing")
         raise ReadinessNotMet("library_wiring_missing")
     try:
@@ -808,7 +754,6 @@ async def _lifespan(app: FastAPI):
     stream_store = None
     resources = None
     library_readiness = None
-    library_search_pipeline = None
     body_error: BaseException | None = None
     try:
         stream_settings = RavenStreamSettings.from_environment()
@@ -830,12 +775,10 @@ async def _lifespan(app: FastAPI):
         library_runtime = initialize_isolated_library_runtime(app)
         if library_runtime is not None:
             library_settings = getattr(app.state, "raven_service_auth_settings", None)
-            library_readiness, library_search_pipeline = _initialize_library_search_pipeline(library_settings)
+            library_readiness = _initialize_library_search_pipeline(library_settings)
             app.state.rag_library_pipeline_readiness = library_readiness
-            app.state.rag_library_search_pipeline = library_search_pipeline
         else:
             app.state.rag_library_pipeline_readiness = None
-            app.state.rag_library_search_pipeline = None
         # Installed last, once everything it inspects has been composed.  It
         # reads ``app.state`` at request time, so a resource closed during
         # shutdown is reported not ready rather than served.
@@ -852,7 +795,6 @@ async def _lifespan(app: FastAPI):
             stream_store=stream_store,
             resources=resources,
             library_readiness=library_readiness,
-            library_search_pipeline=library_search_pipeline,
             preserve_error=body_error,
         )
 
@@ -863,7 +805,6 @@ async def _close_lifespan_resources(
     stream_store: object | None,
     resources: tuple[object, object] | None,
     library_readiness: object | None = None,
-    library_search_pipeline: object | None = None,
     preserve_error: BaseException | None = None,
 ) -> None:
     """Attempt every owned shutdown step without hiding an earlier failure."""
@@ -872,9 +813,8 @@ async def _close_lifespan_resources(
         ("service_auth", lambda: close_service_auth(app)),
         ("model_wake_on_open", lambda: close_model_wake_on_open(app)),
     ]
-    for name, resource in (("library_search", library_search_pipeline), ("library_readiness", library_readiness)):
-        if resource is not None:
-            closers.append((name, resource.close))
+    if library_readiness is not None:
+        closers.append(("library_readiness", library_readiness.close))
     if stream_store is not None:
         closers.append(("stream_store", stream_store.close))
     if resources is not None:
@@ -896,7 +836,6 @@ async def _close_lifespan_resources(
             if first_error is None:
                 first_error = error
     app.state.rag_library_pipeline_readiness = None
-    app.state.rag_library_search_pipeline = None
     if first_error is not None and preserve_error is None:
         raise first_error
 

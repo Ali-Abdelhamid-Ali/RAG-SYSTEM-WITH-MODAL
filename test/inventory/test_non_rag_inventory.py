@@ -44,11 +44,13 @@ def test_inventory_distinguishes_authored_tests_from_planned_or_inapplicable_sym
     # ``backend_client.FileCatalog`` port the protocol example; both were
     # deleted as orphans on 2026-10-06 (see the absence check below).
     # ``scr/stores/documents/chunker.py`` was the excluded example until it was
-    # found live and classified (2026-10-06); the separately deployed BGE
-    # serving trees are what ``RAG_ONLY_PATH_PARTS`` still excludes.
+    # found live and classified (2026-10-06).  The BGE embedding serving tree
+    # was the next example until the unused-code pass deleted it (2026-10-11);
+    # what remains of the reranker tree is what ``RAG_ONLY_PATH_PARTS`` still
+    # excludes.
     assert any(item["path"] == "scr/stores/documents/chunker.py" and item["scope"] == "non_rag" for item in inventory["source_files"])
     assert any(
-        item["path"].startswith("scr/gpu_modal/bge_m3_embedding_inference/") and item["scope"] == "excluded_rag_runtime"
+        item["path"].startswith("scr/gpu_modal/bge_reranker_v2_m3_inference/") and item["scope"] == "excluded_rag_runtime"
         for item in inventory["source_files"]
     )
     recorder_ports = [

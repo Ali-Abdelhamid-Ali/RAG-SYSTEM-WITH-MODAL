@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
 from typing import Any
 
 from sqlalchemy import Engine, event, create_engine
@@ -187,13 +186,3 @@ def create_session_factory(
         autoflush=False,
         expire_on_commit=False,
     )
-
-
-def get_db(session_factory: sessionmaker[Session]) -> Generator[Session, None, None]:
-    """Optional framework dependency that closes a caller-provided session."""
-
-    session = session_factory()
-    try:
-        yield session
-    finally:
-        session.close()

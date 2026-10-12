@@ -59,7 +59,8 @@ def test_hybrid_provider_preserves_dense_and_sparse_vectors() -> None:
     assert [len(item.dense) for item in result] == [HYBRID_DIMENSION, HYBRID_DIMENSION]
     assert result[0].sparse_indices == (3, 9)
     assert result[0].sparse_values == (0.5, 1.0)
-    assert result[1].has_sparse_vector is False
+    # ``has_sparse_vector`` (no caller) was removed on 2026-10-11.
+    assert result[1].sparse_indices == ()
 
 
 @pytest.mark.parametrize("sparse", [

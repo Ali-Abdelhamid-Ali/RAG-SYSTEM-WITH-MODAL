@@ -564,9 +564,6 @@ def _invalid():
     raise ValueError("field is invalid")
 
 
-# Kept as a narrow port spelling for existing injection-oriented tests.
-FrappeNativeRavenResolver = FrappeNativeRavenClient
-
 @dataclass
 class NativeRavenRuntimePorts:
     """Explicitly owned bridge reader resources for one API/worker process."""

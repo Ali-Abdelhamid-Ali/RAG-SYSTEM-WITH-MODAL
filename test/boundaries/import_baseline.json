@@ -5,7 +5,7 @@
       "module_pairs": {}
     },
     "deep_relative_import": {
-      "count": 49,
+      "count": 34,
       "module_pairs": {
         "analytics -> analytics": [
           "scr/DB/crud/analytics.py:24 imports scr.DB.models.training_example",
@@ -55,21 +55,6 @@
           "scr/DB/crud/memory.py:33 imports scr.DB.schemas.raven_provenance"
         ],
         "gpu_service -> gpu_service": [
-          "scr/gpu_modal/bge_m3_embedding_inference/modal_app.py:10 imports scr.gpu_modal.shared.server_process",
-          "scr/gpu_modal/bge_m3_embedding_inference/modal_app.py:8 imports scr.gpu_modal.shared.modal_config",
-          "scr/gpu_modal/bge_m3_embedding_inference/modal_app.py:9 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/bge_m3_embedding_inference/prepare.py:6 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:11 imports scr.gpu_modal.shared.server_process",
-          "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:8 imports scr.gpu_modal.shared.modal_config",
-          "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:9 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/bge_m3_hybrid_inference/prepare.py:8 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/bge_reranker_v2_m3_inference/modal_app.py:11 imports scr.gpu_modal.shared.server_process",
-          "scr/gpu_modal/bge_reranker_v2_m3_inference/modal_app.py:8 imports scr.gpu_modal.shared.modal_config",
-          "scr/gpu_modal/bge_reranker_v2_m3_inference/modal_app.py:9 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/bge_reranker_v2_m3_inference/prepare.py:6 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/medmo_8b_fp8_inference/modal_app.py:8 imports scr.gpu_modal.shared.model_files",
-          "scr/gpu_modal/medmo_8b_fp8_inference/modal_app.py:9 imports scr.gpu_modal.shared.server_process",
-          "scr/gpu_modal/medmo_8b_fp8_inference/prepare.py:8 imports scr.gpu_modal.shared.model_files",
           "scr/gpu_modal/query_path_inference/deployment.py:19 imports scr.gpu_modal.shared.model_files",
           "scr/gpu_modal/query_path_inference/deployment.py:20 imports scr.gpu_modal.shared.server_process"
         ],
@@ -125,7 +110,7 @@
       }
     },
     "in_function_first_party_import": {
-      "count": 104,
+      "count": 103,
       "module_pairs": {
         "analytics -> analytics": [
           "scr/integrations/raven_analytics_service.py:214 imports scr.DB.crud.native_analytics [in function body]",
@@ -235,10 +220,9 @@
           "scr/main.py:840 imports scr.helper [in function body]"
         ],
         "conversation -> conversation": [
-          "scr/integrations/chat_memory_api.py:138 imports scr.DB.crud.memory [in function body]",
-          "scr/integrations/chat_memory_api.py:216 imports scr.DB.crud.memory [in function body]",
-          "scr/integrations/chat_memory_api.py:272 imports scr.DB.crud.memory [in function body]",
-          "scr/integrations/chat_memory_api.py:88 imports scr.DB.crud.memory [in function body]",
+          "scr/integrations/chat_memory_api.py:137 imports scr.DB.crud.memory [in function body]",
+          "scr/integrations/chat_memory_api.py:210 imports scr.DB.crud.memory [in function body]",
+          "scr/integrations/chat_memory_api.py:87 imports scr.DB.crud.memory [in function body]",
           "scr/stores/Orchestration/native_langgraph_memory.py:153 imports scr.stores.Orchestration.langgraph_fact_store [in function body]"
         ],
         "conversation -> raven": [
@@ -280,7 +264,7 @@
       }
     },
     "legacy_quarantine": {
-      "count": 24,
+      "count": 21,
       "module_pairs": {
         "answering -> legacy_rag": [
           "scr/integrations/raven_job_service.py:3901 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider [in function body]",
@@ -291,9 +275,6 @@
           "scr/routes/data.py:24 imports scr.integrations.library_api",
           "scr/routes/data.py:27 imports scr.routes.schemes.library",
           "scr/routes/data.py:28 imports scr.routes.uploads",
-          "scr/routes/nlp.py:12 imports scr.stores.library.hybrid_qdrant",
-          "scr/routes/nlp.py:18 imports scr.stores.library.qdrant",
-          "scr/routes/nlp.py:19 imports scr.integrations.library_api",
           "scr/routes/process.py:15 imports scr.integrations.library_api",
           "scr/routes/project.py:20 imports scr.integrations.library_api",
           "scr/routes/project.py:23 imports scr.routes.schemes.library",
@@ -605,5 +586,5 @@
   "format": 2,
   "headline_measurement": "0 of the 15 possible business-slice pairs are mutually circular, against 4 recorded monolith-scope package cycles (3 measured). Until 2026-10-06 the slice figure was the larger one (9, then 8, then 7) and showed that the package count understated the problem; the raven pass broke the four cycles through raven (analytics, answering, conversation and library <-> raven) by moving the chat wiring to the composition root and the chat orchestration to answering, the library/retrieval pass broke library <-> retrieval by relabelling the two Qdrant stores to library (the writer owns the index) and splitting query-time search out of pipeline.py into search_pipeline.py (retrieval), and the analytics pass (2026-10-11, the user's decision ق-ل) broke analytics <-> answering and analytics <-> conversation: answering publishes a read model (crud/answer_read_model.py) that analytics queries instead of joining rag_chat_jobs and model_runs, model_runs and its writers moved to answering, and the event and feedback writes moved to conversation, which checks the delivered answer through its own port. Every later phase is still judged against the business_slice_cycle contract, not the package one.",
   "policy": "Packwerk deprecated-references ratchet. Exactly one rule is enforced: a contract's count may never increase. An existing violation does not fail; a new one does. Fixing happens in P4 and P6, never here.",
-  "total": 361
+  "total": 342
 }

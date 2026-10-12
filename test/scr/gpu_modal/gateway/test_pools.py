@@ -196,9 +196,13 @@ def test_the_deployed_two_replica_query_gateway_numbers() -> None:
 def test_pool_overrides_must_name_a_pool_the_urls_actually_form() -> None:
     phase_two = _phase_two_by_config_only(_phase_one())
     plan = plan_admission(replace(phase_two, pool_overrides=(("embedding+hybrid+rerank", 16, 4),)))
-    retrieval = plan.pool_for_route("rerank")
+    # The gateway resolves a route's pool exactly this way at startup
+    # (``app.state.route_pools`` from ``plan.route_pool`` and ``plan.pools``).
+    pools = {pool.label: pool for pool in plan.pools}
+    route_pool = dict(plan.route_pool)
+    retrieval = pools[route_pool["rerank"]]
     assert (retrieval.capacity, retrieval.interactive_reserve) == (16, 4)
-    assert plan.pool_for_route("chat").capacity == 4
+    assert pools[route_pool["chat"]].capacity == 4
 
     # The same override against the Phase 1 topology names no existing pool.
     with pytest.raises(ValueError, match="do not form"):

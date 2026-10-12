@@ -34,7 +34,9 @@ from scr.integrations.raven_chat_service import (
     build_summary_prompt,
     is_usable_summary,
     select_summary_records,
-    summary_chunk_count,
+    _render_summary_transcript,
+    _summary_chunk_budget,
+    _utf8_chunks,
 )
 from scr.prompt_budget import (
     MAX_ANSWER_TOKENS,
@@ -1108,7 +1110,14 @@ def test_summary_selection_uses_complete_role_labelled_prefix_and_utf8_chunks() 
     assert selected == [records[0]]
     # Arabic multibyte text is chunked on character boundaries; it remains a
     # single role-labelled transcript rather than an approximate token count.
-    assert summary_chunk_count([ChatMessage(role="user", content="مرحبا" * 1_000)], source_byte_budget=1) >= 1
+    # ``summary_chunk_count`` (no caller) was removed on 2026-10-11; this drives
+    # the same helpers ``summarize_records_with_telemetry`` chunks with.
+    rendered = _render_summary_transcript([ChatMessage(role="user", content="مرحبا" * 1_000)])
+    budget = _summary_chunk_budget(1)
+    chunks = _utf8_chunks(rendered, byte_budget=budget)
+    assert len(chunks) >= 1
+    assert "".join(chunks) == rendered
+    assert all(len(chunk.encode("utf-8")) <= budget for chunk in chunks)
 
 
 @pytest.mark.parametrize(

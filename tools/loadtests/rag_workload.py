@@ -468,7 +468,7 @@ def classify_response(status: int, headers: Mapping[str, str]) -> str:
 
 
 def has_content(event: Mapping[str, object]) -> bool:
-    """Same definition as the gateway's meter (scr/gpu_modal/gateway/telemetry.py:151-167)."""
+    """Same definition as the gateway's meter (scr/gpu_modal/gateway/telemetry.py:152-168)."""
 
     choices = event.get("choices")
     if not isinstance(choices, list):

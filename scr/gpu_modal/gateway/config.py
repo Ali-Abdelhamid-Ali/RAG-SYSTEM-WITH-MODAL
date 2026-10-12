@@ -383,10 +383,6 @@ class AdmissionPlan:
     rate_limit_per_minute: int
     rate_limit_interactive_reserve: int
 
-    def pool_for_route(self, route: str) -> PoolPlan:
-        label = dict(self.route_pool)[route]
-        return next(pool for pool in self.pools if pool.label == label)
-
 
 def upstream_identity(url: str) -> tuple[str, str, int, str]:
     """Normalise a base URL to the identity two routes must share to share a pool.

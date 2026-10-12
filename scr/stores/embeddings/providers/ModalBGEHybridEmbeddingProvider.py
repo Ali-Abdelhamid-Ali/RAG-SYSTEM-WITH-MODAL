@@ -39,7 +39,7 @@ HYBRID_DIMENSION = 1024
 # Every bound below is derived from the one declared ceiling in
 # ``scr.stores.embeddings.batching``; none is re-declared here.  The hybrid
 # route's count and byte limits are whichever of the application ceiling and
-# the deployed hybrid service's own limits is smaller.
+# the hybrid route's declared limits is smaller.
 _HYBRID_CEILINGS = hybrid_gateway_ceilings()
 MAX_HYBRID_INPUTS = _HYBRID_CEILINGS.max_texts
 MAX_HYBRID_REQUEST_BYTES = _HYBRID_CEILINGS.max_request_bytes
@@ -65,10 +65,6 @@ class HybridEmbedding:
     dense: tuple[float, ...]
     sparse_indices: tuple[int, ...]
     sparse_values: tuple[float, ...]
-
-    @property
-    def has_sparse_vector(self) -> bool:
-        return bool(self.sparse_indices)
 
 
 @dataclass(frozen=True, slots=True)

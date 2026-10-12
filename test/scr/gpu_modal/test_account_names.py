@@ -55,3 +55,13 @@ def test_the_medmo_file_list_in_the_table_is_the_pinned_manifest(monkeypatch) ->
     table = _table(monkeypatch)
     manifest = json.loads((GPU_MODAL / "query_path_inference" / "medmo_content_manifest.json").read_text())
     assert set(table.VOLUME_FILES[("medmo-model", "MedMO-8B-FP8")]) == set(manifest["expected_files"])
+
+
+def test_every_citation_names_a_file_that_exists(monkeypatch) -> None:
+    """A citation to a deleted file is stale; the standalone apps' rows went with their code (2026-10-11)."""
+
+    table = _table(monkeypatch)
+    repository = GPU_MODAL.parents[1]
+    cited = {name: citation.split(":", 1)[0].split(" ", 1)[0] for name, citation in table.CITATIONS.items()}
+    assert len(cited) >= 10  # anti-vacuity
+    assert {name: path for name, path in cited.items() if not (repository / path).is_file()} == {}

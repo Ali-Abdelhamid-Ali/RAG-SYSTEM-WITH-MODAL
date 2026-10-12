@@ -25,22 +25,12 @@ LIVE_APP = "rag-query-path-inference"
 
 #: Declared in the code but deliberately not deployed, with the reason.  Their
 #: model folders are still prepared when (and only when) a deployed app reads them.
-INTENTIONALLY_NOT_RECREATED = {
-    "bge-m3-embedding-inference": (
-        "user decision 2026-10-11: one app serves every model; dense /v1/embeddings is served by "
-        "rag-query-path-inference (query_path_inference/http_server.py) from source/bge-m3 (runtime.py:57)"
-    ),
-    "bge-m3-hybrid-inference": (
-        "user decision 2026-10-11 (one app, one L4): /v1/hybrid/embeddings is served by rag-query-path-inference "
-        "from the same BGE-M3 object it uses for /v1/embeddings (providers.py:90, one encode returns dense and "
-        "sparse); its container-start self-check (http_server.py _run_startup_hybrid_self_check) enables the "
-        "route with no manual call, so a second L4 and a second copy of the same weights are not needed"
-    ),
-    "bge-reranker-v2-m3-inference": (
-        "no extra model: /v1/rerank is served by rag-query-path-inference (query_path_inference/http_server.py:460) "
-        "from the same folder source/bge-reranker-v2-m3 at the same pinned revision (runtime.py:58, model_contract.json)"
-    ),
-}
+#: Empty since 2026-10-11: the three standalone serving apps (dense BGE-M3,
+#: hybrid BGE-M3, BGE reranker) were deleted from the code, because
+#: rag-query-path-inference serves all three routes (ENDPOINT_VARIABLES below).
+#: prepare2 still compares this table with the code, so a serving app added
+#: later and kept undeployed must be listed here.
+INTENTIONALLY_NOT_RECREATED: dict[str, str] = {}
 
 #: Gateway upstream variable -> the deployed app whose URL it receives.  The
 #: gateway reads these names (gateway/config.py:247-252) and relays the route
@@ -73,13 +63,10 @@ PROXY_TOKEN_LABEL = "rag-gateway-prepare2"
 #: Declared next to a serving app, run only as one-off ``modal run`` jobs.
 AUXILIARY_APPS = ("rag-query-path-inference-diagnostic",)
 
-#: The old per-model preparation apps; prepare2 replaces them.
-PREPARATION_APPS = (
-    "bge-m3-preparation",
-    "bge-m3-hybrid-preparation",
-    "bge-reranker-v2-m3-preparation",
-    "medmo-8b-fp8-preparation",
-)
+#: The old per-model preparation apps that prepare2 replaced.  Empty since
+#: 2026-10-11, when their ``*/prepare.py`` files were deleted; prepare2 still
+#: compares this table with any ``*/prepare.py`` the code declares.
+PREPARATION_APPS: tuple[str, ...] = ()
 
 #: Known only to the runtime-cost tool; its code was removed.  Never recreated.
 RETIRED_APPS = ("medmo-8b-fp8-inference",)
@@ -135,7 +122,8 @@ UNSERVED_PATHS: dict[str, dict[str, str]] = {
     "rag-models": {
         "source/bge-m3-hybrid-5617a9f61b028005": (
             "duplicate of source/bge-m3 (same BAAI/bge-m3 revision 5617a9f61b028005a4858fdac845db406aefb181, about "
-            "2.1 GiB); read only by bge-m3-hybrid-inference, which is not deployed (see INTENTIONALLY_NOT_RECREATED)"
+            "2.1 GiB); no deployed app reads it: rag-query-path-inference serves /v1/hybrid/embeddings from "
+            "source/bge-m3 (runtime.py:57)"
         ),
     },
 }
@@ -148,19 +136,11 @@ PREPARE2_MANIFEST_SUFFIX = ".prepare2.json"
 CITATIONS = {
     "rag-query-path-inference": "scr/gpu_modal/query_path_inference/deployment.py:23,26",
     "rag-query-path-inference-diagnostic": "scr/gpu_modal/query_path_inference/deployment.py:27",
-    "bge-m3-embedding-inference": "scr/gpu_modal/bge_m3_embedding_inference/modal_app.py:15",
-    "bge-m3-hybrid-inference": "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:16",
-    "bge-reranker-v2-m3-inference": "scr/gpu_modal/bge_reranker_v2_m3_inference/modal_app.py:16",
-    "bge-m3-preparation": "scr/gpu_modal/bge_m3_embedding_inference/prepare.py:8",
-    "bge-m3-hybrid-preparation": "scr/gpu_modal/bge_m3_hybrid_inference/prepare.py:11",
-    "bge-reranker-v2-m3-preparation": "scr/gpu_modal/bge_reranker_v2_m3_inference/prepare.py:9",
-    "medmo-8b-fp8-preparation": "scr/gpu_modal/medmo_8b_fp8_inference/prepare.py:10",
-    "medmo-8b-fp8-inference": "tools/check_modal_runtime_cost.py:101",
+    "medmo-8b-fp8-inference": "tools/check_modal_runtime_cost.py:104",
     "medmo-model": "scr/gpu_modal/query_path_inference/deployment.py:29",
     "rag-models": "scr/gpu_modal/query_path_inference/deployment.py:30",
     "MedMO-8B-FP8": "scr/gpu_modal/query_path_inference/runtime.py:56",
     "source/bge-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,57",
-    "source/bge-m3-hybrid-5617a9f61b028005": "scr/gpu_modal/bge_m3_hybrid_inference/modal_app.py:14",
     "source/bge-reranker-v2-m3": "scr/gpu_modal/query_path_inference/runtime.py:54,58",
     "MedMO-8B-FP8 files": "scr/gpu_modal/query_path_inference/medmo_content_manifest.json expected_files",
     "MEDMO_SERVER_URL": "scr/gpu_modal/gateway/config.py:248",
