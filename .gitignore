@@ -270,3 +270,10 @@ for test.txt
 # it is ever committed is the owner's decision, so it stays out by default,
 # and stays out even if docs/attachments/ is ever re-included above.
 /docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg
+
+# --- infrastructure/production/ (M13 T21) ---------------------------------
+# The operator's real production values.  Only the *.example files beside
+# them are tracked; the secret files themselves live under RAG_SECRETS_DIR
+# (/opt/rag-assistant/secrets on the server), outside any checkout.
+/infrastructure/production/.env.production
+/infrastructure/production/secrets/

@@ -1,0 +1,632 @@
+# Production stack for the university server (M13 T21).  One Compose project,
+# run from /opt/rag-assistant by a dedicated user; see RUNBOOK.md beside it.
+#
+#   docker compose --env-file .env.production -f compose.yml <command>
+#
+# It folds the reviewed isolated overlays into one file and reuses their
+# images and commands unchanged:
+#   api.compose.yml                          -> api, dispatcher, library-worker, gateway, migrate
+#   auth.compose.yml / auth.activate.compose.yml -> auth-replay, keys-init, signed service auth
+#   library.compose.yml                      -> qdrant
+#   library.activate.compose.yml             -> originals-init, qdrant-init, the library settings
+#   library.hybrid.policy.activate.compose.yml -> the hybrid query policy (literals, as there)
+#
+# What is deliberately different from the isolated stack:
+#   * environment `production`, signed service auth, no plain-HTTP allowance;
+#     signed `production` refuses plain HTTP in both directions
+#     (scr/shared/service_auth.py), so the API and the gateway serve TLS
+#     themselves (uvicorn --ssl-*) and the application trusts the internal CA
+#     through SSL_CERT_FILE;
+#   * our own MariaDB (`mariadb-rag`), never the university's, and no port is
+#     published for it, for either Redis or for Qdrant;
+#   * the API is the only service with a published port, on one explicit host
+#     address (RAG_API_BIND_IP, never 0.0.0.0), reachable by the bench only;
+#   * no secret value appears here.  Secrets come from files under
+#     RAG_SECRETS_DIR (mode 0600, outside any checkout): env files for the
+#     values the code reads from the environment, Compose secrets for files.
+#
+# KNOWN BLOCKER (code, not this file): the API and the dispatcher refuse
+# RAG_LIBRARY_ENABLED=true unless RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated
+# (scr/integrations/library_access.py `initialize_isolated_library_runtime`,
+# scr/integrations/raven_job_service.py `compose_native_library_context`).
+# Until that gate accepts `production`, the api and the dispatcher raise at
+# startup and crash-loop (restart: unless-stopped), so the stack does not
+# start.  The fix is that code task -- never `isolated`, never the insecure
+# same-host HTTP switch, never RAG_LIBRARY_ENABLED=false.  RUNBOOK.md §0 lists
+# it (O1); §2.7 gates `up -d` on it (`o1_closed`); and
+# test/infrastructure/production/test_compose.py pins it with a strict xfail
+# that XPASSes, and so fails, the moment the gate accepts this environment.
+name: rag-assistant
+
+# ---------------------------------------------------------------------------
+# Shared fragments
+# ---------------------------------------------------------------------------
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+x-hardening: &hardening
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+# The application image: built from the reviewed isolated Dockerfile.  It is
+# built on the server, so there is no registry digest; RAG_APP_IMAGE carries an
+# immutable release tag and RUNBOOK.md records the built image ID for rollback.
+x-app-image: &app-image
+  image: ${RAG_APP_IMAGE:?set an immutable release tag, e.g. rag-assistant-app:2026.10.12-<git-sha>}
+  build:
+    context: ../..
+    dockerfile: infrastructure/raven_isolated/api.Dockerfile
+
+# Non-secret settings shared by api, dispatcher and library-worker.  Secrets
+# (DATABASE_URL, tokens, keys) come only from ${RAG_SECRETS_DIR}/app.env.
+x-app-environment: &app-environment
+  DATABASE_CONNECTION_MODE: direct
+  DB_POOL_TIMEOUT: "30"
+  DB_POOL_RECYCLE: "1800"
+  RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
+  RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
+  RAVEN_CHAT_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
+  RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
+  # Streaming previews need the bridge's stream relay on the bench and the
+  # Raven UI patches; the MVP ships neither, so it is off unless set.
+  RAVEN_STREAM_ENABLED: ${RAG_STREAM_ENABLED:-false}
+  RAVEN_STREAM_REDIS_URL: redis://redis:6379/3
+  RAVEN_STREAM_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
+  RAVEN_BRIDGE_CALLBACK_URL: ${RAG_BENCH_BASE_URL:?set the bench HTTPS base URL}/api/method/raven_chat_bridge.events.deliver_job_result
+  # Signed service auth, production.  No Host override and no plain HTTP.
+  RAVEN_SERVICE_AUTH_MODE: signed
+  RAVEN_SERVICE_AUTH_ENVIRONMENT: production
+  RAVEN_SERVICE_AUTH_AUTHORITY: ${RAG_API_AUTHORITY:?set host:port exactly as the bench addresses the API}
+  RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/rag-secrets/api-runtime.json
+  RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
+  RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
+  RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:?set the gateway-purpose key id of the production keyring}
+  # The gateway serves TLS with a certificate from the internal CA; the
+  # bundle is the system CAs plus that CA (built by keys-init), so the bench
+  # and LangSmith still verify against the public roots.
+  MODEL_GATEWAY_URL: https://gateway:8443
+  SSL_CERT_FILE: /run/rag-secrets/ca-bundle.pem
+  MEDMO_SERVED_MODEL_NAME: ${RAG_MEDMO_MODEL:-medmo-8b-fp8}
+  # Chat tuning: the isolated stack's reviewed defaults, as literals.
+  RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "420"
+  RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: "10"
+  RAVEN_CHAT_MAX_INFLIGHT: "2"
+  RAVEN_CHAT_HISTORY_LIMIT: "20"
+  RAVEN_CHAT_HISTORY_CHAR_BUDGET: "24000"
+  RAVEN_CHAT_MAX_NEW_TOKENS: "512"
+  RAVEN_CHAT_LOCK_LEASE_SECONDS: "460"
+  RAVEN_CHAT_MEMORY_TOKEN_BUDGET: "6000"
+  RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: "12"
+  RAVEN_CHAT_SUMMARY_MAX_TOKENS: "256"
+  RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: "12"
+  RAVEN_CHAT_SUMMARY_TOTAL_TIMEOUT_SECONDS: "150"
+  RAVEN_CHAT_SUMMARY_CHAR_BUDGET: "9000"
+  RAVEN_JOB_GENERATION_LEASE_SECONDS: "460"
+  RAVEN_JOB_DELIVERY_LEASE_SECONDS: "45"
+  RAVEN_JOB_POLLING_SECONDS: "0.25"
+  RAVEN_JOB_DISPATCH_CONCURRENCY: "2"
+  RAVEN_JOB_GLOBAL_QUEUE_LIMIT: "120"
+  RAVEN_JOB_OWNER_QUEUE_LIMIT: "8"
+  # Library (library.activate.compose.yml).  Hybrid is the reviewed default.
+  RAG_LIBRARY_ENABLED: "true"
+  RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
+  RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+  RAVEN_LIBRARY_INGEST_INDEX_PROFILE: hybrid-v1
+  RAVEN_LIBRARY_IDENTITY_URL: ${RAG_BENCH_BASE_URL:?set the bench HTTPS base URL}/api/method/raven_chat_bridge.native_reader.library_identity
+  RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: "30"
+  RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: "3.0"
+  # Query policy (library.hybrid.policy.activate.compose.yml), literals.
+  RAVEN_LIBRARY_RERANK_ENABLED: "true"
+  RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+  RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
+  RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+  RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+  RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+
+# Secrets as environment (the code reads these names from the environment and
+# has no *_FILE form).  LangSmith is optional and off without its file.
+x-app-env-files: &app-env-files
+  - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/app.env
+    required: true
+  - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/langsmith.env
+    required: false
+
+# ---------------------------------------------------------------------------
+# Services
+# ---------------------------------------------------------------------------
+
+services:
+
+  # ---- long-running application services ---------------------------------
+
+  api:
+    <<: [*app-image, *hardening]
+    # The image CMD plus TLS: signed `production` accepts only https/wss.
+    command:
+      - uvicorn
+      - scr.main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --no-proxy-headers
+      - --ssl-certfile
+      - /run/api-tls/tls.crt
+      - --ssl-keyfile
+      - /run/api-tls/tls.key
+    environment:
+      <<: *app-environment
+      RAG_RUN_MODE: api
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+    env_file: *app-env-files
+    # The only published port: one explicit host address (never 0.0.0.0),
+    # and the host firewall admits the bench server only (RUNBOOK.md §3).
+    ports:
+      - "${RAG_API_BIND_IP:?set the host address the bench reaches; never 0.0.0.0}:${RAG_API_PORT:-8443}:8443"
+    volumes:
+      - rag-app-secrets:/run/rag-secrets:ro
+      - rag-api-tls:/run/api-tls:ro
+      - rag-library-originals:/var/lib/raven-library/originals
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 660s
+    # Process liveness only (contacts no model).  Loopback, so the probe does
+    # not verify the certificate it is served.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/v1/health/chat/live', timeout=3, context=ssl._create_unverified_context()).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      auth-replay: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    networks: [backend, egress]
+
+  dispatcher:
+    <<: [*app-image, *hardening]
+    command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+    environment:
+      <<: *app-environment
+      RAG_RUN_MODE: job-dispatcher
+    env_file: *app-env-files
+    volumes:
+      - rag-app-secrets:/run/rag-secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 660s
+    # The dispatcher serves no HTTP, so this proves only that PID 1 is still
+    # the dispatcher; a hung claim loop is not detected (same as k8s/base).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib, sys; sys.exit(0 if b'scr.integrations.raven_job_dispatcher' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      auth-replay: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    networks: [backend, egress]
+
+  library-worker:
+    <<: [*app-image, *hardening]
+    command: ["python", "-m", "scr.stores.library.worker"]
+    environment:
+      <<: *app-environment
+      RAG_RUN_MODE: library-worker
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_JOB_POLL_SECONDS: "1"
+      RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS: "660"
+      RAVEN_LIBRARY_JOB_LEASE_SECONDS: "720"
+    env_file: *app-env-files
+    volumes:
+      - rag-app-secrets:/run/rag-secrets:ro
+      - rag-library-originals:/var/lib/raven-library/originals
+    # Not read-only: OCR and PDF extraction use large temporary directories
+    # that a memory-backed tmpfs would charge to this container's limit.
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 512
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 60s
+    # No HTTP endpoint; PID 1 liveness only (see dispatcher).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib, sys; sys.exit(0 if b'scr.stores.library.worker' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+      qdrant: {condition: service_healthy}
+      auth-replay: {condition: service_healthy}
+      gateway: {condition: service_healthy}
+    networks: [backend, egress]
+
+  # The only process holding the Modal URLs and the Modal proxy token
+  # (${RAG_SECRETS_DIR}/gateway.env).  Egress to Modal only.
+  gateway:
+    <<: *hardening
+    image: ${RAG_GATEWAY_IMAGE:?set an immutable release tag, e.g. rag-assistant-gateway:2026.10.12-<git-sha>}
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    command:
+      - uvicorn
+      - gateway.app:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8443"
+      - --no-proxy-headers
+      - --ssl-certfile
+      - /run/gateway-secrets/tls.crt
+      - --ssl-keyfile
+      - /run/gateway-secrets/tls.key
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/gateway.env
+        required: true
+    environment:
+      GATEWAY_SERVICE_AUTH_MODE: signed
+      GATEWAY_ENVIRONMENT: production
+      GATEWAY_SERVICE_AUTH_SITE: ${RAG_FRAPPE_SITE:?set the Frappe site name the bridge signs for}
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: production
+      RAVEN_SERVICE_AUTH_AUTHORITY: gateway:8443
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/gateway-secrets/gateway-inbound.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
+      # One replica: the divisor of every global admission budget.
+      GATEWAY_REPLICAS: "1"
+      # A probe could wake the scale-to-zero Modal app and bill seconds.
+      GATEWAY_READYZ_PROBE_UPSTREAMS: "false"
+      GATEWAY_MEDMO_READINESS_PATH: /readyz
+      GATEWAY_RETRIEVAL_READINESS_PATH: /health
+      GATEWAY_FALLBACK_POLICY: graceful_error
+      RAVEN_EVALUATION_BUDGET_V2_ENABLED: "false"
+    volumes:
+      - rag-gateway-secrets:/run/gateway-secrets:ro
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 256
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 660s
+    # /healthz contacts nothing; never /readyz (see GATEWAY_READYZ_PROBE_UPSTREAMS).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import ssl, urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/healthz', timeout=3, context=ssl._create_unverified_context()).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+    depends_on:
+      auth-replay: {condition: service_healthy}
+    networks: [backend, egress]
+
+  # ---- data stores: backend network only, no published port ----------------
+
+  mariadb-rag:
+    <<: *hardening
+    # The mariadb:11.8 OCI image index (11.8.9-noble; linux/amd64 and
+    # linux/arm64/v8), checked 2026-10-12 with `docker buildx imagetools
+    # inspect mariadb:11.8`; the output is kept in
+    # .cache/deleted-archive-20261005/m13-t21-prod-compose-fix-20261012/evidence/.
+    # Same MariaDB release as the test baseline, but NOT that digest: the
+    # baseline mariadb@sha256:d61191... (infrastructure/raven_isolated/compose.yml)
+    # is a single arm64 manifest that an amd64 server cannot run.
+    image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
+    # The entrypoint chowns its data directory and drops to `mysql` with gosu.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+      - --innodb-buffer-pool-size=1G
+      - --max-connections=120
+    environment:
+      MARIADB_DATABASE: ${RAG_DB_NAME:-rag_assistant}
+      MARIADB_USER: ${RAG_DB_USER:-rag_app}
+      MARIADB_PASSWORD_FILE: /run/secrets/mariadb_app_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/mariadb_root_password
+      MARIADB_AUTO_UPGRADE: "1"
+    secrets: [mariadb_app_password, mariadb_root_password]
+    volumes:
+      - rag-mariadb-data:/var/lib/mysql
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    logging: *logging
+    restart: unless-stopped
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks: [backend]
+
+  # Chat locks, job leases and stream buffers (databases 2 and 3).
+  redis:
+    <<: *hardening
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    user: redis
+    command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    read_only: true
+    volumes:
+      - rag-redis-data:/data
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    networks: [backend]
+
+  # Dedicated RFC 9421 replay store (auth.compose.yml): AOF on every write,
+  # never evicts, shared with nothing but the signed verifiers.
+  auth-replay:
+    <<: *hardening
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    user: redis
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
+    read_only: true
+    volumes:
+      - rag-auth-replay-data:/data
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    networks: [backend]
+
+  qdrant:
+    <<: *hardening
+    image: qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498
+    # QDRANT__SERVICE__API_KEY only.  /healthz stays open without the key.
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/qdrant.env
+        required: true
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__STORAGE__SNAPSHOTS_PATH: /qdrant/snapshots
+    volumes:
+      - rag-qdrant-data:/qdrant/storage
+      - rag-qdrant-snapshots:/qdrant/snapshots
+    mem_limit: 4g
+    cpus: 2.0
+    pids_limit: 512
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          IFS= read -r status <&3;
+          status=$$(printf "%s" "$$status" | tr -d "\\r");
+          test "$$status" = "HTTP/1.1 200 OK"'
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks: [backend]
+
+  # ---- one-shot steps: explicit profiles, never started by a plain `up` -----
+
+  # Copies the file secrets into volumes owned by UID 10001 (the application
+  # user), as auth.activate.compose.yml does, and builds the CA bundle.  Run
+  # again after any key or certificate rotation (RUNBOOK.md §8).
+  keys-init:
+    <<: *hardening
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    profiles: ["init"]
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    network_mode: none
+    secrets:
+      - api_keyring
+      - gateway_keyring
+      - internal_ca
+      - api_tls_cert
+      - api_tls_key
+      - gateway_tls_cert
+      - gateway_tls_key
+    volumes:
+      - rag-app-secrets:/out/app
+      - rag-api-tls:/out/api-tls
+      - rag-gateway-secrets:/out/gateway
+      # Optional LangSmith pseudonym key (trace-pseudonym.key); empty is fine.
+      - ${RAG_SECRETS_DIR:?set the absolute secrets directory}/optional:/source/optional:ro
+    command:
+      - /bin/sh
+      - -euc
+      - >-
+        umask 077;
+        for d in /out/app /out/api-tls /out/gateway; do chown 10001:10001 "$$d"; chmod 0700 "$$d"; done;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/api_keyring /out/app/api-runtime.json;
+        cat /etc/ssl/certs/ca-certificates.crt /run/secrets/internal_ca > /out/app/ca-bundle.pem;
+        chmod 0444 /out/app/ca-bundle.pem;
+        if [ -f /source/optional/trace-pseudonym.key ]; then
+        install -m 0400 -o 10001 -g 10001 /source/optional/trace-pseudonym.key /out/app/trace-pseudonym.key;
+        else rm -f /out/app/trace-pseudonym.key; fi;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/api_tls_cert /out/api-tls/tls.crt;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/api_tls_key /out/api-tls/tls.key;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/gateway_keyring /out/gateway/gateway-inbound.json;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/gateway_tls_cert /out/gateway/tls.crt;
+        install -m 0400 -o 10001 -g 10001 /run/secrets/gateway_tls_key /out/gateway/tls.key;
+        echo keys-init-ok
+    mem_limit: 64m
+    cpus: 0.5
+    pids_limit: 32
+    logging: *logging
+    restart: "no"
+
+  # The originals volume is created root-owned; the API and the worker run as
+  # UID 10001 (library.activate.compose.yml).
+  originals-init:
+    <<: *hardening
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    profiles: ["init"]
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    network_mode: none
+    command:
+      - /bin/sh
+      - -euc
+      - >-
+        install -d -o 10001 -g 10001 -m 0700
+        /var/lib/raven-library/originals/private
+        /var/lib/raven-library/originals/academic
+        && chown 10001:10001 /var/lib/raven-library/originals
+        && chmod 0700 /var/lib/raven-library/originals
+    volumes:
+      - rag-library-originals:/var/lib/raven-library/originals
+    mem_limit: 64m
+    cpus: 0.5
+    pids_limit: 32
+    logging: *logging
+    restart: "no"
+
+  # Create-if-absent collections and payload indexes; no delete path
+  # (library.activate.compose.yml).  Opens no database or model connection.
+  qdrant-init:
+    <<: [*app-image, *hardening]
+    profiles: ["init"]
+    command: ["python", "-m", "scr.stores.library.worker", "--provision-qdrant"]
+    environment:
+      RAG_RUN_MODE: library-worker
+      RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+    # Only RAVEN_LIBRARY_QDRANT_API_KEY is needed from it.
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/app.env
+        required: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 64
+    logging: *logging
+    restart: "no"
+    depends_on:
+      qdrant: {condition: service_healthy}
+    networks: [backend]
+
+  # Explicit only: the API never runs DDL at startup.  Take a backup first
+  # (RUNBOOK.md §5).  RAVEN_LEGACY_PROJECTION_RETIRE is inert once 20261002
+  # is applied and is needed by a fresh database (api.compose.yml).
+  migrate:
+    <<: [*app-image, *hardening]
+    profiles: ["migrate"]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *app-environment
+      # Validated only; alembic/env.py uses a NullPool.
+      RAG_RUN_MODE: api
+      RAVEN_LEGACY_PROJECTION_RETIRE: "1"
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/app.env
+        required: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 64
+    logging: *logging
+    restart: "no"
+    depends_on:
+      mariadb-rag: {condition: service_healthy}
+    networks: [backend]
+
+# ---------------------------------------------------------------------------
+
+networks:
+  # No route out: the data stores live only here.  The host still has an
+  # address on this bridge, so the subnet is fixed too and the host firewall
+  # drops every new connection from it to the host (RUNBOOK.md §3).
+  backend:
+    name: rag-assistant-backend
+    internal: true
+    ipam:
+      config:
+        - subnet: ${RAG_BACKEND_SUBNET:-172.30.251.0/24}
+  # Outbound only (Modal, the bench, LangSmith); the API's port is published
+  # through it.  A fixed subnet so the host firewall can name it (RUNBOOK.md §3).
+  egress:
+    name: rag-assistant-egress
+    ipam:
+      config:
+        - subnet: ${RAG_EGRESS_SUBNET:-172.30.250.0/24}
+
+volumes:
+  rag-mariadb-data: {name: rag-assistant-mariadb-data}
+  rag-redis-data: {name: rag-assistant-redis-data}
+  rag-auth-replay-data: {name: rag-assistant-auth-replay-data}
+  rag-qdrant-data: {name: rag-assistant-qdrant-data}
+  rag-qdrant-snapshots: {name: rag-assistant-qdrant-snapshots}
+  rag-library-originals: {name: rag-assistant-library-originals}
+  rag-app-secrets: {name: rag-assistant-app-secrets}
+  rag-api-tls: {name: rag-assistant-api-tls}
+  rag-gateway-secrets: {name: rag-assistant-gateway-secrets}
+
+# File secrets, read only by keys-init and MariaDB.  Each is a mode-0600 file
+# under RAG_SECRETS_DIR/files (the MariaDB two are owned by UID 999, the
+# image's `mysql` user, because its entrypoint reads them after dropping root).
+secrets:
+  mariadb_root_password:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/mariadb-root-password
+  mariadb_app_password:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/mariadb-app-password
+  api_keyring:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/api-runtime.json
+  gateway_keyring:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/gateway-inbound.json
+  internal_ca:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/internal-ca.crt
+  api_tls_cert:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/api-tls.crt
+  api_tls_key:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/api-tls.key
+  gateway_tls_cert:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/gateway-tls.crt
+  gateway_tls_key:
+    file: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/files/gateway-tls.key
