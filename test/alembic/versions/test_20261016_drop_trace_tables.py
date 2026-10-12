@@ -33,8 +33,9 @@ REVISION = ROOT / "alembic" / "versions" / "20261016_drop_trace_tables.py"
 SOURCE = REVISION.read_text(encoding="utf-8")
 PREVIOUS = "20261015_retrieval_cited"
 HEAD = "20261016_drop_trace_tables"
-# ``20261017_library_lms_content`` (M13) follows it; the migrated fixture is there.
-SCHEMA_HEAD = "20261017_library_lms_content"
+# ``20261017_library_lms_content`` and ``20261018_course_selection`` (M13)
+# follow it; the migrated fixture is at the latter.
+SCHEMA_HEAD = "20261018_course_selection"
 TRACE_TABLES = {"model_runs", "chat_events", "training_examples", "rag_library_audit"}
 
 

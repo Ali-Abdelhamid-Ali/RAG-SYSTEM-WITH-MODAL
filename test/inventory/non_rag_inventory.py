@@ -44,6 +44,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/service_auth.py": "service_auth_adapter",
     # M13: the pure LMS read contract between the bridge and the API (no I/O).
     "scr/integrations/lms_contract.py": "lms_read_contract",
+    # M13 T15: the student's course commands (/مواد ...): parser, the fixed
+    # Arabic replies and the state transition.  Pure; no I/O.
+    "scr/integrations/assistant_commands.py": "assistant_course_commands",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     "scr/integrations/streaming/": "stream_transport",
@@ -2651,6 +2654,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # ``answering`` only through its own ``DeliveredAnswerVerifier`` port.
     "scr/DB/crud/conversation_activity.py": "conversation",
     "scr/DB/schemas/conversation_activity.py": "conversation",
+    # M13 T15: the courses a conversation chose by chat command, stored on its
+    # ``conversation_state`` row (``rag_library_course_selection``).
+    "scr/DB/schemas/course_selection.py": "conversation",
 
     # --- answering: acceptance, dispatch, generation, contract, stream --
     "scr/integrations/chat_graph.py": "answering",
@@ -2660,6 +2666,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # probe the dispatcher waits a cold start out with, and the wake-on-open
     # warmer the composition root installs.  It imports no first-party module.
     "scr/integrations/model_gateway_readiness.py": "answering",
+    # M13 T15: course commands the dispatcher answers before retrieval; it
+    # reads the conversation's stored choice type (``conversation``) only.
+    "scr/integrations/assistant_commands.py": "answering",
     # Re-bucketed from ``raven`` on 2026-10-06 (the user's decision):
     # ``raven_chat_service.py`` is the gateway client ``MedMoHttpChatClient``,
     # the generation telemetry helpers and the signed ``/v1/raven/jobs*``

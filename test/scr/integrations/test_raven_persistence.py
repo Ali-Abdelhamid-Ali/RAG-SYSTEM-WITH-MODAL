@@ -85,7 +85,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261017_library_lms_content")
+    session = _SchemaSession(columns=_native_columns(), revision="20261018_course_selection")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,8 +135,8 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261017_library_lms_content"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261017_library_lms_content"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261018_course_selection"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261018_course_selection"})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 

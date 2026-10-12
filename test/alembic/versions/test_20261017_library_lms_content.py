@@ -29,6 +29,8 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261017_library_lms_content.py"
 PREVIOUS = "20261016_drop_trace_tables"
 HEAD = "20261017_library_lms_content"
+# ``20261018_course_selection`` (M13 T15) follows it; the migrated fixture is there.
+SCHEMA_HEAD = "20261018_course_selection"
 
 NODE_COLUMNS = {
     "sort_order": "INTEGER",
@@ -218,7 +220,7 @@ def test_the_downgrade_refuses_to_render_offline(monkeypatch) -> None:
 @pytest.mark.non_rag_mariadb
 def test_the_head_has_every_lms_column_index_key_and_check(migrated_native_schema) -> None:
     state = _state(migrated_native_schema)
-    assert state["version"] == HEAD
+    assert state["version"] == SCHEMA_HEAD
     for columns, expected in ((state["node_columns"], NODE_COLUMNS), (state["resource_columns"], RESOURCE_COLUMNS)):
         for name, type_name in expected.items():
             assert columns[name]["nullable"] is True
@@ -307,7 +309,7 @@ def test_the_upgrade_completes_a_partially_applied_run(migrated_native_schema) -
         assert "ix_rag_library_nodes_lms_course" in partial["node_indexes"]
         assert "ck_rag_library_resources_component" in partial["resource_checks"]
         assert "uq_rag_library_resources_lms_source_key" not in partial["resource_indexes"]
-        command.upgrade(_config(), HEAD)
+        command.upgrade(_config(), "head")
         assert _comparable(_state(engine)) == at_head
     finally:
         command.upgrade(_config(), "head")
@@ -338,7 +340,11 @@ def test_the_downgrade_refuses_while_lms_data_exists_and_changes_nothing(migrate
         _insert_resource(engine, source_digest="b" * 64)
     else:
         _insert_lms_sync_job(engine)
+    # Step back over ``20261018_course_selection`` first, so the refusal under
+    # test is this revision's alone.
+    command.downgrade(_config(), HEAD)
     at_head = _comparable(_state(engine))
+    assert at_head["version"] == HEAD
 
     with pytest.raises(RuntimeError, match="LMS library data exists"):
         command.downgrade(_config(), PREVIOUS)

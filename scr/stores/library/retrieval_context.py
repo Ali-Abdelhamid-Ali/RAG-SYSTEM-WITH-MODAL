@@ -614,6 +614,18 @@ class NativeLibraryContextAssembler:
         return self._query_rewriter if self.query_rewrite_enabled else None
 
     @property
+    def course_catalog(self) -> object | None:
+        """The composed actor resolver, when it also lists selectable courses.
+
+        M13 T15: the dispatcher answers the student's course commands through
+        the same fresh-identity resolver this assembler authorizes with, so the
+        menu and the retrieval scope can never disagree about enrolment.
+        """
+
+        resolver = self._actor_resolver
+        return resolver if callable(getattr(resolver, "selectable_courses", None)) else None
+
+    @property
     def search_deadline_seconds(self) -> float:
         """Expose the configured query cap for a smaller job-local deadline."""
 

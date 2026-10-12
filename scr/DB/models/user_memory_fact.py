@@ -113,6 +113,12 @@ class UserMemoryFact(Base):
     # channel to deliberately change materials without reusing a prior
     # course's derived summary as prompt context.
     rag_library_selection_scope_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # M13 T15 (``20261018_course_selection``): the courses the
+    # student picked with chat commands plus the menu snapshot their numbers
+    # refer to, as one canonical JSON document
+    # (``scr.DB.schemas.course_selection.CourseSelectionState``).  Only
+    # ``conversation_state`` rows carry it; NULL means nothing was chosen.
+    rag_library_course_selection: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     __table_args__ = (
         Index("uq_user_memory_facts_raven_provenance_key", "raven_provenance_key", unique=True),

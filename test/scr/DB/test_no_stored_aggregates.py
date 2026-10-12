@@ -97,7 +97,10 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
                     "rag_library_course_ref"),
         "time": ("approved_at", "last_used_at", "expires_at", "state_updated_at"),
         "measurement": ("summary_token_count",),
-        "state": ("record_type", "kind", "title_source"),
+        # ``rag_library_course_selection`` (M13 T15): the courses ONE
+        # conversation chose and the menu snapshot their numbers refer to --
+        # opaque keys and display titles, not a count or a rate.
+        "state": ("record_type", "kind", "title_source", "rag_library_course_selection"),
         "configuration": ("rag_library_selection_version",),
         "content": ("content", "display_title", "summary"),
         "digest": ("rag_library_selection_scope_digest",),

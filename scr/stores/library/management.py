@@ -47,6 +47,41 @@ class LibrarySearchCandidate:
     index_profile: IndexProfile = "dense-v1"
 
 
+#: The bounds of one ``NativeLibrarySelection`` (``scr/DB/schemas/native_library.py``
+#: ``_MAX_SELECTION_COURSES`` / ``_MAX_SELECTION_ITEMS``), restated so a whole-
+#: course plan is refused before it is built rather than by the validator.
+#: ``test_management_selectable_courses.py`` pins them equal.
+WHOLE_COURSE_MAX_COURSE_REFS = 8
+WHOLE_COURSE_MAX_CHAPTERS = 50
+
+
+@dataclass(frozen=True, slots=True)
+class SelectableCourse:
+    """One line of the course menu a student picks from (M13 T15).
+
+    ``ref`` is the menu key: the LMS course key (``lms_course_ref``) when the
+    catalogue links the course to one, otherwise its own ``course_ref``.  One
+    LMS course listed by several programmes is therefore one line.
+    ``course_refs`` are the authorized course references behind it that hold
+    retrievable content; choosing the line selects every chapter of each.
+    """
+
+    ref: str
+    title: str
+    course_refs: tuple[str, ...]
+    chapter_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class WholeCourseSelectionPlan:
+    """Which chosen menu keys still resolve, and the selection they expand to."""
+
+    kept: tuple[SelectableCourse, ...]
+    dropped_refs: tuple[str, ...]
+    course_selections: tuple[NativeLibraryCourseSelection, ...]
+    over_limit: bool
+
+
 @dataclass(frozen=True, slots=True)
 class LibraryReindexAcceptance:
     """A replacement version and its pending immutable reindex job."""
@@ -342,6 +377,57 @@ class LibraryManagementService:
             ))
         return NativeLibrarySelection.from_course_selections(course_selections=tuple(validated), images=images)
 
+    def list_selectable_courses(self, *, actor: LibraryActor) -> tuple[SelectableCourse, ...]:
+        """The courses this student may pick: enrolled and with indexed content.
+
+        A course qualifies when its ``course_ref`` is in
+        ``actor.allowed_course_refs`` and at least one *public* resource of it
+        is ``published``, sits in a chapter, and has an active version whose
+        index was verified for exactly its text.  Course nodes are grouped by
+        their LMS course key (decision ق-W), so a course several programmes
+        list appears once.  Ordered by title, then key.
+        """
+
+        def read(repository: LibraryRepository, session: Session) -> tuple[SelectableCourse, ...]:
+            return _selectable_courses(session, actor=actor)
+
+        return self._read(read)
+
+    def plan_whole_course_selection(
+        self, *, actor: LibraryActor, course_keys: tuple[str, ...],
+    ) -> WholeCourseSelectionPlan:
+        """Expand chosen menu keys to whole-course selections, in one read.
+
+        A key that is no longer selectable (enrolment ended, content withdrawn)
+        is reported in ``dropped_refs`` and contributes nothing.  ``over_limit``
+        is set, and no selection is built, when the kept courses exceed the
+        eight-course or fifty-chapter bound of one native selection.  The
+        caller still authorizes the result with
+        :meth:`validate_native_raven_multi_selection`.
+        """
+
+        if not isinstance(course_keys, tuple) or not all(isinstance(value, str) for value in course_keys):
+            raise LibraryConflict("course keys are invalid")
+
+        def read(repository: LibraryRepository, session: Session) -> WholeCourseSelectionPlan:
+            offered = {course.ref: course for course in _selectable_courses(session, actor=actor)}
+            kept = tuple(offered[key] for key in dict.fromkeys(course_keys) if key in offered)
+            dropped = tuple(key for key in dict.fromkeys(course_keys) if key not in offered)
+            refs = tuple(dict.fromkeys(ref for course in kept for ref in course.course_refs))
+            chapters = _course_chapter_aliases(session, course_refs=refs)
+            if (
+                len(refs) > WHOLE_COURSE_MAX_COURSE_REFS
+                or sum(len(chapters.get(ref, ())) for ref in refs) > WHOLE_COURSE_MAX_CHAPTERS
+            ):
+                return WholeCourseSelectionPlan(kept, dropped, (), True)
+            selections = tuple(
+                NativeLibraryCourseSelection.from_values(course_ref=ref, chapter_refs=chapters[ref])
+                for ref in refs if chapters.get(ref)
+            )
+            return WholeCourseSelectionPlan(kept, dropped, selections, False)
+
+        return self._read(read)
+
     def acquire_search_candidates(
         self,
         *,
@@ -473,6 +559,69 @@ class LibraryManagementService:
     def _require_moderator(actor: LibraryActor) -> None:
         if not actor.is_moderator():
             raise LibraryAccessDenied("moderator approval is required")
+
+
+def _selectable_courses(session: Session, *, actor: LibraryActor) -> tuple[SelectableCourse, ...]:
+    allowed = tuple(sorted(actor.allowed_course_refs))
+    if not allowed:
+        return ()
+    with_content = set(session.scalars(
+        select(RagLibraryResource.course_ref)
+        .join(RagLibraryVersion, RagLibraryVersion.id == RagLibraryResource.active_version_id)
+        .where(
+            RagLibraryResource.course_ref.in_(allowed),
+            RagLibraryResource.scope == "public",
+            RagLibraryResource.publication_state == "published",
+            RagLibraryResource.chapter_ref.is_not(None),
+            RagLibraryVersion.resource_id == RagLibraryResource.id,
+            RagLibraryVersion.state == "active",
+            RagLibraryVersion.index_verified_at.is_not(None),
+            RagLibraryVersion.indexed_text_digest == RagLibraryVersion.text_digest,
+        )
+        .distinct()
+    ))
+    if not with_content:
+        return ()
+    nodes = list(session.scalars(
+        select(RagLibraryNode)
+        .where(RagLibraryNode.kind == "course", RagLibraryNode.course_ref.in_(tuple(sorted(with_content))))
+        .order_by(RagLibraryNode.course_ref, RagLibraryNode.id)
+    ))
+    groups: dict[str, list[RagLibraryNode]] = {}
+    for node in nodes:
+        groups.setdefault(node.lms_course_ref or node.course_ref, []).append(node)
+    chapter_counts = {
+        ref: len(aliases)
+        for ref, aliases in _course_chapter_aliases(
+            session, course_refs=tuple(sorted({node.course_ref for node in nodes}))
+        ).items()
+    }
+    courses: list[SelectableCourse] = []
+    for key, members in groups.items():
+        # The LMS course's own node names the line; otherwise the first member.
+        named = next((node for node in members if node.course_ref == key), members[0])
+        refs = tuple(sorted({node.course_ref for node in members}))
+        courses.append(SelectableCourse(
+            ref=key,
+            title=(named.display_title or named.title),
+            course_refs=refs,
+            chapter_count=sum(chapter_counts.get(ref, 0) for ref in refs),
+        ))
+    return tuple(sorted(courses, key=lambda course: (course.title.casefold(), course.ref)))
+
+
+def _course_chapter_aliases(session: Session, *, course_refs: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """Every chapter alias of each course, sorted (the selection's own order)."""
+
+    if not course_refs:
+        return {}
+    aliases: dict[str, list[str]] = {}
+    for course_ref, alias in session.execute(
+        select(RagLibraryNode.course_ref, RagLibraryNode.local_alias)
+        .where(RagLibraryNode.kind == "chapter", RagLibraryNode.course_ref.in_(course_refs))
+    ):
+        aliases.setdefault(course_ref, []).append(alias)
+    return {ref: tuple(sorted(values)) for ref, values in aliases.items()}
 
 
 def _text(value: str, name: str, limit: int) -> None:

@@ -785,6 +785,56 @@ def test_handoff_reads_only_the_source_persisted_library_snapshot(monkeypatch: p
     assert json.loads(captured["data"])["library_selection"] == selected
 
 
+def test_an_image_without_a_bridge_selection_is_handed_to_the_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M13 T15: the no-patch bridge sends no selection, so an image goes alone.
+
+    The student chose courses with chat commands; the API rebuilds the
+    selection, image included, from the conversation's choice.  Before T15 the
+    bridge failed the handoff here (``image_without_library_selection``).
+    """
+    import json
+
+    events = _events(monkeypatch, user="student@example.invalid")
+    timings = _handoff_runtime(monkeypatch, events)
+    source = types.SimpleNamespace(name="question-1")
+    events.frappe.get_doc = lambda *_args, **_kwargs: source
+    monkeypatch.setattr(events, "source_library_selection", lambda _source: None)
+    monkeypatch.setattr(events, "_batch_image_attachment_id", lambda *_args, **_kwargs: "image-1")
+    monkeypatch.setattr(events, "_outbound_headers", lambda **_kwargs: {"X-Signed": "test"})
+    marked: list[object] = []
+    monkeypatch.setattr(events, "_mark_accepted", lambda *args, **_kwargs: marked.append(args))
+    failed: list[tuple[object, ...]] = []
+    monkeypatch.setattr(events, "_set_handoff_state", lambda *args, **_kwargs: failed.append(args))
+    monkeypatch.setattr(events, "bind_library_course_after_acceptance", lambda *_args, **_kwargs: None)
+
+    revision = 1
+
+    class _Response:
+        status_code = 202
+
+        @staticmethod
+        def json():
+            return {
+                "job_id": events._job_identifier("thread-1", "question-1", revision),
+                "reply_message_id": events._reply_identifier("thread-1", "question-1", revision),
+                "source_revision": revision,
+                "status": "pending",
+            }
+
+    captured: dict[str, bytes] = {}
+    monkeypatch.setattr(events.requests, "post", lambda _url, **kwargs: (captured.update(data=kwargs["data"]) or _Response()))
+    events.call_chat_service(channel_id="thread-1", user="student@example.invalid", question_id="question-1", question="What is this?", source_revision=revision)
+
+    body = json.loads(captured["data"])
+    assert body["image_attachment_id"] == "image-1"
+    assert "library_selection" not in body
+    assert not [args for args in failed if "failed" in args]
+    assert marked, "the API receipt was not recorded"
+    assert not any(
+        entry.get("record", {}).get("status") == "image_without_library_selection" for entry in timings
+    )
+
+
 def test_batch_image_reference_requires_exactly_one_owned_image(monkeypatch: pytest.MonkeyPatch) -> None:
     events = _events(monkeypatch, user="student@example.invalid")
     source = types.SimpleNamespace(name="question-1", channel_id="parent-dm", message_batch_id="batch-1")

@@ -25,6 +25,7 @@ from ..validation import (
 )
 from .ownership import ChatNotFound
 from .raven_provenance import canonical_raven_provenance_key
+from scr.DB.schemas.course_selection import CourseSelectionState
 from ..schemas.native_library import NativeLibrarySelection
 from ..schemas.raven_provenance import RavenConversationRef, RavenMessageRef
 
@@ -296,9 +297,20 @@ class ChatMemoryRepository:
         if course_ref is None and scope_digest is None:
             state.rag_library_course_ref = selection.course_ref if not selection.course_selections else None
             state.rag_library_selection_scope_digest = selection.scope_digest
-            state.rag_library_selection_version = 1
+            if version is not None and version >= 1:
+                # M13 T15: the student cleared a previous binding with
+                # ``/الغاء`` (``set_course_selection(clear_library_binding=True)``).
+                # Binding again opens a *new* epoch: reusing the old number
+                # would pull the earlier material's turns back into history.
+                state.rag_library_selection_version = version + 1
+                state.summary = None
+                state.summary_version = 0
+                state.summary_token_count = None
+                state.summary_watermark_message_id = None
+            else:
+                state.rag_library_selection_version = 1
             state.state_updated_at = utc_now()
-            return NativeLibraryCourseBinding(state.rag_library_course_ref, 1)
+            return NativeLibraryCourseBinding(state.rag_library_course_ref, state.rag_library_selection_version)
         # Legacy rows only name their course.  Preserve their established
         # lineage for the same single-course selection before recording the
         # scope digest introduced by v2.
@@ -324,6 +336,59 @@ class ChatMemoryRepository:
         state.summary_watermark_message_id = None
         state.state_updated_at = utc_now()
         return NativeLibraryCourseBinding(state.rag_library_course_ref, next_version)
+
+    def get_course_selection(
+        self, *, access: StudentAccessContext, site: str, channel_id: str
+    ) -> CourseSelectionState:
+        """The courses picked by chat command for one conversation (M13 T15).
+
+        An absent state row, or one with nothing chosen, is the empty state.
+        """
+
+        state = self.get_native_conversation_state(access=access, site=site, channel_id=channel_id)
+        if state is None:
+            return CourseSelectionState()
+        return CourseSelectionState.from_json(state.rag_library_course_selection)
+
+    def set_course_selection(
+        self,
+        *,
+        access: StudentAccessContext,
+        state_id: UUID,
+        site: str,
+        channel_id: str,
+        selection: CourseSelectionState,
+        clear_library_binding: bool,
+    ) -> None:
+        """Store the chosen courses and menu snapshot under the state row lock.
+
+        ``clear_library_binding`` releases the conversation's immutable
+        material binding (``bind_native_library_selection``) when the student
+        deliberately leaves every course (``/الغاء``, or the last course
+        withdrawn).  Only then may a later question arrive with no selection;
+        without it such a question is still refused.  The derived summary of
+        the old material is dropped with the binding, and the selection
+        version is kept so the next binding opens a new epoch.
+        """
+
+        if not isinstance(selection, CourseSelectionState):
+            raise ValueError("course selection must be a CourseSelectionState")
+        if not isinstance(clear_library_binding, bool):
+            raise ValueError("clear_library_binding must be boolean")
+        state = self.ensure_native_conversation_state_locked(
+            access=access, state_id=state_id, site=site, channel_id=channel_id,
+        )
+        state.rag_library_course_selection = selection.canonical_json
+        if clear_library_binding and (
+            state.rag_library_course_ref is not None or state.rag_library_selection_scope_digest is not None
+        ):
+            state.rag_library_course_ref = None
+            state.rag_library_selection_scope_digest = None
+            state.summary = None
+            state.summary_version = 0
+            state.summary_token_count = None
+            state.summary_watermark_message_id = None
+        state.state_updated_at = utc_now()
 
     def get_native_conversation_state(
         self, *, access: StudentAccessContext, site: str, channel_id: str

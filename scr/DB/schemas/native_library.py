@@ -19,7 +19,14 @@ from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINIS
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
 
 
-_COURSE_REF = re.compile(r"^course/[0-9a-f]{64}$")
+# A programme course key (``canonical_course_ref``) or, since M13 T15, an LMS
+# course key (``canonical_lms_course_ref``, decision ق-W): LMS content is
+# indexed once under its LMS course, so a student's whole-course choice must
+# be able to name it.  Both shapes are opaque SHA-256 keys and cannot collide
+# (``scr/stores/library/contracts.py`` ``is_lms_course_ref``).  The bridge's
+# request contract still accepts ``course/`` only; ``lms-course/`` keys reach a
+# selection solely through the server-side choice rebuilt at acceptance.
+_COURSE_REF = re.compile(r"^(?:lms-)?course/[0-9a-f]{64}$")
 _MAX_SELECTION_ITEMS = 50
 _MAX_SELECTION_COURSES = 8
 _MAX_IMAGE_REFERENCES = 1

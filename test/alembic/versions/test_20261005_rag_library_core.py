@@ -42,7 +42,7 @@ def test_library_head_creates_all_owned_tables_and_required_version_columns(migr
     assert "rag_library_audit" not in tables
     assert {"extracted_text", "text_digest", "original_relative_path", "source_kind", "source_url", "extraction_manifest", "index_profile"} <= version_columns
     assert {"request_id", "trace_id", "traceparent"} <= job_columns
-    assert revision == "20261017_library_lms_content"
+    assert revision == "20261018_course_selection"
 
 @pytest.mark.non_rag_mariadb
 def test_empty_library_tables_can_round_trip_only_in_the_guarded_disposable_schema(migrated_native_schema) -> None:

@@ -1,0 +1,213 @@
+"""Mirrors ``scr/integrations/assistant_commands.py`` (M13, T15).
+
+Parsing (every spelling a student may type), the fixed Arabic replies, and the
+state transition each command makes -- all pure, no database or service.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import pytest
+
+from scr.DB.crud.jobs import ASSISTANT_TURN_ANSWER_REASON
+from scr.DB.schemas import native_library
+from scr.DB.schemas.course_selection import CourseMenuEntry, CourseSelectionState
+from scr.integrations import assistant_commands as commands
+from scr.integrations.assistant_commands import (
+    AssistantCommand,
+    execute_assistant_command,
+    normalize_command_text,
+    parse_assistant_command,
+    unavailable_selection_turn,
+)
+
+ANATOMY = "lms-course/" + "a" * 64
+PHYSIOLOGY = "lms-course/" + "b" * 64
+PHARMACOLOGY = "course/" + "c" * 64
+
+
+@dataclass(frozen=True)
+class Offered:
+    ref: str
+    title: str
+    course_refs: tuple[str, ...] = ()
+    chapter_count: int = 3
+
+
+OFFERED = (
+    Offered(ANATOMY, "علم التشريح", (ANATOMY,)),
+    Offered(PHYSIOLOGY, "Physiology", (PHYSIOLOGY,)),
+    Offered(PHARMACOLOGY, "Pharmacology", (PHARMACOLOGY,)),
+)
+MENU = tuple(CourseMenuEntry(course.ref, course.title) for course in OFFERED)
+
+
+# ---------------------------------------------------------------------------
+# Parsing
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("/مواد", AssistantCommand("list")),
+    ("  /المواد  ", AssistantCommand("list")),
+    ("/courses", AssistantCommand("list")),
+    ("/COURSES", AssistantCommand("list")),
+    ("／مواد", AssistantCommand("list")),  # full-width slash (NFKC)
+    ("/مادة 2", AssistantCommand("select", (2,))),
+    ("/ماده 2", AssistantCommand("select", (2,))),
+    ("/مادة2", AssistantCommand("select", (2,))),
+    ("/مادة ٢", AssistantCommand("select", (2,))),  # Arabic-Indic digit
+    ("/مادة ۳", AssistantCommand("select", (3,))),  # Persian digit
+    ("/course 1 3", AssistantCommand("select", (1, 3))),
+    ("/مادة ١، ٣", AssistantCommand("select", (1, 3))),
+    ("/مادة 1,3,1", AssistantCommand("select", (1, 3))),
+    ("/مادة", AssistantCommand("select", ())),
+    ("/مادة كيمياء", AssistantCommand("select", ())),
+    ("2", AssistantCommand("select", (2,), bare=True)),
+    ("١ ٣", AssistantCommand("select", (1, 3), bare=True)),
+    ("‏٢‏", AssistantCommand("select", (2,), bare=True)),  # RTL marks around a digit
+    ("/مادتي", AssistantCommand("show")),
+    ("/مادتى", AssistantCommand("show")),  # alef maqsura
+    ("/موادي", AssistantCommand("show")),
+    ("/mycourses", AssistantCommand("show")),
+    ("/الغاء", AssistantCommand("clear")),
+    ("/إلغاء", AssistantCommand("clear")),  # hamza
+    ("/الـغاء", AssistantCommand("clear")),  # tatweel
+    ("/clear", AssistantCommand("clear")),
+])
+def test_every_spelling_of_a_command_parses(text: str, expected: AssistantCommand) -> None:
+    assert parse_assistant_command(text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "What relieves congestion in heart failure?",
+    "ما هي أعراض قصور القلب؟",
+    "/help",
+    "/مواد كتير",  # extra words after a list command: a question
+    "/clear everything",
+    "123",  # three digits: not a menu number
+    "1 2 3 4 5 6 7 8 9",  # more than eight numbers
+    "2 + 2",
+    "",
+    "   ",
+])
+def test_anything_else_is_a_question(text: str) -> None:
+    assert parse_assistant_command(text) is None
+
+
+def test_normalization_folds_digits_letters_case_and_spacing() -> None:
+    assert normalize_command_text("  /إلغاء   ١٢ ") == "/الغاء 12"
+    assert normalize_command_text("/COURSES") == "/courses"
+
+
+def test_the_answer_reason_is_the_one_the_job_ledger_stores() -> None:
+    assert commands.ASSISTANT_COMMAND_ANSWER_REASON == ASSISTANT_TURN_ANSWER_REASON == "assistant_command"
+
+
+def test_the_selection_bounds_restate_the_native_selection_bounds() -> None:
+    from scr.stores.library import management
+
+    assert commands.MAX_SELECTED_COURSE_REFS == native_library._MAX_SELECTION_COURSES == management.WHOLE_COURSE_MAX_COURSE_REFS
+    assert commands.MAX_SELECTED_CHAPTERS == native_library._MAX_SELECTION_ITEMS == management.WHOLE_COURSE_MAX_CHAPTERS
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+
+def test_list_numbers_the_offered_courses_and_snapshots_the_menu() -> None:
+    turn = execute_assistant_command(AssistantCommand("list"), CourseSelectionState(), OFFERED)
+    assert "1. علم التشريح" in turn.text and "2. Physiology" in turn.text and "3. Pharmacology" in turn.text
+    assert turn.state == CourseSelectionState(menu=MENU)
+    assert turn.clear_library_binding is False
+
+
+def test_list_marks_the_chosen_courses() -> None:
+    state = CourseSelectionState(menu=MENU, selected=(PHYSIOLOGY,))
+    turn = execute_assistant_command(AssistantCommand("list"), state, OFFERED)
+    assert "2. Physiology  ✓" in turn.text and "1. علم التشريح\n" in turn.text
+    assert turn.state.selected == (PHYSIOLOGY,)
+
+
+def test_list_with_nothing_offered_says_so_and_releases_a_choice() -> None:
+    state = CourseSelectionState(menu=MENU, selected=(ANATOMY,))
+    turn = execute_assistant_command(AssistantCommand("list"), state, ())
+    assert commands._NO_COURSES in turn.text
+    assert "علم التشريح" in turn.text  # the withdrawn course is named
+    assert turn.state == CourseSelectionState()
+    assert turn.clear_library_binding is True
+
+
+def test_select_by_number_replaces_the_choice_from_the_snapshot() -> None:
+    state = CourseSelectionState(menu=MENU, selected=(ANATOMY,))
+    turn = execute_assistant_command(AssistantCommand("select", (2, 3)), state, OFFERED)
+    assert turn.state == CourseSelectionState(menu=MENU, selected=(PHYSIOLOGY, PHARMACOLOGY))
+    assert "• Physiology" in turn.text and "• Pharmacology" in turn.text and commands._ASK in turn.text
+    assert turn.clear_library_binding is False
+
+
+def test_numbers_follow_the_snapshot_not_the_current_catalogue_order() -> None:
+    # The library now lists a new course first; "2" still means the second
+    # line the student read.
+    reordered = (Offered("lms-course/" + "0" * 64, "Anatomy II"), *OFFERED)
+    turn = execute_assistant_command(AssistantCommand("select", (2,)), CourseSelectionState(menu=MENU), reordered)
+    assert turn.state.selected == (PHYSIOLOGY,)
+
+
+def test_select_needs_a_menu_numbers_in_range_and_offered_courses() -> None:
+    assert execute_assistant_command(AssistantCommand("select", (1,)), CourseSelectionState(), OFFERED).text == commands._NEED_MENU
+    usage = execute_assistant_command(AssistantCommand("select", ()), CourseSelectionState(menu=MENU), OFFERED)
+    assert usage.text == commands._USAGE and usage.state is None
+    out = execute_assistant_command(AssistantCommand("select", (4, 9)), CourseSelectionState(menu=MENU), OFFERED)
+    assert "4، 9" in out.text and out.state is None
+    gone = execute_assistant_command(AssistantCommand("select", (1,)), CourseSelectionState(menu=MENU), OFFERED[1:])
+    assert "علم التشريح" in gone.text and gone.state is None
+
+
+def test_select_refuses_more_than_one_selection_can_hold() -> None:
+    wide = tuple(Offered(f"course/{index}", f"C{index}", (f"course/{index}",), 30) for index in range(3))
+    menu = tuple(CourseMenuEntry(course.ref, course.title) for course in wide)
+    turn = execute_assistant_command(AssistantCommand("select", (1, 2)), CourseSelectionState(menu=menu), wide)
+    assert "50" in turn.text and turn.state is None
+    many = tuple(Offered(f"course/{index}", f"C{index}", (f"course/{index}a", f"course/{index}b"), 1) for index in range(5))
+    menu = tuple(CourseMenuEntry(course.ref, course.title) for course in many)
+    turn = execute_assistant_command(AssistantCommand("select", (1, 2, 3, 4, 5)), CourseSelectionState(menu=menu), many)
+    assert turn.state is None and "8" in turn.text
+
+
+def test_show_lists_the_choice_or_says_there_is_none() -> None:
+    none = execute_assistant_command(AssistantCommand("show"), CourseSelectionState(menu=MENU), OFFERED)
+    assert none.text == commands._SHOW_NONE
+    some = execute_assistant_command(AssistantCommand("show"), CourseSelectionState(menu=MENU, selected=(ANATOMY,)), OFFERED)
+    assert "• علم التشريح" in some.text and some.clear_library_binding is False
+
+
+def test_clear_drops_the_choice_keeps_the_menu_and_releases_the_binding() -> None:
+    turn = execute_assistant_command(AssistantCommand("clear"), CourseSelectionState(menu=MENU, selected=(ANATOMY,)), OFFERED)
+    assert turn.text == commands._CLEARED
+    assert turn.state == CourseSelectionState(menu=MENU)
+    assert turn.clear_library_binding is True
+    nothing = execute_assistant_command(AssistantCommand("clear"), CourseSelectionState(), OFFERED)
+    assert nothing.text == commands._CLEARED_NOTHING and nothing.clear_library_binding is True
+
+
+def test_every_command_drops_a_withdrawn_course_and_names_it() -> None:
+    state = CourseSelectionState(menu=MENU, selected=(ANATOMY, PHYSIOLOGY))
+    turn = execute_assistant_command(AssistantCommand("show"), state, OFFERED[1:])
+    assert "«علم التشريح»" in turn.text
+    assert turn.state.selected == (PHYSIOLOGY,)
+    assert turn.clear_library_binding is False
+    last = execute_assistant_command(AssistantCommand("show"), CourseSelectionState(menu=MENU, selected=(ANATOMY,)), OFFERED[1:])
+    assert last.state.selected == () and last.clear_library_binding is True
+
+
+def test_a_question_whose_course_was_withdrawn_is_not_answered() -> None:
+    state = CourseSelectionState(menu=MENU, selected=(ANATOMY, PHYSIOLOGY))
+    turn = unavailable_selection_turn(state, dropped_refs=(ANATOMY,), over_limit=False)
+    assert "«علم التشريح»" in turn.text and "• Physiology" in turn.text and commands._RESEND in turn.text
+    assert turn.state.selected == (PHYSIOLOGY,) and turn.clear_library_binding is False
+    alone = unavailable_selection_turn(CourseSelectionState(menu=MENU, selected=(ANATOMY,)), dropped_refs=(ANATOMY,), over_limit=False)
+    assert commands._DROPPED_ALL in alone.text and alone.state.selected == () and alone.clear_library_binding is True
+    large = unavailable_selection_turn(state, dropped_refs=(), over_limit=True)
+    assert large.text == commands._SELECTION_TOO_LARGE and large.state is None
