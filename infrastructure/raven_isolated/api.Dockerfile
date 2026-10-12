@@ -26,6 +26,12 @@ COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
 # root-owned, so its reports go to RAVEN_LMS_SYNC_REPORT_DIR: a 0700 directory
 # owned by appuser that a fresh named volume mounted on it inherits.
 COPY --chown=appuser:appuser tools/lms_sync /app/tools/lms_sync
+# M13 F4: the stuck-answer operator tool, run in the dispatcher's container:
+# `docker compose -f infrastructure/raven_isolated/api.compose.yml exec
+# rag-chat-native-dispatcher python -m tools.chat_jobs list-uncertain`
+# (production: `dc exec dispatcher ...`, RUNBOOK §12).
+# It imports scr/ and itself only, and writes nothing to disk.
+COPY --chown=appuser:appuser tools/chat_jobs /app/tools/chat_jobs
 RUN install -d -m 0700 -o appuser -g appuser /var/lib/raven-lms-sync
 
 USER 10001

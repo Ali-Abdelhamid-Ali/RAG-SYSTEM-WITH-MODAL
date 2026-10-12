@@ -51,6 +51,51 @@ FAILURE_NOTICE_WINDOW_SECONDS = 3_600
 FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS = frozenset(
     {"stale_source", "delivery_source_gone", "native_source_stale", "cancelled"}
 )
+#: The least time an answer must have been ``uncertain`` before an operator may
+#: fail it (M13 F4, ``python -m tools.chat_jobs``).  No worker claims an
+#: uncertain job, so none moves it on its own (only the owner's
+#: ``cancel_uncertain_answer`` does); the floor keeps the operator well clear
+#: of a transition into ``uncertain`` that has only just happened.
+OPERATOR_UNCERTAIN_MIN_AGE_SECONDS = 600
+
+
+@dataclass(frozen=True)
+class UncertainAnswerJob:
+    """One ``uncertain`` native answer, as the operator tool lists it.
+
+    It carries identifiers and times only -- never the question, the owner
+    or any answer text.  ``site`` and ``channel_id`` are for the caller to
+    pseudonymise; ``waiting_jobs`` counts the later answers of the same
+    thread that the claim barrier holds back behind this one.
+    """
+
+    job_id: UUID
+    site: str
+    channel_id: str
+    failure_kind: str | None
+    accepted_at: datetime
+    uncertain_since: datetime
+    waiting_jobs: int
+
+
+@dataclass(frozen=True)
+class UncertainResolution:
+    """What ``resolve_uncertain_answer_by_operator`` did.
+
+    ``outcome`` is one of ``resolved`` (the job is ``failed``),
+    ``answer_recovered`` (an intact durable answer was found, and the job is
+    ``answered`` for the dispatcher to deliver), ``not_found``,
+    ``not_uncertain`` or ``too_recent``; only the first two wrote anything.
+    ``notice_due`` says whether the dispatcher's failure-notice claim can
+    pick a ``resolved`` job up (a ``failure_kind`` outside the excluded set,
+    a question digest, and no reply bound yet).
+    """
+
+    outcome: str
+    job_id: UUID
+    failure_kind: str | None = None
+    uncertain_since: datetime | None = None
+    notice_due: bool = False
 
 
 #: ``rag_chat_jobs.answer_reason`` of a reply the dispatcher writes itself for
@@ -1736,6 +1781,148 @@ class RagChatJobRepository:
         job.completed_at = current
         job.updated_at = current
         return True
+
+    def list_uncertain_answers(self, *, limit: int = 100) -> list[UncertainAnswerJob]:
+        """Every ``uncertain`` native answer, oldest first, with no student text.
+
+        Read-only.  ``uncertain_since`` is ``updated_at``: both transitions
+        into ``uncertain`` (``mark_ambiguous_failure`` and
+        ``quarantine_expired_generations``) stamp it, and nothing writes an
+        uncertain row again except a transition out of it.
+        """
+
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
+            raise ValueError("limit must be between 1 and 1000")
+        later = aliased(RagChatJob)
+        waiting = (
+            select(func.count())
+            .select_from(later)
+            .where(
+                later.kind == "answer",
+                later.owner_user_id == RagChatJob.owner_user_id,
+                later.site == RagChatJob.site,
+                later.channel_id == RagChatJob.channel_id,
+                later.chat_id.is_(None),
+                later.state == "pending",
+                or_(
+                    later.accepted_at > RagChatJob.accepted_at,
+                    and_(later.accepted_at == RagChatJob.accepted_at, later.id > RagChatJob.id),
+                ),
+            )
+            .correlate(RagChatJob)
+            .scalar_subquery()
+        )
+        rows = self._session.execute(
+            select(
+                RagChatJob.id,
+                RagChatJob.site,
+                RagChatJob.channel_id,
+                RagChatJob.failure_kind,
+                RagChatJob.accepted_at,
+                RagChatJob.updated_at,
+                waiting,
+            )
+            .where(RagChatJob.kind == "answer", RagChatJob.chat_id.is_(None), RagChatJob.state == "uncertain")
+            .order_by(RagChatJob.updated_at.asc(), RagChatJob.id.asc())
+            .limit(limit)
+        )
+        return [
+            UncertainAnswerJob(
+                job_id=row[0],
+                site=row[1],
+                channel_id=row[2],
+                failure_kind=row[3],
+                accepted_at=normalize_utc(row[4]),
+                uncertain_since=normalize_utc(row[5]),
+                waiting_jobs=int(row[6] or 0),
+            )
+            for row in rows
+        ]
+
+    def resolve_uncertain_answer_by_operator(
+        self,
+        *,
+        job_id: UUID,
+        min_age_seconds: float = OPERATOR_UNCERTAIN_MIN_AGE_SECONDS,
+        now: datetime | None = None,
+    ) -> UncertainResolution:
+        """Fail one stale ``uncertain`` native answer so its thread moves again.
+
+        The same terminal shape as ``fail_generation_terminal`` and
+        ``cancel_uncertain_answer``: ``failed``, no lease, ``completed_at``
+        now.  The recorded ``failure_kind`` is kept (it is the real reason,
+        and it chooses the notice text), ``available_at`` becomes now so the
+        dispatcher's failure-notice claim takes it inside its window, and the
+        lease fence moves so any worker that still holds an older fence loses
+        it.  The row is locked first, and it must still be ``uncertain``, have
+        been so for at least ``min_age_seconds`` (never below
+        ``OPERATOR_UNCERTAIN_MIN_AGE_SECONDS``).
+
+        A job that does hold durable answer text whose digest verifies is not
+        failed: the persisted-answer reconciler runs only for a job a worker
+        has leased, and an ``uncertain`` job is never leased, so nobody else
+        would ever deliver it.  It gets the reconciler's own transition here
+        (``answered``, no lease, ``failure_kind`` cleared), plus a new fence
+        and ``available_at`` now, so the dispatcher's delivery claim takes it
+        (outcome ``answer_recovered``).  Text whose digest does not verify is
+        never delivered by anyone, so that job is failed like any other.
+        Nothing else is touched: no model call, no regeneration.
+        """
+
+        validate_uuid(job_id, "job_id")
+        if (
+            isinstance(min_age_seconds, bool)
+            or not isinstance(min_age_seconds, (int, float))
+            or not OPERATOR_UNCERTAIN_MIN_AGE_SECONDS <= min_age_seconds <= 30 * 86_400
+        ):
+            raise ValueError(
+                f"min_age_seconds must be between {OPERATOR_UNCERTAIN_MIN_AGE_SECONDS} and {30 * 86_400}"
+            )
+        current = _now(now)
+        job = self._session.scalar(
+            select(RagChatJob)
+            .where(RagChatJob.id == job_id, RagChatJob.kind == "answer", RagChatJob.chat_id.is_(None))
+            .with_for_update()
+        )
+        if job is None:
+            return UncertainResolution(outcome="not_found", job_id=job_id)
+        since = normalize_utc(job.updated_at)
+        if job.state != "uncertain":
+            return UncertainResolution(outcome="not_uncertain", job_id=job_id, failure_kind=job.failure_kind)
+        if normalize_utc(current) - since < timedelta(seconds=min_age_seconds):
+            return UncertainResolution(
+                outcome="too_recent", job_id=job_id, failure_kind=job.failure_kind, uncertain_since=since
+            )
+        if self.load_native_answer_for_delivery(job_id=job_id) is not None:
+            recorded_kind = job.failure_kind
+            # ``reconcile_native_persisted_answer``'s transition, unfenced
+            # because no lease exists to fence against.
+            job.state = "answered"
+            job.lease_fence += 1
+            job.lease_expires_at = None
+            job.failure_kind = None
+            job.available_at = current
+            job.updated_at = current
+            return UncertainResolution(
+                outcome="answer_recovered", job_id=job_id, failure_kind=recorded_kind, uncertain_since=since
+            )
+        job.state = "failed"
+        job.lease_fence += 1
+        job.lease_expires_at = None
+        job.completed_at = current
+        job.available_at = current
+        job.updated_at = current
+        notice_due = bool(
+            job.failure_kind
+            and job.failure_kind not in FAILURE_NOTICE_EXCLUDED_FAILURE_KINDS
+            and job.question is not None
+            and job.question_digest is not None
+            and job.raven_reply_message_id is None
+        )
+        return UncertainResolution(
+            outcome="resolved", job_id=job_id, failure_kind=job.failure_kind, uncertain_since=since,
+            notice_due=notice_due,
+        )
 
     def reschedule_pre_dispatch(
         self,

@@ -1483,3 +1483,236 @@ def test_a_summary_with_nothing_to_compact_completes_without_writing_state(migra
         assert (job.state, job.generation_started_at) == ("delivered", None)
         state = ChatMemoryRepository(session).get_native_conversation_state(access=access, site=site, channel_id=channel)
         assert state is not None and state.summary is None and state.summary_watermark_message_id is None
+
+
+# ---------------------------------------------------------------------------
+# M13 F4: an operator resolves a stale ``uncertain`` answer
+# ---------------------------------------------------------------------------
+
+
+def _accept_in_thread(repository, *, access, job_id, site, channel_id):
+    question = f"Synthetic question {job_id.hex}"
+    repository.accept_native_answer_in_transaction(
+        access=access, job_id=job_id, site=site, channel_id=channel_id,
+        question_message_id=f"source-{job_id.hex}", source_revision=0, question=question,
+        question_digest=sha256(question.encode()).hexdigest(), raven_reply_message_id=None,
+        global_queue_limit=100, owner_queue_limit=100,
+    )
+
+
+def _make_uncertain(repository, *, job_id, now, failure_kind="invalid_model_answer"):
+    claim = repository.claim_next_generation(lease_seconds=30, now=now, native_only=True)
+    assert claim is not None and claim.id == job_id
+    repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence, now=now)
+    repository.mark_ambiguous_failure(job_id=job_id, lease_fence=claim.lease_fence, failure_kind=failure_kind, now=now)
+    return claim
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_operator_resolves_only_a_stale_uncertain_answer_and_the_thread_moves_with_a_notice(
+    migrated_native_schema,
+) -> None:
+    from scr.DB.crud.jobs import OPERATOR_UNCERTAIN_MIN_AGE_SECONDS, UncertainAnswerJob
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+    from scr.integrations.raven_job_contract import FAILURE_NOTICE_GENERAL, failure_notice_text
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    site, channel = "synthetic-operator.test", "thread-operator"
+    stuck_id, waiting_id = uuid4(), uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_in_thread(repository, access=access, job_id=stuck_id, site=site, channel_id=channel)
+        _accept_in_thread(repository, access=access, job_id=waiting_id, site=site, channel_id=channel)
+        t0 = (utc_now() + timedelta(seconds=1)).replace(microsecond=0)
+        claim = _make_uncertain(repository, job_id=stuck_id, now=t0)
+        # The barrier: the later question of the thread waits behind it.
+        assert repository.claim_next_generation(lease_seconds=30, now=t0 + timedelta(hours=1), native_only=True) is None
+        listed = [row for row in repository.list_uncertain_answers() if row.job_id == stuck_id]
+        assert len(listed) == 1 and isinstance(listed[0], UncertainAnswerJob)
+        assert (listed[0].site, listed[0].channel_id, listed[0].failure_kind, listed[0].waiting_jobs) == (
+            site, channel, "invalid_model_answer", 1,
+        )
+        assert listed[0].uncertain_since == t0.replace(tzinfo=UTC)
+        assert waiting_id not in {row.job_id for row in repository.list_uncertain_answers()}
+
+        # Too young (a worker may only just have written it): nothing changes.
+        early = t0 + timedelta(seconds=OPERATOR_UNCERTAIN_MIN_AGE_SECONDS - 1)
+        refused = repository.resolve_uncertain_answer_by_operator(job_id=stuck_id, now=early)
+        assert (refused.outcome, refused.notice_due) == ("too_recent", False)
+        # A longer floor is honoured; a shorter one is never accepted.
+        assert repository.resolve_uncertain_answer_by_operator(
+            job_id=stuck_id, min_age_seconds=3_600, now=t0 + timedelta(seconds=OPERATOR_UNCERTAIN_MIN_AGE_SECONDS),
+        ).outcome == "too_recent"
+        for bad in (0, OPERATOR_UNCERTAIN_MIN_AGE_SECONDS - 1, True, "600"):
+            with pytest.raises(ValueError, match="min_age_seconds"):
+                repository.resolve_uncertain_answer_by_operator(job_id=stuck_id, min_age_seconds=bad, now=early)
+        assert session.get(RagChatJob, stuck_id).state == "uncertain"
+        assert repository.resolve_uncertain_answer_by_operator(job_id=uuid4(), now=early).outcome == "not_found"
+
+        resolved_at = t0 + timedelta(seconds=OPERATOR_UNCERTAIN_MIN_AGE_SECONDS)
+        resolved = repository.resolve_uncertain_answer_by_operator(job_id=stuck_id, now=resolved_at)
+        assert (resolved.outcome, resolved.failure_kind, resolved.notice_due) == ("resolved", "invalid_model_answer", True)
+        assert repository.resolve_uncertain_answer_by_operator(
+            job_id=stuck_id, now=resolved_at + timedelta(seconds=1),
+        ).outcome == "not_uncertain"
+        assert stuck_id not in {row.job_id for row in repository.list_uncertain_answers()}
+
+        # The dispatcher's existing notice claim takes it, with the general
+        # Arabic notice, and the next question of the thread is claimed.
+        notice = repository.claim_next_failure_notice(lease_seconds=30, now=resolved_at + timedelta(seconds=1))
+        assert notice is not None and notice.id == stuck_id and notice.lease_fence == claim.lease_fence + 2
+        assert failure_notice_text(notice.failure_kind) == FAILURE_NOTICE_GENERAL
+        following = repository.claim_next_generation(
+            lease_seconds=30, now=resolved_at + timedelta(seconds=1), native_only=True,
+        )
+        assert following is not None and following.id == waiting_id
+        session.commit()
+
+    with Session(migrated_native_schema) as session:
+        job = session.get(RagChatJob, stuck_id)
+        assert (job.state, job.failure_kind, job.completed_at, job.available_at, job.answer_content) == (
+            "failed", "invalid_model_answer", resolved_at, resolved_at, None,
+        )
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_uncertain_answer_with_intact_durable_text_is_released_for_delivery(migrated_native_schema) -> None:
+    """No worker ever leases an ``uncertain`` job, so the persisted-answer
+    reconciler never runs for it: the operator's transition delivers it."""
+
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    site, channel = "synthetic-operator.test", f"thread-{uuid4().hex}"
+    job_id, waiting_id = uuid4(), uuid4()
+    answer = "Synthetic durable answer"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_in_thread(repository, access=access, job_id=job_id, site=site, channel_id=channel)
+        _accept_in_thread(repository, access=access, job_id=waiting_id, site=site, channel_id=channel)
+        t0 = (utc_now() + timedelta(seconds=1)).replace(microsecond=0)
+        claim = _make_uncertain(repository, job_id=job_id, now=t0, failure_kind="generation_lease_expired")
+        row = session.get(RagChatJob, job_id)
+        row.answer_content = answer
+        row.answer_content_digest = sha256(answer.encode()).hexdigest()
+        row.updated_at = t0
+        session.flush()
+        # The age floor holds here too.
+        assert repository.resolve_uncertain_answer_by_operator(
+            job_id=job_id, now=t0 + timedelta(seconds=599),
+        ).outcome == "too_recent"
+        later = t0 + timedelta(days=1)
+        result = repository.resolve_uncertain_answer_by_operator(job_id=job_id, now=later)
+        assert (result.outcome, result.failure_kind, result.notice_due) == (
+            "answer_recovered", "generation_lease_expired", False,
+        )
+        job = session.get(RagChatJob, job_id)
+        assert (job.state, job.failure_kind, job.lease_expires_at, job.completed_at, job.lease_fence) == (
+            "answered", None, None, None, claim.lease_fence + 1,
+        )
+        # Never a failure notice; the delivery claim takes the same text.
+        assert repository.claim_next_failure_notice(lease_seconds=30, now=later) is None
+        delivery = repository.claim_next_delivery(lease_seconds=30, now=later, native_only=True)
+        assert delivery is not None and delivery.id == job_id
+        assert repository.load_native_answer_for_delivery(job_id=job_id, lease_fence=delivery.lease_fence) == answer
+        # The thread still waits for the callback-confirmed receipt, as usual.
+        assert repository.claim_next_generation(lease_seconds=30, now=later, native_only=True) is None
+        session.rollback()
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_uncertain_answer_with_a_broken_digest_is_failed_not_delivered(migrated_native_schema) -> None:
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_in_thread(repository, access=access, job_id=job_id, site="synthetic-operator.test",
+                          channel_id=f"thread-{job_id.hex}")
+        t0 = utc_now() + timedelta(seconds=1)
+        _make_uncertain(repository, job_id=job_id, now=t0)
+        row = session.get(RagChatJob, job_id)
+        row.answer_content = "Synthetic durable answer"
+        row.answer_content_digest = "0" * 64
+        row.updated_at = t0
+        session.flush()
+        later = t0 + timedelta(days=1)
+        result = repository.resolve_uncertain_answer_by_operator(job_id=job_id, now=later)
+        assert (result.outcome, result.notice_due) == ("resolved", True)
+        assert session.get(RagChatJob, job_id).state == "failed"
+        assert repository.claim_next_delivery(lease_seconds=30, now=later, native_only=True) is None
+        session.rollback()
+
+
+@pytest.mark.non_rag_mariadb
+def test_an_operator_resolves_a_quarantined_expired_generation_and_the_old_fence_is_dead(
+    migrated_native_schema,
+) -> None:
+    """The second way into ``uncertain``: a worker's generation lease ran out
+    while it may still hold the old fence.  After the resolve, nothing that
+    worker sends can persist an answer or move the job again."""
+
+    from scr.DB.crud.jobs import JobLeaseLost
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_in_thread(repository, access=access, job_id=job_id, site="synthetic-operator.test",
+                          channel_id=f"thread-{job_id.hex}")
+        t0 = (utc_now() + timedelta(seconds=1)).replace(microsecond=0)
+        claim = repository.claim_next_generation(lease_seconds=30, now=t0, native_only=True)
+        assert claim is not None and claim.id == job_id
+        repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence, now=t0)
+        expired = t0 + timedelta(seconds=60)
+        assert repository.quarantine_expired_generations(now=expired) >= 1
+        job = session.get(RagChatJob, job_id)
+        assert (job.state, job.failure_kind) == ("uncertain", "generation_lease_expired")
+        assert job_id in {row.job_id for row in repository.list_uncertain_answers()}
+
+        resolved_at = expired + timedelta(minutes=10)
+        result = repository.resolve_uncertain_answer_by_operator(job_id=job_id, now=resolved_at)
+        assert (result.outcome, result.failure_kind, result.notice_due) == (
+            "resolved", "generation_lease_expired", True,
+        )
+        with pytest.raises(JobLeaseLost):
+            repository.persist_native_answer_if_fenced(
+                job_id=job_id, lease_fence=claim.lease_fence, access=access,
+                content="Synthetic late answer", answer_decision=_model_decision(),
+            )
+        with pytest.raises(JobLeaseLost):
+            repository.mark_ambiguous_failure(
+                job_id=job_id, lease_fence=claim.lease_fence, failure_kind="invalid_model_answer",
+                now=resolved_at,
+            )
+        job = session.get(RagChatJob, job_id)
+        assert (job.state, job.failure_kind, job.answer_content) == ("failed", "generation_lease_expired", None)
+        session.rollback()
+
+
+@pytest.mark.non_rag_mariadb
+def test_a_resolved_answer_with_a_bound_reply_owes_no_notice(migrated_native_schema) -> None:
+    from scr.DB.models import RagChatJob
+    from scr.DB.models.base import utc_now
+
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        _accept_in_thread(repository, access=access, job_id=job_id, site="synthetic-operator.test",
+                          channel_id=f"thread-{job_id.hex}")
+        t0 = utc_now() + timedelta(seconds=1)
+        _make_uncertain(repository, job_id=job_id, now=t0)
+        session.get(RagChatJob, job_id).raven_reply_message_id = f"reply-{job_id.hex}"
+        session.flush()
+        later = t0 + timedelta(minutes=11)
+        result = repository.resolve_uncertain_answer_by_operator(job_id=job_id, now=later)
+        assert (result.outcome, result.notice_due) == ("resolved", False)
+        assert repository.claim_next_failure_notice(lease_seconds=30, now=later) is None
+        session.rollback()

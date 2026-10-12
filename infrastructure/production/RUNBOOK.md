@@ -613,3 +613,24 @@ dc config --quiet && library_gate_ready && dc up -d api library-worker
 محدش هيعمله). الـchat والمكتبة بيكمّلوا عادي، واللي اتعمله index قبل كده بيفضل موجود (الإيقاف مش بيمسح حاجة).
 عشان توقف الإشعارات من ناحية الـbench كمان: `bench --site <site> set-config raven_chat_bridge_lms_sync_principal ''`.
 الرجوع: نفس 11.2 بـ`true`.
+
+## 12. سؤال واقف (`uncertain`): `tools/chat_jobs`
+
+لو نداء الموديل لإجابة خلص بشكل مش مفهوم (timeout بعد الإرسال، أو worker وقع وهو بيولّد)، الـjob بيتحط
+`uncertain` وما بيتعادش توليده أبدًا (عشان ما يتدفعش مرتين)، وكل سؤال بعده في نفس الـthread بيفضل مستني وراه.
+الأداة `tools/chat_jobs` (جوه الـimage من M13، جنب `tools/lms_sync`) بتطلّعهم وبتفكّهم، من جوه الـdispatcher عشان
+تاخد نفس إعدادات قاعدة البيانات:
+
+```bash
+dc exec dispatcher python -m tools.chat_jobs list-uncertain              # قراءة بس: ids وpseudonym للـthread وأعمار، من غير أي نص للطالب
+dc exec dispatcher python -m tools.chat_jobs list-uncertain --limit 500  # الافتراضي 100؛ لو فيه أكتر بيقول إن القايمة متقصوصة
+dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
+```
+
+- `resolve-uncertain` بيرفض (exit 2، من غير ما يكتب) من غير `--yes`، أو لو الـjob مش `uncertain`، أو بقاله أقل من
+  10 دقايق (`--min-age-minutes` يزوّد الحد بس).
+- عادةً بيقفل الـjob كـ`failed` بنفس الـ`failure_kind`، والـdispatcher بيبعت رسالة الفشل العربية في الساعة الجاية،
+  والسؤال اللي بعده بيتشغّل على طول. **الترتيب مش مضمون**: رسالة الفشل ممكن توصل بعد رد السؤال اللي بعده.
+- لو الـjob ليه إجابة متسجلة سليمة (الـdigest مطابق)، الإجابة نفسها بتتسلّم (`answered`) بدل الفشل، من غير توليد.
+- exit 3: قاعدة البيانات فشلت قبل الـcommit، فما اتغيرش حاجة. exit 4: الـcommit نفسه فشل، فالنتيجة مش معروفة:
+  ما تعيدش الأمر على طول، وشغّل `list-uncertain` تشوف الـjob لسه موجود ولا لأ.
