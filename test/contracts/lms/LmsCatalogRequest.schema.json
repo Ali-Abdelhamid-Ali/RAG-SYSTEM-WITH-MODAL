@@ -29,5 +29,10 @@
     "owner_user_id"
   ],
   "title": "LmsCatalogRequest",
-  "type": "object"
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "owner_user_id equals the signed owner claim and the configured LMS sync principal"
+  ]
 }

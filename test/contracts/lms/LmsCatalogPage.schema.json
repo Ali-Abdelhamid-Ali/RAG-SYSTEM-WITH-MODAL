@@ -2,7 +2,7 @@
   "$defs": {
     "LmsNode": {
       "additionalProperties": false,
-      "description": "One course, chapter or lesson of the LMS tree.\n\n``parent`` is null for a course, the ``LMS Course`` name for a chapter and\nthe ``Course Chapter`` name for a lesson.  ``published`` is the course's\n``published`` flag and is null below a course.  ``education_course`` (the\nEducation ``Course`` linked through ``lms_course``/``custom_lms_course``)\nand ``programs`` (the ``Program`` names of its ``Program Course`` rows)\ndescribe a course only.  ``digest`` is the bridge's SHA-256 over the\nnode's own fields, so an unchanged digest means nothing to re-import.",
+      "description": "One course, chapter or lesson of the LMS tree.\n\n``parent`` is null for a course, the ``LMS Course`` name for a chapter and\nthe ``Course Chapter`` name for a lesson.  ``published`` is the course's\n``published`` flag and is null below a course.  A course with\n``published=False`` is listed only so the API learns it was unpublished:\nthe bridge lists no chapter or lesson below it, and the API never indexes\nit and withdraws what it had indexed from it.  ``education_course`` (the\nEducation ``Course`` linked through ``lms_course``/``custom_lms_course``)\nand ``programs`` (the ``Program`` names of its ``Program Course`` rows)\ndescribe a course only.  ``digest`` is the bridge's SHA-256 over the\nnode's own fields, so an unchanged digest means nothing to re-import.",
       "properties": {
         "digest": {
           "description": "Lowercase SHA-256 hex digest.",
@@ -24,7 +24,7 @@
             {
               "maxLength": 140,
               "minLength": 1,
-              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
               "type": "string"
             },
             {
@@ -51,7 +51,7 @@
         "name": {
           "maxLength": 140,
           "minLength": 1,
-          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
           "title": "Name",
           "type": "string"
         },
@@ -60,7 +60,7 @@
             {
               "maxLength": 140,
               "minLength": 1,
-              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
               "type": "string"
             },
             {
@@ -73,12 +73,13 @@
           "items": {
             "maxLength": 140,
             "minLength": 1,
-            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+            "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
             "type": "string"
           },
           "maxItems": 256,
           "title": "Programs",
-          "type": "array"
+          "type": "array",
+          "uniqueItems": true
         },
         "published": {
           "anyOf": [
@@ -100,7 +101,7 @@
         "title": {
           "maxLength": 512,
           "minLength": 1,
-          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
           "title": "Title",
           "type": "string"
         },
@@ -109,7 +110,7 @@
             {
               "maxLength": 512,
               "minLength": 1,
-              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+              "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
               "type": "string"
             },
             {
@@ -134,11 +135,20 @@
         "programs"
       ],
       "title": "LmsNode",
-      "type": "object"
+      "type": "object",
+      "x-lms-model-only-invariants": [
+        "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+        "every date-time carries an explicit UTC offset; format checking is enabled",
+        "doctype equals the kind's doctype: course -> 'LMS Course', chapter -> 'Course Chapter', lesson -> 'Course Lesson'",
+        "a course has parent null and published true or false",
+        "a chapter or lesson has a non-null parent, published null, education_course null and no programs",
+        "programs repeats no name",
+        "a course with published false is listed only so the API withdraws it; no chapter or lesson below it is listed"
+      ]
     }
   },
   "additionalProperties": false,
-  "description": "One page of ``lms_catalog``; ``next_cursor`` is opaque and null on the last page.",
+  "description": "One page of ``lms_catalog``; ``next_cursor`` is opaque and null on the last page.\n\nAn empty page is always the last one: a cursor with no items would let a\nbridge that never advances keep the API paging forever.",
   "properties": {
     "contract_version": {
       "const": "lms-read-v1",
@@ -151,7 +161,8 @@
       },
       "maxItems": 500,
       "title": "Items",
-      "type": "array"
+      "type": "array",
+      "uniqueItems": true
     },
     "next_cursor": {
       "anyOf": [
@@ -174,5 +185,11 @@
     "next_cursor"
   ],
   "title": "LmsCatalogPage",
-  "type": "object"
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "no two items share (doctype, name)",
+    "next_cursor is null when items is empty: every non-final page advances"
+  ]
 }

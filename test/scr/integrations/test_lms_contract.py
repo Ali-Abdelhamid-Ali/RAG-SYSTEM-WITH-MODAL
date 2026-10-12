@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,7 +30,9 @@ from scr.integrations.lms_contract import (
     LMS_READ_CONTRACT_VERSION,
     MAX_CATALOG_PAGE_ITEMS,
     MAX_LESSON_BODY_BYTES,
+    MAX_CONCURRENT_LMS_SYNCS,
     MAX_LMS_FILE_BYTES,
+    MAX_LMS_FILE_CHUNK_BYTES,
     MAX_LMS_NAME_LENGTH,
     LmsAttachment,
     LmsCatalogPage,
@@ -202,6 +205,24 @@ def test_a_course_chapter_and_lesson_are_accepted_and_timestamps_become_utc():
         {"name": "bad\nname"},
         {"name": "bad\x85name"},
         {"name": "trailing "},
+        {"name": "name\n"},
+        {"digest": DIGEST + "\n"},
+        {"name": "course\u00ad"},
+        {"name": "course\u200b"},
+        {"name": "course\u200c"},
+        {"name": "course\u200d"},
+        {"name": "course\u200e"},
+        {"name": "course\u200f"},
+        {"name": "course\u202a"},
+        {"name": "course\u202e"},
+        {"name": "course\u2060"},
+        {"name": "course\u2064"},
+        {"name": "course\u2066"},
+        {"name": "course\u2069"},
+        {"name": "course\ufeff"},
+        {"title": "Glaucoma \u202e lecture"},
+        {"title_ar": "\u200fطب"},
+        {"education_course": "OPH\u200b-101"},
         {"title": " leading"},
         {"doctype": "Course Lesson"},  # kind course
         {"parent": "somewhere"},
@@ -255,6 +276,7 @@ def test_a_catalog_page_is_bounded_unique_and_versioned():
         {"next_cursor": ""},
         {"next_cursor": "has space"},
         {"next_cursor": "x" * 513},
+        {"next_cursor": "abc"},  # empty page with a cursor: the bridge never advanced
     ):
         with pytest.raises(ValidationError):
             LmsCatalogPage.model_validate({"contract_version": "lms-read-v1", "items": [], "next_cursor": None} | invalid)
@@ -354,7 +376,10 @@ def test_the_identity_extension_is_bounded_and_unique():
     assert LmsIdentityExtension.model_validate({"lms_course_ids": ["a", "b"]}).lms_course_ids == ("a", "b")
     assert LmsIdentityExtension.model_validate({"lms_course_ids": []}).lms_course_ids == ()
     LmsIdentityExtension.model_validate({"lms_course_ids": [f"c{index}" for index in range(512)]})
-    for invalid in (["a", "a"], [f"c{index}" for index in range(513)], ["bad\x00"], [" a"]):
+    for invalid in (
+        ["a", "a"], [f"c{index}" for index in range(513)], ["bad\x00"], [" a"], ["course\u200b"],
+        ["\ufeffcourse"], ["a\u2066b"], ["a\n"],
+    ):
         with pytest.raises(ValidationError):
             LmsIdentityExtension.model_validate({"lms_course_ids": invalid})
     with pytest.raises(ValidationError):
@@ -365,7 +390,7 @@ def test_read_requests_are_signed_as_the_service_principal_only():
     assert LmsCatalogRequest.model_validate({"owner_user_id": PRINCIPAL}).cursor is None
     LmsCatalogRequest.model_validate({"owner_user_id": PRINCIPAL, "cursor": "abc_-.~"})
     LmsLessonContentRequest.model_validate({"owner_user_id": PRINCIPAL, "lesson": "lesson-1"})
-    LmsFileRequest.model_validate({"owner_user_id": PRINCIPAL, "file": "a1b2c3d4e5"})
+    LmsFileRequest.model_validate({"owner_user_id": PRINCIPAL, "file": "a1b2c3d4e5", "offset": 0, "length": 1})
     for owner in ("student@example.edu", "Administrator", "Guest", "raven-lms-sync@service.invalid ", "x@service.invalid", ""):
         with pytest.raises(ValidationError):
             LmsCatalogRequest.model_validate({"owner_user_id": owner})
@@ -382,3 +407,115 @@ def test_a_timestamp_in_another_zone_serializes_as_utc():
         modified=datetime(2026, 10, 12, 12, 30, tzinfo=timezone(timedelta(hours=3))),
     )
     assert json.loads(notice.model_dump_json())["modified"] == "2026-10-12T09:30:00Z"
+
+
+# --- review fixes: what the schema cannot say, how lms_file moves bytes ----
+
+
+@pytest.mark.parametrize(
+    ("pattern", "value"),
+    [
+        (lms_contract._TEXT_PATTERN, "name\n"),
+        (lms_contract._FILE_NAME_PATTERN, "slides.pdf\n"),
+        (lms_contract._SHA256_PATTERN, DIGEST + "\n"),
+        (lms_contract.LMS_SYNC_PRINCIPAL_PATTERN, PRINCIPAL + "\n"),
+    ],
+)
+def test_a_python_reader_must_fullmatch_the_published_patterns(pattern, value):
+    """Python's ``$`` matches before a final newline; Pydantic and ``re.fullmatch`` do not."""
+
+    assert re.search(pattern, value) is not None  # why re.search is not enough
+    assert re.fullmatch(pattern, value) is None
+    assert re.fullmatch(pattern, value[:-1]) is not None
+
+
+def test_a_trailing_newline_is_refused_by_the_models():
+    with pytest.raises(ValidationError):
+        LmsNode.model_validate(_course(name="ophthalmology-101\n"))
+    with pytest.raises(ValidationError):
+        LmsNode.model_validate(_course(digest=DIGEST + "\n"))
+    with pytest.raises(ValidationError):
+        LmsAttachment.model_validate(_attachment(file_name="slides.pdf\n"))
+
+
+def test_every_schema_lists_the_rules_only_the_models_enforce():
+    schemas = lms_contract_json_schemas()
+    assert set(lms_contract._INVARIANTS) == set(schemas)
+    for name, schema in schemas.items():
+        rules = schema["x-lms-model-only-invariants"]
+        assert rules == [*lms_contract._COMMON_INVARIANTS, *lms_contract._INVARIANTS[name]], name
+        assert any("re.fullmatch" in rule for rule in rules), name
+        assert any("UTC offset" in rule for rule in rules), name
+    assert any("published" in rule for rule in schemas["LmsNode"]["x-lms-model-only-invariants"])
+    assert any("published" in rule for rule in schemas["LmsLessonContent"]["x-lms-model-only-invariants"])
+    assert any("published" in rule for rule in schemas["LmsFileRequest"]["x-lms-model-only-invariants"])
+    assert any("next_cursor is null" in rule for rule in schemas["LmsCatalogPage"]["x-lms-model-only-invariants"])
+
+
+def test_repeatable_lists_are_unique_items_in_the_schema():
+    schemas = lms_contract_json_schemas()
+    assert schemas["LmsNode"]["properties"]["programs"]["uniqueItems"] is True
+    assert schemas["LmsCatalogPage"]["properties"]["items"]["uniqueItems"] is True
+    assert schemas["LmsLessonContent"]["properties"]["attachments"]["uniqueItems"] is True
+    assert schemas["LmsIdentityExtension"]["properties"]["lms_course_ids"]["uniqueItems"] is True
+
+
+@pytest.mark.parametrize("character", ["\u00ad", "\u200b", "\u200d", "\u202e", "\u2060", "\u2068", "\ufeff"])
+def test_invisible_format_characters_are_refused_in_names_titles_and_file_names(character):
+    with pytest.raises(ValidationError):
+        LmsNode.model_validate(_course(name=f"oph{character}101"))
+    with pytest.raises(ValidationError):
+        LmsNode.model_validate(_course(title=f"Oph{character}thalmology"))
+    with pytest.raises(ValidationError):
+        LmsAttachment.model_validate(_attachment(file_name=f"slides{character}.pdf"))
+    with pytest.raises(ValidationError):
+        LmsSyncNotice.model_validate({"doctype": "File", "name": f"x{character}1", "event": "update", "modified": MODIFIED})
+
+
+def test_arabic_text_is_still_accepted():
+    node = LmsNode.model_validate(_course(title="طب العيون", title_ar="الجلوكوما والضغط", name="طب-العيون"))
+    assert node.name == "طب-العيون"
+
+
+def test_lms_file_moves_bounded_chunks_and_one_sync_runs_at_a_time():
+    assert MAX_LMS_FILE_CHUNK_BYTES == 8 * 1024 * 1024 < MAX_LMS_FILE_BYTES
+    assert MAX_CONCURRENT_LMS_SYNCS == 1
+    schema = lms_contract_json_schemas()["LmsFileRequest"]
+    assert schema["properties"]["length"]["maximum"] == MAX_LMS_FILE_CHUNK_BYTES
+    assert schema["properties"]["length"]["minimum"] == 1
+    assert schema["properties"]["offset"]["exclusiveMaximum"] == MAX_LMS_FILE_BYTES
+    assert set(schema["required"]) == {"owner_user_id", "file", "offset", "length"}
+    last = LmsFileRequest.model_validate(
+        {"owner_user_id": PRINCIPAL, "file": "f1", "offset": MAX_LMS_FILE_BYTES - MAX_LMS_FILE_CHUNK_BYTES, "length": MAX_LMS_FILE_CHUNK_BYTES}
+    )
+    assert last.offset + last.length == MAX_LMS_FILE_BYTES
+    docstring = lms_contract.__doc__ or ""
+    assert "download" in docstring and "never base64" in docstring and "File.get_content()" in docstring
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},  # no range at all
+        {"offset": 0},
+        {"length": 1},
+        {"offset": 0, "length": 0},
+        {"offset": 0, "length": MAX_LMS_FILE_CHUNK_BYTES + 1},
+        {"offset": -1, "length": 1},
+        {"offset": MAX_LMS_FILE_BYTES, "length": 1},
+        {"offset": MAX_LMS_FILE_BYTES - 1, "length": 2},
+        {"offset": "0", "length": 1},
+        {"offset": 0, "length": True},
+    ],
+)
+def test_a_malformed_file_range_is_refused(overrides):
+    with pytest.raises(ValidationError):
+        LmsFileRequest.model_validate({"owner_user_id": PRINCIPAL, "file": "f1"} | overrides)
+
+
+def test_the_contract_states_that_drafts_are_never_read():
+    docstring = lms_contract.__doc__ or ""
+    assert "Only published courses are readable" in docstring
+    assert "never reads a draft" in docstring
+    for model in (LmsNode, LmsLessonContentRequest, LmsFileRequest, LmsLessonContent):
+        assert "published" in (model.__doc__ or ""), model.__name__
