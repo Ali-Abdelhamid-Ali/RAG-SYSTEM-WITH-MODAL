@@ -11,6 +11,8 @@ unchanged apart from their exception names.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from math import isfinite
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -63,11 +65,19 @@ _DENSE_COLLECTION_POLICY = "qdrant-v1"
 
 _HYBRID_COLLECTION_POLICY = "hybrid-v1"
 
+# The exact shape of a prompt label: ``S`` and a rank with no leading zero.
+_CITATION_LABEL = re.compile(r"S[1-9][0-9]*\Z")
+
 
 
 @dataclass(frozen=True, slots=True)
 class NativeLibraryCitation:
     """Display-safe durable citation for one delivered Raven answer.
+
+    Only candidates the delivered answer cited become citations; every other
+    retrieved candidate stays recorded for audit and is never displayed.
+    ``label`` is ``S<rank>``, the same label the prompt gave the model and the
+    answer text cites, so a displayed citation is never renumbered.
 
     The DTO intentionally excludes original paths, source URLs, extracted text,
     vector payloads, private-resource identifiers, and score internals.
@@ -137,9 +147,19 @@ class NativeAnswerEvidenceRepository:
 
     def record_native_library_retrieval_results(
         self, *, job_id: UUID, lease_fence: int, question: VerifiedRavenSource,
-        model_run_id: UUID, sources: tuple[object, ...], provider: str = "qdrant",
+        model_run_id: UUID, sources: tuple[object, ...], cited_labels: Sequence[str],
+        provider: str = "qdrant",
     ) -> tuple[RetrievalResult, ...]:
         """Persist exact physical retrieval provenance for a native invocation.
+
+        Every candidate sent to the model is recorded for audit; ``cited``
+        marks only those whose prompt label ``S<rank>`` the delivered answer
+        cited (``cited_labels``).  The argument is required with no default,
+        so a caller that forgets it fails loudly instead of silently recording
+        every candidate as uncited.  Labels are validated before any write: a
+        label that was not sent, is malformed or repeats is a conflict.  The
+        flag is part of the immutable provenance, so a replay that disagrees
+        about it is a conflict too.
 
         A dense score, sparse score, and RRF rank have different meanings.  A
         sparse-only hybrid result therefore leaves ``vector_score`` null; RRF
@@ -149,6 +169,7 @@ class NativeAnswerEvidenceRepository:
         """
         if not sources:
             return ()
+        cited_set = self._validated_cited_labels(cited_labels=cited_labels, sources=sources)
         reference = self._question_reference(question)
         job = self._session.scalar(select(RagChatJob).where(RagChatJob.id == job_id).with_for_update())
         if (
@@ -202,6 +223,7 @@ class NativeAnswerEvidenceRepository:
                 or not self._finite_optional_score(reranker_score)
             ):
                 raise NativeAnswerEvidenceConflict("native library source provenance is invalid")
+            cited = f"S{rank}" in cited_set
             result_id = uuid5(NAMESPACE_URL, f"native-library-result-v2:{job_id}:{model_run_id}:{collection_name}:{point_id}:{rank}")
             key = canonical_raven_provenance_key(
                 record_type="native_library_retrieval",
@@ -244,8 +266,11 @@ class NativeAnswerEvidenceRepository:
                     and actual[19:] == (None, None, None, None)
                     and score_provenance.is_dense
                 )
+                # ``cited`` is compared outside the tuples so the legacy-dense
+                # slice positions above stay exactly what they were.
                 if (
                     row.chat_id is not None
+                    or row.cited != cited
                     or (actual != expected and not legacy_dense)
                     or stored_page_metadata != (page_metadata.pages, page_metadata.source_spans)
                 ):
@@ -267,9 +292,34 @@ class NativeAnswerEvidenceRepository:
                 fused_rank_score=score_provenance.fused_rank_score,
                 score_basis=score_provenance.score_basis,
                 collection_policy_version=score_provenance.collection_policy_version,
+                cited=cited,
             )
             self._session.add(row); rows.append(row)
         return tuple(rows)
+
+    @staticmethod
+    def _validated_cited_labels(*, cited_labels: Sequence[str], sources: tuple[object, ...]) -> frozenset[str]:
+        """Prove the cited labels are a duplicate-free subset of the prompt's.
+
+        A source's own ``label``, when it carries one, must be ``S<rank>``:
+        that proves the label the model saw is the label that will be shown.
+        """
+        if isinstance(cited_labels, (str, bytes)):
+            raise NativeAnswerEvidenceConflict("native library cited labels are invalid")
+        labels = tuple(cited_labels)
+        if (
+            any(not isinstance(label, str) or not _CITATION_LABEL.match(label) for label in labels)
+            or len(set(labels)) != len(labels)
+        ):
+            raise NativeAnswerEvidenceConflict("native library cited labels are invalid")
+        sent = {f"S{rank}" for rank in range(1, len(sources) + 1)}
+        if not set(labels) <= sent:
+            raise NativeAnswerEvidenceConflict("native library cited labels were not sent to the model")
+        for rank, source in enumerate(sources, start=1):
+            label = getattr(source, "label", None)
+            if label is not None and label != f"S{rank}":
+                raise NativeAnswerEvidenceConflict("native library source label does not match its rank")
+        return frozenset(labels)
 
     @staticmethod
     def _finite_optional_score(value: object) -> bool:
@@ -433,7 +483,12 @@ class NativeAnswerEvidenceRepository:
         reference: RavenMessageRef,
         source_revision: int,
     ) -> tuple[NativeLibraryCitation, ...]:
-        """Project only display-safe fields from an already verified job."""
+        """Project only display-safe fields of the cited candidates of a job.
+
+        Uncited candidates stay recorded for audit and are never displayed.
+        The label stays ``S<rank>``: it is never renumbered, so it matches the
+        marker in the delivered answer text.
+        """
 
         rows = self._session.execute(
             select(RetrievalResult.selected_rank, RetrievalResult.rag_library_page,
@@ -448,6 +503,7 @@ class NativeAnswerEvidenceRepository:
                 RetrievalResult.raven_channel_id == reference.channel_id,
                 RetrievalResult.raven_query_message_id == reference.message_id,
                 RetrievalResult.raven_source_revision == source_revision,
+                RetrievalResult.cited.is_(True),
                 # Citation display is a current access surface. Retain durable
                 # provenance for audit, but do not disclose title/page metadata
                 # after private deletion or public withdrawal.

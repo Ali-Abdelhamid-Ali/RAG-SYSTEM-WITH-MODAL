@@ -243,3 +243,50 @@ def test_metadata_projects_service_owned_visual_observation_without_sources(monk
         "outcome": "model", "finish_reason": "stop", "fallback_status": "none",
         "observation_kind": "visual_observation",
     }
+
+
+def _outside_sources(**override) -> NativeAnswerDecision:
+    values = dict(
+        outcome="outside_sources", finish_reason="stop", citation_status="missing",
+        valid_citation_count=0, unknown_citation_count=0, source_count=2, threshold_status="configured",
+        post_processing_status="vector_baseline", query_status="deterministic_baseline",
+        fallback_status="none", prompt_version="raven-native-library-answer-v5",
+    )
+    return NativeAnswerDecision(**(values | override))
+
+
+@pytest.mark.parametrize("decision,terminal", (
+    (_outside_sources(), {"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"}),
+    (
+        _outside_sources(citation_status="not_applicable", source_count=0, fallback_status="no_context",
+                         finish_reason="length"),
+        {"outcome": "outside_sources", "finish_reason": "length", "fallback_status": "no_context"},
+    ),
+))
+def test_metadata_publishes_outside_sources_as_is(monkeypatch, decision, terminal) -> None:
+    """The API is the source of truth (M5.3); only the bridge projects it for the frozen UI."""
+    service = _service(monkeypatch)
+    _WorkerStore.status = SimpleNamespace(
+        id=uuid4(), state="delivered", failure_kind=None,
+        updated_at=datetime(2026, 10, 1, 12, 0, tzinfo=UTC), answer_decision=decision,
+    )
+    status = asyncio.run(service.job_status(owner_user_id="student-a", channel_id="thread-a", question_message_id="source-a"))
+    assert status["terminal"] == terminal
+
+
+@pytest.mark.parametrize("forged", (
+    {"finish_reason": None},
+    {"finish_reason": "provider_debug"},
+    {"fallback_status": "clarification"},
+    {"observation_kind": "visual_observation"},
+))
+def test_metadata_withholds_a_broken_outside_sources_terminal(forged) -> None:
+    from scr.integrations.raven_metadata_service import _public_terminal_answer_metadata
+
+    values = {
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none", "observation_kind": None,
+    }
+    assert _public_terminal_answer_metadata(SimpleNamespace(**values)) == {
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none",
+    }
+    assert _public_terminal_answer_metadata(SimpleNamespace(**(values | forged))) is None

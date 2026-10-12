@@ -74,7 +74,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "id", "chat_id", "retrieval_request_id", "model_run_id", "provider",
         "collection_name", "chunk_id", "selected_rank", "raven_owner_user_id", "raven_site",
         "raven_channel_id", "raven_query_message_id", "raven_provenance_key",
-        "rag_library_pages_json", "rag_library_source_spans_json",
+        "rag_library_pages_json", "rag_library_source_spans_json", "cited",
     },
     "training_examples": {
         "id", "chat_id", "question_message_id", "answer_message_id",
@@ -83,20 +83,15 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "raven_answer_message_id", "raven_provenance_key",
     },
 }
-# Native analytics reads and writes both span columns. Accepting an older
-# head would report ready, then fail the first retrieval read/write.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261012_library_multicourse"
-# ``20261013_library_utc_default`` only repairs RAG-library timestamp defaults
-# and precision. It adds, removes, and renames nothing this contract reads, so
-# a deployment at either head satisfies the same column requirements.
-# ``20261014_local_identity_boundary`` drops the foreign keys from the owned
-# tables into the ERP's ``tab*`` schema and renames five foreign-key indexes.
-# It removes no column, adds none and renames none, so a deployment at this
-# head satisfies exactly the same column requirements as the two below.
+# Native answer evidence reads and writes ``retrieval_results.cited`` (added
+# by ``20261015_retrieval_cited``) as well as both span columns.  Every older
+# head -- ``20261012_library_multicourse``, ``20261013_library_utc_default``
+# and ``20261014_local_identity_boundary`` -- lacks ``cited``, so accepting one
+# would report ready and then fail the first retrieval read or write.  The
+# compatible set is therefore the required head alone.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261015_retrieval_cited"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
-    "20261013_library_utc_default",
-    "20261014_local_identity_boundary",
 })
 
 NATIVE_PERSISTENCE_FLAG = "RAVEN_NATIVE_PERSISTENCE_ENABLED"

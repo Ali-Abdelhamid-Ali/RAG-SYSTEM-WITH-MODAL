@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable
@@ -26,7 +27,9 @@ from uuid import UUID, uuid4
 import httpx
 
 from scr.shared.service_auth import ServicePurpose
+from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
 
+from . import _fakes
 from . import _harness as h
 
 Step = Callable[["JourneyContext"], None]
@@ -603,6 +606,9 @@ def ask_question(ctx: JourneyContext) -> None:
         refused(ctx, jobs(ctx, "/v1/raven/jobs", foreign, owner=h.STUDENT_A, channel=CHANNEL_A), 403, 404)
         refused(ctx, jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_A, CHANNEL_A, ctx.ids["q_a"]),
                           owner=h.STUDENT_A, channel=CHANNEL_A), 404)
+    requests_before = len(ctx.gateway.chat_requests)
+    rerank_before = len(ctx.gateway.rerank_requests)
+    embed_before = len(ctx.gateway.embedding_inputs)
     response = jobs(ctx, "/v1/raven/jobs", payload, owner=h.STUDENT_A, channel=CHANNEL_A)
     accepted = ok(response, 202)
     exact_keys(accepted, {"job_id", "reply_message_id", "status", "source_revision"})
@@ -628,6 +634,15 @@ def ask_question(ctx: JourneyContext) -> None:
     ctx.ids["reply_a"] = str(delivered["reply_message_id"])
     ctx.ids["reply_text_a"] = delivered["reply"]
     if ctx.library:
+        # The labels of the sources actually sent in A's answer prompt.  B's
+        # plain-chat job and the title/summary completions carry none.
+        labelled = [
+            _fakes.source_labels(request.get("messages") or [])
+            for request in ctx.gateway.chat_requests[requests_before:]
+        ]
+        labelled = [labels for labels in labelled if labels]
+        assert len(labelled) == 1, f"expected exactly one labelled answer prompt, saw {len(labelled)}"
+        ctx.ids["sent_labels_a"] = sorted(set(labelled[0]), key=lambda label: int(label[1:]))
         # The prompt actually sent to the model held only authorized evidence.
         prompt = json.dumps([r for r in ctx.gateway.chat_requests if r.get("request_id")], ensure_ascii=False)
         assert "BRAVO-SEVEN" not in prompt, "student B's private note reached A's model prompt"
@@ -649,6 +664,15 @@ def ask_question(ctx: JourneyContext) -> None:
         if published:
             assert "Diuretics relieve congestion and breathlessness" in prompt, \
                 "the published public guideline in the selected chapter never reached the prompt"
+        # M9.7 (MVP-2.3), on the wire: the reranker scores the student's bare
+        # question, while the search embedding keeps its ``user:`` label.
+        # B's plain-chat job neither embeds nor reranks.
+        reranked = ctx.gateway.rerank_requests[rerank_before:]
+        assert reranked, "the selected-library answer was never reranked"
+        assert {request["query"] for request in reranked} == {QUESTION_A.strip()}, \
+            "the reranker read something other than the bare question"
+        assert any(f"user: {QUESTION_A.strip()}" in texts for texts in ctx.gateway.embedding_inputs[embed_before:]), \
+            "the search embedding no longer carries the labelled query"
 
 
 def _retrieved_resources(ctx: JourneyContext, question_message_id: str) -> set[tuple[str, str]]:
@@ -678,7 +702,14 @@ def job_status(ctx: JourneyContext) -> None:
     assert status["job_id"] == ctx.ids["job_a"] and status["status"] == "delivered"
     assert status["updated_at"].endswith("Z")
     terminal = status["terminal"]
-    assert terminal is not None and terminal["outcome"] in {"model", "no_context"}
+    assert terminal is not None and terminal["outcome"] in {"model", "outside_sources"}
+    # M5.3: the declaration is in the delivered text exactly when the outcome
+    # says the answer is not from the selected sources.
+    declared = _declared(ctx.ids["reply_text_a"])
+    assert declared == (terminal["outcome"] == "outside_sources"), (terminal, ctx.ids["reply_text_a"][:120])
+    if ctx.library:
+        # The default script cites the first source sent: a grounded answer.
+        assert terminal["outcome"] == "model" and not declared
     # Student B cannot read A's job, even naming A's channel under B's claims.
     other = jobs(ctx, "/v1/raven/jobs/status", status_body(h.STUDENT_B, CHANNEL_A, ctx.ids["q_a"]),
                  owner=h.STUDENT_B, channel=CHANNEL_A)
@@ -744,6 +775,15 @@ def job_citations(ctx: JourneyContext) -> None:
     assert "Heart failure guideline" not in other.text
 
 
+_CITED_MARKER = re.compile(r"\[(S[1-9][0-9]*)\]")
+
+
+def _cited_markers(reply_text: str) -> set[str]:
+    """The ``[S#]`` labels the delivered reply text actually cites."""
+
+    return set(_CITED_MARKER.findall(reply_text))
+
+
 def _check_citations(ctx: JourneyContext, result: dict) -> None:
     citations = result["citations"]
     if not ctx.library:
@@ -752,6 +792,25 @@ def _check_citations(ctx: JourneyContext, result: dict) -> None:
     assert result["state"] == "available" and citations, result
     labels = [item["label"] for item in citations]
     assert len(set(labels)) == len(labels) and all(label[:1] == "S" and label[1:].isdigit() for label in labels), labels
+    # The displayed sources are exactly the ones the delivered answer cites
+    # (M5.8): equality with the reply's markers, never merely a subset, and
+    # never a label that was not sent.  Retrieved-but-uncited sources stay in
+    # ``retrieval_results`` for audit (``_retrieved_resources``) and are not
+    # shown.  The equality is the worker's, not the fake's: free text records
+    # the markers left after grouped lists whose labels were all sent are
+    # normalized and unknown labels stripped (a range such as ``[S2-S4]`` is
+    # medical notation and is never a citation); structured records the
+    # declared labels the text also marks inline, and its parser refuses any
+    # inline marker, canonical or grouped, naming an undeclared label.
+    # The fake here always marks every declared label, so the edge cases --
+    # repeated, grouped, ranges, declared-but-unmarked -- are pinned in
+    # ``test_50_answer_quality.py``, not by this step.
+    sent = set(ctx.ids["sent_labels_a"])
+    assert set(labels) == _cited_markers(ctx.ids["reply_text_a"]), (labels, ctx.ids["reply_text_a"])
+    assert set(labels) <= sent, (labels, sent)
+    if len(sent) >= 2:
+        assert len(citations) < len(sent), "a retrieved source the answer did not cite was displayed"
+    assert all(item["rank"] == int(item["label"][1:]) for item in citations), "a citation was renumbered"
     for item in citations:
         # The Raven bridge accepts exactly these key sets and drops the whole
         # citation response on any other (events.py ``library_citations``).
@@ -788,12 +847,20 @@ def reply_relevance(ctx: JourneyContext) -> None:
         assert result["sources"] == []
         return
     assert result["state"] == "available" and result["sources"]
+    # Relevance follows the displayed citations: only the cited sources.
+    assert {source["label"] for source in result["sources"]} == _cited_markers(ctx.ids["reply_text_a"])
     for source in result["sources"]:
         exact_keys(source, {"label"}, optional={"reranker_score", "reranker_relevance", "reranker_relevance_transform"})
         if "reranker_relevance" in source:
             assert 0.0 <= source["reranker_relevance"] <= 1.0
             assert source["reranker_relevance_transform"] == "sigmoid-v1"
         assert set(source) & {"title", "text"} == set(), "relevance must stay label-only"
+
+
+def _declared(reply_text: str) -> bool:
+    """Whether a delivered reply opens with the M5.3 outside-sources declaration."""
+
+    return any(reply_text.startswith(text + "\n\n") for text in OUTSIDE_SOURCES_DECLARATIONS.values())
 
 
 @step("POST", "/v1/raven/jobs/terminal/reply")
@@ -803,6 +870,28 @@ def reply_terminal(ctx: JourneyContext) -> None:
     exact_keys(result, {"state", "terminal"})
     assert result["state"] == "available"
     exact_keys(result["terminal"], {"outcome", "finish_reason", "fallback_status"}, optional={"observation_kind"})
+    if ctx.library:
+        assert result["terminal"]["outcome"] == "model"
+        # M5.3 leg: a question the selected sources do not answer (the model
+        # cites none of what it was sent) is delivered under the declaration,
+        # its terminal says so, and it displays no source.
+        question = ctx.bridge.post(CHANNEL_A, "Which symptoms does congestion in heart failure cause?")
+        ctx.gateway.script.cite = "none"
+        try:
+            ok(jobs(ctx, "/v1/raven/jobs", job_body(ctx, owner=h.STUDENT_A, channel=CHANNEL_A,
+                                                     message_id=question.message_id, question=question.content,
+                                                     selection=True),
+                    owner=h.STUDENT_A, channel=CHANNEL_A), 202)
+            ctx.api.settle()
+        finally:
+            ctx.gateway.script.cite = "first"
+        delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == question.message_id)
+        assert delivered["reply"].startswith(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n"), delivered["reply"][:120]
+        outside = reply_body(h.STUDENT_A, CHANNEL_A, str(delivered["reply_message_id"]))
+        terminal = ok(jobs(ctx, "/v1/raven/jobs/terminal/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        assert terminal["state"] == "available" and terminal["terminal"]["outcome"] == "outside_sources", terminal
+        cited = ok(jobs(ctx, "/v1/raven/jobs/citations/reply", outside, owner=h.STUDENT_A, channel=CHANNEL_A))
+        assert cited == {"state": "available", "citations": []}, cited
     unknown = jobs(ctx, "/v1/raven/jobs/terminal/reply", reply_body(h.STUDENT_A, CHANNEL_A, "reply-does-not-exist"),
                    owner=h.STUDENT_A, channel=CHANNEL_A)
     if unknown.status_code == 200:

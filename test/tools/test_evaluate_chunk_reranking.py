@@ -38,8 +38,10 @@ def test_existing_rerank_cli_validates_capture_without_replay_or_dispatch(monkey
     rerank = _load("rerank_eval_capture_cli", "evaluate_chunk_reranking.py")
     question = {"prompt": "In the myopia fact sheet, which objects appear clearly and which are blurry?", "context": []}
     query = rerank.evaluation_query(question, mode="runtime_parity")
+    rerank_query = rerank.evaluation_rerank_query(question, mode="runtime_parity")
+    assert rerank_query == question["prompt"] and query == "user: " + question["prompt"]
     path = tmp_path / "capture.json"
-    path.write_text(json.dumps(_signed_capture_payload(semantic, query=query)))
+    path.write_text(json.dumps(_signed_capture_payload(semantic, query=query, rerank_query=rerank_query)))
     # Validation-only capture must not touch the historical replay cache.
     monkeypatch.setattr(rerank, "CACHE", tmp_path / "empty-cache")
     monkeypatch.setattr(sys, "argv", [
@@ -52,6 +54,7 @@ def test_existing_rerank_cli_validates_capture_without_replay_or_dispatch(monkey
     output = json.loads(capsys.readouterr().out)
     assert output["attestation"] == "structurally_validated_untrusted_capture_metadata"
     assert output["candidate_count"] == 1
+    assert output["rerank_query_sha256"] == semantic.sha256(rerank_query.encode()).hexdigest()
 
 
 def test_calibration_proposal_refuses_unreviewed_or_validation_inputs(tmp_path):
@@ -72,7 +75,8 @@ def _calibration_fixture(tmp_path):
     from tools import evaluate_semantic_chunking as semantic
     question = {'id': 'synthetic-dev', 'split': 'development', 'prompt': 'Synthetic development question', 'context': []}
     query = semantic.evaluation_query(question, mode='runtime_parity')
-    capture = _signed_capture_payload(semantic, query=query)
+    rerank_query = semantic.evaluation_rerank_query(question, mode='runtime_parity')
+    capture = _signed_capture_payload(semantic, query=query, rerank_query=rerank_query)
     first = capture['candidates'][0]
     second = dict(first, point_id='33333333-3333-4333-8333-333333333333', chunk_index=1, retrieval_rank=2, text_sha256='c'*64)
     capture['candidates'] = [first, second]
@@ -82,9 +86,10 @@ def _calibration_fixture(tmp_path):
     dataset = {'format':'reranker-development-labels-v1','split':'development','review_status':'reviewed_development_labels',
                'cases':[{'id':question['id'],'prompt_sha256':capture['query_sha256'],'candidates':labels}]}
     dataset_path=tmp_path/'labels.json';dataset_path.write_text(json.dumps(dataset))
-    evidence={'format':'reranker-development-evidence-v1','split':'development','development_dataset_sha256':sha256(dataset_path.read_bytes()).hexdigest(),
+    evidence={'format':'reranker-development-evidence-v2','split':'development','development_dataset_sha256':sha256(dataset_path.read_bytes()).hexdigest(),
               'embedding_revision':capture['embedding_revision'],'model_revision':capture['reranker_revision'],'transform':'sigmoid-v1',
-              'cases':[{'id':question['id'],'prompt_sha256':capture['query_sha256'],'candidates':[
+              'rerank_query_construction':'bare-question-v1',
+              'cases':[{'id':question['id'],'prompt_sha256':capture['query_sha256'],'rerank_prompt_sha256':capture['rerank_query_sha256'],'candidates':[
                   dict(**{k:v for k,v in row.items() if k!='relevant'},raw_score=score,relevance=1/(1+exp(-score))) for row,score in zip(labels,[2.,-2.])]}]}
     evidence_path=tmp_path/'scores.json';evidence_path.write_text(json.dumps(evidence))
     capture_path=tmp_path/'capture.json';capture_path.write_text(json.dumps(capture))
@@ -98,6 +103,8 @@ def test_calibration_proposal_separates_only_bound_development_and_never_overwri
     assert proposal['status']=='development_proposal_needs_review'
     assert proposal['max_negative'] < proposal['min_relevance'] <= proposal['min_positive']
     assert proposal['format']!='reranker-calibration-v2'
+    # M9.7: a proposal names the reranker query construction its scores used.
+    assert proposal["rerank_query_construction"] == "bare-question-v1"
     path=tmp_path/'proposal.json';module._write_calibration_proposal(path,proposal)
     assert path.stat().st_mode & 0o777 == 0o600
     before=path.read_bytes()
@@ -107,7 +114,7 @@ def test_calibration_proposal_separates_only_bound_development_and_never_overwri
     with pytest.raises(ValueError,match='approved'):module._write_calibration_proposal(tmp_path/'approved.json',proposal)
 
 
-@pytest.mark.parametrize('fault',['policy','revision','score','text','duplicate','validation','query','missing_capture'])
+@pytest.mark.parametrize('fault',['policy','revision','score','text','duplicate','validation','query','missing_capture','rerank_query','legacy_v1'])
 def test_calibration_proposal_rejects_unbound_capture(tmp_path,fault):
     module=_load('rerank_proposal_fault_'+fault,'evaluate_chunk_reranking.py');args=_calibration_fixture(tmp_path)
     capture_path=next(iter(args['captures'].values()));capture=json.loads(capture_path.read_text())
@@ -119,8 +126,30 @@ def test_calibration_proposal_rejects_unbound_capture(tmp_path,fault):
     elif fault=='validation':next(iter(args['questions'].values()))['split']='validation'
     elif fault=='query':next(iter(args['questions'].values()))['prompt']='different'
     elif fault=='missing_capture':args['captures']={}
+    elif fault=='rerank_query':capture['rerank_query_sha256']=capture['query_sha256']
+    elif fault=='legacy_v1':capture['format']='signed-retrieval-rerank-capture-v1';capture.pop('rerank_query_sha256')
     capture_path.write_text(json.dumps(capture))
     with pytest.raises(ValueError):module.propose_calibration(**args)
+
+
+@pytest.mark.parametrize('fault,message',[
+    # Evidence scored on the labelled search query: its rerank hash is the search hash.
+    ('search_query_scores','rerank query hash does not match capture'),
+    ('other_rerank_query','rerank query hash does not match capture'),
+    ('evidence_v1','evidence v1 predates bare-question reranking'),
+    ('no_construction','development evidence provenance is invalid'),
+])
+def test_calibration_proposal_binds_evidence_to_the_captured_rerank_query(tmp_path,fault,message):
+    """M9.7 review: per case, the evidence's rerank hash must be the capture's."""
+    module=_load('rerank_proposal_evidence_'+fault,'evaluate_chunk_reranking.py');args=_calibration_fixture(tmp_path)
+    assert module.propose_calibration(**args)['status']=='development_proposal_needs_review'
+    evidence=json.loads(args['evidence_path'].read_text());case=evidence['cases'][0]
+    if fault=='search_query_scores':case['rerank_prompt_sha256']=case['prompt_sha256']
+    elif fault=='other_rerank_query':case['rerank_prompt_sha256']='d'*64
+    elif fault=='evidence_v1':evidence['format']='reranker-development-evidence-v1'
+    elif fault=='no_construction':evidence.pop('rerank_query_construction')
+    args['evidence_path'].write_text(json.dumps(evidence))
+    with pytest.raises(ValueError,match=message):module.propose_calibration(**args)
 
 
 def test_calibration_overlap_reports_no_cutoff_or_artifact(tmp_path):
@@ -150,6 +179,58 @@ def test_calibration_cli_early_return_has_no_cache_or_dispatch(tmp_path,monkeypa
     module.main()
     assert json.loads(capsys.readouterr().out)['status']=='development_proposal_needs_review'
     assert proposal.exists()
+
+
+def test_runtime_parity_replay_reranks_on_the_bare_question_construction(tmp_path, monkeypatch, capsys):
+    """M9.7: the replay builds ``body["query"]`` from ``evaluation_rerank_query``.
+
+    In ``runtime_parity`` the reranker cache key is the bare question, so a
+    cache keyed on the labelled search text fails closed (no dispatch); in
+    ``historical_raw`` the key text is the historical query, unchanged.
+    """
+    from hashlib import sha256
+    module = _load('rerank_replay_bare_question', 'evaluate_chunk_reranking.py')
+    question = {'id': 'q1', 'split': 'held_out', 'prompt': 'What is myopia?', 'context': [{'role': 'user', 'content': 'Hello.'}],
+                'gold_evidence': {'source_page_anchor_id': 'doc:p1', 'quote_anchor': 'Myopia blurs'}}
+    root = tmp_path / 'root'; (root / 'test/evaluation').mkdir(parents=True)
+    (root / 'test/evaluation/ophthalmology_questions.v1.json').write_text(json.dumps({'questions': [question]}))
+    cache = tmp_path / 'cache'; cache.mkdir()
+    (cache / 'selected-policy.json').write_text(json.dumps({'name': 'selected'}))
+    chunks = [{'text': 'Myopia blurs distant objects.', 'metadata': {'source': 'doc'}}]
+    for name in ('recursive_700_200', 'selected'):
+        (cache / f'comparison-v3-development-{name}-chunks.json').write_text(json.dumps(chunks))
+    seen = []
+
+    def cached(_cache, body):
+        seen.append(body['query'])
+        key = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        if key not in _cache:
+            raise RuntimeError('reranker cache is incomplete; evaluator does not dispatch')
+        return [{'index': 0, 'relevance_score': 1.0}]
+
+    labelled = {'model': 'bge-reranker-v2-m3', 'query': 'user: What is myopia?', 'documents': ['Myopia blurs distant objects.']}
+    (cache / 'rerank-cache.json').write_text(json.dumps({sha256(json.dumps(labelled, sort_keys=True).encode()).hexdigest(): {}}))
+    monkeypatch.setattr(module, 'ROOT', root)
+    monkeypatch.setattr(module, 'CACHE', cache)
+    monkeypatch.setattr(module, '_cached_rerank', cached)
+    monkeypatch.setattr(sys, 'argv', ['tool', '--query-mode', 'runtime_parity', '--output', 'parity.json'])
+    with pytest.raises(RuntimeError, match='cache is incomplete'):
+        module.main()
+    assert seen == ['What is myopia?']
+
+    bare = dict(labelled, query='What is myopia?')
+    (cache / 'rerank-cache.json').write_text(json.dumps({sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest(): {}}))
+    seen.clear()
+    monkeypatch.setattr(sys, 'argv', ['tool', '--query-mode', 'runtime_parity', '--output', 'parity-2.json'])
+    module.main()
+    assert seen == ['What is myopia?', 'What is myopia?']
+    assert all('user:' not in query for query in seen)
+
+    seen.clear()
+    monkeypatch.setattr(sys, 'argv', ['tool', '--query-mode', 'historical_raw', '--output', 'historical.json'])
+    with pytest.raises(RuntimeError, match='cache is incomplete'):
+        module.main()
+    assert seen == ['Hello.\nWhat is myopia?'] == [module.evaluation_query(question, mode='historical_raw')]
 
 
 # --- the tool's own metric and input helpers ----------------------------------

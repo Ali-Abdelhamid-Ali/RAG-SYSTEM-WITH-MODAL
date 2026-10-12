@@ -29,6 +29,7 @@ from scr.stores.library.evaluation import (
     write_restricted_artifact,
 )
 from scr.DB.schemas.native_library import NativeLibrarySelection
+from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION
 
 
 _POINT = UUID("11111111-1111-1111-1111-111111111111")
@@ -51,7 +52,10 @@ def _runtime_policy(*, rerank_enabled: bool = False) -> dict[str, object]:
         "policy": {
             "collection_policy_version": "qdrant-v1",
             "dense_calibration": {"enabled": False},
-            "rerank": ({"enabled": True, "timeout_seconds": 20.0} if rerank_enabled else {"enabled": False}),
+            "rerank": (
+                {"enabled": True, "timeout_seconds": 20.0, "query_construction": RERANK_QUERY_CONSTRUCTION}
+                if rerank_enabled else {"enabled": False}
+            ),
             "hybrid": {"enabled": False},
             "neighbors": {"enabled": False},
             "diversity": {"enabled": False},

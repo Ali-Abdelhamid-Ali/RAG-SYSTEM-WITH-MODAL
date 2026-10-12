@@ -489,6 +489,16 @@ def test_mirrored_vocabularies_cover_their_sources() -> None:
     assert observability._FINITE_VALUES["model"] - {"unknown"} <= redaction._MODEL_NAMES
 
 
+def test_outside_sources_and_the_v5_prompt_pass_the_redaction() -> None:
+    """M5.3's outcome and prompt version are closed values, kept in both modes."""
+    for mode in (IDENTIFIERS_ONLY, FULL):
+        assert redactor(mode).redact_attributes({
+            "answer_outcome": "outside_sources", "prompt_version": "raven-native-library-answer-v5",
+        }) == {"answer_outcome": "outside_sources", "prompt_version": "raven-native-library-answer-v5"}
+    # An unknown neighbour is still dropped, so the set is closed, not open.
+    assert redactor().redact_attributes({"answer_outcome": "outside_source"}) == {}
+
+
 def test_trace_vocabulary_values_hold_no_free_text() -> None:
     for name, values in redaction._ENUMS.items():
         for value in values:

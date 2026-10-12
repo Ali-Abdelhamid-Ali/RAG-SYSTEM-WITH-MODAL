@@ -630,3 +630,104 @@ def test_the_recall_sweep_is_accepted_by_the_real_assembler_signature() -> None:
     assert parameter.default is None
     from scr.stores.library.retrieval_context import QUERY_SEARCH_PROFILES
     assert EVALUATION_SEARCH_PROFILE in QUERY_SEARCH_PROFILES
+
+
+def test_the_v5_harness_does_not_measure_the_outside_sources_path() -> None:
+    """Known gap, pinned so it is not forgotten (M5.3 → M9.1, plan item 2.4).
+
+    The serving worker answers a no-context question once from the v5
+    general-knowledge prompt and declares every library answer that displays
+    no citation (``outside_sources``).  This harness records the same v5
+    ``prompt_version`` but does neither: ``no_context`` stays model-free, and
+    an uncited answer is ``completed`` with the model's own text and no
+    declaration.  So a v5 evaluation does not measure general-knowledge
+    answers or the declaration the student sees.  When M9.1 teaches the
+    harness that path, this test is the one to change.
+    """
+    from scr.stores.library.retrieval_context import (
+        OUTSIDE_SOURCES_DECLARATIONS,
+        SOURCE_GROUNDED_PROMPT_VERSION,
+        build_outside_sources_prompt,
+    )
+
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v5"
+    general = build_outside_sources_prompt(question="What does the cornea do?", max_answer_tokens=512)
+    runtime, _assembler, chat = _runtime(prepared=replace(_prepared(no_context=True), general_prompt=general))
+
+    no_context = asyncio.run(runtime.evaluate_case(_case()))
+
+    assert (no_context.status, no_context.failure_code, no_context.generation) == ("no_context", "no_context", None)
+    assert chat.calls == []
+
+    class _UncitedChat(_Chat):
+        async def generate(self, *, user_id: str, chat_id, messages: list):
+            self.calls.append((user_id, chat_id, messages))
+            return ModelAnswer(text="The cornea refracts light.", finish_reason="stop")
+
+    uncited_chat = _UncitedChat()
+    runtime = IsolatedNativeLibraryEvaluationRuntime(
+        assembler=_Assembler(_prepared()), chat_client=uncited_chat, owner_user_id="evaluation.fixture@example.invalid",
+        site="synthetic.test", channel_id="evaluation-channel", selection_resolver=_Selections(),
+        anchor_resolver=_Anchors(),
+    )
+
+    uncited = asyncio.run(runtime.evaluate_case(_case()))
+
+    assert uncited.status == "completed" and uncited.generation is not None
+    assert uncited.generation.prompt_version == "raven-native-library-answer-v5"
+    assert uncited.generation.answer == "The cornea refracts light."
+    assert not any(text in uncited.generation.answer for text in OUTSIDE_SOURCES_DECLARATIONS.values())
+
+
+@pytest.mark.parametrize("no_context", [False, True], ids=["retrieved", "no_context"])
+def test_retrieve_case_carries_both_capture_query_hashes_to_the_signed_writer(tmp_path, no_context: bool) -> None:
+    """M9.7: ``retrieve_case`` is the only hop from the decision to the writer.
+
+    The writer runs after the paid embedding and rerank calls of a capture
+    round, so a runtime that dropped ``capture_rerank_query_sha256`` (or
+    ``capture_query_sha256``) would refuse only once the money was spent.
+    Both arms are checked: the retrieved one and the ``no_context`` one, which
+    builds its execution separately.
+    """
+    from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as embedding_revision
+    from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION as reranker_revision
+    from scr.stores.library.evaluation_entrypoint import write_signed_retrieval_rerank_capture
+    from scr.stores.library.retrieval_context import (
+        RetrievalCaptureCandidate,
+        build_native_rerank_query,
+        build_native_retrieval_query,
+    )
+    from tools.evaluate_semantic_chunking import load_signed_retrieval_rerank_capture
+
+    follow_up = dict(question="What causes this?", prior_messages=(("user", "Tell me about myopia."),))
+    search_query = build_native_retrieval_query(**follow_up)
+    rerank_query = build_native_rerank_query(**follow_up)
+    assert search_query != rerank_query
+    search_hash = sha256(search_query.encode()).hexdigest()
+    rerank_hash = sha256(rerank_query.encode()).hexdigest()
+    candidate = RetrievalCaptureCandidate(
+        point_id=_POINT, resource_id=_RESOURCE, version_id=_VERSION, chunk_index=0, retrieval_rank=1,
+        extraction_manifest_sha256="a" * 64, chunk_policy_sha256="b" * 64, text_sha256="c" * 64,
+        raw_reranker_score=0.25,
+    )
+    prepared = _prepared(no_context=no_context)
+    prepared = replace(prepared, decision=replace(
+        prepared.decision, capture_status="captured_pending_export", capture_candidates=(candidate,),
+        capture_query_sha256=search_hash, capture_rerank_query_sha256=rerank_hash,
+        capture_embedding_revision=embedding_revision, capture_reranker_revision=reranker_revision,
+    ))
+    runtime, assembler, chat = _runtime(prepared=prepared)
+    case = replace(_case(), prompt=follow_up["question"], conversation_context=follow_up["prior_messages"])
+
+    execution = asyncio.run(runtime.retrieve_case(case))
+
+    assert execution.status == ("no_context" if no_context else "retrieved")
+    assert execution.capture_query_sha256 == search_hash
+    assert execution.capture_rerank_query_sha256 == rerank_hash
+    assert execution.capture_rerank_query_sha256 != execution.capture_query_sha256
+    assert chat.calls == []
+    path = tmp_path / "capture.json"
+    payload = write_signed_retrieval_rerank_capture(artifact_path=path, execution=execution)
+    assert (payload["query_sha256"], payload["rerank_query_sha256"]) == (search_hash, rerank_hash)
+    parsed = load_signed_retrieval_rerank_capture(path, query=search_query, rerank_query=rerank_query)
+    assert parsed.rerank_query_sha256 == rerank_hash

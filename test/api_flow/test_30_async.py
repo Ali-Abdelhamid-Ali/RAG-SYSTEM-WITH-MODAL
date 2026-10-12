@@ -167,6 +167,87 @@ async def test_a_streamed_answer_arrives_in_order_and_the_relay_closes_cleanly(d
     assert all(later.startswith(earlier) for earlier, later in zip(previews, previews[1:], strict=False))
 
 
+async def test_an_outside_sources_answer_streams_the_model_text_then_finishes_on_the_declared_text(db, start_api):
+    """M5.3 (ق-ت) over the real stream: the declaration arrives only with ``generation_finished``.
+
+    The service, not the model, declares an answer that displays no citation,
+    and it decides that only after the whole answer is in.  So the deltas carry
+    the model's own text, and the terminal ``generation_finished`` frame
+    replaces the preview with the declared, delivered text.  The append-only
+    preview of a plain answer (above) therefore does not hold for this answer,
+    by design: the last frame is a replacement, which the Raven client reducer
+    (patch 0002) already applies, since ``generation_finished`` carries the
+    whole text.
+    """
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
+
+    declaration = OUTSIDE_SOURCES_DECLARATIONS["en"]
+    api = start_api("native+library", workers=True)
+    ctx = j.JourneyContext(api=api, runtime=api.runtime)
+    j.bootstrap(ctx)
+    j.submit_document(ctx)
+    j.admin_submit_resource(ctx)
+    await anyio.to_thread.run_sync(api.settle)
+    j.admin_publication(ctx)
+    await anyio.to_thread.run_sync(api.settle)
+
+    ctx.gateway.script.cite = "none"
+    try:
+        message = ctx.bridge.post(j.CHANNEL_A, j.QUESTION_A)
+        async with _async_client(api) as client:
+            accepted = await _signed(
+                client, "POST", "/v1/raven/jobs", purpose=ServicePurpose.JOBS, owner=h.STUDENT_A, channel=j.CHANNEL_A,
+                payload=j.job_body(ctx, owner=h.STUDENT_A, channel=j.CHANNEL_A, message_id=message.message_id,
+                                   question=j.QUESTION_A, selection=True),
+            )
+            assert accepted.status_code == 202, accepted.text
+            job_id = accepted.json()["job_id"]
+        await anyio.to_thread.run_sync(api.settle)
+    finally:
+        ctx.gateway.script.cite = "first"
+    reply = next(item["reply"] for item in api.world.bridge.deliveries if item["job_id"] == job_id)
+    assert reply.startswith(declaration + "\n\n"), reply[:160]
+
+    session = WebSocketSession(api.asgi_app, _stream_headers())
+    async with anyio.create_task_group() as group:
+        await group.start(session.run)
+        await session.send_json({"version": 1, "action": "subscribe", "job_id": job_id, "after": 0})
+        try:
+            await session.wait_for(lambda frames: any(f.get("state") == "delivered" for f in frames), timeout=10)
+        except TimeoutError as timeout:
+            seen = [(f.get("type"), f.get("state"), f.get("seq")) for f in session.frames]
+            raise AssertionError(f"no delivered frame; frames={seen}") from timeout
+        await session.disconnect()
+    frames = [frame for frame in session.frames if frame.get("job_id") == job_id]
+    types = [frame["type"] for frame in frames]
+    assert "delta" in types and types[-1] == "committed", types
+    deltas = [frame.get("text") or "" for frame in frames if frame["type"] == "delta"]
+    model_text = "".join(deltas)
+    # No delta carries the declaration, in either language: it is the
+    # service's, added after the model finished.
+    assert not any(text in model_text for text in OUTSIDE_SOURCES_DECLARATIONS.values()), model_text[:160]
+    [finished] = [frame for frame in frames if frame["type"] == "generation_finished"]
+    assert finished.get("answer_outcome") == "outside_sources", finished
+    assert finished["text"] == reply == declaration + "\n\n" + model_text
+    # Fold the frames like the client reducer: the preview converges on the
+    # delivered text, and the one non-append step is that final replacement.
+    preview, previews = "", []
+    for frame in frames:
+        if frame["type"] in {"snapshot", "started"}:
+            preview = frame.get("text") or ""
+        elif frame["type"] == "delta":
+            preview += frame.get("text") or ""
+        elif frame["type"] == "generation_finished":
+            preview = frame.get("text") or preview
+        previews.append(preview)
+    assert previews[-1] == reply
+    finished_index = types.index("generation_finished")
+    before_finish = previews[:finished_index]
+    assert all(later.startswith(earlier) for earlier, later in zip(before_finish, before_finish[1:], strict=False))
+    assert previews[finished_index - 1] == model_text
+    assert previews[finished_index] == declaration + "\n\n" + previews[finished_index - 1]
+
+
 async def test_an_unsigned_or_wrong_purpose_stream_handshake_is_closed_without_accept(db, start_api):
     api = start_api("native", workers=False)
     for headers in ({}, h.signed_headers(purpose=ServicePurpose.JOBS, method="GET", path="/v1/raven/stream", body=b"",

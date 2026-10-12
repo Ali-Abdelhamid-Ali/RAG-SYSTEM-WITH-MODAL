@@ -103,9 +103,13 @@ from scr.stores.library.retrieval_context import (
     LibraryRetrievalUnavailable,
     NativeLibraryContextAssembler,
     QueryRewritePolicy,
+    RERANK_QUERY_CONSTRUCTION,
     RetrievalPolicy,
     SOURCE_GROUNDED_PROMPT_VERSION,
+    apply_outside_sources_declaration,
+    normalize_citation_markers,
     source_grounded_prompt_contract_evidence,
+    strip_outside_sources_declarations,
     strip_unknown_citations,
     validate_answer_citations,
 )
@@ -168,10 +172,30 @@ def _structured_answer_response_format(*, allow_visual_observation: bool = False
     }
 
 
-def _structured_answer_instruction(*, allow_visual_observation: bool = False) -> str:
+def _structured_answer_instruction(*, allow_visual_observation: bool = False, has_image: bool = False) -> str:
     kinds = "answer, clarification, or insufficient_sources"
     citation_rule = "answer requires one or more and the other kinds require []"
+    # M5.3: a library answer the sources do not support is answered from
+    # general knowledge.  The schema and its kinds are pinned by the GPU
+    # server, so that answer reuses ``insufficient_sources`` with no citation;
+    # the service, not the model, declares it as outside the sources.
+    general_knowledge_rule = (
+        "If the provided sources do not support an answer, or none are provided, use kind insufficient_sources "
+        "with citations [] and put a brief general-knowledge answer in text. "
+    )
+    if has_image:
+        # A verified image with sources that do not support an answer gets
+        # the same limit as an image with no source at all: visible
+        # observations only, never interpretation or diagnosis from general
+        # knowledge (``_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION``).
+        # Never longer than the text rule, so the reviewed memory byte budget
+        # (the largest header, below) does not shrink.
+        general_knowledge_rule = (
+            "If the provided sources do not support an answer, use kind insufficient_sources with citations [] and "
+            "describe only the visible image: no interpretation or diagnosis. "
+        )
     if allow_visual_observation:
+        general_knowledge_rule = ""
         kinds += ", or visual_observation"
         citation_rule = (
             "answer requires one or more; clarification, insufficient_sources, and visual_observation require []. "
@@ -182,6 +206,7 @@ def _structured_answer_instruction(*, allow_visual_observation: bool = False) ->
         "Return exactly one JSON object and no surrounding prose. It must have only kind, text, and citations. "
         f"kind is {kinds}. text is the user-visible response. "
         f"citations is a unique array of provided source labels; {citation_rule}. "
+        f"{general_knowledge_rule}"
         "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
     )
 
@@ -229,7 +254,7 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
 def _native_library_additional_instruction(*, structured: bool, has_image: bool) -> str | None:
     instructions = []
     if structured:
-        instructions.append(_structured_answer_instruction())
+        instructions.append(_structured_answer_instruction(has_image=has_image))
     if has_image:
         instructions.append(_NATIVE_IMAGE_INSTRUCTION)
     return "\n\n".join(instructions) or None
@@ -1058,6 +1083,9 @@ class NativeRavenJobGenerationHandler:
             prompt_version = "raven-native-answer-v1"
             structured_answer_enabled = False
             structured_response_format: dict[str, object] | None = None
+            # True only when retrieval found no context for a text question and
+            # the v5 general-knowledge prompt is the one sent (M5.3).
+            used_general_prompt = False
             selection_json = getattr(job, "rag_library_selection_json", None)
             selected_image = None
             if selection_json is not None:
@@ -1155,7 +1183,15 @@ class NativeRavenJobGenerationHandler:
                             access=access, channel_id=job.channel_id, reference=image_reference,
                         )
                     )
-                if library_context.no_context_answer is not None and selected_image is None:
+                if (
+                    library_context.no_context_answer is not None
+                    and selected_image is None
+                    and getattr(library_context, "terminal_outcome", "no_context") == "clarification"
+                ):
+                    # The deterministic unresolved-reference route stays
+                    # model-free: general knowledge cannot resolve a missing
+                    # referent.  A text question with no matching excerpt is
+                    # answered below from the v5 general-knowledge prompt.
                     await self._native_library_remaining_or_fail(job)
                     await lease.assert_held()
                     stage = "native_persist"
@@ -1184,7 +1220,7 @@ class NativeRavenJobGenerationHandler:
                         fallback_status=answer_decision.fallback_status,
                     )
                     return
-                if library_context.no_context_answer is not None:
+                if library_context.no_context_answer is not None and selected_image is not None:
                     # A verified image without textual sources may yield visual
                     # observations only; it must not pose as source-backed
                     # medical interpretation or carry citations.
@@ -1204,6 +1240,20 @@ class NativeRavenJobGenerationHandler:
                         model_messages.extend(ChatMessage(role=role, content=content)
                             for role, content in native_memory_result.prior_messages)
                     prompt_version = "raven-native-image-observation-v1"
+                elif library_context.no_context_answer is not None:
+                    # No excerpt matched (M5.3, decision ق-ت): one answer call
+                    # from general knowledge, with no source in the prompt, and
+                    # the service declares the result outside the sources.
+                    general_prompt = getattr(library_context, "general_prompt", None)
+                    if general_prompt is None:
+                        raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
+                    model_messages = [ChatMessage(role=role, content=content) for role, content in general_prompt.messages]
+                    prompt_version = SOURCE_GROUNDED_PROMPT_VERSION
+                    used_general_prompt = True
+                    if structured_answer_enabled:
+                        if not model_messages or model_messages[0].role != "system":
+                            raise LibraryRetrievalUnavailable("library prompt structured-output boundary is invalid")
+                        structured_response_format = _structured_answer_response_format()
                 elif library_context.prompt is not None:
                     model_messages = [ChatMessage(role=role, content=content) for role, content in library_context.prompt.messages]
                     prompt_version = SOURCE_GROUNDED_PROMPT_VERSION
@@ -1360,6 +1410,13 @@ class NativeRavenJobGenerationHandler:
                 # field outside that proven context.
                 if structured.kind == "visual_observation":
                     observation_kind = structured.kind
+            if library_context is not None and (library_context.prompt is not None or used_general_prompt):
+                # M5.3: only the service declares an answer outside the
+                # sources.  The declaration returns to the model through the
+                # history, so a copy it wrote (in either language, or before
+                # an answer that does cite) is removed before the rule below;
+                # a reply that is nothing but a copy is an empty answer.
+                answer = strip_outside_sources_declarations(answer)
             if not answer.strip() or len(answer.encode("utf-8")) > 60_000:
                 if delta_buffer is not None:
                     await delta_buffer.close()
@@ -1374,17 +1431,35 @@ class NativeRavenJobGenerationHandler:
             citation_unknown_overflow = False
             if library_context is not None and library_context.prompt is not None:
                 if structured_answer_enabled:
-                    # Parser validation already rejects unprompted labels and
-                    # never mutates model output.  The service derives only
-                    # bounded diagnostics from that accepted contract.
-                    citation_valid_count = len(structured.citation_labels)
-                    citation_valid_labels = structured.citation_labels
+                    # Parser validation already rejects unprompted or
+                    # undeclared labels, in canonical and grouped inline
+                    # markers alike, and never mutates model output.
+                    # Displayed = cited: a declared label counts as cited only
+                    # when the delivered text also marks it inline, and the
+                    # durable decision counts that same set, so the audit, the
+                    # ``cited`` flags and the displayed sources never disagree.
+                    # The text is never rewritten here (streamed and durable
+                    # text must stay byte-identical).
+                    inline_labels = frozenset(structured.inline_citation_labels)
+                    displayed_cited_labels = tuple(
+                        label for label in structured.citation_labels if label in inline_labels
+                    )
+                    citation_valid_labels = displayed_cited_labels
+                    citation_valid_count = len(displayed_cited_labels)
                 else:
-                    # Legacy free-text behavior remains untouched while the
-                    # structured profile is disabled.
+                    # A grouped list such as ``[S1, S2]`` whose labels were all
+                    # sent is rewritten to ``[S1][S2]`` in the delivered text
+                    # first, so the labels counted below are exactly the
+                    # markers shown.  Ranges and lists naming an unsent label
+                    # stay as written and count as nothing (``S2-S4`` is also
+                    # medical notation).
+                    answer = normalize_citation_markers(
+                        answer, sent_labels=(item.label for item in library_context.prompt.sources),
+                    )
                     citation_validation = validate_answer_citations(answer, library_context.prompt.sources)
                     citation_valid_count = len(citation_validation.cited_labels)
                     citation_valid_labels = tuple(citation_validation.cited_labels)
+                    displayed_cited_labels = citation_valid_labels
                     raw_unknown_count = len(citation_validation.unknown_labels)
                     citation_unknown_overflow = raw_unknown_count > 20
                     citation_unknown_count = min(raw_unknown_count, 20)
@@ -1392,6 +1467,11 @@ class NativeRavenJobGenerationHandler:
                         answer,
                         citation_validation,
                     )
+                    # A copied declaration behind an unknown marker (``[S9]
+                    # <declaration>``) opens the text only now; remove it here
+                    # too, so a reply that is nothing else fails as empty
+                    # citation output instead of reaching the declaration.
+                    answer = strip_outside_sources_declarations(answer)
                     if not answer.strip():
                         if delta_buffer is not None:
                             await delta_buffer.close()
@@ -1401,9 +1481,57 @@ class NativeRavenJobGenerationHandler:
                         )
                         self._preview(job, "failed", state="failed")
                         return
+                # ``displayed_cited_labels`` was derived just above from these
+                # same prompt sources and from the delivered text (free text:
+                # after fully sent grouped lists were normalized and unknown
+                # labels stripped; structured: the declared labels the text
+                # marks inline), so it is exactly the set of labels the
+                # delivered answer cites.
                 await self._record_native_library_retrieval(
-                    job=job, source=source, run_id=run_id, sources=library_context.prompt.sources
+                    job=job, source=source, run_id=run_id, sources=library_context.prompt.sources,
+                    cited_labels=displayed_cited_labels,
                 )
+            elif used_general_prompt and not structured_answer_enabled:
+                # No source was sent, so a ``[S#]`` the model wrote anyway names
+                # nothing and would show a marker with no source under it.
+                # Remove it (the structured parser already refuses one).
+                answer = strip_unknown_citations(answer, validate_answer_citations(answer, ()))
+                # Same as the sourced branch: a copy behind a stripped marker.
+                answer = strip_outside_sources_declarations(answer)
+                if not answer.strip():
+                    if delta_buffer is not None:
+                        await delta_buffer.close()
+                    await self._repo_call(
+                        "fail_generation_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                        failure_kind="invalid_library_citation_output",
+                    )
+                    self._preview(job, "failed", state="failed")
+                    return
+            # M5.3 (decision ق-ت): a library answer whose delivered text
+            # displays no citation is declared outside the selected sources.
+            # The rule is the server's, from M5.8's displayed citations, never
+            # the model's; the fixed declaration is part of the stored and
+            # delivered text.  Sentences are counted on the model's own text.
+            model_text = answer
+            outside_sources = (
+                library_context is not None
+                and (library_context.prompt is not None or used_general_prompt)
+                and citation_valid_count == 0
+            )
+            if outside_sources:
+                if observation_kind is not None:
+                    raise NativeRavenGenerationError("outside-sources answer cannot be a visual observation")
+                declared_prompt = library_context.prompt if library_context.prompt is not None else library_context.general_prompt
+                answer = apply_outside_sources_declaration(answer, language=declared_prompt.language)
+                if len(answer.encode("utf-8")) > 60_000:
+                    if delta_buffer is not None:
+                        await delta_buffer.close()
+                    await self._repo_call(
+                        "mark_ambiguous_failure", job_id=job.id, lease_fence=job.lease_fence,
+                        failure_kind="invalid_model_answer",
+                    )
+                    self._preview(job, "uncertain", state="uncertain")
+                    return
             if delta_buffer is not None:
                 # No late unvalidated delta may arrive after the corrected
                 # terminal answer snapshot below.
@@ -1412,12 +1540,13 @@ class NativeRavenJobGenerationHandler:
             stage = "native_persist"
             stage_started = time.monotonic()
             answer_decision = _native_answer_decision(
-                outcome="model", prompt_version=prompt_version, library_context=library_context,
+                outcome="outside_sources" if outside_sources else "model",
+                prompt_version=prompt_version, library_context=library_context,
                 citation_valid_count=citation_valid_count,
                 citation_unknown_count=citation_unknown_count,
                 citation_unknown_overflow=citation_unknown_overflow,
                 citation_valid_labels=citation_valid_labels,
-                answer_text=answer,
+                answer_text=model_text,
                 finish_reason=_native_finish_reason(getattr(outcome, "finish_reason", None)),
                 observation_kind=observation_kind,
             )
@@ -1787,9 +1916,14 @@ class NativeRavenJobGenerationHandler:
             return await operation
 
     async def _record_native_library_retrieval(
-        self, *, job: Any, source: Any, run_id: UUID, sources: tuple[Any, ...]
+        self, *, job: Any, source: Any, run_id: UUID, sources: tuple[Any, ...],
+        cited_labels: tuple[str, ...],
     ) -> None:
         """Store source/version/page provenance after an actual model run.
+
+        Every prompt source is recorded for audit; ``cited_labels`` marks the
+        ones the delivered answer cited, and only those are ever displayed.
+        It is required with no default so a caller cannot forget it.
 
         This is intentionally after telemetry creates the ModelRun and before
         the Raven answer fence.  If audit persistence fails, the existing
@@ -1811,6 +1945,7 @@ class NativeRavenJobGenerationHandler:
                         question=source,
                         model_run_id=run_id,
                         sources=sources,
+                        cited_labels=cited_labels,
                     )
         await anyio.to_thread.run_sync(record)
 
@@ -3271,6 +3406,28 @@ def _native_answer_decision(
         else "rewrite_fallback" if query in {"rewrite_unavailable_fallback", "rewrite_fallback"}
         else "none"
     )
+    if outcome == "outside_sources":
+        # M5.3: a completed model answer that displays no citation.  With no
+        # source sent it is the general-knowledge answer to a no-context
+        # question; otherwise none of the sent sources was cited.
+        _, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(answer_text, ())
+        return NativeAnswerDecision(
+            outcome="outside_sources", finish_reason=finish_reason or "unknown",
+            citation_status=(
+                "unknown_stripped_overflow" if citation_unknown_overflow
+                else "unknown_stripped" if citation_unknown_count
+                else "missing" if sources
+                else "not_applicable"
+            ),
+            valid_citation_count=0,
+            unknown_citation_count=citation_unknown_count, source_count=len(sources),
+            threshold_status=threshold, post_processing_status=post, query_status=query,
+            fallback_status=fallback if sources else "no_context", prompt_version=prompt_version,
+            cited_sentence_count=0,
+            answer_sentence_count=answer_sentence_count,
+            sentence_count_overflow=sentence_count_overflow,
+            observation_kind=None,
+        )
     cited_sentence_count, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(
         answer_text, citation_valid_labels,
     )
@@ -4050,14 +4207,16 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
              "sha256": os.environ["RAVEN_LIBRARY_RERANK_CALIBRATION_SHA256"],
              "calibration_version": reranker_calibration.version,
              "min_relevance": reranker_calibration.min_relevance,
-             "format": "reranker-calibration-v2",
+             "format": "reranker-calibration-v3",
              "evidence_sha256": reranker_calibration.evidence_sha256,
              "development_dataset_sha256": reranker_calibration.development_dataset_sha256,
              "transform": "sigmoid-v1"}
             if reranker_calibration is not None else {"enabled": False}
         ),
         "rerank": (
-            {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds()}
+            {"enabled": True, "timeout_seconds": _library_rerank_timeout_seconds(),
+             # M9.7: raw reranker scores depend on this construction.
+             "query_construction": RERANK_QUERY_CONSTRUCTION}
             if rerank_enabled
             else {"enabled": False}
         ),

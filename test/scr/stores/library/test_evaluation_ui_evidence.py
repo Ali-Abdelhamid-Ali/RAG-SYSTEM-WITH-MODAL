@@ -31,6 +31,7 @@ from scr.stores.library.evaluation_ui_evidence import (
     read_verified_ui_evaluation_evidence,
 )
 from scr.stores.library.pipeline import deterministic_point_id
+from scr.stores.library.retrieval_context import SOURCE_GROUNDED_PROMPT_VERSION
 
 
 _JOB = UUID("11111111-1111-1111-1111-111111111111")
@@ -409,6 +410,38 @@ def test_ui_evidence_rejects_non_answer_or_inconsistent_usage_model_runs(evidenc
         read_verified_ui_evaluation_evidence(
             session_factory=lambda: session, request=request, case=_case(), anchor_resolver=_Anchors(), **_reader_kwargs(session),
         )
+
+
+@pytest.mark.parametrize("prompt_version,accepted", [
+    ("raven-native-library-answer-v2", True),
+    # Named explicitly beside the shared constant, which moved to v5 (M5.3),
+    # so evidence written under v4 stays readable (mutation-checked).
+    ("raven-native-library-answer-v4", True),
+    (SOURCE_GROUNDED_PROMPT_VERSION, True),
+    ("raven-native-library-answer-v3", False),
+    ("raven-native-answer-v1", False),
+])
+def test_ui_evidence_accepts_exactly_the_reviewed_answer_prompt_versions(
+    evidence_session, prompt_version, accepted,
+) -> None:
+    session = evidence_session
+    request = _seed(session)
+    run = session.get(ModelRun, _RUN)
+    assert run is not None
+    run.prompt_version = prompt_version
+    session.commit()
+
+    def read():
+        return read_verified_ui_evaluation_evidence(
+            session_factory=lambda: session, request=request, case=_case(), anchor_resolver=_Anchors(),
+            **_reader_kwargs(session),
+        )
+
+    if accepted:
+        assert read().execution.generation is not None
+    else:
+        with pytest.raises(EvaluationContractError, match="model run"):
+            read()
 
 
 def _seed_terminal(session, outcome="clarification", *, retain_run=False, retain_retrieval=False):

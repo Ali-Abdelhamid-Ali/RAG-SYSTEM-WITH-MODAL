@@ -255,7 +255,11 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/DB/crud/test_jobs.py::test_native_stale_delivery_terminal_releases_a_newer_revision_of_the_same_source",
     ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.mark_generation_started": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
-    "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+    "scr/DB/crud/jobs.py:RagChatJobRepository.persist_native_answer_if_fenced": (
+        "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
+        # M5.3: an ``outside_sources`` answer must open with its declaration.
+        "test/scr/DB/crud/test_jobs.py::test_an_outside_sources_answer_without_its_declaration_is_refused",
+    ),
     "scr/DB/crud/jobs.py:RagChatJobRepository.claim_next_delivery": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
     "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt": "test/scr/DB/crud/test_jobs.py::test_native_generation_and_delivery_fences_preserve_one_durable_answer",
     "scr/DB/crud/jobs.py:RagChatJobRepository.record_native_delivery_receipt_and_enqueue_followups": "test/scr/DB/crud/test_jobs.py::test_native_receipt_enqueues_one_title_and_coalesces_summary_for_the_matching_revision",
@@ -318,6 +322,55 @@ AUTHORED_BEHAVIOR_TESTS = {
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.record_native_library_retrieval_results": (
         "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_retrieval_readback_preserves_per_hit_qdrant_provenance",
         "test/scr/DB/crud/test_native_answer_evidence.py::test_native_library_cross_page_provenance_round_trips_replays_and_rejects_changed_spans",
+        # M5.8: ``cited`` marks only the labels the delivered answer cites.
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_invalid_cited_labels_write_no_row",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_required_with_no_default",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository._validated_cited_labels": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_cited_labels_are_a_duplicate_free_subset_of_the_sent_labels",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_a_source_label_must_equal_its_rank_label",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.list_delivered_native_library_citations_for_reply": (
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_only_the_cited_candidate_is_read_back_and_the_rest_stay_for_audit",
+        "test/scr/DB/crud/test_native_answer_evidence.py::test_an_answer_that_cites_nothing_displays_no_citation",
+    ),
+    # These run the real recorder body; the worker tests below stub it out.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._record_native_library_retrieval": (
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_passes_the_cited_labels_to_the_repository_unchanged",
+        "test/scr/integrations/test_raven_job_service.py::test_recording_library_retrieval_requires_the_cited_labels",
+    ),
+    # M5.8: the worker chooses the cited labels it hands the recorder.
+    "scr/integrations/raven_job_service.py:NativeRavenJobGenerationHandler._generate_answer": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_prompt_persists_only_valid_final_citations_and_records_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_records_exactly_its_declared_citations_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_free_text_answer_records_exactly_the_labels_it_shows_as_cited",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_displays_only_declared_labels_its_text_marks",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_answer_declaring_citations_without_any_inline_marker_displays_none",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_grouped_marker_naming_an_undeclared_label_fails_without_persisting",
+        # M5.3: zero displayed citations -> ``outside_sources`` + declaration.
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_library_answer_citing_a_sent_source_has_no_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_unknown_only_citations_are_stripped_then_declared_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_structured_declared_but_unmarked_citations_are_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_written_declaration_is_not_repeated",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_answers_once_from_general_knowledge_under_the_declaration",
+        "test/scr/integrations/test_raven_job_service.py::test_general_knowledge_answer_never_shows_a_marker_with_no_source",
+        "test/scr/integrations/test_raven_job_service.py::test_native_library_no_context_without_a_general_prompt_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_unresolved_reference_clarification_stays_model_free",
+        "test/scr/integrations/test_raven_job_service.py::test_plain_chat_without_a_library_selection_is_never_declared",
+        "test/scr/integrations/test_raven_job_service.py::test_a_declared_answer_over_the_byte_limit_fails_closed",
+        # M5.3 review fixes.
+        "test/scr/integrations/test_raven_job_service.py::test_no_context_with_a_verified_image_keeps_the_visual_observation_path",
+        "test/scr/integrations/test_raven_job_service.py::test_a_general_answer_that_is_only_markers_fails_closed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_in_any_language_is_replaced_by_one_in_the_question_language",
+        "test/scr/integrations/test_raven_job_service.py::test_a_model_copied_declaration_before_a_cited_answer_is_removed",
+        "test/scr/integrations/test_raven_job_service.py::test_a_reply_that_is_only_a_copied_declaration_is_an_empty_answer",
+        "test/scr/integrations/test_raven_job_service.py::test_a_structured_clarification_with_sources_and_no_citation_is_declared_today",
     ),
     "scr/DB/crud/native_answer_evidence.py:NativeAnswerEvidenceRepository.native_library_citation_state_for_reply": "test/scr/DB/crud/test_native_answer_evidence.py::test_reply_citation_state_retries_only_a_selected_answer_before_delivery_receipt",
     "scr/DB/crud/native_analytics.py:NativeAnalyticsRepository.create_training_draft": "test/scr/DB/crud/test_native_analytics.py::test_native_training_writer_and_review_commit_verified_pair_without_projection_ids",
@@ -352,6 +405,8 @@ AUTHORED_BEHAVIOR_TESTS = {
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_uses_one_mariadb_metadata_query_and_current_head",
         "test/scr/integrations/test_raven_persistence.py::test_native_readiness_fails_closed_for_missing_owned_column_or_stale_head",
         "test/scr/integrations/test_raven_persistence.py::test_readiness_checks_the_native_contract_whatever_the_flag_says",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_rejects_every_head_without_the_cited_column",
+        "test/scr/integrations/test_raven_persistence.py::test_native_readiness_requires_the_cited_column_at_the_current_head",
     ),
     "scr/controllers/basecontroller.py:DomainError": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
     "scr/controllers/basecontroller.py:BadRequest": "test/scr/controllers/test_basecontroller.py::test_domain_errors_expose_only_safe_status_and_default_code",
@@ -870,6 +925,7 @@ AUTHORED_BEHAVIOR_TESTS.update({
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_cli_early_return_has_no_cache_or_dispatch",
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_mode_refuses_partial_or_combined_arguments_before_reading_anything",
         "test/tools/test_evaluate_chunk_reranking.py::test_calibration_capture_bindings_must_be_unique_case_id_path_pairs",
+        "test/tools/test_evaluate_chunk_reranking.py::test_runtime_parity_replay_reranks_on_the_bare_question_construction",
     ),
     "tools/setup_langgraph_memory.py:main": (
         "test/tools/test_setup_langgraph_memory.py::test_default_mode_only_verifies_and_never_installs",
@@ -993,6 +1049,616 @@ AUTHORED_BEHAVIOR_TESTS.update({
     "scr/stores/library/search_pipeline.py:HybridLibraryPipelineReadiness.check_ready": (
         "test/scr/stores/library/test_hybrid_qdrant.py::test_hybrid_api_readiness_path_performs_zero_provisioning_calls",
         "test/scr/stores/library/test_search_pipeline.py::test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns",
+    ),
+})
+
+# M3.4 (plan item 1.3): the opt-in GPU student simulation harness. Every key is
+# a symbol the mapped test calls; the harness's own live path is never run
+# by the suite (subprocess and the real network transports are poisoned).
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:load_question_file": (
+        "test/tools/student_simulation/test_questions.py::test_the_shipped_smoke_file_has_five_questions_in_the_planned_order",
+        "test/tools/student_simulation/test_questions.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/student_simulation/test_questions.py::test_unknown_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_missing_key_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_wrong_schema_version_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_conversation_cannot_open_with_a_follow_up",
+        "test/tools/student_simulation/test_questions.py::test_yaml_tags_are_not_executed",
+        "test/tools/student_simulation/test_questions.py::test_duplicate_keys_are_refused_in_both_formats",
+        "test/tools/student_simulation/test_questions.py::test_symlink_and_oversize_files_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_a_refusal_never_echoes_the_question_text",
+    ),
+    "tools/student_simulation/questions.py:Student._synthetic_only": (
+        "test/tools/student_simulation/test_questions.py::test_a_non_synthetic_owner_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._text_is_not_blank": (
+        "test/tools/student_simulation/test_questions.py::test_empty_and_over_limit_text_is_refused",
+    ),
+    "tools/student_simulation/questions.py:Question._reason_needs_feedback": (
+        "test/tools/student_simulation/test_questions.py::test_a_reason_code_needs_feedback_and_a_valid_shape",
+    ),
+    "tools/student_simulation/questions.py:Expectations._bounds_are_ordered": (
+        "test/tools/student_simulation/test_questions.py::test_strict_types_refuse_coercion",
+    ),
+    "tools/student_simulation/questions.py:QuestionFile._file_wide_rules": (
+        "test/tools/student_simulation/test_questions.py::test_duplicate_question_ids_are_refused",
+        "test/tools/student_simulation/test_questions.py::test_an_id_that_repeats_a_word_of_a_question_is_refused",
+        "test/tools/student_simulation/test_questions.py::test_more_than_twenty_questions_are_refused",
+    ),
+    "tools/student_simulation/questions.py:question_fragments": (
+        "test/tools/student_simulation/test_questions.py::test_question_fragments_are_lowercase_words_of_four_or_more_letters",
+    ),
+    "tools/student_simulation/guard.py:preflight": (
+        "test/tools/student_simulation/test_guard.py::test_without_opt_in_preflight_refuses_before_any_side_effect",
+        "test/tools/student_simulation/test_guard.py::test_a_full_preflight_passes_without_waking_sending_or_stopping",
+        "test/tools/student_simulation/test_guard.py::test_preflight_never_creates_a_lock_or_state_file_on_the_host",
+        "test/tools/student_simulation/test_guard.py::test_the_allocation_must_be_confirmed_exactly",
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_a_stack_spending_another_envelope_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_an_unavailable_stream_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:planned_paid_calls": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:minimum_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+    ),
+    "tools/student_simulation/guard.py:embedding_retry_margin": (
+        "test/tools/student_simulation/test_guard.py::test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+    ),
+    "tools/student_simulation/guard.py:plan_refusals": (
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+        "test/tools/student_simulation/test_guard.py::test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+    ),
+    "tools/student_simulation/guard.py:run_seconds_needed": (
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+    ),
+    "tools/student_simulation/guard.py:check_window": (
+        "test/tools/student_simulation/test_guard.py::test_a_window_shorter_than_the_planned_run_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+    ),
+    "tools/student_simulation/guard.py:read_envelope": (
+        "test/tools/student_simulation/test_guard.py::test_an_envelope_outside_the_serving_ledger_directory_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_each_envelope_refusal_is_reported_with_its_ledger_code",
+    ),
+    "tools/student_simulation/guard.py:load_keyring": (
+        "test/tools/student_simulation/test_guard.py::test_a_non_private_or_wrong_purpose_keyring_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_stream_keyring_must_hold_only_the_relay_purpose",
+    ),
+    "tools/student_simulation/guard.py:check_budget": (
+        "test/tools/student_simulation/test_guard.py::test_insufficient_budget_is_refused_and_worst_case_only_warns",
+    ),
+    "tools/student_simulation/guard.py:check_modal": (
+        "test/tools/student_simulation/test_guard.py::test_modal_check_exit_one_and_two_both_refuse",
+        "test/tools/student_simulation/test_guard.py::test_an_undeployed_live_app_is_refused_and_the_tool_never_deploys",
+        "test/tools/student_simulation/test_guard.py::test_a_stopped_live_app_is_not_deployed",
+    ),
+    "tools/student_simulation/guard.py:compose_container": (
+        "test/tools/student_simulation/test_guard.py::test_a_stack_that_is_not_running_is_refused",
+    ),
+    "tools/student_simulation/guard.py:api_ready": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_that_is_not_ready_is_refused",
+        "test/tools/student_simulation/test_guard.py::test_the_readiness_probe_never_goes_through_an_environment_proxy",
+    ),
+    "tools/student_simulation/guard.py:check_bench": (
+        "test/tools/student_simulation/test_guard.py::test_a_bench_without_the_fixture_is_refused",
+    ),
+    "tools/student_simulation/guard.py:image_warning": (
+        "test/tools/student_simulation/test_guard.py::test_an_api_image_older_than_head_is_a_warning_not_a_refusal",
+    ),
+    "tools/student_simulation/guard.py:_docker_runner": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:_check_tool": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:default_deps": (
+        "test/tools/student_simulation/test_guard.py::test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+    ),
+    "tools/student_simulation/guard.py:PreflightRefused.__init__": (
+        "test/tools/student_simulation/test_guard.py::test_the_refusal_vocabulary_is_closed",
+    ),
+    "tools/student_simulation/driver.py:run_simulation": (
+        "test/tools/student_simulation/test_driver.py::test_a_full_simulated_run_signs_each_route_with_its_purpose",
+        "test/tools/student_simulation/test_driver.py::test_the_question_text_reaches_the_bench_only_on_stdin",
+        "test/tools/student_simulation/test_driver.py::test_no_output_contains_question_or_answer_text",
+        "test/tools/student_simulation/test_driver.py::test_a_bench_status_with_extra_keys_is_refused_without_printing_them",
+        "test/tools/student_simulation/test_driver.py::test_per_question_cost_is_the_ledger_delta_after_quiescence",
+        "test/tools/student_simulation/test_driver.py::test_feedback_is_sent_with_the_configured_value_and_reason",
+        "test/tools/student_simulation/test_driver.py::test_expectations_are_report_only_unless_strict_quality",
+        "test/tools/student_simulation/test_driver.py::test_a_refused_preflight_touches_nothing_and_exits_two",
+        "test/tools/student_simulation/test_driver.py::test_sigterm_raises_into_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_sigint_and_sigterm_are_ignored_during_the_teardown_and_restored_after",
+        "test/tools/student_simulation/test_driver.py::test_a_second_run_is_refused_while_the_lock_is_held",
+        "test/tools/student_simulation/test_driver.py::test_no_question_is_sent_that_could_outlive_the_envelope_window",
+        "test/tools/student_simulation/test_driver.py::test_a_job_that_is_not_delivered_fails_the_run_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_handoff_before_the_thread_skips_the_rest_of_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_stage_failing_after_the_thread_appeared_does_not_orphan_the_conversation",
+        "test/tools/student_simulation/test_driver.py::test_a_feedback_answer_other_than_updated_fails_the_question",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_missing_from_the_listing_is_not_listed",
+        "test/tools/student_simulation/test_driver.py::test_a_history_with_a_message_the_run_did_not_send_is_a_mismatch",
+        "test/tools/student_simulation/test_driver.py::test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit",
+        "test/tools/student_simulation/test_driver.py::test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout",
+        "test/tools/student_simulation/test_driver.py::test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null",
+        "test/tools/student_simulation/test_driver.py::test_one_failed_snapshot_nulls_only_that_questions_cost",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null",
+        "test/tools/student_simulation/test_driver.py::test_server_stage_latencies_come_from_this_jobs_dispatcher_log_lines",
+        "test/tools/student_simulation/test_driver.py::test_negative_driver_branches_fail_with_their_own_code",
+        "test/tools/student_simulation/test_driver.py::test_a_title_that_is_not_generated_is_reported_as_such",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+        "test/tools/student_simulation/test_driver.py::test_the_terminal_job_states_are_exactly_the_public_terminal_states",
+    ),
+    "tools/student_simulation/driver.py:teardown": (
+        "test/tools/student_simulation/test_driver.py::test_teardown_stops_the_live_app_by_name_even_when_a_stage_raises",
+        "test/tools/student_simulation/test_driver.py::test_containers_that_never_reach_zero_exit_four",
+        "test/tools/student_simulation/test_driver.py::test_a_failed_stop_exits_four_and_prints_the_manual_command",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_two_is_not_ok_and_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_check_tool_exit_one_exits_four",
+        "test/tools/student_simulation/test_driver.py::test_memory_facts_created_by_the_run_are_deleted_in_teardown",
+        "test/tools/student_simulation/test_driver.py::test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check",
+        "test/tools/student_simulation/test_driver.py::test_a_memory_fact_that_was_not_deleted_fails_the_cleanup",
+        "test/tools/student_simulation/test_driver.py::test_jobs_still_running_are_polled_before_the_final_ledger_snapshot",
+        "test/tools/student_simulation/test_driver.py::test_an_app_still_listed_live_after_the_stop_is_not_zero_containers",
+    ),
+    "tools/student_simulation/driver.py:prewake": (
+        "test/tools/student_simulation/test_driver.py::test_prewake_polls_the_gateway_until_ready_and_records_the_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_an_open_gateway_circuit_fails_the_wake_fast_and_still_tears_down",
+        "test/tools/student_simulation/test_driver.py::test_a_gateway_that_never_becomes_ready_fails_the_wake_at_the_timeout",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_without_any_pool_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_no_prewake_sends_no_gateway_probe_before_the_first_question",
+        "test/tools/student_simulation/test_driver.py::test_an_unverified_200_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_a_verified_200_with_a_pool_not_ready_is_not_a_wake",
+        "test/tools/student_simulation/test_driver.py::test_an_app_already_warm_reports_no_cold_start",
+        "test/tools/student_simulation/test_driver.py::test_a_cold_app_is_recorded_as_cold_at_start",
+    ),
+    "tools/student_simulation/driver.py:chat_id_for_thread": (
+        "test/tools/student_simulation/test_driver.py::test_the_chat_id_is_the_apis_own_derivation",
+    ),
+    "tools/student_simulation/driver.py:expected_reply_name": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+    ),
+    "tools/student_simulation/driver.py:_pick_reply": (
+        "test/tools/student_simulation/test_driver.py::test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+        "test/tools/student_simulation/test_driver.py::test_without_a_name_match_there_is_no_reply_rather_than_a_guess",
+        "test/tools/student_simulation/test_driver.py::test_the_streamed_reply_name_is_accepted_when_it_matches",
+    ),
+    "tools/student_simulation/driver.py:SignedApi.__init__": (
+        "test/tools/student_simulation/test_driver.py::test_a_proxy_in_the_environment_never_carries_signed_requests",
+    ),
+    "tools/student_simulation/stream.py:consume_job_stream": (
+        "test/tools/student_simulation/test_stream.py::test_a_lease_close_reconnects_and_resubscribes_after_the_last_seq_and_epoch",
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_reconnects_are_bounded",
+        "test/tools/student_simulation/test_stream.py::test_ttft_is_the_first_nonempty_delta",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+    ),
+    "tools/student_simulation/stream.py:observe_frame": (
+        "test/tools/student_simulation/test_stream.py::test_a_gap_waits_for_the_next_snapshot",
+        "test/tools/student_simulation/test_stream.py::test_frames_keep_lengths_not_text",
+    ),
+    "tools/student_simulation/stream.py:websockets_connector": (
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test/tools/student_simulation/test_stream.py::test_a_failed_real_handshake_is_unavailable_not_an_error",
+        "test/tools/student_simulation/test_stream.py::test_the_installed_websockets_client_accepts_the_proxy_argument",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.recv": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+    ),
+    "tools/student_simulation/stream.py:_WebsocketsConnection.send": (
+        "test/tools/student_simulation/test_stream.py::test_connection_closed_becomes_stream_closed_with_its_code",
+    ),
+    "tools/student_simulation/stream.py:connect_factory": (
+        "test/tools/student_simulation/test_stream.py::test_the_connector_gets_the_service_host_in_the_uri_and_the_published_port_as_socket",
+    ),
+    "tools/student_simulation/stream.py:signed_stream_headers": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+    ),
+    "tools/student_simulation/stream.py:stream_handshake_ok": (
+        "test/tools/student_simulation/test_stream.py::test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+        "test/tools/student_simulation/test_stream.py::test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+    ),
+    "tools/student_simulation/stream.py:StreamWorker.finish": (
+        "test/tools/student_simulation/test_stream.py::test_the_worker_runs_on_its_own_thread_and_reports_failures_by_type",
+    ),
+    "tools/student_simulation/reports.py:write_text_free_json": (
+        "test/tools/student_simulation/test_reports.py::test_text_free_writer_refuses_spaces_arabic_and_question_substrings",
+        "test/tools/student_simulation/test_reports.py::test_the_writer_refuses_a_question_text_anywhere_including_keys",
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_opaque_hex_identifiers_are_exempt_from_the_question_word_rule_only",
+    ),
+    "tools/student_simulation/reports.py:report_base": (
+        "test/tools/student_simulation/test_reports.py::test_report_dir_outside_the_simulation_directory_is_refused",
+    ),
+    "tools/student_simulation/reports.py:prepare_report_base": (
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+        "test/tools/student_simulation/test_driver.py::test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+    ),
+    "tools/student_simulation/reports.py:resolve_report_directory": (
+        "test/tools/student_simulation/test_reports.py::test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test/tools/student_simulation/test_reports.py::test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+    ),
+    "tools/student_simulation/reports.py:percentile_nearest_rank": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:summarize": (
+        "test/tools/student_simulation/test_reports.py::test_percentiles_use_nearest_rank_and_ignore_nulls",
+    ),
+    "tools/student_simulation/reports.py:answer_language": (
+        "test/tools/student_simulation/test_reports.py::test_answer_language_thresholds",
+    ),
+    "tools/student_simulation/reports.py:modal_estimate": (
+        "test/tools/student_simulation/test_reports.py::test_modal_estimate_uses_the_prepare2_rate_and_window",
+    ),
+    "tools/student_simulation/reports.py:parse_stage_metrics": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+    ),
+    "tools/student_simulation/reports.py:stage_latencies": (
+        "test/tools/student_simulation/test_reports.py::test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+        "test/tools/student_simulation/test_reports.py::test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_latency",
+    ),
+    "tools/student_simulation/reports.py:question_quality": (
+        "test/tools/student_simulation/test_reports.py::test_cited_vs_displayed_label_sets",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:question_latency": (
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+    ),
+    "tools/student_simulation/reports.py:build_cost_receipt": (
+        "test/tools/student_simulation/test_reports.py::test_cost_receipt_deltas_and_remaining_cap",
+        "test/tools/student_simulation/test_reports.py::test_a_missing_source_is_null_not_zero",
+        "test/tools/student_simulation/test_reports.py::test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot",
+    ),
+    "tools/student_simulation/reports.py:build_quality_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/reports.py:build_latency_report": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+        "test/tools/student_simulation/test_reports.py::test_a_warm_or_unknown_start_reports_no_cold_start",
+        "test/tools/student_simulation/test_reports.py::test_a_cold_start_without_prewake_is_the_first_delivery",
+        "test/tools/student_simulation/test_reports.py::test_the_error_rate_slo_counts_every_question_not_delivered_cleanly",
+        "test/tools/student_simulation/test_reports.py::test_the_cold_first_question_without_prewake_is_kept_out_of_the_warm_slos",
+    ),
+    "tools/student_simulation/reports.py:build_run_manifest": (
+        "test/tools/student_simulation/test_reports.py::test_quality_totals_and_latency_slo_are_informational",
+    ),
+    "tools/student_simulation/bench_probe.py:main": (
+        "test/tools/student_simulation/test_bench_probe.py::test_ask_prepares_a_selection_then_sends_with_its_token_as_the_student",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+        "test/tools/student_simulation/test_bench_probe.py::test_check_reports_booleans_and_a_course_count",
+        "test/tools/student_simulation/test_bench_probe.py::test_usage_and_failures_print_codes_only",
+        "test/tools/student_simulation/test_bench_probe.py::test_the_source_compiles_and_imports_frappe_only_inside_main",
+        "test/tools/student_simulation/test_bench_probe.py::test_status_without_the_handoff_field_falls_back_to_the_rooted_thread",
+    ),
+    "tools/student_simulation/bench_probe.py:reply_counts": (
+        "test/tools/student_simulation/test_bench_probe.py::test_status_emits_counts_only_never_the_reply_text",
+    ),
+    "tools/student_simulation/ledger_probe.py:main": (
+        "test/tools/student_simulation/test_ledger_probe.py::test_verify_returns_the_digest_approved_envelope_returns",
+        "test/tools/student_simulation/test_ledger_probe.py::test_a_refusal_is_reported_by_code_only",
+        "test/tools/student_simulation/test_ledger_probe.py::test_snapshot_keys_are_exactly_the_ledger_state_fields",
+        "test/tools/student_simulation/test_ledger_probe.py::test_the_probe_never_reserves_or_writes_state",
+        "test/tools/student_simulation/test_ledger_probe.py::test_unknown_commands_are_usage_errors",
+    ),
+    "tools/student_simulation/gateway_probe.py:main": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_it_requests_readyz_with_probe_upstream_and_emits_pool_states_only",
+        "test/tools/student_simulation/test_gateway_probe.py::test_a_503_body_is_reduced_to_upstream_and_circuit",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+    ),
+    "tools/student_simulation/gateway_probe.py:reduce_readiness": (
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+        "test/tools/student_simulation/test_gateway_probe.py::test_an_unverified_200_keeps_verified_false",
+    ),
+    "tools/student_simulation/__main__.py:main": (
+        "test/tools/student_simulation/test___main__.py::test_plan_runs_offline_and_prints_the_minimum_envelope",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_an_invalid_question_file",
+        "test/tools/student_simulation/test___main__.py::test_run_without_yes_refuses",
+        "test/tools/student_simulation/test___main__.py::test_run_without_opt_in_exits_two_and_touches_nothing",
+        "test/tools/student_simulation/test___main__.py::test_unknown_subcommand_and_bad_timeouts_are_usage_errors",
+        "test/tools/student_simulation/test___main__.py::test_a_report_dir_outside_cache_is_refused_before_preflight",
+        "test/tools/student_simulation/test___main__.py::test_preflight_and_run_through_the_cli",
+        "test/tools/student_simulation/test___main__.py::test_plan_without_prewake_plans_one_embedding_retry_per_question",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test/tools/student_simulation/test___main__.py::test_plan_refuses_a_limit_above_a_category_ceiling",
+    ),
+})
+
+# M9.1 (MVP-2.4): the answer evaluation set, its export to simulation shards and the pure evaluator.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "tools/student_simulation/questions.py:parse_strict_document": (
+        "test/tools/student_simulation/test_questions.py::test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+        "test/tools/student_simulation/test_questions.py::test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_deeply_nested_set_is_refused_as_unparseable_not_raised",
+    ),
+    "tools/student_simulation/reports.py:title_digest": (
+        "test/tools/student_simulation/test_reports.py::test_title_digest_normalizes_whitespace_case_and_nfc",
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text",
+    ),
+    "tools/student_simulation/reports.py:displayed_title_digests": (
+        "test/tools/student_simulation/test_reports.py::test_quality_rows_carry_title_digests_not_titles",
+        "test/tools/student_simulation/test_driver.py::test_title_digests_follow_the_reported_labels_when_the_api_order_differs",
+    ),
+    "tools/answer_evaluation/evalset.py:load_evaluation_set": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_json_and_yaml_forms_load_to_the_same_model",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_refusal_never_echoes_question_text_or_titles",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_set_question_ceiling_is_implied_by_the_conversation_bounds",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationQuestion._kind_and_behavior_agree": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_clarify_is_refused_for_an_in_source_question_by_its_own_rule",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationConversation._opens_with_a_fresh_question": (
+        "test/tools/answer_evaluation/test_evalset.py::test_a_follow_up_cannot_open_a_conversation",
+    ),
+    "tools/answer_evaluation/evalset.py:EvaluationSet._file_wide_rules": (
+        "test/tools/answer_evaluation/test_evalset.py::test_file_wide_rules_are_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:MedicalReview._only_a_sample_is_reviewed": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:ExpectedSource._pages_are_positive": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/evalset.py:distribution": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:plan_distribution_violations": (
+        "test/tools/answer_evaluation/test_evalset.py::test_the_seed_loads_and_meets_the_plan_distribution",
+        "test/tools/answer_evaluation/test_evalset.py::test_the_distribution_report_flags_each_target",
+    ),
+    "tools/answer_evaluation/evalset.py:simulation_kind": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+    ),
+    "tools/answer_evaluation/evalset.py:set_fragments": (
+        "test/tools/answer_evaluation/test_evalset.py::test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/export.py:build_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_every_shard_is_bounded_whole_and_in_order",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+        "test/tools/answer_evaluation/test_export.py::test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+        "test/tools/answer_evaluation/test_evalset.py::test_every_seed_shard_round_trips_through_the_simulation_loader",
+        "test/tools/answer_evaluation/test_export.py::test_more_shards_than_the_index_admits_are_refused",
+    ),
+    "tools/answer_evaluation/export.py:derived_expect": (
+        "test/tools/answer_evaluation/test_export.py::test_the_kind_mapping_and_the_derived_expectation",
+        "test/tools/answer_evaluation/test_export.py::test_the_shard_expectations_load_as_the_simulations_own_expectations",
+    ),
+    "tools/answer_evaluation/export.py:render_shard": (
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+    ),
+    "tools/answer_evaluation/export.py:export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+    ),
+    "tools/answer_evaluation/export.py:prepare_export_directory": (
+        "test/tools/answer_evaluation/test_export.py::test_a_symlinked_or_non_private_out_dir_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+    ),
+    "tools/answer_evaluation/export.py:build_index": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+    ),
+    "tools/answer_evaluation/export.py:write_shards": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_binds_the_set_and_each_shard_by_digest",
+        "test/tools/answer_evaluation/test_export.py::test_the_export_is_deterministic_byte_for_byte",
+        "test/tools/answer_evaluation/test_export.py::test_an_out_dir_holding_other_files_is_refused",
+        "test/tools/answer_evaluation/test_export.py::test_files_are_written_0600_in_a_0700_directory",
+        "test/tools/answer_evaluation/test_export.py::test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+        "test/tools/answer_evaluation/test_export.py::test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+        "test/tools/answer_evaluation/test_export.py::test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code",
+    ),
+    "tools/answer_evaluation/runs.py:load_shards_index": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_a_deeply_nested_report_or_index_is_refused_as_unparseable",
+    ),
+    "tools/answer_evaluation/runs.py:load_run": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_symlinked_run_directory_or_report_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_oversized_report_or_duplicate_keys_are_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_runs.py::test_quality_rows_may_grow_without_breaking_the_reader",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_without_title_digests_is_accepted_as_null",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+        "test/tools/answer_evaluation/test_runs.py::test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code",
+    ),
+    "tools/answer_evaluation/runs.py:bind_runs": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_clean_binding_returns_one_row_per_question",
+        "test/tools/answer_evaluation/test_runs.py::test_a_partial_set_of_runs_binds_only_what_ran",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_of_another_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_rows_must_be_exactly_the_shards_questions",
+        "test/tools/answer_evaluation/test_runs.py::test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_the_same_shard_in_two_runs_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+    "tools/answer_evaluation/metrics.py:evaluate": (
+        "test/tools/answer_evaluation/test_metrics.py::test_perfect_rows_give_exact_figures_per_language_and_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+        "test/tools/answer_evaluation/test_metrics.py::test_unmeasured_displayed_sources_leave_the_gate_unmet",
+        "test/tools/answer_evaluation/test_metrics.py::test_provisional_follows_the_set_status",
+        "test/tools/answer_evaluation/test_metrics.py::test_an_undelivered_question_is_not_counted_as_a_violation",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:ratio": (
+        "test/tools/answer_evaluation/test_metrics.py::test_a_rate_with_nothing_to_measure_is_null_not_zero",
+    ),
+    "tools/answer_evaluation/metrics.py:uncited_undeclared": (
+        "test/tools/answer_evaluation/test_metrics.py::test_uncited_and_undeclared_counts_only_unproven_declarations",
+        "test/tools/answer_evaluation/test_metrics.py::test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+    ),
+    "tools/answer_evaluation/metrics.py:citation_valid": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+        "test/tools/answer_evaluation/test_metrics.py::test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+    ),
+    "tools/answer_evaluation/metrics.py:source_hit": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/metrics.py:expected_digests": (
+        "test/tools/answer_evaluation/test_metrics.py::test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+    ),
+    "tools/answer_evaluation/metrics.py:build_report": (
+        "test/tools/answer_evaluation/test_metrics.py::test_the_report_document_carries_the_set_and_runs",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+    ),
+    "tools/answer_evaluation/metrics.py:report_exempt": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_output_is_text_free",
+    ),
+    "tools/answer_evaluation/__main__.py:main": (
+        "test/tools/answer_evaluation/test___main__.py::test_validate_accepts_the_seed_and_prints_no_text",
+        "test/tools/answer_evaluation/test___main__.py::test_validate_refuses_a_broken_set_without_echoing_it",
+        "test/tools/answer_evaluation/test___main__.py::test_require_plan_distribution_makes_a_deviation_a_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_destination_outside_its_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_score_passes_on_perfect_runs_and_writes_the_document",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_one_when_a_gate_fails",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_two_on_a_binding_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_most_questions_were_not_delivered",
+        "test/tools/answer_evaluation/test___main__.py::test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_a_report_that_would_carry_question_words_is_refused_not_printed",
+        "test/tools/answer_evaluation/test___main__.py::test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_an_out_directory_outside_the_simulation_tree",
+        "test/tools/answer_evaluation/test___main__.py::test_the_evaluator_imports_no_network_or_process_module",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+        "test/tools/answer_evaluation/test___main__.py::test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+        "test/tools/answer_evaluation/test___main__.py::test_only_a_full_lowercase_hex_git_head_reaches_the_output",
+    ),
+    "tools/answer_evaluation/evalset.py:Source._titles_are_bounded": (
+        "test/tools/answer_evaluation/test_evalset.py::test_each_schema_rule_is_refused_by_path_and_code",
+        "test/tools/answer_evaluation/test_evalset.py::test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly",
+    ),
+    "tools/answer_evaluation/metrics.py:behavior_matches": (
+        "test/tools/answer_evaluation/test_metrics.py::test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test/tools/answer_evaluation/test_metrics.py::test_every_question_row_of_a_perfect_run_is_exact",
+    ),
+    "tools/answer_evaluation/export.py:index_exempt": (
+        "test/tools/answer_evaluation/test_export.py::test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+    ),
+    "tools/answer_evaluation/__main__.py:build_parser": (
+        "test/tools/answer_evaluation/test___main__.py::test_the_negative_declaration_threshold_is_bounded",
+        "test/tools/answer_evaluation/test___main__.py::test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test/tools/answer_evaluation/test___main__.py::test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+    ),
+    "tools/answer_evaluation/runs.py:RunManifest.strict_quality": (
+        "test/tools/answer_evaluation/test_runs.py::test_a_strict_quality_run_that_exited_non_zero_is_refused",
+    ),
+})
+
+# M5.3 (decision ق-ت): answers that are not from the selected sources.
+AUTHORED_BEHAVIOR_TESTS.update({
+    "scr/DB/schemas/native_library.py:strip_outside_sources_declarations": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/DB/schemas/native_library.py:outside_sources_declared": (
+        "test/scr/DB/schemas/test_native_library.py::test_outside_sources_declarations_are_stripped_from_the_start_only",
+    ),
+    "scr/integrations/raven_job_service.py:_structured_answer_instruction": (
+        "test/scr/integrations/test_raven_job_service.py::test_the_visual_observation_contract_carries_no_general_knowledge_rule",
+    ),
+    "scr/stores/library/retrieval_context.py:build_outside_sources_prompt": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last",
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit",
+    ),
+    "scr/stores/library/retrieval_context.py:outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker",
+    ),
+    "scr/stores/library/retrieval_context.py:apply_outside_sources_declaration": (
+        "test/scr/stores/library/test_retrieval_context.py::test_apply_outside_sources_declaration_prefixes_once",
+    ),
+    "scr/stores/library/retrieval_context.py:source_grounded_prompt_contract_evidence": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions",
+        "test/scr/stores/library/test_retrieval_context.py::test_clarification_grammar_changes_policy_fingerprint",
+    ),
+    "scr/stores/library/retrieval_context.py:NativeLibraryContextAssembler.prepare": (
+        "test/scr/stores/library/test_retrieval_context.py::test_prepare_builds_a_general_prompt_only_for_no_context",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up",
+        "test/scr/stores/library/test_retrieval_context.py::test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used",
+        "test/scr/stores/library/test_retrieval_context.py::test_a_clarification_reaches_neither_search_nor_the_reranker",
+    ),
+    # M9.7 (MVP-2.3): the reranker reads the student's bare question.
+    "scr/stores/library/retrieval_context.py:build_native_rerank_query": (
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_bounds_and_validation",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_keeps_the_question_once_at_the_bound",
+        "test/scr/stores/library/test_retrieval_context.py::test_build_native_rerank_query_refuses_invalid_input",
+        "test/scr/stores/library/test_native_topic_switch.py::test_standalone_new_intent_is_not_outvoted_by_prior_who_question",
+        "test/scr/stores/library/test_native_topic_switch.py::test_real_referential_followup_retains_nearest_user_topic_without_assistant_claims",
+    ),
+    "scr/stores/library/retrieval_context.py:AuthorizedLibraryRetrievalService.retrieve": (
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_refuses_an_invalid_rerank_query_before_any_lease",
+        "test/scr/stores/library/test_retrieval_context.py::test_retrieve_without_a_rerank_query_reranks_the_search_query",
+        "test/scr/stores/library/test_retrieval_context.py::test_capture_binds_the_search_query_and_the_reranker_query_separately",
+    ),
+    "tools/evaluate_semantic_chunking.py:evaluation_rerank_query": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels",
+    ),
+    "tools/evaluate_semantic_chunking.py:load_signed_retrieval_rerank_capture": (
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_binds_runtime_query_revisions_and_candidate_identity",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v1_is_refused_as_predating_bare_question_reranking",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_v2_without_a_rerank_query_hash_is_refused",
+        "test/tools/test_evaluate_semantic_chunking.py::test_signed_capture_refuses_a_rerank_query_hash_that_does_not_match_the_runtime",
+    ),
+    "scr/integrations/raven_job_service.py:_native_answer_decision": (
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_for_outside_sources",
+        "test/scr/integrations/test_raven_job_service.py::test_outside_sources_cannot_carry_a_visual_observation",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_keeps_retrieval_diagnostics_and_bounds_hostile_citations",
+        "test/scr/integrations/test_raven_job_service.py::test_native_answer_decision_reports_bounded_sentence_citation_coverage_without_grading_claims",
+    ),
+    "scr/integrations/raven_metadata_service.py:_public_terminal_answer_metadata": (
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_publishes_outside_sources_as_is",
+        "test/scr/integrations/test_raven_metadata_service.py::test_metadata_withholds_a_broken_outside_sources_terminal",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:raven_ui_terminal": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_accepts_outside_sources_and_projects_it_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_projection_leaves_every_earlier_outcome_unchanged",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py:_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_relay_refuses_a_broken_outside_sources_event",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_stream_relay.py::test_clarification_terminal_metadata_roundtrip_and_mismatch",
+    ),
+    "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py:_safe_terminal_answer_metadata": (
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_outside_sources_terminal_is_projected_for_the_frozen_ui",
+        "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_events.py::test_a_broken_outside_sources_terminal_is_dropped",
     ),
 })
 

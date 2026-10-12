@@ -213,3 +213,50 @@ def test_inline_source_markers_must_be_valid_declared_sent_labels(kind, text, de
 def test_literal_brackets_and_declared_inline_citations_remain_exact():
     text = 'Range [8–12], [see notes], [Source], [s1], and source [S1].'
     assert parse_structured_answer(json.dumps({'kind': 'answer', 'text': text, 'citations':['S1']}), sent_source_labels=('S1',)).text == text
+
+
+@pytest.mark.parametrize('text,declared', [
+    # A grouped marker naming a label that was never sent.
+    ('A claim [S1, S7].', ['S1']),
+    ('A claim [S1, S9].', ['S1']),
+    # A grouped marker naming a sent label that was not declared.
+    ('A claim [S1, S2].', ['S1']),
+    ('A claim [S1-S3].', ['S1']),
+    ('A claim [S1-S2].', ['S1']),
+    ('A claim [ S2 ].', ['S1']),
+    # A reversed range, a zero or leading-zero label, and an overwide range.
+    ('A claim [S3-S1].', ['S1', 'S2', 'S3']),
+    ('A claim [S0, S1].', ['S1']),
+    ('A claim [S01, S1].', ['S1']),
+    ('A claim [S1-S21].', ['S1']),
+])
+def test_grouped_inline_markers_must_name_only_declared_sent_labels(text, declared):
+    with pytest.raises(AnswerContractError, match='inline citation'):
+        parse_structured_answer(
+            json.dumps({'kind': 'answer', 'text': text, 'citations': declared}),
+            sent_source_labels=('S1', 'S2', 'S3'),
+        )
+
+
+def test_a_non_answer_outcome_cannot_mark_a_grouped_citation():
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer(
+            json.dumps({'kind': 'clarification', 'text': 'Which one [S1, S2]?', 'citations': []}),
+            sent_source_labels=('S1', 'S2'),
+        )
+
+
+@pytest.mark.parametrize('text,declared,inline', [
+    ('Light [S2, S1].', ['S1', 'S2'], ('S2', 'S1')),
+    ('Light [S1-S2] and [S2].', ['S1', 'S2'], ('S1', 'S2')),
+    ('Light [S2] and [S1، S2].', ['S1', 'S2'], ('S2', 'S1')),
+    ('Light [S1].', ['S1', 'S2'], ('S1',)),
+    ('Light without markers.', ['S1', 'S2'], ()),
+])
+def test_declared_grouped_markers_are_accepted_and_read_without_rewriting(text, declared, inline):
+    result = parse_structured_answer(
+        json.dumps({'kind': 'answer', 'text': text, 'citations': declared}), sent_source_labels=('S1', 'S2'),
+    )
+    assert result.text == text
+    assert result.citation_labels == tuple(declared)
+    assert result.inline_citation_labels == inline

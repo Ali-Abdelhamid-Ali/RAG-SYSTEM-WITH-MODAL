@@ -121,11 +121,15 @@ image:
 	docker build --file infrastructure/raven_isolated/api.Dockerfile --tag $(IMAGE) .
 
 # Offline import smoke: no network, read-only root. It also proves the image
-# ships no ML runtime and no Modal SDK (CLAUDE.md §4: no torch, no weights).
+# ships no ML runtime and no Modal SDK (CLAUDE.md §4: no torch, no weights),
+# and that the image's own pillow meets the security floor (MVP-6.2a; the
+# number is pinned to test/boundaries/test_dependency_security_floors.py).
+# Its checks are asserts, so it first exits non-zero when Python would strip
+# them (-O, or PYTHONOPTIMIZE set by the image or its base image).
 image-smoke:
 	docker run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
 		--entrypoint python $(IMAGE) -c \
-		"import importlib.util as u; import jinja2, lxml, prometheus_client, tokenizers, transformers; import scr.main; bad = [m for m in ('torch', 'modal', 'sentence_transformers', 'FlagEmbedding') if u.find_spec(m)]; assert not bad, bad; print('offline_import_smoke_ok')"
+		"import sys; sys.flags.optimize and sys.exit('image-smoke: python strips asserts here'); import importlib.util as u; import jinja2, lxml, prometheus_client, tokenizers, transformers; import scr.main; bad = [m for m in ('torch', 'modal', 'sentence_transformers', 'FlagEmbedding') if u.find_spec(m)]; assert not bad, bad; import PIL, PIL.Image, pptx; assert tuple(int(p) for p in PIL.__version__.split('.')[:3]) >= (12, 3, 0), PIL.__version__; print('offline_import_smoke_ok')"
 
 # Same scanner, version and config as .github/workflows/secret-scan.yml.
 # Redacted output; it reads committed history only, never the working tree.

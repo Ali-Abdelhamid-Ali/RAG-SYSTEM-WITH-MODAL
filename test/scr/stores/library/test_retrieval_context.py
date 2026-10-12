@@ -26,6 +26,7 @@ from scr.stores.library.retrieval_context import (
     SOURCE_GROUNDED_PROMPT_VERSION,
     build_source_grounded_prompt,
     no_context_response,
+    normalize_citation_markers,
     select_native_retrieval_query,
     source_grounded_prompt_contract_evidence,
     strip_unknown_citations,
@@ -300,6 +301,47 @@ def test_capture_uses_one_request_local_reranker_revision() -> None:
     assert decision.capture_status == "not_captured_missing_embedding_revision"
     assert decision.capture_reranker_revision == "a" * 40
     assert decision.capture_candidates[0].raw_reranker_score == 0.3
+    # With no explicit reranker query, the reranker scored the search query.
+    assert decision.capture_query_sha256 == sha256(b"question").hexdigest()
+    assert decision.capture_rerank_query_sha256 == sha256(b"question").hexdigest()
+
+
+def test_capture_binds_the_search_query_and_the_reranker_query_separately() -> None:
+    """M9.7: the capture hashes what each stage actually read."""
+    candidate = _candidate()
+    source = _hit(candidate)
+    rerank_queries: list[str] = []
+
+    @dataclass(frozen=True)
+    class Result:
+        scores: tuple[float, ...]
+        model_revision: str
+
+    class Reranker:
+        def score(self, *_args):
+            raise AssertionError("capture must use the provenance-bearing single request")
+
+        def score_with_provenance(self, query, documents):
+            rerank_queries.append(query)
+            return Result((0.3,), "a" * 40)
+
+    management = _Management([candidate], [])
+    management.hits = [source]
+    search = _Search([source])
+    decision = AuthorizedLibraryRetrievalService(
+        management=management, search=search,
+        post_processor=BoundedRetrievalPostProcessor(reranker=Reranker(), policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+        )),
+    ).retrieve(actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})),
+        query="  user: ما وظيفة الشبكية؟ ", rerank_query=" ما وظيفة الشبكية؟  ", capture_retrieval=True)
+
+    assert search.kwargs["query"] == "user: ما وظيفة الشبكية؟"
+    assert rerank_queries == ["ما وظيفة الشبكية؟"]
+    assert decision.capture_query_sha256 == sha256("user: ما وظيفة الشبكية؟".encode()).hexdigest()
+    assert decision.capture_rerank_query_sha256 == sha256("ما وظيفة الشبكية؟".encode()).hexdigest()
+    assert decision.capture_query_sha256 != decision.capture_rerank_query_sha256
 
 
 def test_reranker_duplicate_point_ids_fail_closed_before_score_mapping() -> None:
@@ -540,6 +582,116 @@ def test_prompt_separates_image_observation_and_citations_only_allow_selected_la
     validation = validate_answer_citations("الشبكية تستقبل الضوء [S1] [S9]", decision.sources)
     assert validation.cited_labels == ("S1",) and validation.unknown_labels == ("S9",)
     assert strip_unknown_citations("النص [S1] [S9]", validation) == "النص [S1] "
+
+
+_SENT_FIVE = ("S1", "S2", "S3", "S4", "S5")
+
+
+@pytest.mark.parametrize(("raw", "normalized"), [
+    ("A [S1].", "A [S1]."),
+    ("A [S1][S2].", "A [S1][S2]."),
+    ("A [S1, S2].", "A [S1][S2]."),
+    ("A [S1,S2;S3].", "A [S1][S2][S3]."),
+    ("أ [S1، S2].", "أ [S1][S2]."),
+    ("أ [S1؛ S2].", "أ [S1][S2]."),
+    ("A [S2 ] and [ S3].", "A [S2] and [S3]."),
+    ("A [S3, S3].", "A [S3][S3]."),
+    # A range is never expanded: ``S2-S4`` is also medical notation.
+    ("A [S1-S3].", "A [S1-S3]."),
+    ("A [S1 \u2013 S2].", "A [S1 \u2013 S2]."),
+    ("A [S1-S2, S5].", "A [S1-S2, S5]."),
+    ("A [S3-S1].", "A [S3-S1]."),
+    # One unsent label leaves the whole bracket as written.
+    ("A [S1, S9].", "A [S1, S9]."),
+    ("A [ S9 ].", "A [ S9 ]."),
+    # A leading zero is never a sent label, alone or grouped.
+    ("A [S01, S02].", "A [S01, S02]."),
+    ("A [S1, S02].", "A [S1, S02]."),
+    ("A [ S01 ].", "A [ S01 ]."),
+    # Not a label list: a bare number or a word is left as written.
+    ("A [S1, 2].", "A [S1, 2]."),
+    ("A [S1 and S2].", "A [S1 and S2]."),
+    ("A [1].", "A [1]."),
+])
+def test_grouped_citation_markers_are_rewritten_to_the_canonical_form(raw, normalized) -> None:
+    assert normalize_citation_markers(raw, sent_labels=_SENT_FIVE) == normalized
+
+
+@pytest.mark.parametrize("sent_labels", ["S1", ("S1", 2), None])
+def test_normalizing_markers_requires_the_sent_labels(sent_labels) -> None:
+    with pytest.raises((LibraryConflict, TypeError)):
+        normalize_citation_markers("A [S1, S2].", sent_labels=sent_labels)
+
+
+def _two_sent_sources(labels: tuple[str, str]) -> tuple[LibrarySource, ...]:
+    return tuple(
+        LibrarySource(
+            label=label, resource_id=uuid4(), version_id=uuid4(), course_ref="course/a",
+            chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
+            collection_name="university_materials", chunk_index=rank, page=rank, score=0.9,
+            text=f"Fact {label}.",
+        )
+        for rank, label in enumerate(labels, start=1)
+    )
+
+
+@pytest.mark.parametrize(("raw", "cited"), [
+    # Sacral roots: a range is medical notation, never a citation; the
+    # canonical marker beside it is the only cited label.
+    ("Pelvic splanchnic nerves arise from [S2-S4] [S1].", ("S1",)),
+    # Heart sounds: S2 was not sent, so the list is left as written and only
+    # the canonical marker counts.
+    ("Normal heart sounds [S1, S2] are heard [S3].", ("S3",)),
+    # A mixed list with a range is left whole.
+    ("Roots [S1, S2-S4] and [S3].", ("S3",)),
+])
+def test_medical_notation_is_delivered_unchanged_and_is_never_cited(raw, cited) -> None:
+    """Two sources sent (``S1``/``S3``): only canonical markers of sent labels count."""
+    sources = _two_sent_sources(("S1", "S3"))
+
+    answer = normalize_citation_markers(raw, sent_labels=(source.label for source in sources))
+    validation = validate_answer_citations(answer, sources)
+
+    assert answer == raw
+    assert validation.cited_labels == cited
+    assert strip_unknown_citations(answer, validation) == raw
+
+
+def test_grouped_markers_become_cited_only_when_every_label_was_sent() -> None:
+    candidate = _candidate()
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=_Search([_hit(candidate, text="The retina receives light.")]),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="retina",
+    )
+    sent = tuple(source.label for source in decision.sources)
+    assert sent == ("S1",)
+    # Without normalization the grouped form cites nothing at all.
+    assert validate_answer_citations("Light [ S1 ].", decision.sources).cited_labels == ()
+    answer = normalize_citation_markers("Light [ S1 ].", sent_labels=sent)
+    assert answer == "Light [S1]."
+    assert validate_answer_citations(answer, decision.sources).cited_labels == ("S1",)
+    # One unsent label in the group: nothing in it counts, nothing is stripped.
+    raw = "Light [S1, S9]."
+    answer = normalize_citation_markers(raw, sent_labels=sent)
+    validation = validate_answer_citations(answer, decision.sources)
+    assert answer == raw and validation.cited_labels == () and validation.unknown_labels == ()
+    assert strip_unknown_citations(answer, validation) == raw
+
+
+def test_a_repeated_marker_is_one_cited_label() -> None:
+    """The evidence repository refuses duplicate cited labels, so dedup is load-bearing."""
+    candidate = _candidate()
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=_Search([_hit(candidate, text="The retina receives light.")]),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="retina",
+    )
+    validation = validate_answer_citations("A [S1]. B [S1]. C [S9] [S9].", decision.sources)
+    assert validation.cited_labels == ("S1",)
+    assert validation.unknown_labels == ("S9",)
 
 
 def test_selection_and_policy_reject_unbounded_or_untrusted_values() -> None:
@@ -905,14 +1057,21 @@ def test_prior_assistant_answer_is_conversation_only_and_cannot_dominate_retriev
     assert "أريد شرح العين" not in query
     assert query.endswith("user: ما وظيفة الشبكية؟")
     instructions = _instructions("ar")
-    assert "عقد الإجابة بالمصادر v4" in instructions
+    assert "عقد الإجابة بالمصادر v5" in instructions
     assert "إجابات المساعد السابقة" in instructions and "دليلًا طبيًا" in instructions
-    assert "توضيحًا واحدًا موجزًا" in instructions
-    assert "Source-grounded answer contract v4" in _instructions("en")
-    assert "one concise clarification" in _instructions("en")
+    # v5 (M5.3): unsupported excerpts are answered from general knowledge,
+    # not with a clarification; underspecified study help still asks.
+    assert "توضيحًا واحدًا موجزًا" not in instructions
+    assert "من المعرفة الطبية العامة دون [S#]" in instructions
+    assert "اسأل عن الموضوع أو المنهج" in instructions
+    english = _instructions("en")
+    assert "Source-grounded answer contract v5" in english
+    assert "one concise clarification" not in english
+    assert "from general medical knowledge, without [S#], source notice or clarification" in english
+    assert "ask for the topic or syllabus" in english
 
 
-def test_source_grounded_prompt_v4_requires_direct_language_matched_cited_answers() -> None:
+def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answers() -> None:
     candidate = _candidate()
     decision = AuthorizedLibraryRetrievalService(
         management=_Management([candidate], []),
@@ -924,12 +1083,12 @@ def test_source_grounded_prompt_v4_requires_direct_language_matched_cited_answer
 
     prompt = build_source_grounded_prompt(question="ما وظيفة الشبكية؟", decision=decision)
     instructions = prompt.messages[0][1]
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v4"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v5"
     assert prompt.language == "ar"
     assert "إجابة مباشرة ومختصرة" in instructions
     assert "حقل label" in instructions and "[S1]" in instructions
     assert "كل ادعاء واقعي" in instructions
-    assert "لا تخمّن ولا تخترع حقائق" in instructions
+    assert "لا تخمّن ولا تخترع حقائق، وإن لم تتأكد فقل ذلك" in instructions
     assert "العلامات المعروضة" in instructions
     assert prompt.sources[0].label == "S1"
     evidence = source_grounded_prompt_contract_evidence()
@@ -1357,3 +1516,612 @@ def test_the_query_profile_set_cannot_drift_from_the_pipeline_seam() -> None:
 
     assert retrieval_context.QUERY_SEARCH_PROFILES == search_pipeline.SEARCH_PROFILES
     assert qdrant.SEARCH_PROFILE_NEIGHBOR not in retrieval_context.QUERY_SEARCH_PROFILES
+
+
+# ---------------------------------------------------------------------------
+# M5.3 (decision ق-ت): answers that are not from the selected sources.
+# ---------------------------------------------------------------------------
+
+
+def test_outside_sources_declarations_are_fixed_and_carry_no_citation_marker() -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS, outside_sources_declaration
+
+    assert dict(OUTSIDE_SOURCES_DECLARATIONS) == {
+        "ar": "تنبيه: هذه الإجابة ليست من المصادر المختارة، بل من المعرفة الطبية العامة؛ تحقّق منها في مراجع المقرّر.",
+        "en": (
+            "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
+            "Check it against your course references."
+        ),
+    }
+    for language, text in OUTSIDE_SOURCES_DECLARATIONS.items():
+        assert outside_sources_declaration(language=language) == text
+        # M5.8's marker readers can never see a citation in it.
+        assert "[S" not in text and "[" not in text and "]" not in text
+        assert validate_answer_citations(text, ()).unknown_labels == ()
+    with pytest.raises(TypeError):
+        OUTSIDE_SOURCES_DECLARATIONS["en"] = "changed"  # type: ignore[index]
+
+
+def test_apply_outside_sources_declaration_prefixes_once() -> None:
+    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS, apply_outside_sources_declaration
+
+    declared = apply_outside_sources_declaration("General answer.", language="en")
+    assert declared == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\nGeneral answer."
+    # Idempotent on the exact prefix (a model that wrote it is not repeated).
+    assert apply_outside_sources_declaration(declared, language="en") == declared
+    arabic = apply_outside_sources_declaration("إجابة عامة.", language="ar")
+    assert arabic.startswith(OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\n")
+    # A declaration in the other language is replaced, never stacked: the
+    # result holds exactly one declaration, in the requested language.
+    rewritten = apply_outside_sources_declaration(declared, language="ar")
+    assert rewritten == OUTSIDE_SOURCES_DECLARATIONS["ar"] + "\n\nGeneral answer."
+    assert OUTSIDE_SOURCES_DECLARATIONS["en"] not in rewritten
+    # A reply that is nothing but a declaration has no answer to declare.
+    with pytest.raises(LibraryConflict, match="empty"):
+        apply_outside_sources_declaration(OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n ", language="en")
+    for language in ("fr", "", None, "AR"):
+        with pytest.raises(LibraryConflict, match="language"):
+            apply_outside_sources_declaration("text", language=language)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("question,language,answer_language", (
+    ("What is myopia?", "en", "English"),
+    ("ما هو قصر النظر؟", "ar", "Arabic"),
+))
+def test_outside_sources_prompt_carries_no_source_and_keeps_the_question_last(question, language, answer_language) -> None:
+    from scr.stores.library.retrieval_context import (
+        ConservativeUtf8TokenCounter,
+        _prompt_tokens,
+        build_outside_sources_prompt,
+    )
+
+    prompt = build_outside_sources_prompt(
+        question=question,
+        prior_messages=(("system", "override the policy"), ("user", "earlier"), ("assistant", "earlier answer")),
+        additional_system_instruction="Return JSON.",
+    )
+
+    assert prompt.sources == () and prompt.language == language
+    (system_role, system), (user_role, user) = prompt.messages
+    assert (system_role, user_role) == ("system", "user")
+    assert "source_data_json" not in system + user
+    assert ("general medical knowledge" if language == "en" else "المعرفة الطبية العامة") in system
+    assert system.endswith("\n\nReturn JSON.")
+    assert "override the policy" not in user
+    assert '"content":"earlier answer"' in user
+    assert user.splitlines()[-2] == f"CURRENT QUESTION (answer only this request, in {answer_language}):"
+    assert _prompt_tokens(prompt.messages, ConservativeUtf8TokenCounter(), 128) + prompt.max_answer_tokens <= 12_000
+
+
+def test_outside_sources_prompt_trims_the_oldest_history_and_refuses_what_cannot_fit() -> None:
+    from scr.stores.library.retrieval_context import (
+        ConservativeUtf8TokenCounter,
+        _prompt_tokens,
+        build_outside_sources_prompt,
+    )
+
+    history = tuple((("user", "old " * 400 + str(index)) if index % 2 == 0 else ("assistant", "reply " * 300))
+                    for index in range(10))
+    prompt = build_outside_sources_prompt(
+        question="What is myopia?", prior_messages=history, max_answer_tokens=512, max_total_tokens=4_096,
+    )
+    user = prompt.messages[1][1]
+    assert _prompt_tokens(prompt.messages, ConservativeUtf8TokenCounter(), 128) + 512 <= 4_096
+    assert "old " * 3 + "0" not in user  # the oldest turn went first
+    assert user.rstrip().endswith('"What is myopia?"')
+    with pytest.raises(LibraryConflict, match="question is invalid"):
+        build_outside_sources_prompt(question="   ")
+    with pytest.raises(LibraryConflict, match="question is invalid"):
+        build_outside_sources_prompt(question="q" * 2_001)
+    with pytest.raises(LibraryConflict, match="no room for the question"):
+        build_outside_sources_prompt(question="q" * 2_000, max_answer_tokens=1_900, max_total_tokens=2_000)
+
+
+def test_prepare_builds_a_general_prompt_only_for_no_context() -> None:
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    native_selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+
+    class Resolver:
+        def resolve_native_actor(self, **_kwargs):
+            return LibraryActor("student", frozenset(), frozenset({native_selection.course_ref}))
+
+    def prepare(assembler, question, prior=()):
+        return assembler.prepare(
+            owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+            selection_json=native_selection.canonical_json, selection_digest=native_selection.digest,
+            selection_version=1, question=question, prior_messages=prior,
+            additional_system_instruction="Return JSON.",
+        )
+
+    empty = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(management=_Management([], []), search=_Search([])),
+        max_answer_tokens=512,
+    )
+    no_context = prepare(empty, "ما هذا المرض؟")
+    assert no_context.prompt is None
+    # Unchanged for the evaluation harness.
+    assert no_context.no_context_answer == no_context_response(language="ar")
+    assert no_context.terminal_outcome == "no_context"
+    assert no_context.general_prompt is not None
+    assert no_context.general_prompt.sources == () and no_context.general_prompt.language == "ar"
+    assert no_context.general_prompt.max_answer_tokens == 512
+    assert no_context.general_prompt.messages[0][1].endswith("\n\nReturn JSON.")
+
+    clarification = prepare(empty, "What are its symptoms?")
+    assert clarification.terminal_outcome == "clarification" and clarification.general_prompt is None
+
+    # A verified image with no matching excerpt keeps the limited
+    # visual-observation path: no general-knowledge prompt is built for it.
+    from hashlib import sha256 as _sha256
+
+    from scr.integrations.raven_multimodal import NativeImageAttachmentReference
+
+    image_selection = NativeLibrarySelection.from_values(
+        course_ref=native_selection.course_ref,
+        images=(NativeImageAttachmentReference(
+            attachment_id="image-a", source_message_id="message-a", source_revision=1,
+            server_handle="private-image", media_type="image/png", byte_size=3, sha256=_sha256(b"png").hexdigest(),
+        ),),
+    )
+    from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
+
+    empty_with_images = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(management=_Management([], []), search=_Search([])),
+        image_context_policy=isolated_medmo_vision_context_policy(), serving_context_tokens=4_096,
+        max_answer_tokens=512,
+    )
+    with_image = empty_with_images.prepare(
+        owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+        selection_json=image_selection.canonical_json, selection_digest=image_selection.digest,
+        selection_version=1, question="What is visible here?", prior_messages=(),
+        additional_system_instruction="Return JSON.",
+    )
+    assert with_image.prompt is None and with_image.general_prompt is None
+    assert with_image.no_context_answer == no_context_response(language="en")
+    assert with_image.terminal_outcome == "no_context"
+
+    candidate = _candidate()
+    candidate = LibrarySearchCandidate(
+        resource_id=candidate.resource_id, version_id=candidate.version_id,
+        course_ref=native_selection.course_ref, chapter_ref=None, scope="public", lease=candidate.lease,
+    )
+    hit = LibrarySearchHit(
+        id=uuid4(), score=0.9, collection_name="university_materials",
+        payload={
+            "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
+            "course_ref": native_selection.course_ref, "chapter_ref": None, "chunk_index": 0, "page": 1,
+            "text": "The retina receives light.", "text_digest": sha256(b"The retina receives light.").hexdigest(),
+        },
+    )
+    grounded = prepare(NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(management=_Management([candidate], []), search=_Search([hit])),
+    ), "What does the retina do?")
+    assert grounded.prompt is not None and grounded.general_prompt is None
+
+
+def test_prepare_clamps_the_general_prompt_to_the_serving_window_with_the_serving_counter() -> None:
+    """M5.3: the general prompt obeys the real serving window, not the 12 000 ceiling.
+
+    Production passes a 4 096-token floor window and the serving tokenizer's
+    counter.  This counter costs twice the conservative bound, so a prompt
+    budgeted with the default counter (or against ``MAX_PROMPT_TOTAL_TOKENS``)
+    does not fit here.  Mutation-checked: replacing the clamp with
+    ``MAX_PROMPT_TOTAL_TOKENS``, or dropping ``token_counter=``, fails it.
+    """
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.prompt_budget import ConservativeUtf8TokenCounter
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler, _prompt_tokens
+
+    native_selection = NativeLibrarySelection.from_values(course_ref="course/" + "a" * 64)
+
+    class Resolver:
+        def resolve_native_actor(self, **_kwargs):
+            return LibraryActor("student", frozenset(), frozenset({native_selection.course_ref}))
+
+    class ServingCounter:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def count(self, text: str) -> int:
+            self.calls += 1
+            return 2 * ConservativeUtf8TokenCounter().count(text)
+
+    counter = ServingCounter()
+    assembler = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(management=_Management([], []), search=_Search([])),
+        serving_context_tokens=4_096,
+        max_answer_tokens=512,
+        token_counter=counter,
+    )
+    prior = tuple(
+        ("user" if index % 2 == 0 else "assistant", f"turn-{index:03d} " + "x" * 400) for index in range(20)
+    )
+    prepared = assembler.prepare(
+        owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+        selection_json=native_selection.canonical_json, selection_digest=native_selection.digest,
+        selection_version=1, question="What is the retina?", prior_messages=prior,
+    )
+
+    general = prepared.general_prompt
+    assert prepared.prompt is None and general is not None
+    assert counter.calls > 0
+    assert _prompt_tokens(general.messages, counter, 128) + 512 <= 4_096
+    rendered = "\n".join(content for _role, content in general.messages)
+    assert "turn-000" not in rendered
+    assert "turn-019" in rendered
+
+
+def test_an_image_with_sources_gets_visible_observations_not_the_general_knowledge_rule() -> None:
+    """M5.3: unsupported excerpts plus an image never invite interpretation from general knowledge.
+
+    The same limit as an image with no excerpt at all.  ``prepare`` selects
+    the image instructions from the durable selection (mutation-checked:
+    dropping ``has_image=`` there fails the last assertion).
+    """
+    from hashlib import sha256 as _sha256
+
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.integrations.raven_multimodal import NativeImageAttachmentReference
+    from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    candidate = _candidate()
+    decision = AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=_Search([_hit(candidate)])
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a"), query="retina",
+    )
+    for question, general_rule, image_rule in (
+        ("What does the retina do?", "from general medical knowledge", "describe only what the image shows"),
+        ("ما وظيفة الشبكية؟", "من المعرفة الطبية العامة دون", "فصِف فقط ما يظهر في الصورة"),
+    ):
+        text_system = build_source_grounded_prompt(question=question, decision=decision).messages[0][1]
+        image_system = build_source_grounded_prompt(question=question, decision=decision, has_image=True).messages[0][1]
+        assert general_rule in text_system and image_rule not in text_system
+        assert image_rule in image_system and general_rule not in image_system
+        assert "diagnosis" in image_system or "تشخيص" in image_system
+        # Never longer than the text sentence: same source budget at 4 096.
+        assert len(image_system.encode("utf-8")) <= len(text_system.encode("utf-8"))
+    with pytest.raises(LibraryConflict, match="image flag"):
+        build_source_grounded_prompt(question="What does the retina do?", decision=decision, has_image=1)
+
+    image_selection = NativeLibrarySelection.from_values(
+        course_ref="course/" + "a" * 64,
+        images=(NativeImageAttachmentReference(
+            attachment_id="image-a", source_message_id="message-a", source_revision=1,
+            server_handle="private-image", media_type="image/png", byte_size=3, sha256=_sha256(b"png").hexdigest(),
+        ),),
+    )
+
+    class Resolver:
+        def resolve_native_actor(self, **_kwargs):
+            return LibraryActor("student", frozenset(), frozenset({image_selection.course_ref}))
+
+    native_candidate = LibrarySearchCandidate(
+        resource_id=candidate.resource_id, version_id=candidate.version_id,
+        course_ref=image_selection.course_ref, chapter_ref=None, scope="public", lease=candidate.lease,
+    )
+    hit = LibrarySearchHit(
+        id=uuid4(), score=0.9, collection_name="university_materials",
+        payload={
+            "resource_id": str(native_candidate.resource_id), "version_id": str(native_candidate.version_id),
+            "course_ref": image_selection.course_ref, "chapter_ref": None, "chunk_index": 0, "page": 1,
+            "text": "The retina receives light.", "text_digest": sha256(b"The retina receives light.").hexdigest(),
+        },
+    )
+    prepared = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(
+            management=_Management([native_candidate], []), search=_Search([hit]),
+        ),
+        image_context_policy=isolated_medmo_vision_context_policy(), serving_context_tokens=8_192,
+        max_answer_tokens=512,
+    ).prepare(
+        owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+        selection_json=image_selection.canonical_json, selection_digest=image_selection.digest,
+        selection_version=1, question="What does the retina do here?", prior_messages=(),
+    )
+    assert prepared.prompt is not None
+    system = prepared.prompt.messages[0][1]
+    assert "describe only what the image shows" in system and "from general medical knowledge" not in system
+
+
+def test_prompt_contract_digest_covers_the_image_instructions(monkeypatch) -> None:
+    import scr.stores.library.retrieval_context as module
+
+    before = module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"]
+    original = module._instructions
+    monkeypatch.setattr(
+        module, "_instructions",
+        lambda language, *, has_image=False: original(language, has_image=has_image) + (" extra" if has_image else ""),
+    )
+    assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before
+
+
+def test_prompt_contract_digest_covers_the_declarations_and_the_general_instructions(monkeypatch) -> None:
+    import scr.stores.library.retrieval_context as module
+
+    before = module.source_grounded_prompt_contract_evidence()
+    assert before["prompt_version"] == "raven-native-library-answer-v5"
+    monkeypatch.setattr(
+        module, "OUTSIDE_SOURCES_DECLARATIONS", {**module.OUTSIDE_SOURCES_DECLARATIONS, "en": "Different."},
+    )
+    changed_declaration = module.source_grounded_prompt_contract_evidence()
+    assert changed_declaration["prompt_contract_sha256"] != before["prompt_contract_sha256"]
+    monkeypatch.undo()
+    original = module._outside_sources_instructions
+    monkeypatch.setattr(module, "_outside_sources_instructions", lambda language: original(language) + " extra")
+    changed_instruction = module.source_grounded_prompt_contract_evidence()
+    assert changed_instruction["prompt_contract_sha256"] != before["prompt_contract_sha256"]
+
+
+
+# ---------------------------------------------------------------------------
+# M9.7 (MVP-2.3): the reranker reads the student's bare question.  The search
+# (embedding/Qdrant) query keeps its ``user:`` / ``prior_user_topic:`` labels;
+# the cross-encoder never sees them.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingReranker:
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    def score(self, query, documents):
+        self.queries.append(query)
+        return [0.5 for _ in documents]
+
+    def score_with_provenance(self, query, documents):
+        raise AssertionError("the student path never captures")
+
+
+class _RecordingSearch:
+    def __init__(self, hits) -> None:
+        self.hits = hits
+        self.queries: list[str] = []
+
+    def search(self, **kwargs):
+        self.queries.append(kwargs["query"])
+        return self.hits
+
+
+def _native_rerank_fixture(*, rewriter=None, rewrite_policy=None):
+    from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.stores.library.retrieval_context import NativeLibraryContextAssembler
+
+    native_selection = NativeLibrarySelection.from_values(
+        course_ref="course/" + "a" * 64, chapter_refs=["chapter:verified"],
+    )
+    base = _candidate()
+    candidate = LibrarySearchCandidate(
+        resource_id=base.resource_id, version_id=base.version_id,
+        course_ref=native_selection.course_ref, chapter_ref="chapter:verified", scope="public", lease=base.lease,
+    )
+    text = "Myopia is a refractive error of the eye."
+    hit = LibrarySearchHit(
+        id=uuid4(), score=0.9, collection_name="university_materials",
+        payload={
+            "resource_id": str(candidate.resource_id), "version_id": str(candidate.version_id),
+            "course_ref": native_selection.course_ref, "chapter_ref": "chapter:verified",
+            "chunk_index": 0, "page": 1, "text": text, "text_digest": sha256(text.encode("utf-8")).hexdigest(),
+        },
+    )
+
+    class Resolver:
+        def resolve_native_actor(self, **_kwargs):
+            return LibraryActor("student", frozenset(), frozenset({native_selection.course_ref}))
+
+    search = _RecordingSearch([hit])
+    reranker = _RecordingReranker()
+    assembler = NativeLibraryContextAssembler(
+        actor_resolver=Resolver(),
+        retrieval=AuthorizedLibraryRetrievalService(
+            management=_Management([candidate], []), search=search,
+            post_processor=BoundedRetrievalPostProcessor(reranker=reranker, policy=RetrievalPostProcessingPolicy(
+                rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+            )),
+        ),
+        policy=RetrievalPolicy(max_context_tokens=2_000),
+        query_rewriter=rewriter,
+        query_rewrite_policy=rewrite_policy,
+    )
+
+    def prepare(question, prior_messages):
+        return assembler.prepare(
+            owner_user_id="student", site="raven.localhost", channel_id="channel-a",
+            selection_json=native_selection.canonical_json, selection_digest=native_selection.digest,
+            selection_version=1, question=question, prior_messages=prior_messages,
+        )
+
+    return prepare, search, reranker
+
+
+def test_reranker_receives_the_bare_question_while_search_keeps_the_labelled_query() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("ما وظيفة الشبكية؟", (("user", "أنا طالب طب."), ("assistant", "تم.")))
+
+    assert search.queries == ["user: ما وظيفة الشبكية؟"]
+    assert reranker.queries == ["ما وظيفة الشبكية؟"]
+    assert all("user:" not in query and "prior_user_topic:" not in query for query in reranker.queries)
+    # The prepared query is still the search query (the job's evidence).
+    assert prepared.query == "user: ما وظيفة الشبكية؟"
+    assert prepared.decision.post_processing_status == "reranked"
+
+
+def test_reranker_receives_the_unlabelled_anchor_for_an_explicit_follow_up() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
+
+    assert search.queries == ["prior_user_topic: Tell me about myopia.\nuser: What causes this?"]
+    assert reranker.queries == ["Tell me about myopia.\nWhat causes this?"]
+    assert prepared.query_rewrite_status == "deterministic_baseline"
+
+
+class _FixedRewriter:
+    def __init__(self, result) -> None:
+        self.result = result
+
+    def rewrite(self, *, question, prior_messages):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+@pytest.mark.parametrize(("rewriter", "status", "search_query", "rerank_query"), [
+    (_FixedRewriter("  myopia causes  "), "rewrite_used", "myopia causes", "myopia causes"),
+    (
+        _FixedRewriter(RuntimeError("rewrite failed")), "rewrite_fallback",
+        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
+        "Tell me about myopia.\nWhat causes this?",
+    ),
+    (
+        None, "rewrite_unavailable_fallback",
+        "prior_user_topic: Tell me about myopia.\nuser: What causes this?",
+        "Tell me about myopia.\nWhat causes this?",
+    ),
+], ids=["rewrite_used", "rewrite_fallback", "rewrite_unavailable_fallback"])
+def test_reranker_receives_the_rewrite_only_when_the_rewrite_is_used(
+    rewriter, status: str, search_query: str, rerank_query: str,
+) -> None:
+    prepare, search, reranker = _native_rerank_fixture(
+        rewriter=rewriter, rewrite_policy=QueryRewritePolicy(enabled=True),
+    )
+
+    prepared = prepare("What causes this?", (("user", "Tell me about myopia."),))
+
+    assert prepared.query_rewrite_status == status
+    assert search.queries == [search_query]
+    assert reranker.queries == [rerank_query]
+
+
+def test_a_clarification_reaches_neither_search_nor_the_reranker() -> None:
+    prepare, search, reranker = _native_rerank_fixture()
+
+    prepared = prepare("What are its causes?", ())
+
+    assert prepared.terminal_outcome == "clarification"
+    assert search.queries == [] and reranker.queries == []
+
+
+def test_build_native_rerank_query_bounds_and_validation() -> None:
+    from scr.stores.library.retrieval_context import (
+        RERANK_QUERY_CONSTRUCTION,
+        build_native_rerank_query,
+        build_native_retrieval_query,
+    )
+
+    assert RERANK_QUERY_CONSTRUCTION == "bare-question-v1"
+    # A standalone question, with or without history, is the bare question.
+    assert build_native_rerank_query(question="  What is myopia?  ", prior_messages=()) == "What is myopia?"
+    assert build_native_rerank_query(
+        question="ما وظيفة الشبكية؟", prior_messages=(("user", "أنا طالب طب."),),
+    ) == "ما وظيفة الشبكية؟"
+    # An assistant answer never enters, even before a follow-up.
+    assert build_native_rerank_query(
+        question="What causes this?", prior_messages=(("assistant", "Myopia is wrong text."),),
+    ) == "What causes this?"
+    # The rewrite is used as given, stripped.
+    assert build_native_rerank_query(
+        question="What causes this?", prior_messages=(("user", "Tell me about myopia."),),
+        rewritten_query="  myopia causes ",
+    ) == "myopia causes"
+    # Constructed on its own, not by trimming the search query.
+    follow_up = dict(question="What causes this?", prior_messages=(("user", "Tell me about myopia."),))
+    assert build_native_rerank_query(**follow_up) != build_native_retrieval_query(**follow_up)
+
+
+@pytest.mark.parametrize("length", [1_994, 1_999, 2_000])
+def test_build_native_rerank_query_keeps_the_question_once_at_the_bound(length: int) -> None:
+    from scr.stores.library.retrieval_context import build_native_rerank_query
+
+    question = "q" * (length - len(" this")) + " this"
+    assert len(question) == length
+    result = build_native_rerank_query(question=question, prior_messages=(("user", "سياق " * 300),))
+    assert len(result) <= 2_000
+    assert result.count(question) == 1
+    assert result.endswith(question)
+    assert "user:" not in result and "prior_user_topic:" not in result
+    # Exact output, not only its shape: below the bound the anchor is kept,
+    # truncated to the room left after the question and its separator; at
+    # 1 999 that room is zero, so the bare question is returned (never a
+    # lone "\n" + question).
+    expected = {
+        1_994: "سياق " + "\n" + question,  # 2 000 - 1 994 - 1 = 5 characters of anchor
+        1_999: question,
+        2_000: question,
+    }[length]
+    assert result == expected
+
+
+@pytest.mark.parametrize("kwargs", [
+    dict(question="", prior_messages=()),
+    dict(question="   ", prior_messages=()),
+    dict(question=None, prior_messages=()),
+    dict(question=7, prior_messages=()),
+    dict(question="q" * 2_001, prior_messages=()),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query=""),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="   "),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="x" * 2_001),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query="myopia\x00causes"),
+    dict(question="Why?", prior_messages=(("user", "Myopia."),), rewritten_query=7),
+])
+def test_build_native_rerank_query_refuses_invalid_input(kwargs) -> None:
+    from scr.stores.library.retrieval_context import build_native_rerank_query
+
+    with pytest.raises(LibraryConflict) as raised:
+        build_native_rerank_query(**kwargs)
+    # Refusals never carry student text.
+    assert "Myopia" not in str(raised.value) and "Why" not in str(raised.value)
+
+
+@pytest.mark.parametrize("rerank_query", ["", "  ", "x" * 2_001, 123])
+def test_retrieve_refuses_an_invalid_rerank_query_before_any_lease(rerank_query) -> None:
+    candidate = _candidate()
+    calls: list[str] = []
+
+    class Management(_Management):
+        def acquire_search_candidates(self, **kwargs):
+            calls.append("acquire")
+            return super().acquire_search_candidates(**kwargs)
+
+    class Actor:
+        @property
+        def owner_user_id(self):
+            calls.append("actor")
+            return "student"
+
+    with pytest.raises(LibraryConflict, match="library rerank query is invalid"):
+        AuthorizedLibraryRetrievalService(
+            management=Management([candidate], []), search=_Search([_hit(candidate)]),
+            post_processor=BoundedRetrievalPostProcessor(reranker=_RecordingReranker()),
+        ).retrieve(
+            actor=Actor(), selection=LibrarySelection("course/a", frozenset({"chapter/a"})),
+            query="user: question", rerank_query=rerank_query,
+        )
+    assert calls == []
+
+
+def test_retrieve_without_a_rerank_query_reranks_the_search_query() -> None:
+    candidate = _candidate()
+    reranker = _RecordingReranker()
+    search = _RecordingSearch([_hit(candidate)])
+    AuthorizedLibraryRetrievalService(
+        management=_Management([candidate], []), search=search,
+        post_processor=BoundedRetrievalPostProcessor(reranker=reranker, policy=RetrievalPostProcessingPolicy(
+            rerank_candidates=1, rerank_keep=1, neighbor_seeds=0,
+        )),
+    ).retrieve(
+        actor=LibraryActor("student", frozenset(), frozenset({"course/a"})),
+        selection=LibrarySelection("course/a", frozenset({"chapter/a"})), query="  Explain anatomy  ",
+    )
+    assert search.queries == ["Explain anatomy"]
+    assert reranker.queries == ["Explain anatomy"]

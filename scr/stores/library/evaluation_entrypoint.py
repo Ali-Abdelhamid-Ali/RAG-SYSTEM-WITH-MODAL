@@ -48,16 +48,12 @@ from .evaluation_runtime import (
 
 
 _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
-_EVALUATION_SCHEMA_HEAD = "20261012_library_multicourse"
-# The later revision only repairs RAG-library timestamp defaults/precision; it
-# changes no column this contract inspects, so both heads are acceptable.
-# ``20261014`` moves the identity boundary into our own database: it drops the
-# ERP foreign keys and renames five of their indexes, and inspects no column
-# this contract reads.  Added rather than promoted, so the required head stays
-# where it is.
-_EVALUATION_SCHEMA_HEADS = frozenset({
-    _EVALUATION_SCHEMA_HEAD, "20261013_library_utc_default", "20261014_local_identity_boundary",
-})
+# ``20261015_retrieval_cited`` adds ``retrieval_results.cited``, which the
+# evaluation evidence reader now loads with every ``RetrievalResult`` entity.
+# Each older head lacks the column, so the required head is the only one
+# accepted.
+_EVALUATION_SCHEMA_HEAD = "20261015_retrieval_cited"
+_EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -69,11 +65,15 @@ def write_signed_retrieval_rerank_capture(*, artifact_path: Path, execution: obj
     if getattr(execution, "capture_status", None) != "captured_pending_export":
         raise EvaluationContractError("retrieval capture provenance is unavailable")
     query_sha256 = getattr(execution, "capture_query_sha256", None)
+    # v2 (M9.7) binds the exact reranker query beside the search query: raw
+    # reranker scores depend on it, and it is the bare question, not the
+    # labelled search text.
+    rerank_query_sha256 = getattr(execution, "capture_rerank_query_sha256", None)
     embedding_revision = getattr(execution, "capture_embedding_revision", None)
     reranker_revision = getattr(execution, "capture_reranker_revision", None)
     candidates = getattr(execution, "capture_candidates", None)
     if (
-        not all(isinstance(value, str) and _SHA256.fullmatch(value) for value in (query_sha256,))
+        not all(isinstance(value, str) and _SHA256.fullmatch(value) for value in (query_sha256, rerank_query_sha256))
         or embedding_revision != HYBRID_MODEL_REVISION or reranker_revision != RERANKER_MODEL_REVISION
         or not isinstance(candidates, tuple) or not 1 <= len(candidates) <= 50
     ):
@@ -105,8 +105,9 @@ def write_signed_retrieval_rerank_capture(*, artifact_path: Path, execution: obj
         scores.append({"point_id": str(point_id), "raw_score": float(raw_score)})
     if len({row["point_id"] for row in rows}) != len(rows) or len({(row["resource_id"], row["version_id"], row["chunk_index"]) for row in rows}) != len(rows):
         raise EvaluationContractError("retrieval capture candidate is invalid")
-    payload = {"format": "signed-retrieval-rerank-capture-v1", "query_mode": "runtime_parity",
-               "query_sha256": query_sha256, "embedding_revision": embedding_revision,
+    payload = {"format": "signed-retrieval-rerank-capture-v2", "query_mode": "runtime_parity",
+               "query_sha256": query_sha256, "rerank_query_sha256": rerank_query_sha256,
+               "embedding_revision": embedding_revision,
                "reranker_revision": reranker_revision, "candidates": rows, "reranker_scores": scores}
     artifact_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{artifact_path.name}.", suffix=".tmp", dir=artifact_path.parent)
@@ -273,7 +274,7 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         raise EvaluationContractError("paid evaluation runtime policy is invalid")
     prompt_contract = value.get("prompt_contract")
     try:
-        from scr.stores.library.retrieval_context import source_grounded_prompt_contract_evidence
+        from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION, source_grounded_prompt_contract_evidence
 
         expected_prompt_contract = dict(source_grounded_prompt_contract_evidence())
     except (TypeError, ValueError) as error:
@@ -298,14 +299,24 @@ def _normalize_runtime_policy(value: object, *, require_image_prompt: bool = Fal
         ):
             raise EvaluationContractError("paid evaluation runtime policy is invalid")
         dense["min_score"] = float(dense["min_score"])
-    rerank = _normalize_feature(value.get("rerank"), enabled_fields={"timeout_seconds"})
+    # Raw reranker scores depend on the query text (M9.7), so an enabled
+    # reranker must declare the reviewed bare-question construction.  A
+    # receipt from before it (no ``query_construction``) refuses.
+    rerank_value = value.get("rerank")
+    if (
+        isinstance(rerank_value, dict)
+        and rerank_value.get("enabled") is True
+        and rerank_value.get("query_construction") != RERANK_QUERY_CONSTRUCTION
+    ):
+        raise EvaluationContractError("paid evaluation reranker query construction does not match the reviewed policy")
+    rerank = _normalize_feature(rerank_value, enabled_fields={"timeout_seconds", "query_construction"})
     if rerank["enabled"]:
         _normalize_timeout(rerank, maximum=60.0)
     relevance = _normalize_feature(value.get("reranker_calibration", {"enabled": False}),
         enabled_fields={"sha256", "calibration_version", "min_relevance", "transform", "format", "evidence_sha256", "development_dataset_sha256"})
     if relevance["enabled"]:
         if (not rerank["enabled"] or relevance["transform"] != "sigmoid-v1"
-            or relevance["format"] != "reranker-calibration-v2"
+            or relevance["format"] != "reranker-calibration-v3"
             or not isinstance(relevance["sha256"], str) or _SHA256.fullmatch(relevance["sha256"]) is None
             or not isinstance(relevance["evidence_sha256"], str) or _SHA256.fullmatch(relevance["evidence_sha256"]) is None
             or not isinstance(relevance["development_dataset_sha256"], str) or _SHA256.fullmatch(relevance["development_dataset_sha256"]) is None
@@ -526,6 +537,7 @@ def preflight_isolated_evaluation_schema(*, session_factory: Any) -> None:
     except Exception as error:
         raise EvaluationContractError("isolated evaluation schema is unavailable") from error
     profile = version_columns.get("index_profile")
+    cited = result_columns.get("cited")
     analytics_columns = (
         "sparse_score", "fused_rank_score", "score_basis", "collection_policy_version",
         "rag_library_pages_json", "rag_library_source_spans_json",
@@ -533,6 +545,7 @@ def preflight_isolated_evaluation_schema(*, session_factory: Any) -> None:
     if (
         revision not in _EVALUATION_SCHEMA_HEADS
         or profile is None or profile.get("nullable") is not False
+        or cited is None or cited.get("nullable") is not False
         or any(result_columns.get(name) is None or result_columns[name].get("nullable") is not True for name in analytics_columns)
     ):
         raise EvaluationContractError("isolated evaluation schema is not at the required library profile head")

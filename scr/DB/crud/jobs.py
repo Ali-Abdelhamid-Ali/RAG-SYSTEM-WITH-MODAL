@@ -19,7 +19,7 @@ from scr.stores.access import StudentAccessContext
 from ..models.base import normalize_utc, utc_now
 from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
-from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection
+from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection, outside_sources_declared
 from ..validation import (
     MAX_TEXT_BYTES,
     VALID_RAG_CHAT_JOB_KINDS,
@@ -411,13 +411,24 @@ class RagChatJobRepository:
         validate_access_user_id(access.user_id)
         if answer_reason not in {"model", "no_context"}:
             raise ValueError("native answer_reason is invalid")
-        if answer_reason == "model" and (not isinstance(answer_decision, NativeAnswerDecision) or answer_decision.outcome != "model"):
+        # ``outside_sources`` (M5.3) is a model-generated answer that displays no
+        # citation; it is generated under this fence like any model answer.
+        if answer_reason == "model" and (
+            not isinstance(answer_decision, NativeAnswerDecision)
+            or answer_decision.outcome not in {"model", "outside_sources"}
+        ):
             raise ValueError("model native answer requires a canonical decision")
         if answer_reason == "no_context" and (not isinstance(answer_decision, NativeAnswerDecision) or answer_decision.outcome != "no_context"):
             raise ValueError("no-context native answer requires a canonical decision")
         validate_text_content(content)
         if len(content.encode("utf-8")) > MAX_TEXT_BYTES:
             raise ValueError("answer exceeds the MariaDB TEXT byte limit")
+        # M5.3 (decision ق-ت): the declaration is part of the stored text.  An
+        # ``outside_sources`` answer that does not open with exactly one fixed
+        # declaration and the separator is refused here too, so the worker's
+        # rule is never the only guard.
+        if answer_decision.outcome == "outside_sources" and not outside_sources_declared(content):
+            raise ValueError("outside-sources native answer must open with its declaration")
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=utc_now())
         if (
             job.kind != "answer"

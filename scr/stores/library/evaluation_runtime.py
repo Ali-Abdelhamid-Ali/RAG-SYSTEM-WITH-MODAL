@@ -558,6 +558,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 capture_status=prepared.decision.capture_status,
                 capture_candidates=prepared.decision.capture_candidates,
                 capture_query_sha256=prepared.decision.capture_query_sha256,
+                capture_rerank_query_sha256=prepared.decision.capture_rerank_query_sha256,
                 capture_embedding_revision=prepared.decision.capture_embedding_revision,
                 capture_reranker_revision=prepared.decision.capture_reranker_revision,
             )
@@ -576,6 +577,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
             capture_status=prepared.decision.capture_status,
             capture_candidates=prepared.decision.capture_candidates,
             capture_query_sha256=prepared.decision.capture_query_sha256,
+            capture_rerank_query_sha256=prepared.decision.capture_rerank_query_sha256,
             capture_embedding_revision=prepared.decision.capture_embedding_revision,
             capture_reranker_revision=prepared.decision.capture_reranker_revision,
         )
@@ -630,6 +632,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 ),
                 additional_system_instruction=additional_system_instruction,
                 token_counter=getattr(self._assembler, "prompt_token_counter", CONSERVATIVE_TOKEN_COUNTER),
+                # Same instructions as production ``prepare`` for an image case.
+                has_image=bool(selection.images),
             )
         except Exception as error:
             raise EvaluationContractError("evaluation retrieval control does not fit the bounded prompt") from error

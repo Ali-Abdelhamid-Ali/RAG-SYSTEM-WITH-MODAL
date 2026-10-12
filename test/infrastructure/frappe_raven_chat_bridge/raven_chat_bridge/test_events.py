@@ -1051,3 +1051,100 @@ def test_visual_metadata_is_service_model_only_and_legacy_unchanged(monkeypatch)
     assert module._safe_terminal_answer_metadata(legacy | {'observation_kind': 'diagnosis'}) is None
     for kind in ('clarification', 'no_context'):
         assert module._safe_terminal_answer_metadata({'outcome': kind, 'finish_reason': None, 'fallback_status': kind, 'observation_kind': 'visual_observation'}) is None
+
+
+# ---------------------------------------------------------------------------
+# M5.3 (decision ق-ت): ``outside_sources`` from the API, projected for the
+# frozen Raven UI (``asSafeTerminalAnswer`` in patches 0005/0007).
+# ---------------------------------------------------------------------------
+
+
+def _frozen_ui_safe_terminal(value) -> bool:
+    """Python mirror of ``asSafeTerminalAnswer`` in patch 0007 (``null`` = rejected)."""
+    if not isinstance(value, dict) or len(value) not in {3, 4} or set(value) - {
+        "outcome", "finish_reason", "fallback_status", "observation_kind",
+    }:
+        return False
+    outcome, finish, fallback = value.get("outcome"), value.get("finish_reason"), value.get("fallback_status")
+    observation = value.get("observation_kind")
+    if observation is not None and (observation != "visual_observation" or outcome != "model"):
+        return False
+    if outcome in {"no_context", "clarification"} and finish is None and fallback == outcome:
+        return True
+    return (
+        outcome == "model"
+        and finish in {"stop", "length", "content_filter", "unknown"}
+        and fallback in {"none", "reranker_fallback", "rewrite_fallback"}
+    )
+
+
+def test_the_frozen_ui_terminal_mirror_still_matches_patch_0007() -> None:
+    patch = next((Path(__file__).resolve().parents[4] / "infrastructure/raven_frontend/patches").glob("0007-*.patch"))
+    lines = patch.read_text(encoding="utf-8").splitlines()
+    for line in (
+        "+    if ((outcome === \"no_context\" || outcome === \"clarification\") && finishReason === null "
+        "&& fallbackStatus === outcome) {",
+        "     if (outcome === \"model\"",
+        "         && (finishReason === \"stop\" || finishReason === \"length\" || finishReason === \"content_filter\" "
+        "|| finishReason === \"unknown\")",
+        "         && (fallbackStatus === \"none\" || fallbackStatus === \"reranker_fallback\" "
+        "|| fallbackStatus === \"rewrite_fallback\")) {",
+    ):
+        assert line in lines, line
+    assert not _frozen_ui_safe_terminal({"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"})
+
+
+@pytest.mark.parametrize("api,projected", [
+    (
+        {"outcome": "outside_sources", "finish_reason": "length", "fallback_status": "none"},
+        {"outcome": "model", "finish_reason": "length", "fallback_status": "none"},
+    ),
+    (
+        {"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "no_context"},
+        {"outcome": "model", "finish_reason": "stop", "fallback_status": "none"},
+    ),
+    (
+        {"outcome": "outside_sources", "finish_reason": "unknown", "fallback_status": "reranker_fallback"},
+        {"outcome": "model", "finish_reason": "unknown", "fallback_status": "reranker_fallback"},
+    ),
+])
+def test_outside_sources_terminal_is_projected_for_the_frozen_ui(monkeypatch: pytest.MonkeyPatch, api, projected) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    assert events._safe_terminal_answer_metadata(api) == projected
+    assert _frozen_ui_safe_terminal(projected)
+
+    # handoff_status
+    source = types.SimpleNamespace(
+        rag_chat_handoff_state="delivered", rag_chat_job_id="job-a", rag_chat_handoff_attempts=1,
+        rag_chat_source_revision=1, text="student question",
+    )
+    monkeypatch.setattr(events, "_session_owner_for_thread", lambda _channel: "student-a@example.invalid")
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: source, raising=False)
+    monkeypatch.setattr(events, "_verify_question", lambda *_args: True)
+    monkeypatch.setattr(events, "_text", lambda _source: "student question")
+    monkeypatch.setattr(events, "_valid_source_revision", lambda value: value)
+    monkeypatch.setattr(events, "_service_json", lambda *_args, **_kwargs: {
+        "job_id": "job-a", "status": "delivered", "updated_at": "2026-10-12T12:00:00Z", "terminal": api,
+    })
+    assert events.handoff_status("thread-a", "question-a")["terminal"] == projected
+
+    # answer_completion_for_reply
+    reply = types.SimpleNamespace(channel_id="thread-a", is_bot_message=True, bot="bot-a", creation=None)
+    monkeypatch.setattr(events, "_authorized_thread_bot", lambda *_args: types.SimpleNamespace(raven_user="bot-a"))
+    monkeypatch.setattr(events.frappe, "get_doc", lambda *_args: reply, raising=False)
+    monkeypatch.setattr(events, "_service_json", lambda *_args, **_kwargs: {"state": "available", "terminal": api})
+    assert events.answer_completion_for_reply("thread-a", "reply-a") == {"state": "available", "terminal": projected}
+
+
+@pytest.mark.parametrize("broken", [
+    {"finish_reason": None},
+    {"finish_reason": "provider-debug"},
+    {"fallback_status": "clarification"},
+    {"observation_kind": "visual_observation"},
+    {"prompt": "secret"},
+])
+def test_a_broken_outside_sources_terminal_is_dropped(monkeypatch: pytest.MonkeyPatch, broken) -> None:
+    events = _events(monkeypatch, user="student-a@example.invalid")
+    valid = {"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"}
+    assert events._safe_terminal_answer_metadata(valid) is not None
+    assert events._safe_terminal_answer_metadata(valid | broken) is None

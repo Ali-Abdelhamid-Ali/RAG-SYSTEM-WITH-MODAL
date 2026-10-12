@@ -32,7 +32,8 @@ def test_migration_chain_has_one_contiguous_native_head() -> None:
     # One linear head: exactly one revision is nobody's ``down_revision``.
     heads = set(revisions) - {down for down in revisions.values() if down is not None}
     assert revisions["20261014_local_identity_boundary"] == "20261013_library_utc_default"
-    assert heads == {"20261014_local_identity_boundary"}
+    assert revisions["20261015_retrieval_cited"] == "20261014_local_identity_boundary"
+    assert heads == {"20261015_retrieval_cited"}
     assert revisions["20261003_pre_dispatch_retry"] == "20261002_retire_legacy_chat"
     assert revisions["20261002_retire_legacy_chat"] == "20261001_raven_source_revision"
     assert revisions["20261001_raven_source_revision"] == "20260930_raven_native_refs"

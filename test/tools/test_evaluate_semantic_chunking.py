@@ -126,6 +126,35 @@ def test_query_modes_preserve_historical_cache_keys_and_expose_runtime_parity() 
     assert runtime != historical
 
 
+def test_rerank_query_modes_keep_historical_keys_and_drop_runtime_labels() -> None:
+    """M9.7: the reranker reads the unlabelled anchor and question, never the labels."""
+    module = _load("semantic_chunk_eval_rerank_query_modes", "evaluate_semantic_chunking.py")
+    question = {
+        "prompt": "وماذا عن التصحيح؟",
+        "context": [
+            {"role": "user", "content": "نتحدث عن قِصَر النظر وفق نشرة NEI."},
+            {"role": "assistant", "content": "untrusted answer"},
+        ],
+    }
+
+    historical = module.evaluation_rerank_query(question, mode="historical_raw")
+    runtime = module.evaluation_rerank_query(question, mode="runtime_parity")
+
+    # Historical reranker cache keys are the historical query text, unchanged.
+    assert historical == module.evaluation_query(question, mode="historical_raw")
+    assert runtime == "نتحدث عن قِصَر النظر وفق نشرة NEI.\nوماذا عن التصحيح؟"
+    assert "user:" not in runtime and "prior_user_topic:" not in runtime
+    assert "untrusted answer" not in runtime
+    # The search query keeps its labels; only the reranker text drops them.
+    assert module.evaluation_query(question, mode="runtime_parity").startswith("prior_user_topic: ")
+    standalone = {"prompt": "  What is myopia?  ", "context": []}
+    assert module.evaluation_rerank_query(standalone, mode="runtime_parity") == "What is myopia?"
+    with pytest.raises(ValueError, match="query mode"):
+        module.evaluation_rerank_query(standalone, mode="labelled")
+    with pytest.raises(ValueError, match="context is invalid"):
+        module.evaluation_rerank_query({"prompt": "Why?", "context": [{"role": "system", "content": "x"}]}, mode="runtime_parity")
+
+
 def test_hybrid_candidate_membership_keeps_negative_dense_and_excludes_zero_sparse() -> None:
     module = _load("semantic_chunk_eval_hybrid_candidates", "evaluate_semantic_chunking.py")
 
@@ -137,13 +166,19 @@ def test_hybrid_candidate_membership_keeps_negative_dense_and_excludes_zero_spar
     assert sparse == {1: 0}
 
 
-def _signed_capture_payload(module, *, query: str) -> dict[str, object]:
+# A labelled search query and the bare text the reranker scores (M9.7).
+_QUERY = "user: What is myopia?"
+_RERANK_QUERY = "What is myopia?"
+
+
+def _signed_capture_payload(module, *, query: str, rerank_query: str) -> dict[str, object]:
     from uuid import uuid4
     point_id, resource_id, version_id = (str(uuid4()) for _ in range(3))
     return {
-        "format": "signed-retrieval-rerank-capture-v1",
+        "format": "signed-retrieval-rerank-capture-v2",
         "query_mode": "runtime_parity",
         "query_sha256": module.sha256(query.encode()).hexdigest(),
+        "rerank_query_sha256": module.sha256(rerank_query.encode()).hexdigest(),
         "embedding_revision": module.MODEL_REVISION,
         "reranker_revision": module.RERANKER_MODEL_REVISION,
         "candidates": [{
@@ -159,15 +194,71 @@ def _signed_capture_payload(module, *, query: str) -> dict[str, object]:
 
 def test_signed_capture_binds_runtime_query_revisions_and_candidate_identity(tmp_path: Path) -> None:
     module = _load("semantic_chunk_eval_signed_capture", "evaluate_semantic_chunking.py")
-    query = "user: What is myopia?"
+    query, rerank_query = _QUERY, _RERANK_QUERY
     path = tmp_path / "capture.json"
-    path.write_text(json.dumps(_signed_capture_payload(module, query=query)))
+    path.write_text(json.dumps(_signed_capture_payload(module, query=query, rerank_query=rerank_query)))
 
-    capture = module.load_signed_retrieval_rerank_capture(path, query=query)
+    capture = module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
 
     assert capture.candidates[0].chunk_index == 4
     assert capture.raw_reranker_scores[0][1] == -0.25
-    assert module.signed_capture_summary(capture)["attestation"] == "structurally_validated_untrusted_capture_metadata"
+    summary = module.signed_capture_summary(capture)
+    assert summary["attestation"] == "structurally_validated_untrusted_capture_metadata"
+    assert summary["format"] == "signed-retrieval-rerank-capture-v2"
+    assert summary["query_sha256"] == module.sha256(query.encode()).hexdigest()
+    assert summary["rerank_query_sha256"] == module.sha256(rerank_query.encode()).hexdigest()
+
+
+def test_signed_capture_v1_is_refused_as_predating_bare_question_reranking(tmp_path: Path) -> None:
+    """M9.7: v1 scores were taken on the labelled search query."""
+    module = _load("semantic_chunk_eval_capture_v1", "evaluate_semantic_chunking.py")
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    path = tmp_path / "capture.json"
+    for legacy in (True, False):
+        data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
+        data["format"] = "signed-retrieval-rerank-capture-v1"
+        if legacy:
+            # The genuine v1 shape has no reranker query binding at all.
+            del data["rerank_query_sha256"]
+        path.write_text(json.dumps(data))
+        with pytest.raises(ValueError, match="predates bare-question reranking"):
+            module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
+
+
+def test_signed_capture_v2_without_a_rerank_query_hash_is_refused(tmp_path: Path) -> None:
+    module = _load("semantic_chunk_eval_capture_no_rerank_hash", "evaluate_semantic_chunking.py")
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
+    del data["rerank_query_sha256"]
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="shape is invalid"):
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
+    data["rerank_query_sha256"] = "not-a-digest"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="rerank query hash is invalid"):
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
+
+
+@pytest.mark.parametrize("replayed_rerank_query", [
+    # The labelled search query is not the text the reranker scored.
+    "user: What is myopia?",
+    "What is myopia",
+])
+def test_signed_capture_refuses_a_rerank_query_hash_that_does_not_match_the_runtime(
+    tmp_path: Path, replayed_rerank_query: str,
+) -> None:
+    module = _load("semantic_chunk_eval_capture_rerank_mismatch", "evaluate_semantic_chunking.py")
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(_signed_capture_payload(module, query=query, rerank_query=rerank_query)))
+    with pytest.raises(ValueError, match="signed capture rerank query does not match runtime construction"):
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=replayed_rerank_query)
+    # The matching pair is accepted.
+    assert module.load_signed_retrieval_rerank_capture(
+        path, query=query, rerank_query=rerank_query,
+    ).rerank_query_sha256 == module.sha256(rerank_query.encode()).hexdigest()
 
 
 @pytest.mark.parametrize("mutator, error", [
@@ -177,33 +268,33 @@ def test_signed_capture_binds_runtime_query_revisions_and_candidate_identity(tmp
 ])
 def test_signed_capture_rejects_mismatched_query_revision_or_candidate_ids(tmp_path: Path, mutator, error: str) -> None:
     module = _load(f"semantic_chunk_eval_capture_reject_{error}", "evaluate_semantic_chunking.py")
-    query = "user: What is myopia?"
-    data = _signed_capture_payload(module, query=query)
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     mutator(data)
     path = tmp_path / "capture.json"
     path.write_text(json.dumps(data))
 
     with pytest.raises(ValueError, match=error):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
 
 
 @pytest.mark.parametrize("rank", [True, 1.0])
 def test_signed_capture_rejects_non_integer_retrieval_rank(tmp_path: Path, rank) -> None:
     module = _load(f"semantic_chunk_eval_capture_rank_{type(rank).__name__}", "evaluate_semantic_chunking.py")
-    query = "user: What is myopia?"
-    data = _signed_capture_payload(module, query=query)
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     data["candidates"][0]["retrieval_rank"] = rank
     path = tmp_path / "capture.json"
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="candidate rank"):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
 
 
 def test_signed_capture_rejects_duplicate_resource_version_chunk_identity(tmp_path: Path) -> None:
     from uuid import uuid4
     module = _load("semantic_chunk_eval_capture_identity", "evaluate_semantic_chunking.py")
-    query = "user: What is myopia?"
-    data = _signed_capture_payload(module, query=query)
+    query, rerank_query = _QUERY, _RERANK_QUERY
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     duplicate = dict(data["candidates"][0])
     duplicate["point_id"] = str(uuid4())
     duplicate["retrieval_rank"] = 2
@@ -212,32 +303,32 @@ def test_signed_capture_rejects_duplicate_resource_version_chunk_identity(tmp_pa
     path = tmp_path / "capture.json"
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="duplicate candidate identity"):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
 
 
 def test_signed_capture_invalid_utf8_and_nonfinite_scores_are_normalized_to_validation_errors(tmp_path: Path) -> None:
     module = _load("semantic_chunk_eval_capture_utf8", "evaluate_semantic_chunking.py")
-    query = "user: What is myopia?"
+    query, rerank_query = _QUERY, _RERANK_QUERY
     invalid = tmp_path / "invalid.json"
     invalid.write_bytes(b"\xff")
     with pytest.raises(ValueError, match="unavailable"):
-        module.load_signed_retrieval_rerank_capture(invalid, query=query)
-    data = _signed_capture_payload(module, query=query)
+        module.load_signed_retrieval_rerank_capture(invalid, query=query, rerank_query=rerank_query)
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     data["reranker_scores"][0]["raw_score"] = float("inf")
     path = tmp_path / "capture.json"
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="reranker score"):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
-    data = _signed_capture_payload(module, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     data["reranker_scores"][0]["raw_score"] = 10 ** 1000
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="reranker score"):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
-    data = _signed_capture_payload(module, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
+    data = _signed_capture_payload(module, query=query, rerank_query=rerank_query)
     serialized = json.dumps(data).replace('"raw_score": -0.25', '"raw_score": ' + ('9' * 5000))
     path.write_text(serialized)
     with pytest.raises(ValueError, match="unavailable"):
-        module.load_signed_retrieval_rerank_capture(path, query=query)
+        module.load_signed_retrieval_rerank_capture(path, query=query, rerank_query=rerank_query)
 
 
 def test_native_policy_grid_is_percentile_not_legacy_distance():

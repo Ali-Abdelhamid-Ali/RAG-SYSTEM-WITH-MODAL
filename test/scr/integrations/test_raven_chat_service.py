@@ -1464,6 +1464,30 @@ def test_terminal_response_visual_observation_is_additive_and_constrained() -> N
         )
 
 
+@pytest.mark.parametrize("fallback_status", ("none", "reranker_fallback", "rewrite_fallback", "no_context"))
+def test_terminal_response_accepts_a_completed_outside_sources_answer(fallback_status) -> None:
+    terminal = RavenTerminalAnswerMetadata(
+        outcome="outside_sources", finish_reason="stop", fallback_status=fallback_status,
+    )
+    assert terminal.model_dump(mode="json") == {
+        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": fallback_status,
+    }
+
+
+@pytest.mark.parametrize("invalid", (
+    {"finish_reason": None},
+    {"fallback_status": "clarification"},
+    {"observation_kind": "visual_observation"},
+))
+def test_terminal_response_refuses_a_broken_outside_sources_answer(invalid) -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="outside-sources|visual observation"):
+        RavenTerminalAnswerMetadata(
+            **({"outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "none"} | invalid)
+        )
+
+
 def test_every_legal_answer_budget_configuration_is_accepted_by_the_medmo_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

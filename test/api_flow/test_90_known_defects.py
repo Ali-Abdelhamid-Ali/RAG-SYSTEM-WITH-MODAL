@@ -111,7 +111,13 @@ def test_a_citation_from_an_unpaginated_source_keeps_the_key_set_the_bridge_acce
     j.bootstrap(ctx)
     j.submit_document(ctx)
     api.settle()
-    j.ask_question(ctx)
+    # Only cited sources are displayed (M5.8); cite every sent source so the
+    # unpaginated private notes are displayed whatever rank they retrieve at.
+    ctx.gateway.script.cite = "all"
+    try:
+        j.ask_question(ctx)
+    finally:
+        ctx.gateway.script.cite = "first"
     result = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, j.CHANNEL_A, ctx.ids["q_a"]),
                          owner=h.STUDENT_A, channel=j.CHANNEL_A))
     assert result["citations"] and all(set(item) in j.BRIDGE_CITATION_KEY_SETS for item in result["citations"])
