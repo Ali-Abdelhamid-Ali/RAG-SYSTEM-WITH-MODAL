@@ -256,7 +256,7 @@ _V5_MODEL_BASE = dict(
      "valid_citation_count": 0, "cited_sentence_count": 0},
 ])
 @pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
-def test_a_v5_model_decision_is_accepted_only_with_a_displayed_citation(override: dict, prompt_version: str) -> None:
+def test_a_v5_or_v6_model_decision_is_accepted_only_with_a_displayed_citation(override: dict, prompt_version: str) -> None:
     decision = NativeAnswerDecision(**(_V5_MODEL_BASE | {"prompt_version": prompt_version} | override))
 
     assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
@@ -274,12 +274,12 @@ def test_a_v5_model_decision_is_accepted_only_with_a_displayed_citation(override
      "cited_sentence_count": 0},
 ])
 @pytest.mark.parametrize("prompt_version", _OUTSIDE_SOURCES_VERSIONS)
-def test_an_uncited_v5_library_answer_cannot_be_stored_as_model(override: dict, prompt_version: str) -> None:
+def test_an_uncited_v5_or_v6_library_answer_cannot_be_stored_as_model(override: dict, prompt_version: str) -> None:
     """M5.3: the worker's rule is repeated in the decision (mutation-checked).
 
     M13 T19: the same rule binds v6.
     """
-    with pytest.raises(ValueError, match="must be outside_sources"):
+    with pytest.raises(ValueError, match=r"uncited v5\+ library answer must be outside_sources"):
         NativeAnswerDecision(**(_V5_MODEL_BASE | {"prompt_version": prompt_version} | override))
 
 

@@ -330,6 +330,11 @@ class RetainedEvaluationControlResolver:
                 collection_name=binding.collection_name, version_id=version.id, chunk_index=binding.chunk_index,
             ),
             collection_name=binding.collection_name, chunk_index=binding.chunk_index, page=page,
+            # The display fields a served point of this private version carries
+            # (M13 T19): its stored file name, so the v6 header shows the same
+            # ``book`` the student's prompt would.  A private resource has no
+            # LMS title, lesson or component.
+            source_name=(version.source_name or "").strip() or None,
             # This evaluation-only perturbation was not returned by Qdrant.
             # Keep its physical score absent rather than inventing a zero and
             # exclude it from retrieval rows/recall below.

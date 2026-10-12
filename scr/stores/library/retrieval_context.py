@@ -155,6 +155,15 @@ _MAX_HEADER_TITLE_CHARS = 160
 #: The header levels a source is tried at, fullest first (see
 #: ``source_prompt_header``).
 _SOURCE_HEADER_DETAILS: tuple[Literal["full", "book", "bare"], ...] = ("full", "book", "bare")
+#: A file whose loader stores one page per slide (M13 T19).  The page unit is
+#: decided by the stored file's format, never by the LMS ``component``: a
+#: lecture uploaded as PDF is ``component="slides"`` (plan T12) yet its pages
+#: are PDF pages, which is what the student's viewer numbers.
+_SLIDE_FILE_SUFFIXES: tuple[str, ...] = (".pptx",)
+#: LMS components that have no page (lesson bodies are HTML turned to text).
+_PAGELESS_COMPONENTS: frozenset[str] = frozenset({"notes"})
+#: Payload pages are zero-based; the header and the source line show this base.
+_DISPLAY_PAGE_BASE = 1
 # Prompt-assembly ceiling (not a serving window).  It is always clamped
 # against the proven serving window at the use site, so it cannot widen a
 # real prompt; it only bounds how much text assembly will consider.
@@ -1661,11 +1670,28 @@ def source_prompt_header(
         header["lesson"] = _header_title(source.lesson_title)
     if source.component:
         header["component"] = source.component
-    if source.pages and source.component != "notes":
-        numbers = [page + 1 for page in source.pages]
-        slides = (source.source_name or "").lower().endswith(".pptx")
-        header["slides" if slides else "pages"] = numbers
+    unit = source_page_unit(source_name=source.source_name, component=source.component)
+    if source.pages and unit is not None:
+        header[unit] = [page + _DISPLAY_PAGE_BASE for page in source.pages]
     return header
+
+
+def source_page_unit(*, source_name: str | None, component: str | None) -> Literal["pages", "slides"] | None:
+    """How a source's page numbers are named to the model and the student.
+
+    The one rule for the prompt header (T19) and the server-rendered source
+    line (T20): ``None`` for a pageless component (lesson ``notes``),
+    ``"slides"`` when the stored file is a PPTX (its loader keeps one page per
+    slide), else ``"pages"``.  The file format decides, not ``component``: a
+    ``slides`` lecture stored as PDF, or a point with no file name, is
+    numbered in pages.
+    """
+
+    if component in _PAGELESS_COMPONENTS:
+        return None
+    if (source_name or "").lower().endswith(_SLIDE_FILE_SUFFIXES):
+        return "slides"
+    return "pages"
 
 
 def _header_title(value: str) -> str:
@@ -2120,9 +2146,12 @@ def _authorized_sources(
             course_ref = payload["course_ref"]
             chapter_ref = payload.get("chapter_ref")
             page = payload.get("page")
-            display = _payload_display_metadata(payload)
         except (KeyError, TypeError, ValueError) as error:
             raise LibraryRetrievalUnavailable("library search returned invalid provenance") from error
+        # Display only (T19 review): outside the provenance ``try`` on purpose.
+        # A bad title or an unknown component drops that field, never the
+        # point or the question; ids, refs and the digest stay fail-closed.
+        display = _payload_display_metadata(payload)
         candidate = by_version.get(version_id)
         collection_name = hit.collection_name
         if candidate is None:
@@ -2242,21 +2271,30 @@ def _payload_display_metadata(payload: Mapping[str, object]) -> dict[str, str | 
 
     A version-1 point has only ``source_name``; a version-2 point adds the LMS
     titles and component.  A blank value reads as absent.  A value of the
-    wrong type or length, or an unknown component, is a ``ValueError``, so the
-    caller refuses the point like any other malformed payload.
+    wrong type or length, or a component outside ``LMS_RESOURCE_COMPONENTS``
+    (say one the database CHECK learnt first), is shown as absent too: no
+    filter, authorization or provenance check reads these fields, so they must
+    not fail a question (T19 review).  One text-free metric counts the drops.
     """
 
     fields: dict[str, str | None] = {}
+    dropped = 0
     for key in ("source_name", "resource_title", "lesson_title", "course_title", "component"):
         value = payload.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
             fields[key] = None
         elif not isinstance(value, str) or len(value.strip()) > _MAX_SOURCE_DISPLAY_CHARS:
-            raise ValueError(key)
+            fields[key] = None
+            dropped += 1
         else:
             fields[key] = value.strip()
     if fields["component"] is not None and fields["component"] not in LMS_RESOURCE_COMPONENTS:
-        raise ValueError("component")
+        fields["component"] = None
+        dropped += 1
+    if dropped:
+        log_metric(
+            "qdrant_search", provider="qdrant", error_code="library_display_metadata_invalid", count=dropped,
+        )
     return fields
 
 
@@ -2637,7 +2675,7 @@ def _encode_untrusted(text: str) -> str:
 
 
 def _instructions(language: str, *, has_image: bool = False) -> str:
-    """Return the v5 source-answer instructions.
+    """Return the v6 source-answer instructions (every v5 rule, plus v6's headers).
 
     A text question the excerpts do not support is answered briefly from
     general medical knowledge (M5.3, decision ق-ت).  With a verified image
@@ -2735,7 +2773,18 @@ def source_grounded_prompt_contract_evidence() -> Mapping[str, str]:
             },
             "history_representation": "escaped-conversation-json-v1",
             "current_question_position": "final-user-suffix",
-            "source_header": SOURCE_PROMPT_HEADER_SHAPE,
+            # Every value that changes what a header shows the model, not
+            # only its hand-written shape label (T19 review): a changed cut,
+            # fallback order, slide rule, pageless set or page base cannot
+            # reuse an evaluation label.
+            "source_header": {
+                "shape": SOURCE_PROMPT_HEADER_SHAPE,
+                "max_title_chars": _MAX_HEADER_TITLE_CHARS,
+                "details": list(_SOURCE_HEADER_DETAILS),
+                "slide_suffixes": list(_SLIDE_FILE_SUFFIXES),
+                "pageless_components": sorted(_PAGELESS_COMPONENTS),
+                "page_base": _DISPLAY_PAGE_BASE,
+            },
             "outside_sources": {
                 "instructions": {"ar": _outside_sources_instructions("ar"), "en": _outside_sources_instructions("en")},
                 "declarations": dict(OUTSIDE_SOURCES_DECLARATIONS),

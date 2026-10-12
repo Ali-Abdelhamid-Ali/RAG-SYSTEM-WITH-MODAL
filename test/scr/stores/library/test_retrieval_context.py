@@ -2721,6 +2721,42 @@ def test_v6_header_numbers_pptx_slides_not_pages() -> None:
     assert header == {"label": "S1", "book": "Retina lecture", "component": "slides", "slides": [7, 8]}
 
 
+def test_v6_header_numbers_a_slides_lecture_stored_as_pdf_in_pages() -> None:
+    """The page unit follows the stored file, not ``component``: a ``slides``
+    lecture uploaded as PDF (plan T12) is numbered in PDF pages, as is a
+    ``slides`` point with no file name (T19 review)."""
+    _candidate_, _hit_, as_pdf = _display_decision(
+        payload_version=2, source_name="Lecture-3.pdf", resource_title="Retina lecture", component="slides",
+        page=None, pages=[6, 7],
+    )
+    header = _first_header(build_source_grounded_prompt(question="What does the retina do?", decision=as_pdf))
+    assert header == {"label": "S1", "book": "Retina lecture", "component": "slides", "pages": [7, 8]}
+
+    _candidate_, _hit_, nameless = _display_decision(
+        payload_version=2, source_name=_ABSENT, component="slides", page=None, pages=[6, 7],
+    )
+    header = _first_header(build_source_grounded_prompt(question="What does the retina do?", decision=nameless))
+    assert header == {"label": "S1", "component": "slides", "pages": [7, 8]}
+
+
+@pytest.mark.parametrize(("source_name", "component", "unit"), [
+    ("deck.pptx", "slides", "slides"),
+    ("DECK.PPTX", None, "slides"),
+    ("deck.pdf", "slides", "pages"),
+    (None, "slides", "pages"),
+    ("book.pdf", "document", "pages"),
+    ("notes.txt", "notes", None),
+    ("deck.pptx", "notes", None),
+    (None, None, "pages"),
+])
+def test_source_page_unit_is_the_one_rule_for_the_header_and_the_source_line(
+    source_name: str | None, component: str | None, unit: str | None,
+) -> None:
+    from scr.stores.library.retrieval_context import source_page_unit
+
+    assert source_page_unit(source_name=source_name, component=component) == unit
+
+
 def test_v6_header_gives_lesson_notes_no_page() -> None:
     _candidate_, _hit_, without_page = _display_decision(
         payload_version=2, source_name="notes.txt", resource_title="Lesson notes", lesson_title="The Retina",
@@ -2745,15 +2781,61 @@ def test_v6_blank_display_values_read_as_absent() -> None:
     assert header == {"label": "S1", "book": "eye.pdf", "pages": [4]}
 
 
-@pytest.mark.parametrize("payload_extra", [
-    {"component": "lecture"},
-    {"resource_title": 7},
-    {"lesson_title": ["The Retina"]},
-    {"source_name": "x" * 513},
-    {"course_title": "y" * 513},
+@pytest.mark.parametrize(("payload_extra", "dropped"), [
+    ({"component": "lecture"}, "component"),
+    # A component the database CHECK learnt before this code's set did.
+    ({"component": "pdf"}, "component"),
+    ({"resource_title": 7}, "resource_title"),
+    ({"lesson_title": ["The Retina"]}, "lesson_title"),
+    ({"source_name": "x" * 513}, "source_name"),
+    ({"course_title": "y" * 513}, "course_title"),
+    ({"resource_title": "z" * 600}, "resource_title"),
 ])
-def test_v6_malformed_display_metadata_refuses_the_point(payload_extra: dict) -> None:
-    with pytest.raises(LibraryRetrievalUnavailable, match="invalid provenance"):
+def test_v6_malformed_display_metadata_drops_only_that_field(payload_extra: dict, dropped: str, monkeypatch) -> None:
+    """T19 review: display fields are read by no filter, authorization or
+    provenance check, so a bad one is shown as absent (and counted, text-free)
+    instead of failing the whole question with ``invalid provenance``."""
+    import scr.stores.library.retrieval_context as context_module
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(context_module, "log_metric", lambda event, **fields: events.append((event, fields)))
+    payload = {
+        "payload_version": 2, "source_name": "eye.pdf", "resource_title": "Eye atlas",
+        "lesson_title": "The Retina", "course_title": "Ophthalmology", "component": "document",
+    } | payload_extra
+    candidate, hit, decision = _display_decision(**payload)
+
+    assert len(decision.sources) == 1
+    source = decision.sources[0]
+    assert getattr(source, dropped) is None
+    assert (source.resource_id, source.version_id, source.text_digest) == (
+        candidate.resource_id, candidate.version_id, hit.payload["text_digest"],
+    )
+    for field in {"source_name", "resource_title", "lesson_title", "course_title", "component"} - {dropped}:
+        assert getattr(source, field) is not None
+    assert [event for event in events if event[0] == "qdrant_search"] == [(
+        "qdrant_search", {"provider": "qdrant", "error_code": "library_display_metadata_invalid", "count": 1},
+    )]
+    header = _first_header(build_source_grounded_prompt(question="What does the retina do?", decision=decision))
+    assert header["label"] == "S1" and "book" in header
+
+
+def test_v6_valid_display_metadata_emits_no_drop_metric(monkeypatch) -> None:
+    import scr.stores.library.retrieval_context as context_module
+
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(context_module, "log_metric", lambda event, **fields: events.append((event, fields)))
+    _display_decision(payload_version=2, source_name="eye.pdf", resource_title="  ", component="slides")
+    assert not [event for event in events if event[1].get("error_code") == "library_display_metadata_invalid"]
+
+
+@pytest.mark.parametrize("payload_extra", [
+    {"text_digest": 7},
+    {"course_ref": None},
+    {"chunk_index": _ABSENT},
+])
+def test_malformed_provenance_still_refuses_the_search(payload_extra: dict) -> None:
+    with pytest.raises(LibraryRetrievalUnavailable, match="invalid (page )?provenance"):
         _display_decision(**payload_extra)
 
 
@@ -2786,6 +2868,23 @@ def test_prompt_contract_digest_covers_the_source_header_shape(monkeypatch) -> N
     assert before["prompt_version"] == "raven-native-library-answer-v6"
     monkeypatch.setattr(module, "SOURCE_PROMPT_HEADER_SHAPE", "another-header")
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("_MAX_HEADER_TITLE_CHARS", 200),
+    ("_SOURCE_HEADER_DETAILS", ("full", "bare", "book")),
+    ("_SLIDE_FILE_SUFFIXES", (".pptx", ".pdf")),
+    ("_PAGELESS_COMPONENTS", frozenset({"notes", "video_transcript"})),
+    ("_DISPLAY_PAGE_BASE", 0),
+])
+def test_prompt_contract_digest_covers_every_header_rule_not_only_its_label(monkeypatch, name, value) -> None:
+    """T19 review: a header rule changed without touching the shape label must
+    still change the digest, so a manifest prepared before it is refused."""
+    import scr.stores.library.retrieval_context as module
+
+    before = module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"]
+    monkeypatch.setattr(module, name, value)
+    assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before
 
 
 def test_v6_long_titles_still_fit_the_4096_token_window_with_an_image() -> None:

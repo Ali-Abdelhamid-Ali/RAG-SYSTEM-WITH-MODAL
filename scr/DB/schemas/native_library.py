@@ -464,7 +464,7 @@ class NativeAnswerDecision:
             if self.prompt_version in _OUTSIDE_SOURCES_PROMPT_VERSIONS and (
                 self.valid_citation_count < 1 or self.source_count < 1
             ):
-                raise ValueError("uncited v5 library answer must be outside_sources")
+                raise ValueError("uncited v5+ library answer must be outside_sources")
         if self.outcome == "outside_sources":
             # A completed model answer that displays no citation.  With no
             # source sent (the general-knowledge prompt) it is the former
