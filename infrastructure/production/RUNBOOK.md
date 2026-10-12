@@ -23,6 +23,14 @@
 | O4 | **عنوان الـbench ووصول ليه** | الـcallback والـidentity بيروحوا لـ`RAG_BENCH_BASE_URL` | من المستخدم (مكتوب في البلان) |
 | O5 | **نتيجة الفحص القرائي T0.7** | لازم نعرف: Docker متثبّت؟ إصداره؟ الـports، والفايروول، والـRAM/CPU/الديسك، والشبكات الموجودة | لو Docker **مش** متثبّت: وقّف. تثبيته بيعدّل `iptables` وممكن يتخطّى `ufw`، ومحتاج موافقة منفصلة |
 
+> **تحذير O1: الـstack زي ما هو مش هيقوم.** طول ما O1 مفتوح، الـ`api` والـ`dispatcher` بيعملوا raise وقت
+> الـstartup، ومع `restart: unless-stopped` هيفضلوا في crash-loop. **الحل مش إن الـenvironment يرجع `isolated`،
+> ولا إن `RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP` يبقى `true`،** ولا إن `RAG_LIBRARY_ENABLED` يتقفل
+> (ده بيشيل المكتبة اللي الفيتشر معمول عشانها). الحل الوحيد هو تاسك الكود في O1. وعشان كده `dc up -d` في §2.7
+> ماشي ورا preflight (`o1_closed`) بيرفض التشغيل طول ما البوابة لسه في الكود. والاختبار
+> `test_the_library_gate_accepts_this_production_environment` (`xfail(strict=True)`) أول ما البوابة تتصلّح بيقع
+> (XPASS)، فساعتها لازم O1 والـpreflight والتحذير ده يتشالوا مع بعض.
+
 الـstreaming (المعاينة وقت الكتابة) مقفول افتراضيًا (`RAG_STREAM_ENABLED=false`): محتاج الـstream relay على
 الـbench وpatches على Raven، والـMVP من غير patches. الإجابة بتوصل كاملة بالـcallback.
 
@@ -92,6 +100,8 @@ sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets/{files,optional}
 dc() { docker compose --project-directory /opt/rag-assistant/current/infrastructure/production \
   --env-file /opt/rag-assistant/config/.env.production \
   -f /opt/rag-assistant/current/infrastructure/production/compose.yml "$@"; }
+# قيمة من .env.production (مفيهوش أسرار، فالقراءة دي آمنة)
+env_value() { grep -m1 "^$1=" /opt/rag-assistant/config/.env.production | cut -d= -f2-; }
 ```
 
 ### 2.2 الكود
@@ -100,7 +110,14 @@ dc() { docker compose --project-directory /opt/rag-assistant/current/infrastruct
 cd /opt/rag-assistant/releases
 git clone --branch <release-tag> --depth 1 <repo-url> <release-tag>
 ln -sfn /opt/rag-assistant/releases/<release-tag> /opt/rag-assistant/current
+cp /opt/rag-assistant/current/infrastructure/production/.env.production.example /opt/rag-assistant/config/.env.production
 ```
+
+عدّل القيم في `/opt/rag-assistant/config/.env.production` **دلوقتي** (قبل §2.3، لأن `DATABASE_URL` بيتبني من
+`RAG_DB_USER` و`RAG_DB_NAME`): `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` = `rag-assistant-{app,gateway}:<release-tag>`،
+و`RAG_API_BIND_IP` (عنوان الـinterface اللي الـbench بيوصله، مش `0.0.0.0`)، و`RAG_API_PORT`، و`RAG_API_AUTHORITY`،
+و`RAG_FRAPPE_SITE`، و`RAG_BENCH_BASE_URL`، و`RAG_GATEWAY_KEY_ID`، و`RAG_EGRESS_SUBNET` و`RAG_BACKEND_SUBNET` (الاتنين
+ما يتعارضوش مع `docker network ls` و`ip route`، ولا مع بعض).
 
 ### 2.3 الأسرار (بتتولّد على السيرفر، ومحدش بيشوفها)
 
@@ -109,19 +126,25 @@ umask 077; cd /opt/rag-assistant/secrets
 gen() { python3 -c 'import secrets; print(secrets.token_urlsafe(48))'; }
 gen > files/mariadb-root-password
 gen > files/mariadb-app-password
-# الـentrypoint بتاع MariaDB بيقرا الملفين دول بعد ما يبقى المستخدم mysql (UID 999)
+# DATABASE_URL يتكتب من الملف **قبل** الـchown: بعده ragsvc مش هيقدر يقرا الملف.
+# token_urlsafe بيطلّع [A-Za-z0-9_-] بس، فمفيش حاجة محتاجة escape في الـURL. ولا قيمة بتظهر على الشاشة.
+db_user=$(env_value RAG_DB_USER); db_name=$(env_value RAG_DB_NAME)
+: "${db_user:?RAG_DB_USER فاضي في .env.production}" "${db_name:?RAG_DB_NAME فاضي في .env.production}"
+printf 'DATABASE_URL=mysql+pymysql://%s:%s@mariadb-rag:3306/%s?charset=utf8mb4\n' \
+  "$db_user" "$(cat files/mariadb-app-password)" "$db_name" >> app.env
+# الـentrypoint بتاع MariaDB بيقرا الملفين دول بعد ما يبقى المستخدم mysql (UID 999).
+# بعد السطر ده أي قراية أو تعديل للملفين محتاج sudo (§8).
 sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password
 ```
 
-بعدين اكتب `app.env` و`gateway.env` و`qdrant.env` على نفس أسماء `secrets.example/` بالظبط، والقيم بتتكتب
+بعدين كمّل `app.env`، واكتب `gateway.env` و`qdrant.env`، على نفس أسماء `secrets.example/` بالظبط، والقيم بتتكتب
 للملف مباشرة من غير ما تظهر على الشاشة. مثال لسطر:
 
 ```bash
 printf 'RAVEN_CHAT_SERVICE_TOKEN=%s\n' "$(gen)" >> app.env
 ```
 
-- `DATABASE_URL` = `mysql+pymysql://rag_app:<نفس files/mariadb-app-password>@mariadb-rag:3306/rag_assistant?charset=utf8mb4`
-  (اكتبه بـ`printf` من الملف نفسه، من غير عرض).
+- `DATABASE_URL` اتكتب فوق (`mysql+pymysql://<RAG_DB_USER>:<نفس files/mariadb-app-password>@mariadb-rag:3306/<RAG_DB_NAME>?charset=utf8mb4`).
 - `MODEL_GATEWAY_API_KEY` لازم يساوي واحد من `GATEWAY_API_KEYS`.
 - `RAVEN_LIBRARY_QDRANT_API_KEY` لازم يساوي `QDRANT__SERVICE__API_KEY`.
 - `MODAL_PROXY_TOKEN` والـURLs الأربعة من ملفات `prepare2` على جهاز الإدارة (§9)، بتتنقل من غير عرض.
@@ -160,10 +183,7 @@ openssl x509 -req -in ca/gateway.csr -CA files/internal-ca.crt -CAkey ca/ca.key 
 ### 2.5 البناء والتجهيز
 
 ```bash
-cp /opt/rag-assistant/current/infrastructure/production/.env.production.example /opt/rag-assistant/config/.env.production
-# عدّل القيم: RAG_APP_IMAGE/RAG_GATEWAY_IMAGE = rag-assistant-{app,gateway}:<release-tag>،
-# RAG_API_BIND_IP (عنوان الـinterface اللي الـbench بيوصله، مش 0.0.0.0)، RAG_API_AUTHORITY، RAG_FRAPPE_SITE،
-# RAG_BENCH_BASE_URL، RAG_GATEWAY_KEY_ID، RAG_EGRESS_SUBNET (ما يتعارضش مع `docker network ls` و`ip route`)
+# .env.production اتنسخ واتعدّل في §2.2
 dc config --quiet && echo compose-ok          # بيتأكد من القيم من غير ما يطبع حاجة
 df -h /var/lib/docker                         # البناء محتاج مساحة؛ لو أقل من 15 GB متاح، وقّف
 dc build api gateway
@@ -179,16 +199,45 @@ dc --profile init up qdrant-init                             # collections وind
 
 1. backup لـMariaDB بتاعتنا (§5.1). (أول مرة القاعدة فاضية، وبرضه بنعمله عشان نثبت إن الأمر شغّال.)
 2. `dc --profile migrate run --rm migrate` (= `alembic upgrade head`).
-3. الفحص: `dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" mariadb -uroot -N -e "SELECT version_num FROM rag_assistant.alembic_version"'`
-   لازم يطلع آخر revision في `alembic/versions/`.
+3. الفحص. Alembic عندنا بيكتب في `rag_alembic_version` (`alembic/env.py` `VERSION_TABLE`)، مش `alembic_version`،
+   واسم القاعدة بيتقري من `$MARIADB_DATABASE` جوه الـcontainer (= `RAG_DB_NAME`)، مش مكتوب ثابت:
+
+   ```bash
+   dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot -N \
+     -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"'
+   dc --profile migrate run --rm --no-deps migrate alembic heads     # الاتنين لازم يطلعوا نفس الـrevision
+   ```
 4. الـAPI عمره ما بيعمل DDL وهو بيقوم؛ الـmigration بتتعمل بالأمر ده بس.
 
 ### 2.7 التشغيل
 
+المتغيرات اللي الفحص هنا والفايروول في §3 محتاجينها، من `.env.production` ومن Docker نفسه (مش من الذاكرة).
+`BENCH_IP` بيتكتب بإيد صاحب الصلاحية (من T0.7/O4):
+
 ```bash
-dc up -d          # بيشغّل الـlong-running بس؛ الـone-shots في profiles ومش بيقوموا هنا
-dc ps             # كله healthy (الـdispatcher والـworker: liveness للـprocess بس)
-curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:8443/v1/health/live"   # من السيرفر
+RAG_API_BIND_IP=$(env_value RAG_API_BIND_IP)
+RAG_API_PORT=$(env_value RAG_API_PORT)
+BENCH_IP=<عنوان سيرفر الـbench>
+: "${RAG_API_BIND_IP:?}" "${RAG_API_PORT:?}" "${BENCH_IP:?}"
+```
+
+**preflight O1 (§0):** `o1_closed` بيرجع فشل طول ما بوابة المكتبة لسه `isolated` بس في الكود، فـ`dc up -d` مش
+بيتنفّذ. ما تشغّلش `dc up -d` لوحده.
+
+```bash
+o1_closed() {
+  local s=/opt/rag-assistant/current/scr/integrations
+  # ملف ناقص = مش متأكدين = وقّف (grep على ملف مش موجود كان هيعدّي الفحص)
+  test -r "$s/library_access.py" && test -r "$s/raven_job_service.py" ||
+    { echo 'O1: ملفات الكود مش موجودة في current: وقّف' >&2; return 1; }
+  if grep -q 'limited to an explicitly isolated deployment' "$s/library_access.py" ||
+     grep -q 'requires explicit isolated configuration' "$s/raven_job_service.py"; then
+    echo 'O1 لسه مفتوح (RUNBOOK §0): وقّف' >&2; return 1
+  fi
+}
+o1_closed && dc up -d   # بيشغّل الـlong-running بس؛ الـone-shots في profiles ومش بيقوموا هنا
+dc ps                   # كله healthy (الـdispatcher والـworker: liveness للـprocess بس)
+curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"   # من السيرفر
 ```
 
 وبعد كده §3 (الفايروول)، و§7 (الـbridge)، و§1.1 (فحص المواقع).
@@ -198,16 +247,47 @@ curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:8443/v1/he
 ## 3. الفايروول (برجوع تلقائي)
 
 الـport بتاع الـAPI منشور على `RAG_API_BIND_IP` بس. Docker بينشر الـports قبل `ufw`، فـ`ufw allow/deny`
-**مش كفاية** للـport ده؛ القاعدة بتتحط في chain `DOCKER-USER`.
+**مش كفاية** للـport ده؛ القاعدة بتتحط في chain `DOCKER-USER`. وحماية الـhost من الـcontainers بتاعتنا (MariaDB
+الجامعة على `3306` وأي خدمة تانية للعملاء) بتتحط في أول `INPUT`، عشان ما يسبقهاش أي `allow` موجود.
+
+### 3.0 المتغيرات
+
+نفس متغيرات §2.7 (`RAG_API_BIND_IP` و`RAG_API_PORT` و`BENCH_IP`). والـsubnets بتتقري من Docker نفسه، يعني الشبكات
+اللي اتعملت فعلًا، مش القيمة اللي في الملف:
+
+```bash
+RAG_EGRESS_SUBNET=$(docker network inspect rag-assistant-egress --format '{{(index .IPAM.Config 0).Subnet}}')
+RAG_BACKEND_SUBNET=$(docker network inspect rag-assistant-backend --format '{{(index .IPAM.Config 0).Subnet}}')
+: "${RAG_API_BIND_IP:?}" "${RAG_API_PORT:?}" "${BENCH_IP:?}" "${RAG_EGRESS_SUBNET:?}" "${RAG_BACKEND_SUBNET:?}"
+# القواعد التلاتة، مكتوبة مرة واحدة: نفس النص بيتضاف في §3.2 وبيتشال في timer الرجوع
+API_MATCH="-p tcp -m conntrack --ctdir ORIGINAL --ctorigdst $RAG_API_BIND_IP --ctorigdstport $RAG_API_PORT ! -s $BENCH_IP -j DROP"
+EGRESS_MATCH="-s $RAG_EGRESS_SUBNET -m conntrack --ctstate NEW -j DROP"
+BACKEND_MATCH="-s $RAG_BACKEND_SUBNET -m conntrack --ctstate NEW -j DROP"
+```
+
+- `--ctdir ORIGINAL` لازم: من غيره باكتات الرد من الـcontainer (ليها نفس الـoriginal tuple، والـsource بتاعها
+  مش `BENCH_IP`) بتتعمل DROP، والـbench نفسه ما يقدرش يكلّم الـAPI.
+- `--ctorigdstport` هو الـport على الـhost قبل الـDNAT، يعني `RAG_API_PORT`، مش port الـcontainer.
+- `--ctstate NEW` لازم: الردود على اتصالات الـhost نفسه للـcontainers (الـcurl من السيرفر في §2.7، والـdocker-proxy
+  للـport المنشور) بتدخل `INPUT` من نفس الـsubnet، ومن غيره كانت هتتعمل DROP.
+- `INPUT -s <subnet> ... -j DROP` بيقفل **كل** اتصال جديد من الـcontainers بتوعنا للـhost نفسه (MariaDB الجامعة وأي
+  خدمة تانية). الـcontainers مش محتاجة الـhost في أي حاجة: الـDNS بتاع Docker جوه الـcontainer، والخروج للنت
+  (Modal، والـbench، وLangSmith) بيعدّي على `FORWARD` مش `INPUT`. الـbackend `internal` بس الـhost ليه IP على
+  الـbridge بتاعه، فبيتقفل هو كمان. **لو T0.7 قال إن الـbench على نفس السيرفر:** وقّف هنا؛ الـcallback ساعتها
+  بيعدّي على `INPUT`، ومحتاج استثناء لـport الـbench بس، يتكتب ويتراجع الأول.
 
 ### 3.1 قبل أي تعديل: snapshot + timer رجوع
+
+الـtimer **بيشيل القواعد اللي إحنا ضفناها بس** (`iptables -D`). مفيش `iptables-restore` لـsnapshot كامل: Docker
+وcontainers العملاء ممكن يغيّروا قواعدهم في الـ5 دقايق دول (restart لـcontainer مثلًا)، والـrestore الكامل كان
+هيمسح ده ويقطع مواقعهم. الـsnapshot للمقارنة بس.
 
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); d=/root/rag-fw-$ts
 sudo mkdir -p "$d" && sudo cp -a /etc/ufw "$d/ufw"
-sudo sh -c "iptables-save > $d/iptables.rules; ip6tables-save > $d/ip6tables.rules"
+sudo sh -c "iptables-save > $d/iptables.rules; ip6tables-save > $d/ip6tables.rules"   # مرجع، مش للـrestore
 sudo systemd-run --on-active=300 --unit=rag-fw-rollback \
-  /bin/sh -c "cp -a $d/ufw/. /etc/ufw/ && iptables-restore < $d/iptables.rules && ip6tables-restore < $d/ip6tables.rules"
+  /bin/sh -c "iptables -D DOCKER-USER $API_MATCH; iptables -D INPUT $EGRESS_MATCH; iptables -D INPUT $BACKEND_MATCH; true"
 ```
 
 (البديل لو `systemd-run` مش متاح: `echo "<نفس الأمر>" | sudo at now + 5 minutes`، والإلغاء بـ`atrm`.)
@@ -215,25 +295,43 @@ sudo systemd-run --on-active=300 --unit=rag-fw-rollback \
 ### 3.2 القواعد
 
 ```bash
-# الـAPI: الـbench بس (الـport الأصلي قبل الـDNAT)
-sudo iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdst "$RAG_API_BIND_IP" --ctorigdstport 8443 \
-  ! -s "$BENCH_IP" -j DROP
-# الـcontainers بتوعنا ما يوصلوش لـMariaDB الجامعة على الـhost
-sudo ufw deny from "$RAG_EGRESS_SUBNET" to any port 3306 proto tcp
+sudo iptables -I DOCKER-USER $API_MATCH   # الـAPI: الـbench بس
+sudo iptables -I INPUT 1 $EGRESS_MATCH    # أول INPUT: قبل أي allow لـ3306 أو غيره (ufw بياخد أول تطابق)
+sudo iptables -I INPUT 1 $BACKEND_MATCH
+sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # قواعدنا في الأول
 ```
+
+(`-I INPUT 1` عن قصد بدل `ufw deny`: `ufw deny` بيتضاف في آخر قواعد ufw، فأي `allow 3306` موجود قبله بيكسب.)
 
 ### 3.3 التأكيد، وبعدين إلغاء الرجوع
 
-- من سيرفر الـbench: `curl -sk -o /dev/null -w '%{http_code}' https://<RAG_API_AUTHORITY>/v1/health/live` = 200.
-- من أي جهاز تاني: الاتصال لازم يفشل.
+- **من سيرفر الـbench** (قبل إلغاء الـtimer، إجباري): `curl -sk -o /dev/null -w '%{http_code}' https://<RAG_API_AUTHORITY>/v1/health/live`
+  = 200. (`RAG_API_AUTHORITY` فيه الـport بتاع `RAG_API_PORT`.)
+- من أي جهاز تاني: `curl -sk -m 5 "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"` لازم يفشل.
+- الـcontainers بتوعنا ما توصلش لـ3306 على الـhost (من الشبكتين):
+
+  ```bash
+  for net in rag-assistant-egress rag-assistant-backend; do
+    gw=$(docker network inspect "$net" --format '{{(index .IPAM.Config 0).Gateway}}')
+    docker run --rm --network "$net" \
+      alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
+      sh -c "nc -z -w 3 $gw 3306 && echo \"$net OPEN\" || echo \"$net blocked\""
+  done                                           # لازم الاتنين blocked
+  ```
 - SSH لسه شغّال، و§1.1 زي الـbaseline.
 - بعدها بس: `sudo systemctl stop rag-fw-rollback.timer`.
 
 ### 3.4 تثبيت القاعدة بعد الـreboot
 
-قواعد `DOCKER-USER` بتتمسح مع الـreboot. بنضيفها في `/etc/ufw/after.rules` (بعد backup للملف ومعاه timer
-الرجوع نفسه في §3.1) كبلوك `*filter` فيه `:DOCKER-USER - [0:0]` ونفس القاعدة، وبعدين `sudo ufw reload`،
-وتكرار §3.3.
+القواعد دي بتتمسح مع الـreboot. بنضيفها لملفات ufw (بعد backup للملفين، ومعاه timer رجوع بيرجّع **الملفين دول
+بس** و`ufw reload`):
+- `/etc/ufw/before.rules`: قبل سطر `COMMIT` في بلوك `*filter`، سطرين
+  `-A ufw-before-input -s <RAG_EGRESS_SUBNET> -m conntrack --ctstate NEW -j DROP` ونفسه لـ`<RAG_BACKEND_SUBNET>`
+  (`ufw-before-input` بيتقيّم قبل قواعد المستخدم، يعني قبل أي `allow`).
+- `/etc/ufw/after.rules`: بلوك `*filter` فيه `:DOCKER-USER - [0:0]` و`-A DOCKER-USER $API_MATCH` (بالقيم مكتوبة) و`COMMIT`.
+
+وبعدين `sudo ufw reload`، وتكرار §3.3. لو ufw مش `active` (من T0.7): الملفات دي مش هتتطبّق، والتثبيت محتاج
+طريقة تانية تتقرر ساعتها.
 
 ---
 
@@ -243,7 +341,7 @@ sudo ufw deny from "$RAG_EGRESS_SUBNET" to any port 3306 proto tcp
 2. checkout للـtag الجديد في `releases/<new-tag>`، وتحديث `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` للـtag الجديد.
 3. `ln -sfn` لـ`current`، و`dc build api gateway`، وتسجيل الـimage IDs.
 4. لو فيه revision جديدة: §2.6.
-5. `dc up -d`، و`dc ps`، و§1.1.
+5. `o1_closed && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 6. **الـimages القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن).
 
 ---
@@ -257,7 +355,7 @@ sudo ufw deny from "$RAG_EGRESS_SUBNET" to any port 3306 proto tcp
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); b=/opt/rag-assistant/backups/$ts; mkdir -p -m 0700 "$b"
 dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb-dump -uroot \
-  --single-transaction --routines --triggers --events --databases rag_assistant' | gzip > "$b/mariadb-rag.sql.gz"
+  --single-transaction --routines --triggers --events --databases "$MARIADB_DATABASE"' | gzip > "$b/mariadb-rag.sql.gz"
 gzip -t "$b/mariadb-rag.sql.gz" && (cd "$b" && sha256sum * > SHA256SUMS)
 ```
 
@@ -318,7 +416,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 3. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
    revision واحدة بس). ساعتها: `dc stop api dispatcher library-worker`، وrestore لـMariaDB من backup ما قبل
    الـmigration (§5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
-4. `dc up -d`، و`dc ps`، و§1.1.
+4. `o1_closed && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 
 **إيقاف كامل بأمان (من غير مسح أي data):** `dc down` (من غير `-v`؛ الـvolumes بتفضل). **ممنوع `dc down -v`.**
 
@@ -369,7 +467,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 | `RAVEN_CHAT_SERVICE_TOKEN` / `RAVEN_BRIDGE_CALLBACK_TOKEN` | تتغيّر في الطرفين في نفس الوقت (فيه ثواني ممكن طلبات تترفض؛ الـbridge بيعيد المحاولة كل 5 دقايق) |
 | `RAVEN_CHAT_CURSOR_SECRET` | بيتغيّر لوحده؛ الـcursors القديمة بس اللي بتبطل |
 | Qdrant API key | `qdrant.env` و`app.env` بنفس القيمة، و`dc up -d qdrant api dispatcher library-worker` |
-| كلمة سر `rag_app` في MariaDB | `ALTER USER 'rag_app'@'%' IDENTIFIED BY ...` من جوه `mariadb-rag` (من الملف، من غير عرض)، وبعدين `DATABASE_URL` في `app.env` و`files/mariadb-app-password`، وrestart للتطبيق |
+| كلمة سر `<RAG_DB_USER>` في MariaDB | `ALTER USER '<RAG_DB_USER>'@'%' IDENTIFIED BY ...` من جوه `mariadb-rag` (من الملف، من غير عرض)، وبعدين `DATABASE_URL` في `app.env` و`files/mariadb-app-password` (الملف ده ملك UID 999 من §2.3، فتعديله بـ`sudo`، ومن غير ما القيمة تظهر)، وrestart للتطبيق |
 | `MODAL_PROXY_TOKEN` | من Modal / `prepare2` على جهاز الإدارة، و`gateway.env`، و`dc up -d gateway` |
 | شهادات TLS | ملفات جديدة في `files/`، و`keys-init`، و`dc up -d api gateway`. الـgateway: قبل انتهاء الـ397 يوم |
 | `LANGSMITH_API_KEY` | من LangSmith، و`langsmith.env`، و`dc up -d api dispatcher library-worker` |
@@ -395,7 +493,7 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
 
 ## 10. اللي الـcompose ده بيعمله (ملخّص للمراجعة)
 
-- **الـservices:** `api` (`RAG_RUN_MODE=api`، TLS على 8443، الوحيد اللي ليه port)، و`dispatcher` (`job-dispatcher`)،
+- **الـservices:** `api` (`RAG_RUN_MODE=api`، TLS على 8443 جوه الـcontainer، والوحيد اللي ليه port: `RAG_API_PORT` على `RAG_API_BIND_IP`)، و`dispatcher` (`job-dispatcher`)،
   و`library-worker` (`library-worker`)، و`gateway` (`GATEWAY_ENVIRONMENT=production`، TLS داخلي)، و`mariadb-rag`،
   و`redis` (locks وstreams)، و`auth-replay` (Redis بـAOF و`noeviction`)، و`qdrant` (بـAPI key). والـone-shots:
   `keys-init` و`originals-init` و`qdrant-init` (profile `init`)، و`migrate` (profile `migrate`).

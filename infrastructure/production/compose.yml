@@ -29,8 +29,13 @@
 # RAG_LIBRARY_ENABLED=true unless RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated
 # (scr/integrations/library_access.py `initialize_isolated_library_runtime`,
 # scr/integrations/raven_job_service.py `compose_native_library_context`).
-# Until that gate accepts `production`, this stack does not start the library
-# path.  RUNBOOK.md §0 lists it with the other open items.
+# Until that gate accepts `production`, the api and the dispatcher raise at
+# startup and crash-loop (restart: unless-stopped), so the stack does not
+# start.  The fix is that code task -- never `isolated`, never the insecure
+# same-host HTTP switch, never RAG_LIBRARY_ENABLED=false.  RUNBOOK.md §0 lists
+# it (O1); §2.7 gates `up -d` on it (`o1_closed`); and
+# test/infrastructure/production/test_compose.py pins it with a strict xfail
+# that XPASSes, and so fails, the moment the gate accepts this environment.
 name: rag-assistant
 
 # ---------------------------------------------------------------------------
@@ -328,7 +333,13 @@ services:
 
   mariadb-rag:
     <<: *hardening
-    # MariaDB 11.8 (the version the isolated baseline pins), multi-arch index.
+    # The mariadb:11.8 OCI image index (11.8.9-noble; linux/amd64 and
+    # linux/arm64/v8), checked 2026-10-12 with `docker buildx imagetools
+    # inspect mariadb:11.8`; the output is kept in
+    # .cache/deleted-archive-20261005/m13-t21-prod-compose-fix-20261012/evidence/.
+    # Same MariaDB release as the test baseline, but NOT that digest: the
+    # baseline mariadb@sha256:d61191... (infrastructure/raven_isolated/compose.yml)
+    # is a single arm64 manifest that an amd64 server cannot run.
     image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
     # The entrypoint chowns its data directory and drops to `mysql` with gosu.
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
@@ -569,10 +580,15 @@ services:
 # ---------------------------------------------------------------------------
 
 networks:
-  # No route out: the data stores live only here.
+  # No route out: the data stores live only here.  The host still has an
+  # address on this bridge, so the subnet is fixed too and the host firewall
+  # drops every new connection from it to the host (RUNBOOK.md §3).
   backend:
     name: rag-assistant-backend
     internal: true
+    ipam:
+      config:
+        - subnet: ${RAG_BACKEND_SUBNET:-172.30.251.0/24}
   # Outbound only (Modal, the bench, LangSmith); the API's port is published
   # through it.  A fixed subnet so the host firewall can name it (RUNBOOK.md §3).
   egress:

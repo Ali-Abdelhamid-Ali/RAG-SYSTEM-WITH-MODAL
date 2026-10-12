@@ -15,13 +15,23 @@ it) and prove, without Docker, a network or any runtime env file:
 * production values replace the isolated ones (signed auth, ``production``,
   no plain-HTTP allowance, no ``raven.localhost``), checked through the
   gateway's own settings validator as well;
-* no secret value is written in the Compose file or the tracked examples.
+* no secret value is written in the Compose file or the tracked examples;
+* the API and dispatcher environment passes the delivery validator, and the
+  known blocker O1 (the library gate accepts only ``isolated``) is pinned by a
+  strict xfail, so fixing the gate fails this file until RUNBOOK.md §0 and its
+  preflight are updated;
+* RUNBOOK.md's commands match the code and the Compose file: the Alembic
+  version table, no hard-coded database name or API port, a DOCKER-USER rule
+  that cannot drop the bench's replies, host-protection rules that come first,
+  a rollback that removes only our rules, and the password-file ordering.
 """
 from __future__ import annotations
 
-from ipaddress import ip_address
+import ast
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 import re
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -33,6 +43,9 @@ from scr.DB.config import (
     DatabaseSettings,
 )
 from scr.gpu_modal.gateway.config import GatewaySettings
+from scr.integrations import library_access, raven_job_service
+from scr.integrations.frappe_native_reader import RavenDeliverySettings
+from scr.shared.env_flags import library_runtime_enabled_from_environment
 
 
 _ROOT = Path(__file__).parents[3]
@@ -40,6 +53,8 @@ _PRODUCTION = _ROOT / "infrastructure" / "production"
 _COMPOSE_PATH = _PRODUCTION / "compose.yml"
 _ENV_EXAMPLE_PATH = _PRODUCTION / ".env.production.example"
 _SECRETS_EXAMPLES = _PRODUCTION / "secrets.example"
+_RUNBOOK = (_PRODUCTION / "RUNBOOK.md").read_text(encoding="utf-8")
+_BASH_BLOCKS = "\n".join(re.findall(r"```bash\n(.*?)```", _RUNBOOK, re.DOTALL))
 _TEXT = _COMPOSE_PATH.read_text(encoding="utf-8")
 _COMPOSE = yaml.safe_load(_TEXT)
 _SERVICES: dict[str, dict] = _COMPOSE["services"]
@@ -329,3 +344,168 @@ def test_the_operator_values_are_gitignored() -> None:
     ignored = (_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "/infrastructure/production/.env.production" in ignored
     assert "/infrastructure/production/secrets/" in ignored
+
+
+def test_both_networks_have_fixed_distinct_subnets_the_firewall_can_name() -> None:
+    values = _example_values()
+    subnets = {}
+    for name in ("backend", "egress"):
+        (config,) = _COMPOSE["networks"][name]["ipam"]["config"]
+        subnets[name] = ip_network(_render(config["subnet"], values))
+        assert subnets[name].is_private, name
+    assert not subnets["backend"].overlaps(subnets["egress"])
+    assert {"RAG_BACKEND_SUBNET", "RAG_EGRESS_SUBNET"} <= set(values)
+
+
+def _apply_environment(service: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    values = _example_values()
+    rendered = {name: _render(value, values) for name, value in _environment(service).items()}
+    for name, value in rendered.items():
+        monkeypatch.setenv(name, value)
+    # A synthetic stand-in for the app.env name; not a real credential.
+    monkeypatch.setenv("RAVEN_BRIDGE_CALLBACK_TOKEN", "c" * 48)
+    return rendered
+
+
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_delivery_settings_accept_this_environment(service: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RAVEN_BRIDGE_CALLBACK_HOST", raising=False)
+    rendered = _apply_environment(service, monkeypatch)
+    settings = RavenDeliverySettings.from_environment()
+    assert settings.callback_url == rendered["RAVEN_BRIDGE_CALLBACK_URL"]
+    assert settings.callback_url.startswith("https://")
+    assert settings.callback_host is None
+
+
+class _PastTheGate(Exception):
+    """Raised by the first step after the environment gate; proves it was passed."""
+
+
+def _stop(*_args: object, **_kwargs: object) -> None:
+    raise _PastTheGate
+
+
+def _probe_the_library_gate(service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    rendered = _apply_environment(service, monkeypatch)
+    assert library_runtime_enabled_from_environment()
+    site = rendered["RAVEN_CHAT_SITE"]
+    if service == "api":
+        # Past the gate: an existing root, a session factory, then the identity settings.
+        monkeypatch.setenv("RAVEN_LIBRARY_ORIGINAL_ROOT", str(tmp_path))
+        monkeypatch.setattr(library_access.RavenLibraryIdentitySettings, "from_environment", _stop)
+        app = SimpleNamespace(
+            state=SimpleNamespace(raven_chat_session_factory=lambda: None, raven_chat_settings=SimpleNamespace(site=site))
+        )
+        library_access.initialize_isolated_library_runtime(app)
+    else:
+        # The first statement after the gate and its imports.
+        monkeypatch.setattr(raven_job_service, "_local_query_model_settings", _stop)
+        raven_job_service.compose_native_library_context(
+            session_factory=lambda: None, service_auth_settings=None, expected_site=site
+        )
+
+
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_gate_probe_is_not_vacuous(service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Control for the xfail below: with the one value the gate accepts today,
+    # the probe reaches the step after it.  Only the environment differs.
+    real_setenv = monkeypatch.setenv
+
+    def setenv(name: str, value: str, prepend: str | None = None) -> None:
+        if name == "RAVEN_SERVICE_AUTH_ENVIRONMENT":
+            value = "isolated"
+        real_setenv(name, value, prepend)
+
+    monkeypatch.setattr(monkeypatch, "setenv", setenv)
+    with pytest.raises(_PastTheGate):
+        _probe_the_library_gate(service, monkeypatch, tmp_path)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=RuntimeError,
+    reason=(
+        "O1 (RUNBOOK.md §0): the library gate in library_access.py and raven_job_service.py accepts only "
+        "RAVEN_SERVICE_AUTH_ENVIRONMENT=isolated, so the production api and dispatcher crash-loop.  When this "
+        "XPASSes, remove O1, the §0 warning and the o1_closed preflight (§2.7, §4, §6), and this marker."
+    ),
+)
+@pytest.mark.parametrize("service", ["api", "dispatcher"])
+def test_the_library_gate_accepts_this_production_environment(
+    service: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with pytest.raises(_PastTheGate):
+        _probe_the_library_gate(service, monkeypatch, tmp_path)
+
+
+def test_the_runbook_preflight_greps_the_gate_messages_the_code_raises() -> None:
+    # o1_closed (§2.7) refuses `up -d` while these strings are in the code.  If
+    # the code rewords them without fixing the gate, the preflight would pass
+    # silently; so each string must be one the gate still raises.
+    probes = {
+        "library_access.py": "limited to an explicitly isolated deployment",
+        "raven_job_service.py": "requires explicit isolated configuration",
+    }
+    for module, message in probes.items():
+        assert f"grep -q '{message}' \"$s/{module}\"" in _RUNBOOK, module
+        assert message in (_ROOT / "scr" / "integrations" / module).read_text(encoding="utf-8"), module
+    assert "o1_closed && dc up -d" in _BASH_BLOCKS
+    # A bare whole-stack `up -d` would start the crash-looping services anyway.
+    assert re.search(r"^dc up -d\s*(#|$)", _BASH_BLOCKS, re.MULTILINE) is None
+    # The upgrade (§4) and the rollback (§6) steps go through the same preflight.
+    assert _RUNBOOK.count("`o1_closed && dc up -d` (§2.7)") == 2
+
+
+def test_the_runbook_reads_the_alembic_version_table_the_migrations_write() -> None:
+    tree = ast.parse((_ROOT / "alembic" / "env.py").read_text(encoding="utf-8"))
+    (table,) = [
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "VERSION_TABLE" for target in node.targets)
+    ]
+    assert f"`$MARIADB_DATABASE\\`.{table}" in _BASH_BLOCKS
+    assert re.search(r"(?<![a-z_])alembic_version", _BASH_BLOCKS) is None
+
+
+def test_the_runbook_names_no_fixed_database_or_api_port() -> None:
+    values = _example_values()
+    for literal in (values["RAG_DB_NAME"], values["RAG_DB_USER"], values["RAG_API_PORT"]):
+        assert literal not in _BASH_BLOCKS, literal
+    assert '--databases "$MARIADB_DATABASE"' in _BASH_BLOCKS
+
+
+def test_the_runbook_firewall_keeps_the_bench_replies_and_comes_first() -> None:
+    (api_match,) = re.findall(r'^API_MATCH="([^"]*)"$', _BASH_BLOCKS, re.MULTILINE)
+    assert "--ctdir ORIGINAL" in api_match
+    assert "--ctorigdst $RAG_API_BIND_IP" in api_match
+    assert "--ctorigdstport $RAG_API_PORT" in api_match
+    assert "! -s $BENCH_IP -j DROP" in api_match
+    for name in ("RAG_API_BIND_IP", "RAG_API_PORT", "BENCH_IP", "RAG_EGRESS_SUBNET", "RAG_BACKEND_SUBNET"):
+        assert f'"${{{name}:?}}"' in _BASH_BLOCKS, name
+    # Host protection: both of our subnets, first in INPUT, never an appended ufw deny.
+    # --ctstate NEW: replies to the host's own connections into our containers must still pass.
+    for name in ("EGRESS", "BACKEND"):
+        pattern = rf'^{name}_MATCH="-s \$RAG_{name}_SUBNET -m conntrack --ctstate NEW -j DROP"$'
+        assert re.search(pattern, _BASH_BLOCKS, re.MULTILINE), name
+    assert "iptables -I INPUT 1 $EGRESS_MATCH" in _BASH_BLOCKS
+    assert "iptables -I INPUT 1 $BACKEND_MATCH" in _BASH_BLOCKS
+    assert "iptables -I DOCKER-USER $API_MATCH" in _BASH_BLOCKS
+    assert "ufw deny" not in _BASH_BLOCKS
+
+
+def test_the_runbook_rollback_removes_only_our_rules() -> None:
+    (rollback,) = re.findall(r"systemd-run[^\n]*\\\n\s*/bin/sh -c \"([^\"]*)\"", _BASH_BLOCKS)
+    assert "iptables-restore" not in _BASH_BLOCKS
+    assert rollback.split("; ")[:3] == [
+        "iptables -D DOCKER-USER $API_MATCH",
+        "iptables -D INPUT $EGRESS_MATCH",
+        "iptables -D INPUT $BACKEND_MATCH",
+    ]
+
+
+def test_the_runbook_writes_database_url_before_handing_the_password_file_to_mariadb() -> None:
+    write = _BASH_BLOCKS.index('"$(cat files/mariadb-app-password)"')
+    chown = _BASH_BLOCKS.index("sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password")
+    assert _BASH_BLOCKS.index("gen > files/mariadb-app-password") < write < chown
+    assert "$(env_value RAG_DB_USER)" in _BASH_BLOCKS and "$(env_value RAG_DB_NAME)" in _BASH_BLOCKS
