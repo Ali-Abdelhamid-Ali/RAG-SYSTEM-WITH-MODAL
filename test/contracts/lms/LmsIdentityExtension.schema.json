@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "description": "The field ``library_identity`` adds: the student's ``LMS Enrollment`` courses.\n\nThe identity response keeps its existing fields; T5 adds ``lms_course_ids``\n(``LMS Course`` names, sorted, bounded like ``course_source_ids``) and maps\nthem to ``lms_course_ref`` on our side.  ``library_access.py`` is T5's.",
+  "properties": {
+    "lms_course_ids": {
+      "items": {
+        "maxLength": 140,
+        "minLength": 1,
+        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+        "type": "string"
+      },
+      "maxItems": 512,
+      "title": "Lms Course Ids",
+      "type": "array"
+    }
+  },
+  "required": [
+    "lms_course_ids"
+  ],
+  "title": "LmsIdentityExtension",
+  "type": "object"
+}

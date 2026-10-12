@@ -42,6 +42,8 @@ CLASSIFICATION_BY_PREFIX = {
     # Ledger-free ``GET /readyz`` client: cold-start wait and wake-on-open.
     "scr/integrations/model_gateway_readiness.py": "model_gateway_readiness_client",
     "scr/integrations/service_auth.py": "service_auth_adapter",
+    # M13: the pure LMS read contract between the bridge and the API (no I/O).
+    "scr/integrations/lms_contract.py": "lms_read_contract",
     "scr/integrations/raven_": "raven_native_chat",
     "scr/integrations/frappe_native_reader.py": "raven_native_chat",
     "scr/integrations/streaming/": "stream_transport",
@@ -2570,6 +2572,8 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # ``scr/integrations/raven_chat_app.py``).
     "scr/integrations/service_auth.py": "raven",
     "scr/integrations/frappe_native_reader.py": "raven",
+    # M13: pure DTOs of the bridge's LMS reads; imports nothing first-party.
+    "scr/integrations/lms_contract.py": "raven",
     "scr/integrations/raven_multimodal.py": "raven",
     "scr/integrations/raven_native_history.py": "raven",
     "scr/integrations/raven_native_source.py": "raven",

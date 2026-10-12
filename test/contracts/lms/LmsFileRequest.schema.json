@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "description": "Body of the signed ``lms_file`` call; ``file`` must be a listed lesson attachment.",
+  "properties": {
+    "file": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+      "title": "File",
+      "type": "string"
+    },
+    "owner_user_id": {
+      "description": "The dedicated LMS sync service principal, signed as the owner claim.",
+      "maxLength": 140,
+      "pattern": "^[a-z0-9][a-z0-9-]{2,62}@service\\.invalid$",
+      "title": "Owner User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "owner_user_id",
+    "file"
+  ],
+  "title": "LmsFileRequest",
+  "type": "object"
+}

@@ -1,0 +1,149 @@
+{
+  "$defs": {
+    "LmsAttachment": {
+      "additionalProperties": false,
+      "description": "Metadata of one indexable ``File`` attached to a lesson (no bytes, no URL).",
+      "properties": {
+        "content_type": {
+          "enum": [
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "text/plain"
+          ],
+          "title": "Content Type",
+          "type": "string"
+        },
+        "digest": {
+          "anyOf": [
+            {
+              "description": "Lowercase SHA-256 hex digest.",
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "SHA-256 of the file bytes when the bridge knows it.",
+          "title": "Digest"
+        },
+        "file": {
+          "description": "The File document name; the only handle lms_file accepts.",
+          "maxLength": 140,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+          "title": "File",
+          "type": "string"
+        },
+        "file_name": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f/\\\\](?:[^\\x00-\\x1f\\x7f-\\x9f/\\\\]*[^\\s\\x00-\\x1f\\x7f-\\x9f/\\\\])?$",
+          "title": "File Name",
+          "type": "string"
+        },
+        "modified": {
+          "description": "Timezone-aware; normalised to UTC. Frappe stores naive system-zone times, so the bridge converts them.",
+          "format": "date-time",
+          "title": "Modified",
+          "type": "string"
+        },
+        "size": {
+          "maximum": 52428800,
+          "minimum": 1,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "file",
+        "file_name",
+        "content_type",
+        "size",
+        "modified",
+        "digest"
+      ],
+      "title": "LmsAttachment",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "``lms_lesson_content``: one lesson's body and its indexable attachments.\n\n``body_html`` carries the lesson body in ``body_format`` (``markdown`` and\n``html`` from ``Course Lesson.body``; ``editorjs_text`` is the paragraph text\nthe bridge extracts from the EditorJS ``content`` field).  ``body_digest`` is\nthe SHA-256 of ``body_html`` encoded as UTF-8, and is checked here.",
+  "properties": {
+    "attachments": {
+      "items": {
+        "$ref": "#/$defs/LmsAttachment"
+      },
+      "maxItems": 64,
+      "title": "Attachments",
+      "type": "array"
+    },
+    "body_digest": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Body Digest",
+      "type": "string"
+    },
+    "body_format": {
+      "enum": [
+        "markdown",
+        "html",
+        "editorjs_text"
+      ],
+      "title": "Body Format",
+      "type": "string"
+    },
+    "body_html": {
+      "description": "At most 524288 bytes as UTF-8.",
+      "maxLength": 524288,
+      "title": "Body Html",
+      "type": "string"
+    },
+    "chapter": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+      "title": "Chapter",
+      "type": "string"
+    },
+    "contract_version": {
+      "const": "lms-read-v1",
+      "title": "Contract Version",
+      "type": "string"
+    },
+    "course": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+      "title": "Course",
+      "type": "string"
+    },
+    "lesson": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f](?:[^\\x00-\\x1f\\x7f-\\x9f]*[^\\s\\x00-\\x1f\\x7f-\\x9f])?$",
+      "title": "Lesson",
+      "type": "string"
+    },
+    "modified": {
+      "description": "Timezone-aware; normalised to UTC. Frappe stores naive system-zone times, so the bridge converts them.",
+      "format": "date-time",
+      "title": "Modified",
+      "type": "string"
+    }
+  },
+  "required": [
+    "contract_version",
+    "lesson",
+    "course",
+    "chapter",
+    "modified",
+    "body_html",
+    "body_format",
+    "body_digest",
+    "attachments"
+  ],
+  "title": "LmsLessonContent",
+  "type": "object"
+}
