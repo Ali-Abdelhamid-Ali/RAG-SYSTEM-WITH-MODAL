@@ -17,8 +17,10 @@
 #      (RUNBOOK.md §0/§2.7, the same probes as install_release.sh);
 #   4. pulls every third-party image the commit's production compose.yml pins
 #      by digest, tags it under a local alias that `docker load` can restore
-#      (localhost/rag-assistant-vendor/<name>:<tag>-<digest12>), and proves the
-#      alias's config digest is the one the pinned index lists for the platform;
+#      (localhost/rag-assistant-vendor/<name>:<tag>-<digest12>) on the pin's
+#      manifest for the release platform (not the multi-platform index), and
+#      proves the alias's config digest is the one the pinned index lists for
+#      the platform;
 #   5. writes ONE `docker save` archive (images.tar), release-manifest.json,
 #      the files the server needs (files/: compose.yml, RUNBOOK.md, the value
 #      and secret-name examples, these two scripts, prepare_secrets.py and the backup/restore scripts) and SHA256SUMS over all of
@@ -218,12 +220,50 @@ PY
 vendor=$("$PYTHON" "$work/vendor.py" "$src/infrastructure/production/compose.yml") ||
   die "could not read the third-party images from compose.yml"
 
+# The alias names the pin's manifest for the release platform, never the
+# multi-platform index: an alias on the index is only as good as the platforms
+# whose content happens to be in the local store, and a `docker load` of a
+# bundle for another platform (or a concurrent build for it) re-points the
+# shared alias, so `docker save --platform` then finds the alias "but it does
+# not provide the specified platform" (the 2026-10-13 rehearsal, arm64 after
+# amd64).  Pulling and tagging name@<platform manifest> makes the alias carry
+# exactly the release platform.
+cat >"$work/platform_manifest.py" <<'PY'
+import json
+import sys
+
+pin, platform = sys.argv[1], sys.argv[2]
+os_name, _, arch = platform.partition("/")
+document = json.load(sys.stdin)
+if "manifests" not in document:
+    # A single-platform manifest: the pin is already the platform manifest.
+    print(pin.split("@", 1)[1])
+    sys.exit(0)
+matches = [
+    m["digest"] for m in document["manifests"]
+    if (m.get("platform") or {}).get("os") == os_name
+    and (m.get("platform") or {}).get("architecture") == arch
+]
+if len(matches) != 1:
+    sys.exit(f"build_release: refused: {pin} lists {len(matches)} manifests for {platform}")
+print(matches[0])
+PY
+
 aliases=
 while IFS="$(printf '\t')" read -r variable ref alias; do
   [ -n "$variable" ] || continue
-  log "pulling $ref ($variable) for $platform"
-  "$DOCKER" pull --platform "$platform" "$ref" </dev/null
-  "$DOCKER" tag "$ref" "$alias" </dev/null
+  platform_manifest=$("$DOCKER" buildx imagetools inspect --raw "$ref" </dev/null |
+    "$PYTHON" "$work/platform_manifest.py" "$ref" "$platform") ||
+    die "could not resolve the $platform manifest of $ref"
+  case "$platform_manifest" in
+    sha256:*) ;;
+    *) die "unexpected platform manifest digest for $ref" ;;
+  esac
+  platform_ref="${ref%%@*}"
+  platform_ref="${platform_ref%:*}@$platform_manifest"
+  log "pulling $ref ($variable) for $platform as $platform_ref"
+  "$DOCKER" pull --platform "$platform" "$platform_ref" </dev/null
+  "$DOCKER" tag "$platform_ref" "$alias" </dev/null
   aliases="$aliases $alias"
 done <<EOF
 $vendor
@@ -344,6 +384,17 @@ def pinned_config(ref):
         platform_manifest = ref.split("@", 1)[1]
     return document["config"]["digest"], platform_manifest
 
+
+# Every image in the archive must be built for the release platform: a
+# shared local tag re-pointed by a build or `docker load` for another platform
+# would otherwise ship an image the server cannot run.
+with tarfile.open(archive) as tar:
+    for entry in json.load(tar.extractfile("manifest.json")):
+        config_document = json.load(tar.extractfile(entry["Config"]))
+        found = f'{config_document.get("os")}/{config_document.get("architecture")}'
+        if found != platform:
+            names = ", ".join(entry.get("RepoTags") or [entry["Config"]])
+            sys.exit(f"build_release: refused: {names} is {found}, not {platform}")
 
 images = []
 for role, variable, ref, host_id in (

@@ -9,6 +9,14 @@ Knobs (environment):
   FAKE_DOCKER_GATE=0      the library-gate grep fails
   FAKE_DOCKER_HEAD=<rev>  what `alembic heads` reports (default 20261019_head)
   FAKE_DOCKER_DB=<rev>    what the running mariadb-rag reports; unset = no database
+  FAKE_DOCKER_BUILD_ARCH=<arch>  the architecture `build` produces, whatever
+                          --platform asks (default: the requested one)
+
+Pulls and saves are platform-aware: an index is inspected with `buildx` and
+only its platform manifests can be pulled (a tag@index pin is refused, so an
+alias can never sit on the multi-platform index), and `save --platform`
+refuses an image whose config is for another platform, like Docker 29's
+containerd store ("does not provide the specified platform").
 """
 
 from __future__ import annotations
@@ -30,7 +38,7 @@ def _load() -> dict:
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
             return json.load(handle)
-    return {"images": {}}
+    return {"images": {}, "configs": {}, "manifests": {}}
 
 
 def _save(state: dict) -> None:
@@ -55,17 +63,27 @@ def main(argv: list[str]) -> int:
         log.write(json.dumps(argv) + "\n")
     state = _load()
     images: dict[str, str] = state["images"]
+    configs: dict[str, dict] = state.setdefault("configs", {})
+    manifests: dict[str, str] = state.setdefault("manifests", {})
     command = argv[0]
 
     if command == "build":
         tag = _option_value(argv, "--tag")
-        images[tag] = "sha256:" + _sha("build" + tag)
+        os_name, _, arch = _option_value(argv, "--platform").partition("/")
+        arch = os.environ.get("FAKE_DOCKER_BUILD_ARCH", arch)
+        config = "sha256:" + _sha("build" + tag + arch)
+        images[tag] = config
+        configs[config] = {"os": os_name, "architecture": arch}
         _save(state)
         return 0
 
     if command == "pull":
         ref = argv[-1]
-        images[ref] = _pinned_config(ref)
+        digest = ref.split("@", 1)[1]
+        if ":" in ref.split("@", 1)[0].rsplit("/", 1)[-1] or digest not in manifests:
+            print(f"fake docker: pull a platform manifest the index listed, not {ref}", file=sys.stderr)
+            return 1
+        images[ref] = manifests[digest]
         _save(state)
         return 0
 
@@ -87,31 +105,43 @@ def main(argv: list[str]) -> int:
         ref = argv[-1]
         name, digest = ref.split("@")
         if ":" in name.rsplit("/", 1)[-1]:
+            amd64, arm64 = _pinned_manifest(ref), "sha256:" + _sha("arm" + digest)
+            for manifest, arch, config in (
+                (amd64, "amd64", _pinned_config(ref)),
+                (arm64, "arm64", "sha256:" + _sha("armconfig" + digest)),
+            ):
+                manifests[manifest] = config
+                configs[config] = {"os": "linux", "architecture": arch}
+            _save(state)
             print(json.dumps({"manifests": [
-                {"digest": _pinned_manifest(ref), "platform": {"os": "linux", "architecture": "amd64"}},
-                {"digest": "sha256:" + _sha("arm" + digest), "platform": {"os": "linux", "architecture": "arm64"}},
+                {"digest": amd64, "platform": {"os": "linux", "architecture": "amd64"}},
+                {"digest": "sha256:" + _sha("attestation" + digest), "platform": {"os": "unknown", "architecture": "unknown"}},
+                {"digest": arm64, "platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
             ]}))
         else:
-            # A platform manifest: find the pin it came from.
-            for known in images:
-                if "@sha256:" in known and _pinned_manifest(known) == digest:
-                    print(json.dumps({"config": {"digest": _pinned_config(known)}}))
-                    return 0
-            return 1
+            # A platform manifest the index listed.
+            if digest not in manifests:
+                return 1
+            print(json.dumps({"config": {"digest": manifests[digest]}}))
         return 0
 
     if command == "save":
         output = _option_value(argv, "-o")
-        refs = [arg for arg in argv[1:] if not arg.startswith("-") and arg not in {output, _option_value(argv, "--platform")}]
-        entries = []
+        platform = _option_value(argv, "--platform")
+        refs = [arg for arg in argv[1:] if not arg.startswith("-") and arg not in {output, platform}]
+        entries, blobs = [], {}
         for ref in refs:
-            config = images[ref].split(":", 1)[1]
-            entries.append({"Config": f"blobs/sha256/{config}", "RepoTags": [ref], "Layers": []})
-        payload = json.dumps(entries).encode()
+            config = images[ref]
+            document = configs[config]
+            hex_digest = config.split(":", 1)[1]
+            entries.append({"Config": f"blobs/sha256/{hex_digest}", "RepoTags": [ref], "Layers": []})
+            blobs[f"blobs/sha256/{hex_digest}"] = json.dumps(document).encode()
+        blobs["manifest.json"] = json.dumps(entries).encode()
         with tarfile.open(output, "w") as tar:
-            info = tarfile.TarInfo("manifest.json")
-            info.size = len(payload)
-            tar.addfile(info, io.BytesIO(payload))
+            for name, payload in blobs.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(payload)
+                tar.addfile(info, io.BytesIO(payload))
         return 0
 
     if command == "load":
