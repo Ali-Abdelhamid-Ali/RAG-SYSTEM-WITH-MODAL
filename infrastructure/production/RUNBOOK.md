@@ -17,10 +17,15 @@
 
 | # | البند | ليه بيوقّف التشغيل | الحل المقترح |
 |---|---|---|---|
-| O2 | **مولّد الـkeyrings معمول للـisolated بس.** `infrastructure/raven_isolated/prepare_service_auth_keyrings.py` مثبّت فيه `SITE = "raven.localhost"` وkey ids `isolated-*` | الـkeyrings لازم تتربط باسم الـsite الحقيقي (`RAG_FRAPPE_SITE`) | تاسك أداة: نسخة production بنفس الـ`LAYOUT` (نفس الـpurposes والملفات)، والـsite والـkey ids من الإعدادات. والـ`key_id` بتاع الـpurpose `gateway` هو `RAG_GATEWAY_KEY_ID` |
-| O3 | **شهادة TLS للـAPI لازم الـbench يثق فيها.** الـbridge بيستخدم `requests` بالـCA الافتراضي | `production` بيرفض HTTP العادي في الاتجاهين (`scr/shared/service_auth.py`)، فالـbench لازم يكلّمنا `https` | **الأفضل:** شهادة عامة (Let's Encrypt بـDNS-01) لاسم زي `rag-api.<domain>`، ومفيش أي تعديل على الـbench. **البديل:** شهادة من الـCA الداخلي + `REQUESTS_CA_BUNDLE` على الـbench (ده تعديل على بيئة الـbench، ومحتاج موافقة) |
+| O3 | **شهادة TLS للـAPI لازم الـbench يثق فيها.** الـbridge بيستخدم `requests` بالـCA الافتراضي | `production` بيرفض HTTP العادي في الاتجاهين (`scr/shared/service_auth.py`)، فالـbench لازم يكلّمنا `https` | **الأداة جاهزة للطريقتين (P1)، والقرار لسه مفتوح.** **الأفضل:** شهادة عامة (Let's Encrypt بـDNS-01) لاسم زي `rag-api.<domain>`، بتتدّي للأداة بـ`--api-cert`/`--api-key` (§2.3)، ومفيش أي تعديل على الـbench. **البديل:** شهادة من الـCA الداخلي (الافتراضي في الأداة) + `REQUESTS_CA_BUNDLE` على الـbench بـ`bench/ca.crt` (§2.4). ده **تعديل على بيئة الـbench** (بيأثّر على كل طلبات `requests` في الـbench)، ومحتاج موافقة |
 | O4 | **عنوان الـbench ووصول ليه** | الـcallback والـidentity بيروحوا لـ`RAG_BENCH_BASE_URL` | من المستخدم (مكتوب في البلان) |
 | O5 | **نتيجة الفحص القرائي T0.7** | لازم نعرف: Docker متثبّت؟ إصداره؟ الـports، والفايروول، والـRAM/CPU/الديسك، والشبكات الموجودة | لو Docker **مش** متثبّت: وقّف. تثبيته بيعدّل `iptables` وممكن يتخطّى `ufw`، ومحتاج موافقة منفصلة |
+
+> **O2 اتقفل (P1، 2026-10-13):** `tools/production/prepare_secrets.py` بيولّد keyrings الإنتاج على السيرفر
+> نفسه، بنفس `LAYOUT` بتاع `infrastructure/raven_isolated/prepare_service_auth_keyrings.py` (نفس الـpurposes
+> والملفات، والاختبار بيثبّت إنهم متطابقين)، ومربوطة بـ`--site` (= `RAG_FRAPPE_SITE`)، والـkey ids
+> `prod-<purpose>-v<n>`. والأداة بتكتب `RAG_GATEWAY_KEY_ID` في `.env.production` بنفس الـkey id النشط بتاع
+> الـpurpose `gateway`. الخطوات في §2.3 و§2.4، والتدوير في §8.
 
 > **O1 اتقفل (B5، 2026-10-12):** بوابة المكتبة بقت `require_library_deployment_environment`
 > (`scr/integrations/library_access.py`)، والـAPI (`initialize_isolated_library_runtime`) والـdispatcher
@@ -112,75 +117,150 @@ env_value() { grep -m1 "^$1=" /opt/rag-assistant/config/.env.production | cut -d
 cd /opt/rag-assistant/releases
 git clone --branch <release-tag> --depth 1 <repo-url> <release-tag>
 ln -sfn /opt/rag-assistant/releases/<release-tag> /opt/rag-assistant/current
-cp /opt/rag-assistant/current/infrastructure/production/.env.production.example /opt/rag-assistant/config/.env.production
 ```
 
-عدّل القيم في `/opt/rag-assistant/config/.env.production` **دلوقتي** (قبل §2.3، لأن `DATABASE_URL` بيتبني من
-`RAG_DB_USER` و`RAG_DB_NAME`): `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` = `rag-assistant-{app,gateway}:<release-tag>`،
+`/opt/rag-assistant/config/.env.production` **بتعمله أداة §2.3** من `.env.production.example`: القيم اللي
+الأداة عارفاها بتتكتب (`RAG_SECRETS_DIR`، و`RAG_FRAPPE_SITE`، و`RAG_API_PORT`، و`RAG_API_AUTHORITY`،
+و`RAG_GATEWAY_KEY_ID`)، والقيم اللي لازم تيجي منك (`RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE`، و`RAG_API_BIND_IP`،
+و`RAG_BENCH_BASE_URL`) بتفضل فاضية لحد ما تدّيها للأداة، و`--final` بيرفض وهي فاضية أو لسه قيمة المثال.
+راجع بعدها باقي القيم (مفيهاش أسرار): `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` = `rag-assistant-{app,gateway}:<release-tag>`،
 و`RAG_API_BIND_IP` (عنوان الـinterface اللي الـbench بيوصله، مش `0.0.0.0`)، و`RAG_API_PORT`، و`RAG_API_AUTHORITY`،
 و`RAG_FRAPPE_SITE`، و`RAG_BENCH_BASE_URL`، و`RAG_GATEWAY_KEY_ID`، و`RAG_EGRESS_SUBNET` و`RAG_BACKEND_SUBNET` (الاتنين
 ما يتعارضوش مع `docker network ls` و`ip route`، ولا مع بعض).
 
-### 2.3 الأسرار (بتتولّد على السيرفر، ومحدش بيشوفها)
+### 2.3 الأسرار (بتتولّد على السيرفر بالأداة، ومحدش بيشوفها)
+
+`tools/production/prepare_secrets.py` بيشتغل **على السيرفر نفسه** بـ`python3` بتاع النظام (standard library +
+`openssl` بس، من غير `pip install`)، كمستخدم `ragsvc`، فالأسرار عمرها ما بتطلع من السيرفر. بيطبع اسم الملف واسم
+المتغير وحالته بس (`created` / `kept` / `rotated` / `imported` / `pending`)، **وعمره ما بيطبع قيمة** (فيه اختبار
+بيتأكد إن مفيش ولا 12 حرف من أي سر في الـstdout أو الـstderr). وتقدر تشغّله كذا مرة: أي سر موجود بيفضل زي ما هو
+(`kept`)، ومفيش سر بيتغيّر إلا بـ`--rotate` صريح (§8). كل ملف بيطلع `0600`، وكل مجلد `0700`. ولو لقى ملف
+مفتوح لحد تاني، أو symlink، أو أسرار مش متطابقة، أو `--site` مختلف عن اللي الـkeyrings مربوطة بيه، أو
+`--db-user`/`--db-name` غير اللي `DATABASE_URL` اتبنى بيه، أو شهادة محفوظة منتهية، بيرفض (exit 2) من غير ما يكتب
+حاجة: كل تغييرات التشغيل بتتجهّز في الذاكرة وبتتكتب مرة واحدة في الآخر بعد ما كل الفحوص تعدّي، حتى لو فيه
+`--rotate`. والشهادة المحفوظة اللي فاضل لها أقل من 30 يوم بتطلع `pending <file>:expiry` (و`--final` بيرجع exit 3).
 
 ```bash
-umask 077; cd /opt/rag-assistant/secrets
-gen() { python3 -c 'import secrets; print(secrets.token_urlsafe(48))'; }
-gen > files/mariadb-root-password
-gen > files/mariadb-app-password
-# DATABASE_URL يتكتب من الملف **قبل** الـchown: بعده ragsvc مش هيقدر يقرا الملف.
-# token_urlsafe بيطلّع [A-Za-z0-9_-] بس، فمفيش حاجة محتاجة escape في الـURL. ولا قيمة بتظهر على الشاشة.
-db_user=$(env_value RAG_DB_USER); db_name=$(env_value RAG_DB_NAME)
-: "${db_user:?RAG_DB_USER فاضي في .env.production}" "${db_name:?RAG_DB_NAME فاضي في .env.production}"
-printf 'DATABASE_URL=mysql+pymysql://%s:%s@mariadb-rag:3306/%s?charset=utf8mb4\n' \
-  "$db_user" "$(cat files/mariadb-app-password)" "$db_name" >> app.env
-# الـentrypoint بتاع MariaDB بيقرا الملفين دول بعد ما يبقى المستخدم mysql (UID 999).
-# بعد السطر ده أي قراية أو تعديل للملفين محتاج sudo (§8).
+P=/opt/rag-assistant/current/tools/production/prepare_secrets.py
+ARGS=(--site <RAG_FRAPPE_SITE> --api-host <rag-api.example.edu> --out-dir /opt/rag-assistant/secrets
+      --env-file /opt/rag-assistant/config/.env.production
+      --bench-url https://<bench-host> --bind-ip <RAG_API_BIND_IP> --release-tag <release-tag>)
+python3 "$P" "${ARGS[@]}"
+```
+
+- `--api-host`: الاسم (أو الـIP) اللي الـbench هيكلّم عليه الـAPI. منه بيتعمل `RAG_API_AUTHORITY`
+  (`<api-host>:<--api-port، افتراضي 8443>`)، و`raven_chat_service_url` للـbench، والـSAN بتاع شهادة الـAPI.
+- **شهادة الـAPI (O3):** من غير خيارات، الأداة بتعمل CA داخلي وبتوقّع بيه شهادة الـAPI (SAN = `--api-host`)
+  وشهادة الـgateway (SAN = `gateway`). ولو عندك شهادة عامة (Let's Encrypt): ضيف
+  `--api-cert <fullchain.pem> --api-key <privkey.pem>`، والأداة بتتأكد إن المفتاح بتاعها، وإنها بتغطي
+  `--api-host`، وإنها مش منتهية، وبعدين بتستخدمها بدل الداخلية. الـgateway بيفضل على الـCA الداخلي في الحالتين.
+  مفتاح Let's Encrypt (`/etc/letsencrypt/live/<host>/privkey.pem`) بيبقى root بس، و`ragsvc` مش هيقدر يقراه
+  (الأداة بترفض وبتقول `unreadable by this user`). انسخ الاتنين الأول من غير ما تفتحهم:
+  `sudo install -o ragsvc -m 0600 /etc/letsencrypt/live/<host>/{fullchain,privkey}.pem /opt/rag-assistant/tls-in/`
+  (مجلد `0700` ملك `ragsvc`)، ومرّر النسخ دي، وامسحها بـ`shred -u` بعد التشغيل. certbot بيجدّد في مكانه بس، مش
+  في `files/`: كل تجديد (كل 90 يوم) لازم يتعمل له نفس النسخ و`--api-cert ... --rotate api-tls` (§8).
+- **قيم Modal** (`MODAL_PROXY_TOKEN` والـURLs الأربعة في `gateway.env`): من ملفات `prepare2` على جهاز الإدارة
+  (`.modal-endpoints.runtime.env` و`.modal-proxy-token.runtime.env`، §9). انقلهم للسيرفر من غير ما تفتحهم، وبعدين:
+
+```bash
+python3 "$P" "${ARGS[@]}" --import-env /path/.modal-endpoints.runtime.env --import-env /path/.modal-proxy-token.runtime.env
+shred -u /path/.modal-endpoints.runtime.env /path/.modal-proxy-token.runtime.env
+```
+
+  الأداة بتاخد الأسماء الخمسة دول بس من الملفات (أي اسم تاني بيتساب)، ومش بتكتب فوق قيمة موجودة إلا بـ`--rotate modal`.
+- **التأكيد قبل أي `dc`:** `--final` بيرجع exit 3 ويطبع اسم كل حاجة لسه ناقصة (`pending <file>:<NAME>`) لو أي
+  قيمة لازمة فاضية أو لسه قيمة المثال، وexit 0 و`final: ok` لو كله موجود:
+
+```bash
+python3 "$P" "${ARGS[@]}" --final
+# الـentrypoint بتاع MariaDB بيقرا ملفين الباسورد بعد ما يبقى المستخدم mysql (UID 999). الأداة بتكون كتبت
+# DATABASE_URL في app.env قبلها (هي اللي بتقرا الملف)، فالـchown بييجي بعدها. بعد السطر ده أي قراية أو تعديل
+# للملفين محتاج sudo (§8)، والأداة نفسها بتشوف إنهم موجودين من غير ما تقراهم.
+cd /opt/rag-assistant/secrets
 sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password
 ```
 
-بعدين كمّل `app.env`، واكتب `gateway.env` و`qdrant.env`، على نفس أسماء `secrets.example/` بالظبط، والقيم بتتكتب
-للملف مباشرة من غير ما تظهر على الشاشة. مثال لسطر:
+اللي الأداة بتعمله في `/opt/rag-assistant/secrets` (= `RAG_SECRETS_DIR`):
 
-```bash
-printf 'RAVEN_CHAT_SERVICE_TOKEN=%s\n' "$(gen)" >> app.env
-```
+| المسار | المحتوى |
+|---|---|
+| `app.env`، `gateway.env`، `qdrant.env` | نفس أسماء `secrets.example/` بالظبط (الاختبار بيثبّت ده). passwords وtokens عشوائية (`token_urlsafe(48)`)، و`DATABASE_URL` مبني من `RAG_DB_USER`/`RAG_DB_NAME` ونفس `files/mariadb-app-password`، و`RAVEN_LIBRARY_QDRANT_API_KEY` = `QDRANT__SERVICE__API_KEY`، و`MODEL_GATEWAY_API_KEY` واحد من `GATEWAY_API_KEYS` |
+| `files/` | الـCompose secrets: باسوردين MariaDB، و`api-runtime.json` (الـaggregate بتاع الـAPI)، و`gateway-inbound.json`، و`internal-ca.crt`، و`api-tls.{crt,key}`، و`gateway-tls.{crt,key}` |
+| `keyrings/` | مصدر الـkeyrings بتوع سيرفرنا (`api-*.json` و`gateway-inbound.json`)؛ `files/` و`bench/` بيتعملوا منه |
+| `bench/` | اللي الـbench محتاجه بس (§2.4): `bridge-*.json`، و`site-config.json`، و`ca.crt` (لو شهادة الـAPI داخلية بس) |
+| `ca/ca.key` | مفتاح الـCA الداخلي. انقله offline بعد أول تشغيل (§2.4) |
+| `optional/` | فاضي؛ `trace-pseudonym.key` بيتحط هنا لو LangSmith شغّال (§11.4) |
+| `prepare-secrets.json` | الـsite والـhost ونوع شهادة الـAPI (مفيهوش سر)، عشان التشغيل الجاي يرفض لو اتغيّروا من غير `--rotate` |
 
-- `DATABASE_URL` اتكتب فوق (`mysql+pymysql://<RAG_DB_USER>:<نفس files/mariadb-app-password>@mariadb-rag:3306/<RAG_DB_NAME>?charset=utf8mb4`).
-- `MODEL_GATEWAY_API_KEY` لازم يساوي واحد من `GATEWAY_API_KEYS`.
-- `RAVEN_LIBRARY_QDRANT_API_KEY` لازم يساوي `QDRANT__SERVICE__API_KEY`.
-- `MODAL_PROXY_TOKEN` والـURLs الأربعة من ملفات `prepare2` على جهاز الإدارة (§9)، بتتنقل من غير عرض.
-- `RAVEN_CHAT_SERVICE_TOKEN` و`RAVEN_BRIDGE_CALLBACK_TOKEN` لازم تتحط بنفس القيمة في `site_config` على الـbench (§7).
+**Redis من غير password عن قصد:** `redis` و`auth-replay` على شبكة `backend` الـ`internal` بس، ومن غير ولا port
+منشور، والفايروول (§3) بيقفل الـsubnet بتاعها. إضافة `requirepass` محتاجة تعديل في `compose.yml` (الأمر بتاع
+الاتنين والـURLs اللي في `x-app-environment` وفي الـgateway) وده برّه P1؛ متسجّل كتحسين.
 
 التحقق من غير طباعة:
 
 ```bash
+cd /opt/rag-assistant/secrets
 for n in DATABASE_URL RAVEN_CHAT_SERVICE_TOKEN RAVEN_CHAT_CURSOR_SECRET RAVEN_BRIDGE_CALLBACK_TOKEN \
          MODEL_GATEWAY_API_KEY RAVEN_LIBRARY_QDRANT_API_KEY; do
   printf '%s %s\n' "$(grep -c "^$n=." app.env)" "$n"; done      # لازم كله 1
-stat -c '%a %U %n' *.env files/*                                  # 600، ومالكها ragsvc (أو 999 لملفين MariaDB)
+stat -c '%a %U %n' *.env files/* keyrings/*                       # 600، ومالكها ragsvc (أو 999 لملفين MariaDB)
 ```
 
 ### 2.4 الـkeyrings والشهادات
 
-- **الـkeyrings:** `files/api-runtime.json` و`files/gateway-inbound.json` (الـaggregate بتاع الـAPI، والـverifier
-  بتاع الـgateway)، بنفس تقسيمة الـpurposes في `prepare_service_auth_keyrings.py`. **مستنيين O2.**
-  ملفات الـbridge (`bridge-*.json`) بتتنقل للـbench بس، بقناة آمنة، ومش بتفضل على سيرفرنا.
-- **CA داخلي + شهادة الـgateway** (الـgateway اسمه `gateway` جوه شبكة `backend`):
+- **الـkeyrings (O2 اتقفل):** أداة §2.3 بتعملهم بنفس تقسيمة الـpurposes بتاعة `prepare_service_auth_keyrings.py`،
+  مربوطين بـ`--site`، والـkey ids `prod-<purpose>-v<n>`. سيرفرنا بيستخدم `files/api-runtime.json`
+  و`files/gateway-inbound.json` بس (`keys-init` بينقلهم للـvolumes، §2.5).
+- **ملفات الـbench (`bench/`)** بتتنقل للـbench بس، بقناة آمنة (`scp` لمستخدم الـbench مثلًا)، وما بتفضلش على
+  سيرفرنا. بعد النقل: `shred -u /opt/rag-assistant/secrets/bench/*`، وكل تشغيل بعد كده للأداة بـ`--no-bench`
+  (من غيره الأداة بتكتبها تاني من `keyrings/`، ودي الطريقة لو احتجتها تاني). عشان كده من هنا ورايح استخدم
+  `ARGS_NB` لأي تشغيل مش بيغيّر حاجة على الـbench (`--import-env`، و`--final`، والتدويرات اللي في §8):
 
 ```bash
-cd /opt/rag-assistant/secrets && umask 077 && mkdir -p ca
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 825 \
-  -subj "/CN=rag-assistant internal CA" -keyout ca/ca.key -out files/internal-ca.crt
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=gateway" \
-  -keyout files/gateway-tls.key -out ca/gateway.csr
-printf 'subjectAltName=DNS:gateway\nextendedKeyUsage=serverAuth\n' > ca/gateway.ext
-openssl x509 -req -in ca/gateway.csr -CA files/internal-ca.crt -CAkey ca/ca.key -CAcreateserial \
-  -days 397 -extfile ca/gateway.ext -out files/gateway-tls.crt
+ARGS_NB=("${ARGS[@]}" --no-bench)
 ```
 
-  بعد التوقيع، انقل `ca/ca.key` لمكان offline آمن (مش على السيرفر).
-- **شهادة الـAPI:** `files/api-tls.crt` (الـchain كاملة) و`files/api-tls.key`، باسم `RAG_API_AUTHORITY`. **مستنيين O3.**
+  على الـbench، بعد backup الـsite
+  (§7 خطوة 1)، وكمستخدم الـbench:
+
+```bash
+cd <bench-root>
+install -d -m 0700 sites/<site>/private/service-auth
+install -m 0600 /tmp/rag-bench/bridge-*.json sites/<site>/private/service-auth/
+# بيدمج القيم في site_config.json من غير ما يطبعها (نفس اللي set-config بيعمله، بس القيم ما بتظهرش في ps)
+./env/bin/python - sites/<site>/site_config.json /tmp/rag-bench/site-config.json <<'EOF'
+import json, os, sys, tempfile
+target, source = sys.argv[1], sys.argv[2]
+with open(target) as f: config = json.load(f)
+with open(source) as f: update = json.load(f)
+config.update(update)
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(target))
+os.fchmod(fd, os.stat(target).st_mode & 0o777)
+with os.fdopen(fd, "w") as f: json.dump(config, f, indent=1, sort_keys=True); f.write("\n")
+os.replace(tmp, target); print("merged", len(update), "keys")
+EOF
+shred -u /tmp/rag-bench/*
+```
+
+  `site-config.json` فيه: `raven_chat_service_url` و`raven_service_auth_api_authority` (من `--api-host`)،
+  و`raven_chat_service_token` و`raven_chat_callback_token` (نفس قيم `app.env`)، و`raven_service_auth_mode signed`،
+  و`raven_service_auth_environment production`، و`raven_service_auth_bridge_authority` (من `--bench-url`)، ومسارات
+  الـkeyrings الخمسة (الافتراضي `<bench-root>/sites/<site>/private/service-auth/`، بيتغيّر بـ`--bench-root` أو
+  `--bench-keyring-dir`). **مش فيه:** `raven_service_auth_replay_redis_url` (Redis مخصّص على الـbench)،
+  و`raven_chat_bridge_enabled`، وإعدادات الـLMS؛ دول في §7 و§11.1. و`bridge-admin.json` بيتنقل بس مش متضبط: الـidentity
+  retirement opt-in لوحده (`docs/env-contract.md` §8.1). وبعدها restart لعمليات الـbench (§11.1).
+- **CA داخلي:** `ca/ca.key` اتعمل مع الشهادات. بعد أول تشغيل ناجح انقله لمكان offline آمن (مش على السيرفر):
+  الأداة مش محتاجاه غير وهي بتوقّع شهادة جديدة (`--rotate gateway-tls`/`api-tls`، §8)، ولو مش موجود ساعتها بترفض
+  وبتقول ترجّعه. الشهادات: الـCA 5 سنين، والـleaf 397 يوم (P-256، `serverAuth`).
+  **الـCA مقيّد بالأسماء** (`nameConstraints` critical): يقدر يوقّع لـ`gateway` و`--api-host` بس (ولو `--api-host`
+  عنوان IP، للعنوان ده بالظبط)، وأي IP تاني ممنوع. يعني حتى لو `ca.key` اتسرق، الشهادة اللي تتعمل بيه لأي اسم
+  تاني بيرفضها أي client بيثق في الـCA ده، ومنهم الـbench. الأسماء محفوظة في `prepare-secrets.json` (`ca_names`)،
+  فتغيير `--api-host` بعد كده محتاج `--rotate internal-ca` (و`bench/ca.crt` الجديد للـbench).
+- **لو شهادة الـAPI داخلية (O3، البديل):** الـbench لازم يثق في `bench/ca.crt`. `REQUESTS_CA_BUNDLE` بيستبدل
+  الـCAs كلها لكل طلبات `requests` في الـbench، فالملف لازم يبقى الـroots العامة + الـCA بتاعنا:
+  `cat "$(./env/bin/python -m certifi)" ca.crt > <bench-root>/config/rag-ca-bundle.pem`، والمتغير بيتحط في environment
+  عمليات الـweb والـworkers (supervisor). **ده تعديل على بيئة الـbench نفسها، ومحتاج موافقة صاحب المشروع قبله**؛
+  الشهادة العامة مش محتاجاه.
 
 ### 2.5 البناء والتجهيز
 
@@ -461,22 +541,32 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 
 ## 8. تدوير المفاتيح
 
-القاعدة: **المفتاح الجديد يتضاف الأول، وبعدين الاستخدام يتحوّل، وبعدين القديم يتشال.** وبعد كل تغيير في
-`files/`: `dc --profile init up --no-deps keys-init`، وبعدين restart للخدمة اللي بتستخدمه.
+القاعدة: **المفتاح الجديد يتضاف الأول، وبعدين الاستخدام يتحوّل، وبعدين القديم يتشال.** التدوير بنفس أداة §2.3
+بنفس `ARGS` + `--rotate <مجموعة>` (ممكن كذا مجموعة بفاصلة)، والأداة بتغيّر المجموعة دي بس وبتسيب الباقي `kept`.
+وبعد كل تغيير في `files/`: `dc --profile init up --no-deps keys-init`، وبعدين restart للخدمة اللي بتستخدمه.
+التدويرات اللي بتغيّر حاجة على الـbench (`service-auth`، و`chat-service-token`، و`callback-token`، و`internal-ca`،
+و`api-tls`) بترفض مع `--no-bench`: شغّلها من غيره، وانقل `bench/` تاني (§2.4).
+
+```bash
+python3 "$P" "${ARGS_NB[@]}" --rotate gateway-api-key                 # مش بيغيّر حاجة على الـbench: ARGS_NB (§2.4)
+python3 "$P" "${ARGS[@]}" --rotate service-auth --retire-after-hours 24  # بيغيّر الـbench: ARGS، وانقل bench/ تاني
+```
+
+القاعدة: التدويرات اللي في الجملة اللي فوق (اللي بتغيّر الـbench) بـ`ARGS`، وأي تدوير تاني (`gateway-api-key`،
+`cursor-secret`، `qdrant-api-key`، `gateway-tls`، `modal`) بـ`ARGS_NB`، عشان الأداة ما ترجعش تكتب `bench/` على السيرفر.
 
 | المفتاح | الطريقة |
 |---|---|
-| `GATEWAY_API_KEYS` / `MODEL_GATEWAY_API_KEY` | ضيف مفتاح جديد لـ`GATEWAY_API_KEYS` (لحد 4)، و`dc up -d gateway`، وغيّر `MODEL_GATEWAY_API_KEY` في `app.env`، و`dc up -d api dispatcher library-worker`، وبعدين شيل القديم من `gateway.env` |
-| keyrings الـservice auth | `key_id` جديد لنفس الـpurpose في الطرفين (سيرفرنا والـbench)، والتوقيع يتحوّل، وبعدين القديم يتشال. الملفات بتتقري تاني لما الـmtime يتغيّر (كل 30 ث تقريبًا) |
-| `RAVEN_CHAT_SERVICE_TOKEN` / `RAVEN_BRIDGE_CALLBACK_TOKEN` | تتغيّر في الطرفين في نفس الوقت (فيه ثواني ممكن طلبات تترفض؛ الـbridge بيعيد المحاولة كل 5 دقايق) |
-| `RAVEN_CHAT_CURSOR_SECRET` | بيتغيّر لوحده؛ الـcursors القديمة بس اللي بتبطل |
-| Qdrant API key | `qdrant.env` و`app.env` بنفس القيمة، و`dc up -d qdrant api dispatcher library-worker` |
-| كلمة سر `<RAG_DB_USER>` في MariaDB | `ALTER USER '<RAG_DB_USER>'@'%' IDENTIFIED BY ...` من جوه `mariadb-rag` (من الملف، من غير عرض)، وبعدين `DATABASE_URL` في `app.env` و`files/mariadb-app-password` (الملف ده ملك UID 999 من §2.3، فتعديله بـ`sudo`، ومن غير ما القيمة تظهر)، وrestart للتطبيق |
-| `MODAL_PROXY_TOKEN` | من Modal / `prepare2` على جهاز الإدارة، و`gateway.env`، و`dc up -d gateway` |
-| شهادات TLS | ملفات جديدة في `files/`، و`keys-init`، و`dc up -d api gateway`. الـgateway: قبل انتهاء الـ397 يوم |
+| keyrings الـservice auth | `--rotate service-auth`: لكل purpose مفتاح جديد `prod-<purpose>-v<n+1>` `active`، والقديم بيبقى `retiring` لمدة `--retire-after-hours` (افتراضي 24): بيتقبل في التحقق بس ومش بيوقّع. `RAG_GATEWAY_KEY_ID` بيتحدّث لوحده. بعدها: `keys-init` و`dc up -d gateway api dispatcher library-worker`، وانقل `bench/bridge-*.json` للـbench في نفس الوقت (الطرفين بيقبلوا القديم لحد ما يتشال، بس الطرف اللي اتحدّث بيوقّع بالجديد، فالطلبات للطرف التاني بتترفض لحد ما يتحدّث؛ الـbridge بيعيد المحاولة كل 5 دقايق). تدوير بعد انتهاء المدة بيشيل القديم. الملفات بتتقري تاني لما الـmtime يتغيّر (كل 30 ث تقريبًا) |
+| `GATEWAY_API_KEYS` / `MODEL_GATEWAY_API_KEY` | `--rotate gateway-api-key`: `GATEWAY_API_KEYS` = الجديد + اللي قبله، و`MODEL_GATEWAY_API_KEY` = الجديد. `keys-init` مش لازم؛ `dc up -d gateway` الأول، وبعدين `dc up -d api dispatcher library-worker`. التدوير الجاي بيشيل الأقدم |
+| `RAVEN_CHAT_SERVICE_TOKEN` / `RAVEN_BRIDGE_CALLBACK_TOKEN` | `--rotate chat-service-token,callback-token`: `app.env` و`bench/site-config.json` مع بعض، و`dc up -d api dispatcher library-worker` ودمج `site-config.json` على الـbench (§2.4) في نفس الوقت (فيه ثواني ممكن طلبات تترفض؛ الـbridge بيعيد المحاولة كل 5 دقايق) |
+| `RAVEN_CHAT_CURSOR_SECRET` | `--rotate cursor-secret`، و`dc up -d api`؛ الـcursors القديمة بس اللي بتبطل |
+| Qdrant API key | `--rotate qdrant-api-key` (`qdrant.env` و`app.env` بنفس القيمة)، و`dc up -d qdrant api dispatcher library-worker` |
+| اسم `RAG_DB_USER`/`RAG_DB_NAME` | الأداة بترفض تغييرهم بعد ما `DATABASE_URL` يتبني (MariaDB بيعمل اليوزر والقاعدة في أول تشغيل بس). التغيير يدوي: `CREATE USER`/`CREATE DATABASE` و`GRANT` جوه `mariadb-rag`، وبعدين `DATABASE_URL` في `app.env` والقيمتين في `.env.production` بنفس الأسماء |
+| كلمة سر `<RAG_DB_USER>` في MariaDB | **مش بالأداة** (لازم `ALTER USER` جوه القاعدة الشغّالة الأول): `ALTER USER '<RAG_DB_USER>'@'%' IDENTIFIED BY ...` من جوه `mariadb-rag` (من الملف، من غير عرض)، وبعدين `DATABASE_URL` في `app.env` و`files/mariadb-app-password` (الملف ده ملك UID 999 من §2.3، فتعديله بـ`sudo`، ومن غير ما القيمة تظهر)، وrestart للتطبيق |
+| `MODAL_PROXY_TOKEN` والـURLs | من Modal / `prepare2` على جهاز الإدارة (§9)، و`"${ARGS_NB[@]}" --import-env <الملفين> --rotate modal`، و`dc up -d gateway` |
+| شهادات TLS | الـgateway: `--rotate gateway-tls` قبل انتهاء الـ397 يوم. الـAPI الداخلية: `--rotate api-tls` (ولو `--api-host` اتغيّر لازم). الاتنين محتاجين `ca/ca.key` يرجع من الـoffline الأول. الـCA نفسه: `--rotate internal-ca` (بيطلّع شهادتين جديدتين و`bench/ca.crt` جديد للـbench). شهادة عامة جديدة: `--api-cert ... --api-key ... --rotate api-tls`. بعدها `keys-init` و`dc up -d api gateway` |
 | `LANGSMITH_API_KEY` | من LangSmith، و`langsmith.env`، و`dc up -d api dispatcher library-worker` |
-
----
 
 ## 9. إيقاف Modal في الطوارئ (الفلوس)
 
