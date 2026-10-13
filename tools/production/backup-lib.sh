@@ -28,12 +28,20 @@ RAG_HELPER_IMAGE=${RAG_HELPER_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df
 readonly BACKUP_FORMAT="rag-assistant-backup/1"
 readonly MARIADB_SERVICE="mariadb-rag"
 readonly QDRANT_SERVICE="qdrant"
-# The services that write to MariaDB, Qdrant or the originals volume.
+# The services that write to MariaDB, Qdrant or the originals volume: every
+# long-running service of the app image (the test derives this set from
+# compose.yml and compares it by equality).
 readonly WRITER_SERVICES="api dispatcher library-worker"
+# The only writer of Qdrant (index, re-index, withdraw).  backup.sh always
+# pauses it around the dump and the snapshots, so the two stores describe the
+# same moment even when the api and the dispatcher keep running.
+readonly INDEX_WRITER_SERVICE="library-worker"
 # alembic/env.py VERSION_TABLE.
 readonly ALEMBIC_VERSION_TABLE="rag_alembic_version"
 readonly BACKUP_NAME_RE='^[0-9]{8}T[0-9]{6}Z$'
-readonly COLLECTION_NAME_RE='^[A-Za-z0-9_.-]{1,200}$'
+# No '.': the manifest helpers address collections as qdrant.collections.<name>.
+readonly COLLECTION_NAME_RE='^[A-Za-z0-9_-]{1,200}$'
+readonly PARTIAL_NAME_RE='^[0-9]{8}T[0-9]{6}Z[.]partial$'
 
 log() { printf '[%s] %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
@@ -270,20 +278,33 @@ def sha256_file(path):
             h.update(block)
     return h.hexdigest()
 
-INSERT_RE = re.compile(rb"^INSERT INTO `((?:[^`]|``)+)` VALUES ")
+# mariadb-dump writes `INSERT INTO `t` VALUES (...)`, or, for a table with a
+# generated or invisible column, `INSERT INTO `t` (`a`, `b`) VALUES (...)`.
+_IDENT = rb"`(?:[^`]|``)+`"
+INSERT_RE = re.compile(rb"^INSERT INTO `((?:[^`]|``)+)`(?: \(" + _IDENT + rb"(?:, ?" + _IDENT + rb")*\))? VALUES ")
 CREATE_RE = re.compile(rb"^CREATE TABLE `((?:[^`]|``)+)` \(")
 def dump_summary(path, version_table):
     """Row counts per table, counted from the dump: with
     --skip-extended-insert every row is one INSERT line, and mariadb-dump
-    escapes newlines inside values, so a line can only start a statement."""
+    escapes newlines inside values, so a line can only start a statement.
+    Trigger and routine bodies (between `DELIMITER ;;` and `DELIMITER ;`) keep
+    their own line breaks and are skipped; any other line that starts with
+    INSERT and is not a row statement this parser knows fails the backup
+    rather than counting zero rows."""
     alembic_re = re.compile(rb"^INSERT INTO `" + re.escape(version_table.encode("ascii"))
-                            + rb"` VALUES \('([^'\\]+)'\);$")
+                            + rb"`(?: \(`version_num`\))? VALUES \('([^'\\]+)'\);$")
     tables, counts, heads, last = [], {}, [], b""
+    in_body = False
     with gzip.open(path, "rb") as f:
         for line in f:
             line = line.rstrip(b"\n")
             if line.strip():
                 last = line
+            if line.startswith(b"DELIMITER "):
+                in_body = line.strip() != b"DELIMITER ;"
+                continue
+            if in_body:
+                continue
             m = INSERT_RE.match(line)
             if m:
                 name = m.group(1).replace(b"``", b"`").decode("utf-8")
@@ -292,9 +313,13 @@ def dump_summary(path, version_table):
                 if a:
                     heads.append(a.group(1).decode("ascii"))
                 continue
+            if line.lstrip().upper().startswith(b"INSERT"):
+                fail("an INSERT statement this parser does not know: %r" % line[:80])
             m = CREATE_RE.match(line)
             if m:
                 tables.append(m.group(1).replace(b"``", b"`").decode("utf-8"))
+    if in_body:
+        fail("the dump ends inside a DELIMITER block: it is truncated")
     if not last.startswith(b"-- Dump completed"):
         fail("the dump does not end with '-- Dump completed': it is truncated")
     unknown = sorted(set(counts) - set(tables))
@@ -312,11 +337,20 @@ def norm(name):
         name = name[2:]
     return name
 
+def safe_member(name):
+    """A relative path that stays inside the volume it is extracted into."""
+    n = norm(name)
+    return not (name.startswith("/") or n.startswith("/") or ".." in n.split("/"))
+
 def tar_listing(path, out):
     """SHA-256 of every regular file in the archive, from the archive itself."""
     rows = []
     with tarfile.open(path, "r|gz") as tar:
         for member in tar:
+            if not safe_member(member.name):
+                fail("unsafe path in %s: %r" % (path, member.name))
+            if member.islnk() and not safe_member(member.linkname):
+                fail("unsafe hard link target in %s: %r" % (path, member.linkname))
             if member.isfile():
                 h = hashlib.sha256()
                 f = tar.extractfile(member)
@@ -413,13 +447,31 @@ def manifest_keys(path, dotted):
     for key in sorted(dig(json.load(open(path, encoding="utf-8")), dotted)):
         print(key)
 
-def check_manifest(path, fmt):
+VOLUME_KEYS = ("library-originals", "lms-sync-reports")
+
+def check_manifest(path, fmt, collection_re):
+    """The format is known, and every file the manifest names is the one fixed
+    path backup.sh writes for it: nothing outside the backup directory."""
     data = json.load(open(path, encoding="utf-8"))
     if data.get("format") != fmt:
         fail("unknown backup format %r (this tool reads %r)" % (data.get("format"), fmt))
     for key in ("created_at", "mariadb", "qdrant", "volumes"):
         if key not in data:
             fail("manifest has no %r" % key)
+    if data["mariadb"].get("file") != "mariadb.sql.gz":
+        fail("manifest names an unexpected dump file: %r" % data["mariadb"].get("file"))
+    for c, entry in sorted(data["qdrant"].get("collections", {}).items()):
+        if not re.fullmatch(collection_re, c):
+            fail("unexpected collection name in the manifest: %r" % c)
+        if entry.get("file") != "qdrant/%s.snapshot" % c:
+            fail("manifest names an unexpected snapshot file for %s: %r" % (c, entry.get("file")))
+    for key, entry in sorted(data["volumes"].items()):
+        if key not in VOLUME_KEYS:
+            fail("unknown volume key in the manifest: %r" % key)
+        if entry.get("present") is True and (
+                entry.get("file") != "volumes/%s.tar.gz" % key
+                or entry.get("listing") != "volumes/%s.sha256" % key):
+            fail("manifest names unexpected files for volume %s" % key)
 
 def compare_tables(manifest, actual_tsv):
     """Row count of every table equals the manifest, and the table sets match."""

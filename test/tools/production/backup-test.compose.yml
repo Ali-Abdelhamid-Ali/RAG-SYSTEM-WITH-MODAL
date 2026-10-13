@@ -5,13 +5,18 @@
 # infrastructure/production/compose.yml -- the service names, the same image
 # digests, MariaDB's root password as a Compose secret at
 # /run/secrets/mariadb_root_password, MARIADB_DATABASE, Qdrant's API key from
-# an env file and its snapshots path -- and nothing else.  No port is
+# an env file and its snapshots path, and the same hardening (cap_drop ALL,
+# no-new-privileges, MariaDB's exact cap_add), so `exec` as root inside these
+# containers has the production capabilities -- and nothing else.  No port is
 # published, the network is internal, and each project (-p) gets its own
 # volumes, so the source and the target never share data.
 name: rag-backup-test
 
 services:
   mariadb-rag:
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
     command:
       - --character-set-server=utf8mb4
@@ -34,6 +39,8 @@ services:
     networks: [backend]
 
   qdrant:
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     image: qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498
     env_file:
       - path: ${RAG_SECRETS_DIR:?set the test secrets directory}/qdrant.env
@@ -63,6 +70,13 @@ services:
   # --stop-writers must stop and restart it, and restore.sh must refuse to run
   # while it is up.  Started explicitly by the test; it does nothing.
   api:
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    network_mode: none
+    command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+
+  # Stands in for the only Qdrant writer: backup.sh pauses it around the dump
+  # and the snapshots even without --stop-writers, and starts it again.
+  library-worker:
     image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     network_mode: none
     command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]

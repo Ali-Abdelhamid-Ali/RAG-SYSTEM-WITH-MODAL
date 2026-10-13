@@ -13,7 +13,9 @@
 #   2. The target stack: mariadb-rag and qdrant running, api / dispatcher /
 #      library-worker NOT running, our database without tables (unless
 #      --replace-database), each collection absent or empty (unless
-#      --replace-collections), each volume without a regular file.
+#      --replace-collections), each volume without a regular file (or already
+#      holding exactly the backup's files, by SHA-256: then it is skipped, so
+#      an interrupted restore can be resumed).
 #   3. Restore MariaDB, then each Qdrant collection, then each volume.
 #   4. Verify by content markers, never by size: the row count of every table
 #      and the Alembic head equal the manifest, the exact point count of every
@@ -22,7 +24,8 @@
 #
 # Settings (environment; defaults are production), as in backup.sh.  The
 # target is the stack those settings name.  Exit status: 0 restored and
-# verified, 1 failed, 2 usage.
+# verified, 1 failed, 2 usage.  A failure after step 3 began prints the exact
+# command that resumes the parts not yet restored (RUNBOOK.md §5.0).
 set -Eeuo pipefail
 umask 077
 
@@ -48,11 +51,11 @@ while (($#)); do
   esac
 done
 [[ -n "$backup" ]] || usage
+# A non-empty, comma-separated list of known parts; "", "," or "mariadb,"
+# would otherwise restore nothing and still report success.
+[[ "$only" =~ ^(mariadb|qdrant|volumes)(,(mariadb|qdrant|volumes))*$ ]] \
+  || { echo "--only takes a comma-separated list of mariadb, qdrant and volumes" >&2; exit 2; }
 want() { [[ ",$only," == *",$1,"* ]]; }
-IFS=, read -r -a parts <<<"$only"
-for p in "${parts[@]}"; do
-  case "$p" in mariadb|qdrant|volumes) ;; *) echo "--only takes mariadb, qdrant and volumes" >&2; exit 2 ;; esac
-done
 
 require_commands python3 gzip
 [[ -d "$backup" && ! -L "$backup" ]] || die "$backup is not a backup directory"
@@ -60,14 +63,33 @@ backup=$(cd "$backup" && pwd -P)
 [[ "${backup##*/}" =~ $BACKUP_NAME_RE ]] || die "$backup is not a complete backup (name must be <YYYYmmddTHHMMSSZ>)"
 manifest="$backup/manifest.json"
 work=$(mktemp -d "${TMPDIR:-/tmp}/rag-restore.XXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+writing=""        # the part being written, once step 3 has begun
+restored=""       # the parts written and verified
+on_exit() {
+  local status=$? p rest="" flags=""
+  rm -rf -- "$work"
+  ((status != 0)) && [[ -n "$writing" ]] || return 0
+  for p in mariadb qdrant volumes; do
+    if want "$p" && [[ ",$restored," != *",$p,"* ]]; then rest+="${rest:+,}$p"; fi
+  done
+  [[ ",$rest," != *",mariadb,"* ]] || flags+=" --replace-database"
+  [[ ",$rest," != *",qdrant,"* ]] || flags+=" --replace-collections"
+  printf 'ERROR: the restore stopped while writing %s; restored and verified so far: %s.\n' \
+    "$writing" "${restored:-nothing}" >&2
+  printf 'To finish, keep the writers stopped and run:\n  %s --only %s%s %s\n' \
+    "$0" "$rest" "$flags" "$backup" >&2
+  if [[ ",$rest," == *",volumes,"* ]]; then
+    printf 'A volume that already holds exactly the backup'"'"'s files is skipped; one holding only some of them\nis refused and must be emptied by hand first (RUNBOOK.md §5.0).\n' >&2
+  fi
+}
+trap on_exit EXIT
 trap 'exit 130' HUP INT TERM
 QDRANT_RAW="$work/qdrant-response"
 
 # ---- 1. the backup itself ------------------------------------------------------
 log "checking SHA256SUMS of $backup"
 py verify-sums "$backup" >/dev/null
-py check-manifest "$manifest" "$BACKUP_FORMAT"
+py check-manifest "$manifest" "$BACKUP_FORMAT" "$COLLECTION_NAME_RE"
 gzip -t "$backup/mariadb.sql.gz"
 py dump-summary "$backup/mariadb.sql.gz" "$ALEMBIC_VERSION_TABLE" > "$work/summary.json"
 python3 - "$manifest" "$work/summary.json" <<'PY'
@@ -114,6 +136,7 @@ if want qdrant; then
     fi
   done
 fi
+already_restored=" "
 if want volumes; then
   for key in $(py manifest-keys "$manifest" volumes); do
     [[ "$(py manifest-get "$manifest" "volumes.$key.present")" == true ]] || continue
@@ -124,13 +147,20 @@ if want volumes; then
     esac
     volume_exists "$volume" || die "volume $volume does not exist; create it with the stack first (RUNBOOK.md §5.0); nothing was written"
     if volume_has_regular_files "$volume"; then
-      die "volume $volume already holds files; restore only into an empty volume; nothing was written"
+      volume_listing "$volume" > "$work/$key.present"
+      if (py compare-listings "$backup/$(py manifest-get "$manifest" "volumes.$key.listing")" "$work/$key.present") >/dev/null 2>&1; then
+        log "volume $volume already holds exactly the backup's files; it will be skipped"
+        already_restored+="$key "
+      else
+        die "volume $volume already holds files; restore only into an empty volume; nothing was written"
+      fi
     fi
   done
 fi
 
 # ---- 3 + 4. restore, then verify -------------------------------------------------
 if want mariadb; then
+  writing=mariadb
   if $replace_database && ((tables > 0)); then
     log "MariaDB: dropping and re-creating our database (--replace-database)"
     mariadb_run "$MARIADB_RECREATE_SCRIPT"
@@ -157,9 +187,11 @@ PY
   actual_heads=$(python3 -c 'import json, sys; print(json.dumps(sorted(l.strip() for l in open(sys.argv[1]) if l.strip())))' "$work/heads")
   [[ "$actual_heads" == "$expected_heads" ]] || die "Alembic head after restore is $actual_heads, the manifest says $expected_heads"
   log "MariaDB verified: $(cat "$work/tables-ok"), alembic $actual_heads"
+  restored+="${restored:+,}mariadb"
 fi
 
 if want qdrant; then
+  writing=qdrant
   for c in $(py manifest-keys "$manifest" qdrant.collections); do
     file="$backup/$(py manifest-get "$manifest" "qdrant.collections.$c.file")"
     sha=$(py manifest-get "$manifest" "qdrant.collections.$c.sha256")
@@ -173,20 +205,28 @@ if want qdrant; then
     [[ "$actual" == "$points" ]] || die "collection $c has $actual points after restore, the manifest says $points"
     log "Qdrant verified: $c, $actual points"
   done
+  restored+="${restored:+,}qdrant"
 fi
 
 if want volumes; then
+  writing=volumes
   for key in $(py manifest-keys "$manifest" volumes); do
     [[ "$(py manifest-get "$manifest" "volumes.$key.present")" == true ]] || continue
     case "$key" in
       library-originals) volume=$RAG_ORIGINALS_VOLUME ;;
       lms-sync-reports) volume=$RAG_LMS_REPORTS_VOLUME ;;
     esac
+    if [[ "$already_restored" == *" $key "* ]]; then
+      log "volume $volume skipped: it already held exactly the backup's files"
+      continue
+    fi
     volume_untar_from_stdin "$volume" < "$backup/$(py manifest-get "$manifest" "volumes.$key.file")"
     volume_listing "$volume" > "$work/$key.actual"
     n=$(py compare-listings "$backup/$(py manifest-get "$manifest" "volumes.$key.listing")" "$work/$key.actual")
     log "volume $volume verified: $n files, every SHA-256 equal"
   done
+  restored+="${restored:+,}volumes"
 fi
+writing=""
 
 log "restore complete and verified by content markers: $backup"
