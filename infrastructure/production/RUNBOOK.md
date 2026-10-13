@@ -140,11 +140,15 @@ image الـAPI والـgateway لـ`linux/amd64` بـtag ثابت `rag-assistan
 
 ```bash
 cd /opt/rag-assistant/incoming/release-<commit>
-sha256sum SHA256SUMS              # لازم يساوي الرقم اللي build_release.sh طبعه؛ لو مختلف: وقّف
-bash files/tools/production/install_release.sh "$PWD"
+sums=<الرقم اللي build_release.sh طبعه>
+# (1) SHA256SUMS هو اللي اتبنى، (2) كل ملف بيطابقه، والسكربت نفسه منهم، **قبل** ما السكربت يتشغّل،
+# (3) السكربت بيعيد فحص (1) وبيكمّل باقي الفحوصات. أي فشل بيوقّف السلسلة.
+printf '%s  SHA256SUMS\n' "$sums" | sha256sum --check --strict - &&
+  sha256sum --check --strict --quiet SHA256SUMS &&
+  bash files/tools/production/install_release.sh "$PWD" --expect-sums-sha256 "$sums"
 ```
 
-`install_release.sh` من غير `--activate`: بيتحقق من كل الـchecksums (وبيرفض أي ملف مش متسجّل)، وبعدين `docker load`،
+`install_release.sh` من غير `--activate`: بيتحقق من كل الـchecksums (وبيرفض أي ملف مش متسجّل)، وبيرفض `images.tar` فيه tag مش في الـmanifest أو tag بيشاور على image تاني موجود على السيرفر (عشان `docker load` مايكتبش فوقه)، وبعدين `docker load`،
 وبيتأكد إن كل image موجود بالـdigest بتاعه، وبينسخ الـrelease لـ`/opt/rag-assistant/releases/<commit>/` (read-only)
 ومعاه `release.env`، وبيسجّل الـIDs في `ops/image-ids.txt`. **مش بيلمس `current`، ولا بيشغّل أو يوقّف أي container،
 ولا بيمسح أي حاجة.** لو وقف في النص، الـstaging بيفضل في `releases/.incoming-<commit>` عشان تشوفه بإيدك.

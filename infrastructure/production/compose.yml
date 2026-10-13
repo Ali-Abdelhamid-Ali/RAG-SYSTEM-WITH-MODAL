@@ -379,6 +379,12 @@ services:
   # config digest is the one the pinned index lists for the release platform.
   # install_release.sh writes those aliases into the release's release.env,
   # so an installed release starts these from the archive, offline.
+  # `pull_policy: never`: a missing alias stops `up` here instead of sending
+  # compose to a registry named `localhost`.  release.env is the last
+  # --env-file of RUNBOOK.md `dcr`, so it wins over .env.production; only an
+  # exported shell variable can still override it, and install_release.sh
+  # checks every alias against the pin it came from.  On a developer machine,
+  # `docker pull` the pinned default first.
 
   mariadb-rag:
     <<: *hardening
@@ -390,6 +396,7 @@ services:
     # baseline mariadb@sha256:d61191... (infrastructure/raven_isolated/compose.yml)
     # is a single arm64 manifest that an amd64 server cannot run.
     image: ${RAG_MARIADB_IMAGE:-mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15}
+    pull_policy: never
     # The entrypoint chowns its data directory and drops to `mysql` with gosu.
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     command:
@@ -425,6 +432,7 @@ services:
   redis:
     <<: *hardening
     image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
+    pull_policy: never
     user: redis
     command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     read_only: true
@@ -447,6 +455,7 @@ services:
   auth-replay:
     <<: *hardening
     image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
+    pull_policy: never
     user: redis
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     read_only: true
@@ -467,6 +476,7 @@ services:
   qdrant:
     <<: *hardening
     image: ${RAG_QDRANT_IMAGE:-qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498}
+    pull_policy: never
     # QDRANT__SERVICE__API_KEY only.  /healthz stays open without the key.
     env_file:
       - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/qdrant.env
@@ -505,6 +515,7 @@ services:
   keys-init:
     <<: *hardening
     image: ${RAG_ALPINE_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}
+    pull_policy: never
     profiles: ["init"]
     user: "0:0"
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -552,6 +563,7 @@ services:
   originals-init:
     <<: *hardening
     image: ${RAG_ALPINE_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}
+    pull_policy: never
     profiles: ["init"]
     user: "0:0"
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

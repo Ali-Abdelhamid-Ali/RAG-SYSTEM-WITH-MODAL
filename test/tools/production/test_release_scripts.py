@@ -14,6 +14,7 @@ their own directories, registry verbs) and what compose.yml now promises
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 
 import pytest
 import yaml
@@ -234,6 +236,13 @@ def test_an_output_directory_inside_the_checkout_must_be_ignored(repo, fake) -> 
     result = _run(_BUILD, [commit, "--repo", str(path), "--out", str(path / "kept")], fake, Path(fake["build_state"]))
     assert result.returncode != 0 and "not ignored by git" in result.stderr
     assert not [call for call in _calls(fake) if call[0] == "build"]
+    # The refusal leaves nothing behind in the checkout, nested paths included.
+    assert not (path / "kept").exists()
+    nested = _run(
+        _BUILD, [commit, "--repo", str(path), "--out", str(path / "a" / "b")], fake, Path(fake["build_state"])
+    )
+    assert nested.returncode != 0 and "not ignored by git" in nested.stderr
+    assert not (path / "a").exists()
 
 
 @needs_tools
@@ -254,13 +263,45 @@ def _ship(bundle: Path, tmp_path: Path) -> Path:
     return shipped
 
 
+def _sums_digest(bundle: Path) -> str:
+    """What build_release.sh prints and the operator passes to the installer."""
+    return hashlib.sha256((bundle / "SHA256SUMS").read_bytes()).hexdigest()
+
+
+def _reseal(bundle: Path) -> str:
+    """Make a tampered bundle self-consistent again, as an attacker would:
+    the manifest's images.tar digest and SHA256SUMS are rewritten to match."""
+    manifest_path = bundle / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["images_archive"]["sha256"] = hashlib.sha256((bundle / "images.tar").read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lines = []
+    for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        relative = line.split("  ", 1)[1]
+        lines.append(f"{hashlib.sha256((bundle / relative).read_bytes()).hexdigest()}  {relative}\n")
+    (bundle / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+    return _sums_digest(bundle)
+
+
+def _rewrite_archive_tags(bundle: Path, extra_tag: str) -> None:
+    archive = bundle / "images.tar"
+    with tarfile.open(archive) as tar:
+        entries = json.load(tar.extractfile("manifest.json"))  # type: ignore[arg-type]
+    entries[0]["RepoTags"].append(extra_tag)
+    payload = json.dumps(entries).encode()
+    with tarfile.open(archive, "w") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+
+
 @needs_tools
 def test_install_loads_copies_and_leaves_current_alone(repo, fake, tmp_path) -> None:
     bundle = _ship(_build(repo, fake), tmp_path)
     _path, commit = repo
     root = _server_root(tmp_path)
     calls_before = len(_calls(fake))
-    result = _run(_INSTALL, [str(bundle), "--root", str(root)], fake, Path(fake["server_state"]))
+    result = _install(bundle, root, fake)
     assert result.returncode == 0, result.stderr
     install_calls = _calls(fake)[calls_before:]
     assert {call[0] for call in install_calls} == {"load", "image"}, "the server never builds, pulls or starts"
@@ -284,6 +325,7 @@ def test_install_loads_copies_and_leaves_current_alone(repo, fake, tmp_path) -> 
 @pytest.mark.parametrize("tamper", ["changed_file", "unlisted_file", "edited_sums"])
 def test_install_refuses_a_bundle_whose_checksums_do_not_hold(repo, fake, tmp_path, tamper) -> None:
     bundle = _ship(_build(repo, fake), tmp_path)
+    expected = _sums_digest(bundle)
     if tamper == "changed_file":
         compose = bundle / "files/infrastructure/production/compose.yml"
         compose.write_text(compose.read_text(encoding="utf-8") + "# tampered\n", encoding="utf-8")
@@ -294,15 +336,141 @@ def test_install_refuses_a_bundle_whose_checksums_do_not_hold(repo, fake, tmp_pa
         sums.write_text(sums.read_text(encoding="utf-8").replace("  images.tar", "  ../images.tar"), encoding="utf-8")
     root = _server_root(tmp_path)
     calls_before = len(_calls(fake))
-    result = _run(_INSTALL, [str(bundle), "--root", str(root)], fake, Path(fake["server_state"]))
+    result = _install(bundle, root, fake, expect=expected)
     assert result.returncode != 0
     assert "refused" in result.stderr
     assert list((root / "releases").iterdir()) == []
     assert _calls(fake)[calls_before:] == [], "nothing may reach docker before the checksums hold"
 
 
-def _install(bundle: Path, root: Path, fake, *extra: str, **environment: str):
-    return _run(_INSTALL, [str(bundle), "--root", str(root), *extra], fake, Path(fake["server_state"]), **environment)
+def _install(bundle: Path, root: Path, fake, *extra: str, expect: str | None = None, **environment: str):
+    """Install a bundle as RUNBOOK.md §2.2 does, with the build machine's sums digest."""
+    digest = _sums_digest(bundle) if expect is None else expect
+    return _run(
+        _INSTALL,
+        [str(bundle), "--root", str(root), "--expect-sums-sha256", digest, *extra],
+        fake,
+        Path(fake["server_state"]),
+        **environment,
+    )
+
+
+@needs_tools
+def test_a_bundle_is_installed_only_against_the_digest_the_build_printed(repo, fake, tmp_path) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    root = _server_root(tmp_path)
+    calls_before = len(_calls(fake))
+    missing = _run(_INSTALL, [str(bundle), "--root", str(root)], fake, Path(fake["server_state"]))
+    assert missing.returncode != 0 and "--expect-sums-sha256" in missing.stderr
+    wrong = _install(bundle, root, fake, expect="0" * 64)
+    assert wrong.returncode != 0 and "not the bundle that was built" in wrong.stderr
+    malformed = _install(bundle, root, fake, expect="ABC")
+    assert malformed.returncode != 0 and "64 lowercase hex" in malformed.stderr
+    assert list((root / "releases").iterdir()) == []
+    assert _calls(fake)[calls_before:] == []
+
+
+@needs_tools
+def test_a_self_consistent_but_rebuilt_bundle_is_refused(repo, fake, tmp_path) -> None:
+    """A swapped install_release.sh with resealed sums verifies against itself; the
+    digest recorded on the build machine is what refuses it."""
+    bundle = _ship(_build(repo, fake), tmp_path)
+    built = _sums_digest(bundle)
+    script = bundle / "files/tools/production/install_release.sh"
+    script.write_text(script.read_text(encoding="utf-8") + "# tampered\n", encoding="utf-8")
+    _reseal(bundle)
+    root = _server_root(tmp_path)
+    result = _install(bundle, root, fake, expect=built)
+    assert result.returncode != 0 and "not the bundle that was built" in result.stderr
+    assert list((root / "releases").iterdir()) == []
+
+
+@needs_tools
+def test_an_archive_tag_the_manifest_does_not_name_is_refused_before_load(repo, fake, tmp_path) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    _rewrite_archive_tags(bundle, "rag-assistant-app:2026.01.01-000000000000")
+    digest = _reseal(bundle)
+    root = _server_root(tmp_path)
+    calls_before = len(_calls(fake))
+    result = _install(bundle, root, fake, expect=digest)
+    assert result.returncode != 0 and "images.tar tags are not the manifest images" in result.stderr
+    assert "rag-assistant-app:2026.01.01-000000000000" in result.stderr
+    assert not [call for call in _calls(fake)[calls_before:] if call[0] == "load"]
+    assert list((root / "releases").iterdir()) == []
+
+
+@needs_tools
+def test_a_tag_that_already_names_another_image_is_never_retagged(repo, fake, tmp_path) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    manifest = json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))
+    vendor = next(image["ref"] for image in manifest["images"] if image["role"] == "third_party")
+    server_state = Path(fake["server_state"])  # type: ignore[arg-type]
+    server_state.write_text(json.dumps({"images": {vendor: "sha256:" + "e" * 64}}), encoding="utf-8")
+    root = _server_root(tmp_path)
+    calls_before = len(_calls(fake))
+    result = _install(bundle, root, fake)
+    assert result.returncode != 0 and "would retag" in result.stderr and vendor in result.stderr
+    assert not [call for call in _calls(fake)[calls_before:] if call[0] == "load"]
+    assert json.loads(server_state.read_text(encoding="utf-8"))["images"] == {vendor: "sha256:" + "e" * 64}
+    assert list((root / "releases").iterdir()) == []
+
+
+@needs_tools
+@pytest.mark.parametrize("change", ["alias", "pin"])
+def test_a_third_party_image_must_be_the_alias_of_the_compose_pin(repo, fake, tmp_path, change) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    manifest_path = bundle / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    image = next(image for image in manifest["images"] if image["env"] == "RAG_MARIADB_IMAGE")
+    if change == "alias":
+        image["ref"] = image["ref"].rsplit("-", 1)[0] + "-" + "0" * 12
+    else:
+        # A pin that compose.yml does not carry, with its own matching alias.
+        image["pinned"] = image["pinned"].split("@sha256:")[0] + "@sha256:" + "0" * 64
+        image["ref"] = image["ref"].rsplit("-", 1)[0] + "-" + "0" * 12
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    digest = _reseal(bundle)
+    root = _server_root(tmp_path)
+    calls_before = len(_calls(fake))
+    result = _install(bundle, root, fake, expect=digest)
+    assert result.returncode != 0 and "RAG_MARIADB_IMAGE" in result.stderr
+    assert ("not the alias of its pin" if change == "alias" else "is not the default compose.yml pins") in result.stderr
+    assert _calls(fake)[calls_before:] == []
+
+
+@needs_tools
+def test_a_rerun_writes_the_rollback_record_once(repo, fake, tmp_path) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    root = _server_root(tmp_path)
+    assert _install(bundle, root, fake).returncode == 0
+    record = (root / "ops" / "image-ids.txt").read_text(encoding="utf-8")
+    rows = len(json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))["images"])
+    assert len(record.splitlines()) == rows
+    # A refused --activate (no database yet) and a plain re-run add nothing.
+    assert _install(bundle, root, fake, "--activate").returncode != 0
+    assert _install(bundle, root, fake).returncode == 0
+    # Images gone from the server: the re-run loads them again, still adds no row.
+    Path(fake["server_state"]).unlink()  # type: ignore[arg-type]
+    calls_before = len(_calls(fake))
+    again = _install(bundle, root, fake)
+    assert again.returncode == 0, again.stderr
+    assert [call[0] for call in _calls(fake)[calls_before:]].count("load") == 1
+    assert (root / "ops" / "image-ids.txt").read_text(encoding="utf-8") == record
+
+
+@needs_tools
+def test_a_bundle_rerun_refuses_an_installed_copy_that_was_edited(repo, fake, tmp_path) -> None:
+    bundle = _ship(_build(repo, fake), tmp_path)
+    _path, commit = repo
+    root = _server_root(tmp_path)
+    assert _install(bundle, root, fake).returncode == 0
+    release = root / "releases" / commit
+    release_env = release / "infrastructure/production/release.env"
+    release_env.chmod(0o644)
+    release_env.write_text(release_env.read_text(encoding="utf-8") + "RAG_APP_IMAGE=evil:1\n", encoding="utf-8")
+    result = _install(bundle, root, fake, "--activate", FAKE_DOCKER_DB=_HEAD)
+    assert result.returncode != 0 and "checksum mismatch" in result.stderr
+    assert not (root / "current").is_symlink()
 
 
 @needs_tools
@@ -348,6 +516,11 @@ def test_an_installed_release_can_be_reactivated_for_a_rollback(repo, fake, tmp_
     release = root / "releases" / commit
     without_activate = _run(_INSTALL, [str(release), "--root", str(root)], fake, Path(fake["server_state"]))
     assert without_activate.returncode != 0 and "--activate" in without_activate.stderr
+    with_digest = _run(
+        _INSTALL, [str(release), "--root", str(root), "--activate", "--expect-sums-sha256", "a" * 64],
+        fake, Path(fake["server_state"]), FAKE_DOCKER_DB=_HEAD,
+    )
+    assert with_digest.returncode != 0 and "INSTALLED.sha256" in with_digest.stderr
     rollback = _run(
         _INSTALL, [str(release), "--root", str(root), "--activate"], fake, Path(fake["server_state"]), FAKE_DOCKER_DB=_HEAD
     )
@@ -439,11 +612,37 @@ def test_the_scripts_are_strict_executable_bash(script: Path) -> None:
 
 @pytest.mark.parametrize("script", _SCRIPTS, ids=lambda p: p.name)
 def test_shellcheck_finds_nothing_when_it_is_installed(script: Path) -> None:
-    shellcheck = shutil.which("shellcheck")
+    # SHELLCHECK names a binary off PATH (e.g. the one in the shellcheck-py
+    # wheel); REQUIRE_SHELLCHECK=1 turns a missing shellcheck into a failure,
+    # so a run that must lint the scripts cannot pass by skipping.
+    shellcheck = os.environ.get("SHELLCHECK") or shutil.which("shellcheck")
     if shellcheck is None:
-        pytest.skip("shellcheck is not installed")
+        if os.environ.get("REQUIRE_SHELLCHECK") == "1":
+            pytest.fail("REQUIRE_SHELLCHECK=1 but no shellcheck was found (set SHELLCHECK or install it)")
+        pytest.skip("shellcheck is not installed (REQUIRE_SHELLCHECK=1 makes this a failure)")
     result = subprocess.run([shellcheck, "-x", str(script)], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stdout
+
+
+def test_the_gateway_smoke_imports_what_the_gateway_image_runs() -> None:
+    """fake_docker.py prints gateway_import_smoke_ok for any program, so the
+    end-to-end tests do not prove this smoke; this pins what it imports to the
+    gateway's own modules and to every scr module its Dockerfile copies."""
+    text = _BUILD.read_text(encoding="utf-8")
+    (program,) = re.findall(r"^gateway_smoke_program='(.*)'$", text, re.MULTILINE)
+    compile(program, "gateway_smoke_program", "exec")
+    imported = set(re.findall(r'"([a-z_][a-z0-9_.]*)"', program.split("import_module(m) for m in (", 1)[1].split(")]", 1)[0]))
+    gateway = {f"gateway.{p.stem}" for p in (_ROOT / "scr/gpu_modal/gateway").glob("*.py") if p.stem != "__init__"}
+    assert gateway <= imported, sorted(gateway - imported)
+    dockerfile = (_ROOT / "scr/gpu_modal/gateway/Dockerfile").read_text(encoding="utf-8")
+    copied = {
+        source[: -len(".py")].replace("/", ".")
+        for source in re.findall(r"^COPY .* (scr/\S+\.py) /app/", dockerfile, re.MULTILINE)
+    }
+    assert copied and copied <= imported, sorted(copied - imported)
+    # Before the review fix the smoke only ran find_spec("gateway.app"), which
+    # loads gateway/__init__.py and nothing it imports.
+    assert 'find_spec("gateway.app")' not in program
 
 
 def test_the_installer_project_name_is_the_compose_project() -> None:
@@ -465,11 +664,12 @@ def test_both_scripts_probe_the_library_gate_the_code_has() -> None:
 # --- compose.yml and the RUNBOOK -----------------------------------------------
 
 
-def test_the_server_compose_never_builds_or_pulls_our_images() -> None:
+def test_the_server_compose_never_builds_or_pulls_any_image() -> None:
+    # Ours come from the release archive; so do the third-party aliases, and a
+    # missing alias must stop `up` rather than send compose to a registry.
     for name, service in _COMPOSE["services"].items():
         assert "build" not in service, name
-    for name in ("api", "dispatcher", "library-worker", "qdrant-init", "migrate", "gateway"):
-        assert _COMPOSE["services"][name]["pull_policy"] == "never", name
+        assert service["pull_policy"] == "never", name
     assert "build:" not in _COMPOSE_TEXT
 
 
@@ -504,6 +704,16 @@ def test_the_runbook_installs_releases_and_never_builds_on_the_server() -> None:
     assert re.search(r"(^|\s)dc build\b", _BASH_BLOCKS) is None
     assert "git clone" not in _BASH_BLOCKS
     assert "install_release.sh" in _BASH_BLOCKS and "--activate" in _BASH_BLOCKS
+    # The bundle's installer runs only after SHA256SUMS matches the build
+    # machine's digest and every file, the installer itself, matches SHA256SUMS.
+    (install,) = re.findall(r"^.*bash files/tools/production/install_release\.sh.*$", _BASH_BLOCKS, re.MULTILINE)
+    assert '--expect-sums-sha256 "$sums"' in install
+    chain = _BASH_BLOCKS[: _BASH_BLOCKS.index(install)]
+    digest_check = chain.rindex("printf '%s  SHA256SUMS\\n' \"$sums\" | sha256sum --check --strict - &&")
+    file_check = chain.rindex("sha256sum --check --strict --quiet SHA256SUMS &&")
+    assert digest_check < file_check
+    between = chain[file_check:]
+    assert between.rstrip().endswith("&&") and between.count("\n") == 1, "the checks and the installer are one && chain"
     assert "build_release.sh" in _BASH_BLOCKS
     # dcr reads the operator's values first and the release's own image tags
     # last (a later --env-file wins), and dc is dcr on current.

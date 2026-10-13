@@ -28,7 +28,8 @@
 # The bundle is copied to the server by hand and installed there with
 # tools/production/install_release.sh (RUNBOOK.md §2.2).  An existing release
 # directory is never overwritten.  The only files this script ever removes are
-# its own temporary export and its own unfinished output directory.
+# its own temporary export and its own unfinished output directory, and it
+# creates the output directory only after the checks on it hold.
 set -Eeuo pipefail
 umask 022
 
@@ -76,8 +77,9 @@ esac
 [ ${#commit} -eq 40 ] || die "unexpected commit id $commit"
 
 [ -n "$out_root" ] || out_root="$repo/dist"
-mkdir -p "$out_root"
-out_root=$(cd "$out_root" && pwd -P)
+# Resolved without creating it: a refused --out leaves nothing behind.
+out_root=$("$PYTHON" -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$out_root") ||
+  die "could not resolve the output directory"
 case "$out_root/" in
   "$repo"/*)
     # Inside the checkout the bundle must be ignored, or a later `git add`
@@ -85,6 +87,7 @@ case "$out_root/" in
     git -C "$repo" check-ignore -q "$out_root/release-$commit/images.tar" ||
       die "$out_root is inside the checkout but not ignored by git" ;;
 esac
+mkdir -p "$out_root"
 
 out="$out_root/release-$commit"
 [ ! -e "$out" ] || die "$out already exists; a release directory is never overwritten"
@@ -146,10 +149,14 @@ log "image-smoke (the commit's own Makefile target)"
 app_smoke=$("$MAKE" -C "$src" --no-print-directory image-smoke IMAGE="$app_ref")
 printf '%s\n' "$app_smoke" | grep -qx 'offline_import_smoke_ok' || die "application image-smoke failed"
 
-# The gateway serves no application code, so the gateway smoke proves only
-# what its image must and must not carry (the same ML-runtime ban and pillow
-# floor as image-smoke), offline, on a read-only root.
-gateway_smoke_program='import sys; sys.flags.optimize and sys.exit("gateway-smoke: python strips asserts here"); import importlib.util as u; import fastapi, httpx, uvicorn, structlog, prometheus_client; bad = [m for m in ("torch", "modal", "sentence_transformers", "FlagEmbedding") if u.find_spec(m)]; assert not bad, bad; assert u.find_spec("gateway.app"), "gateway.app is missing"; import PIL, PIL.Image; assert tuple(int(p) for p in PIL.__version__.split(".")[:3]) >= (12, 3, 0), PIL.__version__; print("gateway_import_smoke_ok")'
+# The gateway smoke imports what the gateway runs, offline, on a read-only
+# root, with no environment: gateway.app itself (its module level builds the
+# FastAPI app; settings are read only at startup) and every module it or
+# scr.observability imports lazily (service auth, the evaluation budget, the
+# OpenTelemetry SDK), so a module or package the Dockerfile forgot fails here
+# rather than on the server.  It also holds the same ML-runtime ban and
+# pillow floor as image-smoke.
+gateway_smoke_program='import sys; sys.flags.optimize and sys.exit("gateway-smoke: python strips asserts here"); import importlib, importlib.util as u; bad = [m for m in ("torch", "modal", "sentence_transformers", "FlagEmbedding") if u.find_spec(m)]; assert not bad, bad; [importlib.import_module(m) for m in ("gateway.app", "gateway.config", "gateway.admission", "gateway.telemetry", "gateway.service_auth", "raven_service_auth.service_auth", "scr.observability", "scr.operational_metrics", "scr.stores.library.evaluation_budget", "opentelemetry.trace", "opentelemetry.propagate", "opentelemetry.sdk.trace", "opentelemetry.trace.propagation.tracecontext", "uvicorn")]; import PIL, PIL.Image; assert tuple(int(p) for p in PIL.__version__.split(".")[:3]) >= (12, 3, 0), PIL.__version__; print("gateway_import_smoke_ok")'
 gateway_smoke=$("$DOCKER" run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --entrypoint python "$gateway_ref" -c "$gateway_smoke_program")
 printf '%s\n' "$gateway_smoke" | grep -qx 'gateway_import_smoke_ok' || die "gateway smoke failed"

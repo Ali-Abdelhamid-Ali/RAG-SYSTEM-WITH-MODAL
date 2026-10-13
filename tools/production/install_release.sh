@@ -1,23 +1,35 @@
 #!/usr/bin/env bash
 # Install (and optionally activate) one release on the production server (M13 P2).
 #
-#   install_release.sh <bundle-dir> [--root /opt/rag-assistant] [--activate]
+#   install_release.sh <bundle-dir> --expect-sums-sha256 <hex> [--root /opt/rag-assistant] [--activate]
 #   install_release.sh <root>/releases/<commit> --activate      # rollback, RUNBOOK.md §6
 #
 # <bundle-dir> is a release-<commit>/ directory made by build_release.sh and
-# copied to the server.  Without --activate this script:
+# copied to the server.  <hex> is the sha256(SHA256SUMS) that build_release.sh
+# printed on the build machine: the bundle's own sums only prove the files
+# agree with each other, this value proves they are the ones that were built.
+# RUNBOOK.md §2.2 checks this script against SHA256SUMS before running it.
+# Without --activate this script:
 #
-#   1. verifies SHA256SUMS: every file it lists has that digest, and every
-#      file in the bundle is listed (no symlink, no absolute or `..` path);
+#   1. refuses unless sha256(SHA256SUMS) is <hex>, then verifies SHA256SUMS:
+#      every file it lists has that digest, and every file in the bundle is
+#      listed (no symlink, no absolute or `..` path);
 #   2. checks release-manifest.json against the bundle (schema, commit,
-#      images.tar digest);
-#   3. copies the server files into <root>/releases/<commit>/ through a
+#      images.tar digest, each third-party alias against the pin in the
+#      bundle's compose.yml);
+#   3. refuses an images.tar whose tags are not exactly the manifest's
+#      images, and a manifest tag that already names a different image on
+#      this server: `docker load` would retag it silently;
+#   4. copies the server files into <root>/releases/<commit>/ through a
 #      staging directory, writes infrastructure/production/release.env (the
 #      image tags compose.yml reads; RUNBOOK.md `dc` loads it after
 #      .env.production) and INSTALLED.sha256, and makes the copy read-only;
-#   4. `docker load`s images.tar and checks that every image the manifest
+#   5. `docker load`s images.tar and checks that every image the manifest
 #      names is present with the manifest's digest;
-#   5. appends the image IDs to <root>/ops/image-ids.txt (the rollback record).
+#   6. appends the image IDs to <root>/ops/image-ids.txt (the rollback
+#      record), once, when it installs the release.
+# Run again on a bundle that is already installed, it re-verifies the
+# installed copy against its INSTALLED.sha256 before going any further.
 #
 # It never builds, pulls or pushes an image, never starts or stops a
 # container, never touches <root>/current, and never deletes anything.
@@ -42,6 +54,7 @@ PROJECT=rag-assistant
 root=/opt/rag-assistant
 activate=0
 source_dir=
+expect_sums=
 
 log() { printf 'install_release: %s\n' "$*" >&2; }
 die() { printf 'install_release: refused: %s\n' "$*" >&2; exit 1; }
@@ -54,6 +67,9 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || die "--root needs a directory"; root=$2; shift 2 ;;
     --activate) activate=1; shift ;;
+    --expect-sums-sha256)
+      [ $# -ge 2 ] || die "--expect-sums-sha256 needs the digest build_release.sh printed"
+      expect_sums=$2; shift 2 ;;
     -h | --help) usage; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$source_dir" ] || die "exactly one bundle or release directory"; source_dir=$1; shift ;;
@@ -68,17 +84,30 @@ root=$(cd "$root" && pwd -P)
 if [ -f "$source_dir/images.tar" ]; then
   mode=bundle
   sums=SHA256SUMS
+  case "$expect_sums" in
+    "") die "a bundle needs --expect-sums-sha256 <the sha256(SHA256SUMS) build_release.sh printed> (RUNBOOK.md §2.2)" ;;
+    *[!0-9a-f]*) die "--expect-sums-sha256 must be 64 lowercase hex digits" ;;
+  esac
+  [ ${#expect_sums} -eq 64 ] || die "--expect-sums-sha256 must be 64 lowercase hex digits"
+  [ -f "$source_dir/SHA256SUMS" ] && [ ! -L "$source_dir/SHA256SUMS" ] || die "$source_dir has no SHA256SUMS"
+  actual_sums=$("$PYTHON" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
+    "$source_dir/SHA256SUMS") || die "could not read SHA256SUMS"
+  [ "$actual_sums" = "$expect_sums" ] ||
+    die "sha256(SHA256SUMS) is $actual_sums, not the $expect_sums build_release.sh printed: this is not the bundle that was built"
 elif [ -f "$source_dir/INSTALLED.sha256" ]; then
   mode=installed
   sums=INSTALLED.sha256
   [ "$activate" -eq 1 ] || die "$source_dir is already installed; pass --activate to switch to it"
+  [ -z "$expect_sums" ] || die "--expect-sums-sha256 is for a bundle; an installed release is checked against its INSTALLED.sha256"
 else
   die "$source_dir is neither a release bundle (images.tar) nor an installed release (INSTALLED.sha256)"
 fi
 
 # --- 1+2. integrity: every file listed, every listed file intact -----------
-# Prints: commit, alembic_head, then one `image` line per image.
-verified=$(
+# verify_release <dir> <sums> <bundle|installed> prints: commit, alembic_head,
+# then one `image` line per image.
+verify_release() {
+  # shellcheck disable=SC2016 # a Python program; the shell must not expand it
   "$PYTHON" -c '
 import hashlib, json, os, re, sys
 
@@ -140,6 +169,34 @@ if manifest.get("library_gate_ready") is not True:
 roles = [image["role"] for image in manifest["images"]]
 if roles.count("app") != 1 or roles.count("gateway") != 1 or "third_party" not in roles:
     fail("the manifest must name one app, one gateway and the third-party images")
+compose_path = os.path.join(
+    directory, ("files/" if mode == "bundle" else "") + "infrastructure/production/compose.yml"
+)
+with open(compose_path, encoding="utf-8") as handle:
+    compose = handle.read()
+seen_env, seen_ref = set(), set()
+for image in manifest["images"]:
+    env, ref = image.get("env", ""), image.get("ref", "")
+    if env in seen_env or ref in seen_ref:
+        fail(f"the manifest names {env} or {ref} twice")
+    seen_env.add(env)
+    seen_ref.add(ref)
+    role = image["role"]
+    if role in ("app", "gateway"):
+        if not ref.startswith("rag-assistant-" + role + ":"):
+            fail(f"the {role} image is not a rag-assistant-{role} tag: {ref}")
+        continue
+    # A third-party image is the local alias of the reviewed digest pin that
+    # the compose.yml of this release carries as the default of its variable.
+    pinned = image.get("pinned", "")
+    match = re.fullmatch(r"([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9._-]+)@sha256:([0-9a-f]{64})", pinned)
+    if match is None or "${%s:-%s}" % (env, pinned) not in compose:
+        fail(f"{env} pin {pinned!r} is not the default compose.yml pins")
+    repository, tag, digest = match.groups()
+    flat = repository.replace("/", "-")
+    alias = f"localhost/rag-assistant-vendor/{flat}:{tag}-{digest[:12]}"
+    if ref != alias:
+        fail(f"{env} is {ref}, not the alias of its pin ({alias})")
 for line in manifest.get("files", []):
     # The bundle keeps the server files under files/; an installed release
     # holds them at its root.
@@ -157,8 +214,9 @@ for image in manifest["images"]:
         if value is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
             fail(f"manifest {key} is malformed for {ref}")
     print("image", image["role"], env, ref, image["config_digest"], image.get("manifest_digest") or "-", sep="\t")
-' "$source_dir" "$sums" "$mode"
-) || exit 1
+' "$1" "$2" "$3"
+}
+verified=$(verify_release "$source_dir" "$sums" "$mode") || exit 1
 log "checksums verified ($sums)"
 
 commit=
@@ -199,21 +257,97 @@ $images
 EOF
 }
 
-# --- 3+4+5. install --------------------------------------------------------
+# Before any `docker load`: the archive carries exactly the manifest's tags
+# (load retags whatever tag the archive names, without asking), and no tag the
+# manifest names already belongs to a different image on this server.
+archive_tags_are_the_manifest() {
+  local refs
+  refs=$(printf '%s\n' "$images" | cut -f3)
+  "$PYTHON" -c '
+import json, sys, tarfile
+
+archive, expected = sys.argv[1], {ref for ref in sys.argv[2].split("\n") if ref}
+def fail(message):
+    sys.exit("install_release: refused: " + message)
+def normalise(tag):
+    # docker save writes short names; index annotations write full ones.
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if tag.startswith(prefix):
+            return tag[len(prefix):]
+    return tag
+tags = set()
+try:
+    with tarfile.open(archive) as tar:
+        names = set(tar.getnames())
+        if "manifest.json" not in names and "index.json" not in names:
+            fail("images.tar has neither manifest.json nor index.json")
+        if "manifest.json" in names:
+            for entry in json.load(tar.extractfile("manifest.json")):
+                tags.update(normalise(tag) for tag in entry.get("RepoTags") or [])
+        if "index.json" in names:
+            for descriptor in json.load(tar.extractfile("index.json")).get("manifests", []):
+                name = (descriptor.get("annotations") or {}).get("io.containerd.image.name")
+                if name:
+                    tags.add(normalise(name))
+except (OSError, tarfile.TarError, ValueError, AttributeError, TypeError) as error:
+    fail(f"images.tar cannot be read: {type(error).__name__}")
+if tags != expected:
+    fail("images.tar tags are not the manifest images; extra: %s; missing: %s"
+         % (sorted(tags - expected), sorted(expected - tags)))
+' "$source_dir/images.tar" "$refs"
+}
+
+no_tag_names_another_image() {
+  local role variable ref config manifest id
+  while IFS="$tab" read -r role variable ref config manifest; do
+    [ -n "$role" ] || continue
+    id=$("$DOCKER" image inspect --format '{{.Id}}' "$ref" 2>/dev/null </dev/null) || continue
+    if [ "$id" != "$config" ] && [ "$id" != "$manifest" ]; then
+      log "$ref already names image $id on this server, but the manifest says $config"
+      return 1
+    fi
+  done <<EOF
+$images
+EOF
+}
+
+check_before_load() {
+  archive_tags_are_the_manifest || exit 1
+  no_tag_names_another_image ||
+    die "loading would retag an image this server already has; nothing was loaded"
+}
+
+load_images() {
+  log "loading images.tar"
+  "$DOCKER" load -i "$source_dir/images.tar" >&2
+}
+
+# --- 3+4+5+6. install ------------------------------------------------------
 if [ "$mode" = bundle ]; then
   if [ -e "$release" ]; then
     cmp -s "$source_dir/release-manifest.json" "$release/release-manifest.json" ||
       die "$release exists with a different manifest; it is never overwritten"
-    log "$release is already installed"
+    # The installed copy is what `dcr` reads (release.env, compose.yml): it
+    # must still be the copy that was installed, exactly as on a rollback.
+    verify_release "$release" INSTALLED.sha256 installed >/dev/null || exit 1
+    log "$release is already installed and intact"
+    if ! images_present; then
+      log "an image of $commit is missing locally"
+      check_before_load
+      load_images
+      images_present || die "an image is missing or differs after docker load"
+    fi
   else
     staging="$root/releases/.incoming-$commit"
     [ ! -e "$staging" ] || die "$staging is left from an interrupted install; inspect it and remove it by hand"
+    check_before_load
     mkdir -p "$root/releases" "$root/ops"
     mkdir -m 0750 "$staging"
     cp -R "$source_dir/files/." "$staging/"
     cp "$source_dir/release-manifest.json" "$source_dir/SHA256SUMS" "$staging/"
     {
       printf '# Written by tools/production/install_release.sh for release %s.\n' "$commit"
+      # shellcheck disable=SC2016 # literal backticks, written as text
       printf '# Read by RUNBOOK.md `dc` after .env.production; do not edit.\n'
       while IFS="$tab" read -r role variable ref config manifest; do
         [ -n "$role" ] || continue
@@ -238,28 +372,23 @@ with open(os.path.join(directory, "INSTALLED.sha256"), "w", encoding="utf-8") as
     handle.writelines(sorted(lines, key=lambda line: line[66:]))
 ' "$staging"
 
-    log "loading images.tar"
-    "$DOCKER" load -i "$source_dir/images.tar" >&2
+    load_images
     images_present || die "an image is missing or differs after docker load (the staging copy is at $staging)"
 
     mv "$staging" "$release"
     chmod -R a-w "$release"
     log "installed $release"
-  fi
-  if ! images_present; then
-    log "an image of $commit is missing locally; loading images.tar"
-    "$DOCKER" load -i "$source_dir/images.tar" >&2
-    images_present || die "an image is missing or differs after docker load"
-  fi
-  mkdir -p "$root/ops"
-  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  while IFS="$tab" read -r role variable ref config manifest; do
-    [ -n "$role" ] || continue
-    id=$("$DOCKER" image inspect --format '{{.Id}}' "$ref")
-    printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$commit" "$variable" "$ref" "$id" >>"$root/ops/image-ids.txt"
-  done <<EOF
+    # The rollback record (RUNBOOK.md §6): one row per image, written only by
+    # the run that installed the release, so a re-run adds nothing.
+    stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    while IFS="$tab" read -r role variable ref config manifest; do
+      [ -n "$role" ] || continue
+      id=$("$DOCKER" image inspect --format '{{.Id}}' "$ref")
+      printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$commit" "$variable" "$ref" "$id" >>"$root/ops/image-ids.txt"
+    done <<EOF
 $images
 EOF
+  fi
 else
   [ "$source_dir" = "$release" ] || die "an installed release must be activated from $release"
   images_present || die "an image of $commit is missing locally; install its bundle again (RUNBOOK.md §6)"
@@ -296,6 +425,7 @@ database=$("$DOCKER" ps -q \
 [ "$(printf '%s\n' "$database" | wc -l | tr -d ' ')" = 1 ] || die "more than one running mariadb-rag in project $PROJECT"
 # The root password is read inside the container and never printed
 # (RUNBOOK.md §2.6 reads the same table the same way).
+# shellcheck disable=SC2016 # expanded by the container's sh, not here
 revision=$("$DOCKER" exec "$database" sh -c \
   'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot -N -B -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"') ||
   die "could not read rag_alembic_version; migrate first (RUNBOOK.md §2.6)"
