@@ -16,6 +16,12 @@
 
 > كل أمر هنا بيتنفّذ **بإيد اللي عنده الصلاحية على السيرفر**، خطوة خطوة، ومعاه الفحص اللي بعده.
 > لو أي فحص فشل: **وقّف، وارجع للخطوة اللي قبلها** (§6)، وما تكمّلش.
+>
+> 🔴 **تحذير: المستند خطة تنفيذ، وليس إذنًا بتغيير الجامعة.** السيرفران قراءة فقط حتى اعتماد G2: الأوامر الدقيقة،
+> النتائج المتوقعة، والرجوع لكل خطوة. أي تغيير على الجامعة يحتاج موافقة صريحة ونافذة متفقًا عليها.
+> أوامر `sudo` يطبقها حساب الأدمن؛ أدوات releases وsecrets و`dc` وbackup/restore يشغّلها `ragsvc`
+> (`sudo -iu ragsvc`). لا تنفّذ أوامر `sudo` من جلسة `ragsvc`.
+> مجلد الـbaseline الموحد هو `/root/rag-baseline-<date>/`؛ يتحدد في G2، ونستخدمه في كل الخطوات.
 
 ---
 
@@ -25,9 +31,10 @@
 |---|---|---|---|
 | O3 | **شهادة TLS للـAPI لازم الـbench يثق فيها.** الـbridge بيستخدم `requests` بالـCA الافتراضي | `production` بيرفض HTTP العادي في الاتجاهين (`scr/shared/service_auth.py`)، فالـbench لازم يكلّمنا `https` | **الأداة جاهزة للطريقتين (P1)، والقرار لسه مفتوح.** **الأفضل:** شهادة عامة (Let's Encrypt بـDNS-01) لاسم زي `rag-api.<domain>`، بتتدّي للأداة بـ`--api-cert`/`--api-key` (§2.3)، ومفيش أي تعديل على الـbench. **البديل:** شهادة من الـCA الداخلي (الافتراضي في الأداة) + `REQUESTS_CA_BUNDLE` على الـbench بـ`bench/ca.crt` (§2.4). ده **تعديل على بيئة الـbench** (بيأثّر على كل طلبات `requests` في الـbench)، ومحتاج موافقة |
 | O4 | **عنوان الـbench ووصول ليه** | الـcallback والـidentity بيروحوا لـ`RAG_BENCH_BASE_URL` | من المستخدم (مكتوب في البلان) |
-| O5 | **نتيجة الفحص القرائي T0.7** | لازم نعرف: Docker متثبّت؟ إصداره؟ الـports، والفايروول، والـRAM/CPU/الديسك، والشبكات الموجودة | لو Docker **مش** متثبّت: وقّف. تثبيته بيعدّل `iptables` وممكن يتخطّى `ufw`، ومحتاج موافقة منفصلة |
+| O5 | **تثبيت Docker** | الفحص بتاريخ 2026-10-13: Docker غير مثبت؛ ufw active وunattended-upgrades يعمل | إجراء §2.0 بعد G2 وموافقة التثبيت؛ needrestart list mode وتثبيت نسخ محددة ثم hold؛ لا restart لـMariaDB |
 | O6 | **شهادة HTTPS بتاعة الـbench لازم الـAPI يثق فيها** (اتلقى في بروفة P5) | الـcallback والـidentity وقراءة الـLMS كلها `https` لـ`RAG_BENCH_BASE_URL`، والـAPI بيثق في الـCAs العامة + الـCA الداخلي بتاعنا بس (`ca-bundle.pem` بيتعمل في `keys-init`) | شهادة عامة على الـbench (Let's Encrypt): مفيش حاجة تتعمل. لو شهادة الـbench من CA داخلي عند الجامعة: **مفيش طريقة مدعومة دلوقتي** تضيف الـCA ده لـ`ca-bundle.pem` (البروفة ضافته بإيدها بعد `keys-init`، وده مش مسار إنتاج). يتقرر قبل التثبيت |
 | O7 | **الـbench لازم يعرف إن الطلب جاله `https`** (اتلقى في بروفة P5) | الـbridge بيحسب الـscheme من `request.is_secure`، والتوقيع مربوط بالـscheme. لو الـnginx قدّام الـgunicorn بيفك الـTLS والـgunicorn مش بيصدّق `X-Forwarded-Proto`، كل نداء من الـAPI للـbench بيترفض (callback وidentity وLMS) | اتأكد إن nginx الـbench بيبعت `X-Forwarded-Proto $scheme` وإن الـgunicorn بيصدّقه (`forwarded_allow_ips` بيشمل الـnginx؛ الافتراضي `127.0.0.1` بيكفي لو على نفس الجهاز، ومش بيكفي لو في container تاني). الفحص: نداء `deliver_job_result` من الـAPI بيرجع 2xx مش 401/403 |
+| O8 | **ملكية نشر الـbench (Press)** | الـbench داخل Docker، واسمه يوحي بإدارة Frappe Press؛ لم يُحسم هذا بعد | قبل G2: تحقق قرائي من agent/labels واسأل المالك عن مشغّل Press. لو مُدار، تضاف app/dependencies/worker عبر Press bench group/image؛ لا `get-app` يدوي داخل container مؤقت. §7 بوابة إلزامية |
 
 > **O2 اتقفل (P1، 2026-10-13):** `tools/production/prepare_secrets.py` بيولّد keyrings الإنتاج على السيرفر
 > نفسه، بنفس `LAYOUT` بتاع `infrastructure/raven_isolated/prepare_service_auth_keyrings.py` (نفس الـpurposes
@@ -60,33 +67,125 @@
    و`docker system prune` أو `docker volume prune` أو `docker image prune`، و`rm -rf` برّه `/opt/rag-assistant`.
    وأي أمر `docker` بيتكتب بالـproject بتاعنا بس (`dc ...` تحت).
 3. **backup قبل كل خطوة** (§5)، ومعاه أمر الرجوع جاهز ومكتوب قبل التنفيذ.
-4. **الفايروول برجوع تلقائي:** أي تعديل بيتعمل ومعاه timer بيرجّع الحالة القديمة بعد 5 دقايق، إلا لو
+4. **الفايروول برجوع تلقائي:** أي تعديل بيتعمل ومعاه timer بيرجّع الحالة القديمة بعد **300 ثانية**، إلا لو
    اتلغى بإيدك بعد ما اتأكدت إن الوصول شغّال (§3).
 5. **فحص صحة المواقع بعد كل خطوة** (§1.1). لو أي موقع اتغيّر من 200: ارجع فورًا.
 6. **حدود الموارد:** كل container ليه `mem_limit` و`cpus` و`pids_limit`، والـlogs `json-file` بحد 50m × 5.
-   المجموع حوالي 13.5 GB RAM من 31 GB.
+   مجموع حدود الذاكرة للـlong-running هو **13.0 GB** من 31 GB (2 + 1 + 3 + 0.5 + 2 + 0.25 + 0.25 + 4).
 7. **الأسرار عمرها ما بتتطبع.** ما تعملش `cat` لأي ملف تحت `secrets/`، ولا `docker compose config` على
    الشاشة (بيعرض الـenvironment). اتحقق من وجود مفتاح بالاسم بس: `grep -c '^NAME=' file`.
 
 ### 1.1 فحص صحة المواقع (قبل وبعد كل خطوة)
 
-في الفحص القرائي (T0.7) بنكتب لستة المواقع والخدمات الموجودة في `/opt/rag-assistant/ops/sites.txt`
-(URL في كل سطر). الفحص:
+**H = حالة الخدمة على مستوى النظام + HTTP + صحة خدماتنا. لا اتصال SQL بقاعدة الجامعة أو قواعد العملاء،
+ولا SELECT/SHOW أو database ping أو فحص TCP لمنفذ قاعدة الجامعة.** لا نقرأ `site_config.json` أو
+`common_site_config.json` ولا نستخدم `bench show-config`، ولا نعيد نقل قيم سبق قراءتها منهما.
+الاستعلامات في هذا المستند تخص container `mariadb-rag` الخاص بنا فقط، ولا تستخدم credentials الجامعة.
+
+قبل أي تغيير، يحدد G2 لستة URLs للمواقع، محفوظة في `sites.txt` تحت مجلد الـbaseline. الفحص كأدمن:
 
 ```bash
+BASELINE=/root/rag-baseline-<date>
 while read -r url; do
   printf '%s %s\n' "$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url")" "$url"
-done < /opt/rag-assistant/ops/sites.txt
-systemctl is-active mariadb 2>/dev/null || true      # قراءة حالة بس، من غير restart
-docker ps --format '{{.Names}} {{.Status}}' | sort    # الـcontainers التانية لازم تفضل زي ما هي
-df -h / /var/lib/docker; free -g
+done < "$BASELINE/sites.txt"
+systemctl is-active mariadb
+systemctl show mariadb -p ActiveEnterTimestamp
+if command -v docker >/dev/null; then docker ps --format '{{.Names}} {{.Status}}'; fi
+df -h /; free -g
 ```
 
-احفظ ناتج أول مرة في `/opt/rag-assistant/ops/health-baseline.txt`، وقارن بيه بعد كل خطوة.
+احفظ أول نتيجة في `$BASELINE/health-baseline.txt`، وقارن بعد كل خطوة: المواقع بنفس HTTP 200، وMariaDB
+`active` و`ActiveEnterTimestamp` لم يتغير (أي restart غير متوقع = توقف وبلّغ). بعد §2.1 انسخ `sites.txt`
+و`health-baseline.txt` فقط إلى `ops/` كـ`ragsvc` بوضع 0640. وبعد تشغيل stack أضف `dc ps` من جلسة `ragsvc`:
+كل خدماتنا healthy؛ dispatcher/worker liveness فقط. لا تعالج فشل H بتغيير خدمة للجامعة.
 
 ---
 
 ## 2. التثبيت خطوة بخطوة
+
+### 2.0 تثبيت Docker على DB server (بعد G2 فقط)
+
+🔴 **تحذير:** apt وDocker يعدّلان النظام والشبكة. هذه الخطوات خاصة بسيرفر ثبت أن Docker **غير مثبت عليه**؛
+ليست لترقية Docker قائم أو لسيرفر الـbench. المصدر: بحث R3 بتاريخ 2026-10-12،
+[Docker Ubuntu install](https://docs.docker.com/engine/install/ubuntu/)،
+[daemon options](https://docs.docker.com/reference/cli/dockerd/)،
+[Ubuntu needrestart](https://discourse.ubuntu.com/t/needrestart-changes-in-ubuntu-24-04-service-restarts/44671).
+
+1. **قراءة وبوابة توقف:** سجّل `command -v docker` و`dpkg-query -W` للحزم المتعارضة (`docker.io`,
+   `docker-compose`, `docker-compose-v2`, `docker-doc`, `docker-buildx`, `podman-docker`, `containerd`, `runc`)
+   وحالة `needrestart` والشبكات (`ip -4 route`, `ip -6 route`, `ip addr`, `iptables-save`, `ufw status verbose`).
+   سجل غياب Docker في `$BASELINE/docker-preexisting.txt`. وجود package/daemon متعارض أو شبكة عميل تُستخدم
+   يوقف الخطة؛ لا إزالة تلقائية. يجب أن تكون `curl` و`ca-certificates` مثبتتين؛ لا ترقيهما ضمن هذه الخطوة.
+   راجع نسخة needrestart: يلزم إصلاح Noble الموجود من `3.6-8ubuntu3`؛ إن كانت أقدم، توقف لخطة منفصلة.
+2. بعد الموافقة، احفظ أي ملف سنغيّره تحت baseline قبل الكتابة. لا تستبدل `daemon.json` أو repository/drop-in
+   موجودًا: عند وجوده توقف وراجع الدمج في G2. أنشئ وضع list **قبل أي apt install**:
+
+```bash
+sudo install -d -m 0755 /etc/needrestart/conf.d
+printf '%s\n' "\$nrconf{restart} = 'l';" | sudo tee /etc/needrestart/conf.d/99-rag-list-only.conf >/dev/null
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+. /etc/os-release
+printf '%s\n' 'Types: deb' 'URIs: https://download.docker.com/linux/ubuntu' \
+  "Suites: ${UBUNTU_CODENAME:-$VERSION_CODENAME}" 'Components: stable' \
+  "Architectures: $(dpkg --print-architecture)" 'Signed-By: /etc/apt/keyrings/docker.asc' \
+  | sudo tee /etc/apt/sources.list.d/docker.sources >/dev/null
+sudo apt-get update
+apt-cache madison docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+```
+
+3. يسجّل G2 **نسخة محددة لكل حزمة** من المخرجات، ولا يستخدم latest. قبل التثبيت: `apt-get -s` بالأسماء نفسها.
+   المسموح Docker وdependencies جديدة فقط؛ أي removal أو ترقية library/service قائم = توقف. لا `apt upgrade`.
+
+```bash
+DOCKER_VERSION=<approved-exact-version>
+CONTAINERD_VERSION=<approved-exact-version>
+BUILDX_VERSION=<approved-exact-version>
+COMPOSE_VERSION=<approved-exact-version>
+DOCKER_PACKAGES=("docker-ce=$DOCKER_VERSION" "docker-ce-cli=$DOCKER_VERSION"
+  "containerd.io=$CONTAINERD_VERSION" "docker-buildx-plugin=$BUILDX_VERSION"
+  "docker-compose-plugin=$COMPOSE_VERSION")
+sudo apt-get -s install --no-install-recommends "${DOCKER_PACKAGES[@]}"
+```
+
+4. G2 يختار `RAG_DOCKER_POOL` و`RAG_EGRESS_SUBNET` و`RAG_BACKEND_SUBNET` بعد مقارنة **كل** routes والشبكات
+   (ومنها `100.64.0.0/10`): لا overlap بينها أو مع شبكات الجامعة. اكتب إعداد daemon قبل تثبيت الحزم؛
+   `ip-forward-no-drop` يمنع تغيير FORWARD policy إلى DROP؛ لا تعطّل إدارة Docker للـiptables.
+
+```bash
+RAG_DOCKER_POOL=<approved-non-overlapping-cidr>
+sudo install -d -m 0755 /etc/docker
+printf '{"log-driver":"local","live-restore":true,"ip":"127.0.0.1","ip-forward-no-drop":true,"default-address-pools":[{"base":"%s","size":24}]}\n' \
+  "$RAG_DOCKER_POOL" | sudo tee /etc/docker/daemon.json >/dev/null
+sudo install -d -m 0755 /etc/systemd/system/docker.service.d
+printf '%s\n' '[Unit]' 'After=tailscaled.service' 'Wants=tailscaled.service' \
+  | sudo tee /etc/systemd/system/docker.service.d/10-rag-tailscale.conf >/dev/null
+sudo systemctl daemon-reload
+sudo env NEEDRESTART_MODE=l apt-get install --no-install-recommends "${DOCKER_PACKAGES[@]}"
+sudo apt-mark hold docker-ce docker-ce-cli containerd.io docker-compose-plugin docker-buildx-plugin
+sudo dockerd --validate --config-file=/etc/docker/daemon.json
+systemctl is-active docker
+```
+
+Docker قد يبدأ تلقائيًا أثناء apt؛ لذلك إعداداته وneedrestart list mode يسبقان التثبيت. افحص H مباشرة ثم
+`docker version` و`docker compose version`، وحالة hold، وMariaDB ActiveEnterTimestamp مطابق للـbaseline.
+لا restart لـMariaDB أو ufw أو Tailscale؛ لا reboot.
+
+**الرجوع الذي يكتبه G2:** purge مسموح **فقط إذا أثبت baseline أن Docker كان غائبًا**، وكل containers لاحقة تخصنا.
+قبل وجود stack أو بياناتنا: `apt-get -s purge` للحزم الخمس نفسها، ثم unhold وpurge بعد مراجعة النتائج؛
+لا `autoremove` ولا prune ولا حذف `/var/lib/docker`. أعد/أزل فقط ملفاتنا المذكورة أعلاه حسب baseline،
+و`daemon-reload` ثم H. لو ظهر Docker سابق أو عميل آخر يستخدمه، توقف ولا تنفّذ purge.
+
+### 2.0.1 النشر على Tailscale
+
+الخيار الموصى به: `RAG_API_BIND_IP=100.84.70.7`، و`BENCH_IP=100.114.37.110` حسب المصدر الذي شاهده DB server.
+يثبت G2 أن container الـbench نفسه يستطيع الوصول لعنوان API، لا host الـbench فقط. `--api-host` يطابق عنوان
+TLS المستخدم؛ عنوان tailnet الخاص يحتاج CA داخليًا أو اسم DNS بشهادة عامة موثوقة، ويُعتمد اختيار TLS مسبقًا.
+`After=`/`Wants=tailscaled.service` في §2.0 يضبط ترتيب بدء Docker؛ لا يعفي من فحص وجود IP قبل تشغيل API.
+تحقق أيضًا من وصول containers عندنا إلى **HTTPS URL للـbench** (callback/identity/LMS)، بلا SQL.
+أي تغيير لثقة TLS أو routing على الـbench يحتاج موافقة الجامعة في G2.
 
 ### 2.1 المستخدم والمجلدات
 
@@ -94,7 +193,8 @@ df -h / /var/lib/docker; free -g
 sudo useradd --system --create-home --home-dir /opt/rag-assistant --shell /bin/bash ragsvc
 sudo usermod -aG docker ragsvc          # ملاحظة: جروب docker = صلاحيات root على الـhost
 sudo -u ragsvc install -d -m 0750 /opt/rag-assistant/{releases,incoming,config,ops,backups}
-sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets/{files,optional}
+sudo chmod 0750 /opt/rag-assistant
+sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets /opt/rag-assistant/secrets/files /opt/rag-assistant/secrets/optional /opt/rag-assistant/tls-in
 ```
 
 الهيكل:
@@ -126,6 +226,16 @@ dc() { dcr /opt/rag-assistant/current "$@"; }
 env_value() { grep -m1 "^$1=" /opt/rag-assistant/config/.env.production | cut -d= -f2-; }
 # tag image من الـrelease اللي في current (مفيهوش أسرار)
 release_value() { grep -m1 "^$1=" /opt/rag-assistant/current/infrastructure/production/release.env | cut -d= -f2-; }
+library_gate_ready() {
+  local img; img=$(release_value RAG_APP_IMAGE)
+  # من غير release.env = مش متأكدين = وقّف
+  [ -n "$img" ] || { echo 'بوابة المكتبة: مفيش release.env في current: وقّف' >&2; return 1; }
+  docker run --rm --pull never --network none --read-only --entrypoint grep "$img" \
+      -qF 'def require_library_deployment_environment' /app/scr/integrations/library_access.py &&
+    docker run --rm --pull never --network none --read-only --entrypoint grep "$img" \
+      -qF 'require_library_deployment_environment()' /app/scr/integrations/raven_job_service.py ||
+    { echo 'الـrelease ده أقدم من بوابة production للمكتبة (RUNBOOK §0): وقّف' >&2; return 1; }
+}
 ```
 
 ### 2.2 الـrelease (bundle من commit، من غير registry)
@@ -143,13 +253,12 @@ image الـAPI والـgateway لـ`linux/amd64` بـtag ثابت `rag-assistan
 اللي في `compose.yml`**، وبيديهم tag محلي `localhost/rag-assistant-vendor/...` (لأن `docker load` مش بيرجّع الـdigest)،
 وبيتأكد إن الـconfig digest هو اللي الـdigest المثبّت بيشاور عليه. وفي الآخر بيحط كل الـimages في `images.tar` واحد،
 ومعاه `release-manifest.json` (الـcommit، والـimages والـdigests، والـAlembic head، والتاريخ) و`SHA256SUMS`.
-**مفيش push لأي registry، ومفيش deploy** (ق-س). آخر سطر بيطبع `sha256(SHA256SUMS)`: سجّله.
+**مفيش push لأي registry، ومفيش deploy** (ق-س). سطر الـlog `build_release: sha256(SHA256SUMS) = <hex>` بيطبع الرقم: سجّله. آخر سطر stdout هو مسار المجلد.
 
-> **جهاز البناء (اتلقى في بروفة P5):** لو Docker عليه بيستخدم الـcontainerd image store (Docker Desktop/OrbStack)، ممكن الـvendor
-> image يكون موجود بس من غير layers (اتمسحت بعد الـunpack)، فـ`docker save --platform` بيقع بـ`does not provide the specified platform`.
-> السكربت بيرفض ومش بيطلّع bundle ناقص. الحل: جهاز بناء نضيف، أو تحميل الـlayers تاني قبل البناء (مثلًا `docker build --output type=oci`
-> لـ`FROM <الـimage بالـdigest>`). وما تثبّتش الـbundle على **نفس** جهاز البناء من غير ما تشيل الـtags اللي البناء عملها
-> (`docker rmi` للـtag بس)، لأن `install_release.sh` بيرفض tag بيشاور على image تاني (الـindex بتاع البناء مش الـmanifest اللي في الـtar).
+> **جهاز البناء (اتلقى في بروفة P5):** containerd image store قد يحتفظ بـmanifest دون layers، فتفشل
+> `docker save --platform`. إصلاح A1 يجعل السكربت يسحب vendor images للـplatform المطلوب ويتحقق منها قبل الحفظ؛
+> أي فشل يرفض bundle ناقصًا. لا تعديل images يدويًا ولا إزالة tags لتجاوز رفض installer. عند تعارض tags
+> البناء مع الـmanifest المحمّل، استخدم daemon بناء معزولًا أو جهاز بناء منفصلًا، من **نفس commit**.
 
 انقل المجلد كله لـ`/opt/rag-assistant/incoming/` (مثلًا `rsync -a`)، وبعدين **على السيرفر**:
 
@@ -246,7 +355,7 @@ sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password
 | `keyrings/` | مصدر الـkeyrings بتوع سيرفرنا (`api-*.json` و`gateway-inbound.json`)؛ `files/` و`bench/` بيتعملوا منه |
 | `bench/` | اللي الـbench محتاجه بس (§2.4): `bridge-*.json`، و`site-config.json`، و`ca.crt` (لو شهادة الـAPI داخلية بس) |
 | `ca/ca.key` | مفتاح الـCA الداخلي. انقله offline بعد أول تشغيل (§2.4) |
-| `optional/` | فاضي؛ `trace-pseudonym.key` بيتحط هنا لو LangSmith شغّال (§11.4) |
+| `optional/` | فاضي؛ `trace-pseudonym.key` بيتحط هنا لو LangSmith شغّال (§11.7) |
 | `prepare-secrets.json` | الـsite والـhost ونوع شهادة الـAPI (مفيهوش سر)، عشان التشغيل الجاي يرفض لو اتغيّروا من غير `--rotate` |
 
 **Redis من غير password عن قصد:** `redis` و`auth-replay` على شبكة `backend` الـ`internal` بس، ومن غير ولا port
@@ -265,6 +374,10 @@ stat -c '%a %U %n' *.env files/* keyrings/*                       # 600، وما
 
 ### 2.4 الـkeyrings والشهادات
 
+🔴 **بوابة الجامعة:** نقل ملفات bench أو دمج الإعدادات أدناه ينتظر §7/G2 وطريقة النشر المعتمدة.
+الحظر الحالي على قراءة إعدادات الجامعة ما زال قائمًا؛ كود الدمج التالي للبروفة المحلية أو إجراء لاحق معتمد فقط.
+لـPress لا تنسخ إلى filesystem مؤقت؛ المشغّل يحدد التخزين الدائم وطريقة حقن الإعدادات عبر Press أولًا.
+
 - **الـkeyrings (O2 اتقفل):** أداة §2.3 بتعملهم بنفس تقسيمة الـpurposes بتاعة `prepare_service_auth_keyrings.py`،
   مربوطين بـ`--site`، والـkey ids `prod-<purpose>-v<n>`. سيرفرنا بيستخدم `files/api-runtime.json`
   و`files/gateway-inbound.json` بس (`keys-init` بينقلهم للـvolumes، §2.5).
@@ -277,13 +390,29 @@ stat -c '%a %U %n' *.env files/* keyrings/*                       # 600، وما
 ARGS_NB=("${ARGS[@]}" --no-bench)
 ```
 
-  على الـbench، بعد backup الـsite
-  (§7 خطوة 1)، وكمستخدم الـbench:
+  **بعد بوابة §7 فقط**، على الـbench غير المُدار (أو stand-in المحلي) كمستخدم الـbench:
+
+```bash
+install -d -m 0700 /tmp/rag-bench
+```
+
+  ومن جلسة `ragsvc` على DB server، نقل مجموعة bench فقط إلى الوجهة المعتمدة، دون عرض محتواها:
+
+```bash
+scp -p /opt/rag-assistant/secrets/bench/* <bench-user>@<bench-host>:/tmp/rag-bench/
+```
+
+  بعد backup الـsite (§7 خطوة 1)، كمستخدم الـbench:
 
 ```bash
 cd <bench-root>
 install -d -m 0700 sites/<site>/private/service-auth
 install -m 0600 /tmp/rag-bench/bridge-*.json sites/<site>/private/service-auth/
+# شهادة عامة فقط، إن اختير CA الداخلي؛ المسار دائم قبل تنظيف الملفات المؤقتة.
+if [ -f /tmp/rag-bench/ca.crt ]; then
+  install -d -m 0750 config
+  install -m 0644 /tmp/rag-bench/ca.crt config/rag-api-ca.crt
+fi
 # بيدمج القيم في site_config.json من غير ما يطبعها (نفس اللي set-config بيعمله، بس القيم ما بتظهرش في ps)
 ./env/bin/python - sites/<site>/site_config.json /tmp/rag-bench/site-config.json <<'EOF'
 import json, os, sys, tempfile
@@ -315,7 +444,8 @@ shred -u /tmp/rag-bench/*
   فتغيير `--api-host` بعد كده محتاج `--rotate internal-ca` (و`bench/ca.crt` الجديد للـbench).
 - **لو شهادة الـAPI داخلية (O3، البديل):** الـbench لازم يثق في `bench/ca.crt`. `REQUESTS_CA_BUNDLE` بيستبدل
   الـCAs كلها لكل طلبات `requests` في الـbench، فالملف لازم يبقى الـroots العامة + الـCA بتاعنا:
-  `cat "$(./env/bin/python -m certifi)" ca.crt > <bench-root>/config/rag-ca-bundle.pem`، والمتغير بيتحط في environment
+  من `<bench-root>` وبعد التأكد من وجود `config/rag-api-ca.crt` المنسوخ أعلاه:
+  `test -f config/rag-api-ca.crt && (umask 022; cat "$(./env/bin/python -m certifi)" config/rag-api-ca.crt > config/rag-ca-bundle.pem)`، والمتغير بيتحط في environment
   عمليات الـweb والـworkers (supervisor). **ده تعديل على بيئة الـbench نفسها، ومحتاج موافقة صاحب المشروع قبله**؛
   الشهادة العامة مش محتاجاه.
 
@@ -330,10 +460,10 @@ dc() { dcr "$R" "$@"; }                       # مؤقت؛ §2.7 بيرجّعه 
 # .env.production عملته أداة §2.3، و--final رجّع final: ok
 dc config --quiet && echo compose-ok          # بيتأكد من القيم من غير ما يطبع حاجة
 df -h /var/lib/docker                         # لو أقل من 10 GB متاح، وقّف
-dc --profile init up --no-deps keys-init originals-init      # لازم يطبع keys-init-ok ويخرج 0
+dc --profile init run --rm keys-init && dc --profile init run --rm originals-init  # كل واحد يخرج 0
 dc up -d mariadb-rag redis auth-replay qdrant
 dc ps                                                        # الأربعة healthy
-dc up qdrant-init                                            # collections وpayload indexes، create-if-absent؛ لازم يخرج 0
+dc run --rm qdrant-init                                     # collections وindexes؛ exit code لازم 0
 ```
 
 ### 2.6 الـmigration (أول مرة وكل release فيه revision جديدة)
@@ -376,28 +506,24 @@ bash "$R/tools/production/install_release.sh" "$R" --activate
 unset -f dc; source ~/.bashrc          # dc يرجع يشاور على current (§2.1)
 ```
 
-**preflight البوابة (§0):** `library_gate_ready` بيتأكد إن image الـAPI بتاع الـrelease اللي في `current` فيه
+**preflight البوابة (§0، متعرّفة في §2.1):** `library_gate_ready` بيتأكد إن image الـAPI بتاع الـrelease اللي في `current` فيه
 بوابة المكتبة اللي بتقبل `production` (B5). release أقدم منها بيعمل crash-loop للـ`api` والـ`dispatcher`، فـ`dc up -d`
 مش بيتنفّذ. الكود مش على السيرفر، فالفحص بيتعمل جوه الـimage نفسه (من غير network، وread-only).
 ما تشغّلش `dc up -d` لوحده.
 
 ```bash
-library_gate_ready() {
-  local img; img=$(release_value RAG_APP_IMAGE)
-  # من غير release.env = مش متأكدين = وقّف
-  [ -n "$img" ] || { echo 'بوابة المكتبة: مفيش release.env في current: وقّف' >&2; return 1; }
-  docker run --rm --network none --read-only --entrypoint grep "$img" \
-      -qF 'def require_library_deployment_environment' /app/scr/integrations/library_access.py &&
-    docker run --rm --network none --read-only --entrypoint grep "$img" \
-      -qF 'require_library_deployment_environment()' /app/scr/integrations/raven_job_service.py ||
-    { echo 'الـrelease ده أقدم من بوابة production للمكتبة (RUNBOOK §0): وقّف' >&2; return 1; }
-}
+dc up -d gateway                # ينشئ شبكة egress من غير نشر API
+```
+
+الآن §3.0–§3.2: timer 300 ثانية ثم firewall **قبل** فتح الـAPI. بعدها مباشرة:
+
+```bash
 library_gate_ready && dc up -d   # الـlong-running + qdrant-init (الـapi والـdispatcher والـworker بيستنّوه يخلص بـ0)؛ باقي الـone-shots في profiles
 dc ps                   # كله healthy (الـdispatcher والـworker: liveness للـprocess بس)
 curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"   # من السيرفر
 ```
 
-وبعد كده §3 (الفايروول)، و§7 (الـbridge)، و§1.1 (فحص المواقع).
+أكمل §3.3 والتحقق من SSH وH **قبل** إلغاء timer 300 ثانية، ثم §3.4، و§7 في النافذة المعتمدة.
 
 ---
 
@@ -409,10 +535,14 @@ curl -sk -o /dev/null -w '%{http_code}\n' "https://${RAG_API_BIND_IP}:${RAG_API_
 
 ### 3.0 المتغيرات
 
-نفس متغيرات §2.7 (`RAG_API_BIND_IP` و`RAG_API_PORT` و`BENCH_IP`). والـsubnets بتتقري من Docker نفسه، يعني الشبكات
-اللي اتعملت فعلًا، مش القيمة اللي في الملف:
+من **جلسة الأدمن**: أعد تعيين القيم غير السرية المعتمدة في §2.7؛ متغيرات جلسة `ragsvc` لا تنتقل تلقائيًا.
+والـsubnets تتقرأ من Docker نفسه، أي الشبكات التي اتعملت فعلًا:
 
 ```bash
+RAG_API_BIND_IP=<approved-bind-ip>
+RAG_API_PORT=<approved-api-port>
+BENCH_IP=<approved-bench-source-ip>
+BASELINE=/root/rag-baseline-<date>
 RAG_EGRESS_SUBNET=$(docker network inspect rag-assistant-egress --format '{{(index .IPAM.Config 0).Subnet}}')
 RAG_BACKEND_SUBNET=$(docker network inspect rag-assistant-backend --format '{{(index .IPAM.Config 0).Subnet}}')
 : "${RAG_API_BIND_IP:?}" "${RAG_API_PORT:?}" "${BENCH_IP:?}" "${RAG_EGRESS_SUBNET:?}" "${RAG_BACKEND_SUBNET:?}"
@@ -435,19 +565,42 @@ BACKEND_MATCH="-s $RAG_BACKEND_SUBNET -m conntrack --ctstate NEW -j DROP"
 
 ### 3.1 قبل أي تعديل: snapshot + timer رجوع
 
-الـtimer **بيشيل القواعد اللي إحنا ضفناها بس** (`iptables -D`). مفيش `iptables-restore` لـsnapshot كامل: Docker
-وcontainers العملاء ممكن يغيّروا قواعدهم في الـ5 دقايق دول (restart لـcontainer مثلًا)، والـrestore الكامل كان
-هيمسح ده ويقطع مواقعهم. الـsnapshot للمقارنة بس.
+الـtimer يوقف **مشروعنا `rag-assistant` فقط** أولًا، ويتأكد أن كل containers التابعة له متوقفة، ثم يحذف
+قواعدنا الثلاث بنصها (`iptables -D`). إذا stop أو التحقق فشل، **تبقى القواعد** ويُسجل failure؛ لا نخفي الفشل.
+لا نسترجع snapshot كاملًا: Docker وcontainers العملاء قد يغيّروا قواعدهم خلال 300 ثانية؛ الـsnapshot مرجع فقط.
+الـscript التالي root-owned داخل baseline، ويستخدم مسارات Compose صريحة لا functions من جلسة تفاعلية:
 
 ```bash
-ts=$(date +%Y%m%d-%H%M%S); d=/root/rag-fw-$ts
-sudo mkdir -p "$d" && sudo cp -a /etc/ufw "$d/ufw"
-sudo sh -c "iptables-save > $d/iptables.rules; ip6tables-save > $d/ip6tables.rules"   # مرجع، مش للـrestore
-sudo systemd-run --on-active=300 --unit=rag-fw-rollback \
-  /bin/sh -c "iptables -D DOCKER-USER $API_MATCH; iptables -D INPUT $EGRESS_MATCH; iptables -D INPUT $BACKEND_MATCH; true"
+ts=$(date +%Y%m%d-%H%M%S); d="$BASELINE/fw-$ts"
+sudo install -d -m 0700 "$d"
+sudo cp -a /etc/ufw "$d/ufw"
+sudo sh -c "iptables-save > $d/iptables.rules; ip6tables-save > $d/ip6tables.rules"   # مرجع فقط
+sudo tee "$d/rollback.sh" >/dev/null <<EOF
+#!/bin/sh
+set -eu
+fail() { printf '%s\n' "\$1" >&2; logger -t rag-fw-rollback "\$1"; exit 1; }
+if ! docker compose --project-name rag-assistant \
+  --project-directory /opt/rag-assistant/current/infrastructure/production \
+  --env-file /opt/rag-assistant/config/.env.production \
+  --env-file /opt/rag-assistant/current/infrastructure/production/release.env \
+  -f /opt/rag-assistant/current/infrastructure/production/compose.yml stop; then
+  fail 'RAG rollback: stop failed; firewall rules retained'
+fi
+if ! running=\$(docker ps --filter label=com.docker.compose.project=rag-assistant --format '{{.ID}}'); then
+  fail 'RAG rollback: verification failed; firewall rules retained'
+fi
+[ -z "\$running" ] || fail 'RAG rollback: containers still running; firewall rules retained'
+iptables -D DOCKER-USER $API_MATCH || fail 'RAG rollback: API rule removal failed'
+iptables -D INPUT $EGRESS_MATCH || fail 'RAG rollback: egress rule removal failed'
+iptables -D INPUT $BACKEND_MATCH || fail 'RAG rollback: backend rule removal failed'
+EOF
+sudo chown root:root "$d/rollback.sh"
+sudo chmod 0700 "$d/rollback.sh"
+sudo systemd-run --on-active=300 --unit=rag-fw-rollback "$d/rollback.sh"
 ```
 
-(البديل لو `systemd-run` مش متاح: `echo "<نفس الأمر>" | sudo at now + 5 minutes`، والإلغاء بـ`atrm`.)
+الـrollback لا يستخدم `down` ولا يحذف containers أو volumes، ولا يوقف MariaDB الجامعة أو مشروعًا آخر.
+لو `systemd-run` غير متاح، توقف وعدّل G2 قبل أي rule. تحقق من timer ومن root ownership قبل §3.2.
 
 ### 3.2 القواعد
 
@@ -465,45 +618,68 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 - **من سيرفر الـbench** (قبل إلغاء الـtimer، إجباري): `curl -sk -o /dev/null -w '%{http_code}' https://<RAG_API_AUTHORITY>/v1/health/live`
   = 200. (`RAG_API_AUTHORITY` فيه الـport بتاع `RAG_API_PORT`.)
 - من أي جهاز تاني: `curl -sk -m 5 "https://${RAG_API_BIND_IP}:${RAG_API_PORT}/v1/health/live"` لازم يفشل.
-- الـcontainers بتوعنا ما توصلش لـ3306 على الـhost (من الشبكتين):
-
-  ```bash
-  for net in rag-assistant-egress rag-assistant-backend; do
-    gw=$(docker network inspect "$net" --format '{{(index .IPAM.Config 0).Gateway}}')
-    docker run --rm --network "$net" \
-      alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
-      sh -c "nc -z -w 3 $gw 3306 && echo \"$net OPEN\" || echo \"$net blocked\""
-  done                                           # لازم الاتنين blocked
-  ```
+- تحقق من تطابق قواعد INPUT للشبكتين وDOCKER-USER مع §3.0 باستخدام `iptables -C` و`iptables -S`؛
+  **لا تعمل nc/mysql/mariadb-admin أو أي probe لمنفذ قاعدة الجامعة**. هذا فحص سياسة الشبكة، وليس اختبار اتصال DB.
+- من container `api` اختبر HTTPS للـbench فقط: `dc exec api python -c 'import os,urllib.request; print(urllib.request.urlopen(os.environ["RAVEN_BRIDGE_CALLBACK_URL"].split("/api/", 1)[0] + "/login", timeout=10).status)'`.
 - SSH لسه شغّال، و§1.1 زي الـbaseline.
 - بعدها بس: `sudo systemctl stop rag-fw-rollback.timer`.
 
 ### 3.4 تثبيت القاعدة بعد الـreboot
 
-القواعد دي بتتمسح مع الـreboot. بنضيفها لملفات ufw (بعد backup للملفين، ومعاه timer رجوع بيرجّع **الملفين دول
-بس** و`ufw reload`):
-- `/etc/ufw/before.rules`: قبل سطر `COMMIT` في بلوك `*filter`، سطرين
-  `-A ufw-before-input -s <RAG_EGRESS_SUBNET> -m conntrack --ctstate NEW -j DROP` ونفسه لـ`<RAG_BACKEND_SUBNET>`
-  (`ufw-before-input` بيتقيّم قبل قواعد المستخدم، يعني قبل أي `allow`).
-- `/etc/ufw/after.rules`: بلوك `*filter` فيه `:DOCKER-USER - [0:0]` و`-A DOCKER-USER $API_MATCH` (بالقيم مكتوبة) و`COMMIT`.
+**لا تعدّل ملفات ufw ولا تعمل ufw reload.** القواعد يعيدها systemd oneshot بعد Docker، قبل فتح API.
+بعد نجاح §3.3، اكتب السكربت كأدمن؛ المتغيرات هي القيم المعتمدة في §3.0 (ليست أسرارًا)، والـsnapshot مرجع فقط:
 
-وبعدين `sudo ufw reload`، وتكرار §3.3. لو ufw مش `active` (من T0.7): الملفات دي مش هتتطبّق، والتثبيت محتاج
-طريقة تانية تتقرر ساعتها.
+```bash
+sudo install -d -m 0750 /opt/rag-assistant/ops
+sudo tee /opt/rag-assistant/ops/firewall-apply.sh >/dev/null <<EOF
+#!/bin/sh
+set -eu
+iptables -C DOCKER-USER $API_MATCH 2>/dev/null || iptables -I DOCKER-USER $API_MATCH
+iptables -C INPUT $EGRESS_MATCH 2>/dev/null || iptables -I INPUT 1 $EGRESS_MATCH
+iptables -C INPUT $BACKEND_MATCH 2>/dev/null || iptables -I INPUT 1 $BACKEND_MATCH
+EOF
+sudo chmod 0700 /opt/rag-assistant/ops/firewall-apply.sh
+sudo chown root:root /opt/rag-assistant/ops/firewall-apply.sh
+sudo tee /etc/systemd/system/rag-firewall.service >/dev/null <<'EOF'
+[Unit]
+Description=Reapply the approved RAG firewall rules only
+After=docker.service tailscaled.service
+Requires=docker.service
+Wants=tailscaled.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+ExecStart=/opt/rag-assistant/ops/firewall-apply.sh
+RemainAfterExit=yes
+[Install]
+WantedBy=docker.service
+EOF
+sudo systemctl daemon-reload
+sudo systemctl enable --now rag-firewall.service
+sudo systemctl is-active rag-firewall.service
+```
+
+`-C || -I` يمنع ازدواج قواعدنا. لا reboot للاختبار: تحقق من unit dependencies ومن القواعد وH.
+لـrestart Docker مخطط: أوقف API أولًا، أعد تطبيق القواعد وتحقق منها قبل إتاحته. Docker قد يعيد containers تلقائيًا
+قبل اكتمال oneshot. **مانع قبل G2:** يجب اعتماد ضمان ترتيب استعادة firewall قبل نشر API بعد بدء Docker؛
+التوثيق الحالي لا يدّعي أنه أغلق هذه النافذة. لا تعالجها بتعديل معماري من غير قرار المالك والمنسق.
+الرجوع: disable/stop لـ`rag-firewall.service` ثم `iptables -D` للقواعد الثلاث **بنصها المعتمد فقط**،
+وإزالة unit/script الخاصين بنا بعد حفظهما؛ لا تغيير لباقي قواعد النظام. أي تعديل لاحق للقواعد يعيد §3.1–§3.3.
 
 ---
 
 ## 4. ترقية لـrelease جديد
 
-1. §1.1 + backup كامل بـ`backup.sh --stop-writers --label pre-upgrade` (§5.0). انسخه برّه السيرفر قبل ما تكمّل.
-2. bundle جديد بـ`build_release.sh` على جهاز البناء، ونقله، و`install_release.sh` **من غير** `--activate` (§2.2).
-   `current` والـcontainers الشغّالة مابيتأثروش. `R=/opt/rag-assistant/releases/<new-commit>`.
-3. لو الـAlembic head الجديد (`release-manifest.json` → `alembic_head`) مختلف عن اللي في القاعدة: §2.6 بـ`dcr "$R"`
-   مكان `dc` (مثلًا `dcr "$R" --profile migrate run --rm migrate`)، **قبل** التفعيل. الـreadiness بيقبل revision واحدة
-   بس (الـhead)، فالـ`api` القديم بيبقى not-ready من اللحظة دي لحد `up -d`. الـ`qdrant-init` بيضيف الـindexes
-   الجديدة لوحده مع `up -d`.
-4. `bash "$R/tools/production/install_release.sh" "$R" --activate` (الـpreflight بتاع §2.7؛ لو رفض، `current` زي ما هو).
-5. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
-6. **الـimages والـreleases القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن). ممنوع `docker image prune`.
+1. ابنِ bundle جديدًا من commit على جهاز البناء، وانقله، و`install_release.sh` **من غير** `--activate` (§2.2).
+   `current` لا يتغير. `R=/opt/rag-assistant/releases/<new-commit>`؛ افحص H.
+2. `dc stop api dispatcher library-worker` لإغلاق نافذة الكتابة قبل backup وحتى انتهاء migration والتفعيل.
+3. `/opt/rag-assistant/current/tools/production/backup.sh --stop-writers --label pre-upgrade`؛ انسخ backup إلى التخزين
+   المعتمد قبل المتابعة. السكربت يعيد فقط الخدمات التي أوقفها هو؛ تأكد أن writers الثلاثة ما زالوا متوقفين.
+4. قارن head الجديد بالقديم في **قاعدتنا فقط**؛ لو اختلف: `dcr "$R" --profile migrate run --rm migrate`.
+   لا تكرر backup §2.6 ولا تشغل writers بين backup وmigration. قارن head الناتج مع manifest الجديد.
+5. `bash "$R/tools/production/install_release.sh" "$R" --activate`؛ ثم `unset -f dc; source ~/.bashrc`.
+6. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، وH؛ firewall المعتمد يظل موجودًا.
+7. اترك images/releases القديمة ونقطة pre-upgrade للرجوع. لا prune ولا حذف backup المحفوظ.
 
 ---
 
@@ -570,12 +746,37 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 بيتأكد إن كل ملف مطابق لـ`SHA256SUMS` ومفيش ملف زيادة، وإن الـdump كامل، وإن أعداد الصفوف والـAlembic head اللي
 بيطلعوا من الـdump، وقوايم الملفات اللي بتطلع من الأرشيفات، مطابقين للـmanifest.
 
-**الـrestore** في stack فاضي، أو منفصل (سيرفر جديد، أو بعد كارثة). القاعدة من غير جداول، والـcollections مش موجودة أو
-فاضية، والـvolumes من غير ملفات:
+**التحقق الدوري على سيرفر الجامعة = `restore.sh --verify-only` فقط.** لا مشروع Compose ثانٍ هناك:
+أسماء volumes/networks في production compose ثابتة؛ تغيير `-p` لا يعزلها. بروفة restore على الجهاز المحلي فقط،
+بـoverride وأسماء containers/volumes/networks مختلفة فعلًا: `rag-rehearsal-restore-*`، لا أي اسم يبدأ
+`rag-assistant-*` ولا اسم تستخدمه `rag-rehearsal`. مثال الـfixture المنفصل: `test/tools/production/backup-test.compose.yml`.
+قبل أول `up` افحص effective compose بعد تطبيق override: استخرج **حقول name وcontainer_name وأسماء volumes/networks فقط**
+من `docker compose config --format json` داخل pipe إلى parser؛ ممنوع طباعة config أو environment الكامل أو حفظهما في log.
+إن بقي اسم production أو اسم stack الأصل توقف. cleanup يكون بالاسم المحدد للـcontainers والـvolumes التي أنشأتها البروفة
+بعد مطابقتها بالقائمة المسجلة؛ لا cleanup عام ولا `down -v` على production compose.
+restore فعلي/كارثة أو rollback يحتاج اعتماد G2 صريحًا مستقلًا.
+
+**فرع السيرفر الجديد (خطة DR بعد الموافقة، لا ينفّذ كفحص):** قبل §2.3 استرجع أرشيف الأسرار والإعدادات المشفّر
+في §5.4 إلى نفس المسارات والملكية، دون طباعة أو توليد مفاتيح بديلة. ثبّت bundle المطابق للـbackup من غير activate؛
+`R=/opt/rag-assistant/releases/<backup-commit>`. لا `current` حتى تنجح الاستعادة:
+
+```bash
+dc() { dcr "$R" "$@"; }
+dc --profile init run --rm keys-init && dc --profile init run --rm originals-init
+dc up -d mariadb-rag qdrant
+dc up --no-start --no-deps library-worker
+RAG_COMPOSE_FILE="$R/infrastructure/production/compose.yml" "$R/tools/production/restore.sh" /opt/rag-assistant/backups/<ts>
+bash "$R/tools/production/install_release.sh" "$R" --activate
+unset -f dc; source ~/.bashrc
+```
+
+تطابق counts وhead شرط قبل التفعيل. بعده خطوات «بعد الـrestore» أدناه، وgateway ثم firewall قبل إتاحة API.
+
+**فرع stack فاضي موجود بالفعل** (محلي، أو DR مُعتمد): القاعدة بلا جداول والـcollections غائبة/فارغة والـvolumes فارغة:
 
 ```bash
 dc up -d mariadb-rag qdrant                         # الـdata stores بس، من غير api/dispatcher/library-worker
-dc --profile init up --no-deps keys-init originals-init   # الأسرار، وvolume الملفات الأصلية بالملكية الصح (§2.5)
+dc --profile init run --rm keys-init && dc --profile init run --rm originals-init  # exit codes فعلية
 dc up --no-start --no-deps library-worker                 # بيعمل volume تقارير المزامنة من غير ما يشغّل حاجة
 /opt/rag-assistant/current/tools/production/restore.sh /opt/rag-assistant/backups/<ts>
 ```
@@ -692,6 +893,9 @@ ls -1d /opt/rag-assistant/backups/2*Z | tail -n 1      # آخر backup كامل:
 
 ### 5.1 MariaDB بتاعتنا (يدوي، احتياطي)
 
+`mariadb-rag.sql.gz` هنا **ليس بصيغة restore.sh**: الاسم مختلف و`--databases` يكتب CREATE DATABASE/USE.
+يستعاد بالأمر اليدوي المقابل فقط، على قاعدتنا وبالموافقة المذكورة في §5.0؛ لا يُمرر للسكربت.
+
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); b=/opt/rag-assistant/backups/$ts; mkdir -p -m 0700 "$b"
 dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb-dump -uroot \
@@ -723,8 +927,8 @@ EOF
 ده بيعمل full snapshot في volume `rag-assistant-qdrant-snapshots`. انسخه للـbackup:
 
 ```bash
-docker run --rm -v rag-assistant-qdrant-snapshots:/s:ro -v "$b":/out \
-  alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
+docker run --rm --pull never -v rag-assistant-qdrant-snapshots:/s:ro -v "$b":/out \
+  "$(release_value RAG_ALPINE_IMAGE)" \
   sh -c 'cp /s/*.snapshot /out/'
 ```
 
@@ -735,12 +939,12 @@ docker run --rm -v rag-assistant-qdrant-snapshots:/s:ro -v "$b":/out \
 ### 5.3 الملفات الأصلية (يدوي، احتياطي)
 
 ```bash
-docker run --rm -v rag-assistant-library-originals:/o:ro -v "$b":/out \
-  alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc \
+docker run --rm --pull never -v rag-assistant-library-originals:/o:ro -v "$b":/out \
+  "$(release_value RAG_ALPINE_IMAGE)" \
   tar -C /o -czf /out/library-originals.tar.gz .
 ```
 
-Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وبعدين `dc --profile init up originals-init` عشان الملكية.
+Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وبعدين `dc --profile init run --rm originals-init` عشان الملكية.
 
 ### 5.4 الأسرار والإعدادات
 
@@ -754,15 +958,18 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 الـrelease القديم لسه متثبّت في `releases/<old-commit>` ومعاه `release.env` بتاعه (tags الـimages القديمة)، والـimages
 لسه موجودة (IDs في `ops/image-ids.txt`، وآخر تفعيل في `ops/activations.log`). فمفيش حاجة تتعدّل في `.env.production`.
 
-1. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
-   revision واحدة بس). ساعتها: `dc stop api dispatcher library-worker`، وrestore لـMariaDB من backup ما قبل
-   الـmigration: `restore.sh --only mariadb --replace-database <backup>` (§5.0؛ أو يدوي §5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
-   بعدها نفس خطوات «بعد الـrestore» في §5.0 (المزامنة مع الـLMS قبل ما الطلاب يدخلوا، والملفات الخاصة اللي اتمسحت بعد الـbackup).
-2. `O=/opt/rag-assistant/releases/<old-commit>`، وبعدين `bash "$O/tools/production/install_release.sh" "$O" --activate`.
-   نفس الـpreflight بتاع §2.7: بيتأكد من الـchecksums بتاعة الـrelease المتثبّت (`INSTALLED.sha256`)، ومن الـimages،
-   ومن البوابة، وإن القاعدة على الـAlembic head بتاع الـrelease القديم (يعني الخطوة 1 اتعملت لو كانت لازمة).
-   لو رفض، `current` زي ما هو.
-3. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
+🔴 **تحذير:** الرجوع الفعلي يستبدل حالة **قاعدتنا وQdrant معًا** بنقطة pre-upgrade، ولا يمس قاعدة الجامعة.
+على السيرفر لا ينفّذ إلا كخطة rollback معتمدة ضمن G2؛ بروفة هذا السيناريو كاملة محليًا في Phase B.
+
+1. `dc stop api dispatcher library-worker`؛ لا writers أثناء الاستعادة/التفعيل.
+2. `/opt/rag-assistant/current/tools/production/restore.sh --only mariadb,qdrant --replace-database --replace-collections <pre-upgrade>`.
+   يلزم المخزنان معًا حتى إن لم تتغير schema: قد يكون release الجديد حذف نقاط نسخ قديمة من Qdrant.
+3. `O=/opt/rag-assistant/releases/<old-commit>`، ثم `bash "$O/tools/production/install_release.sh" "$O" --activate`.
+   تحقق counts/head يسبق التفعيل، والـinstaller يفحص head القديم. لو رفض لا تتجاوز الفحص.
+4. `unset -f dc; source ~/.bashrc`؛ **لا migrate أثناء الرجوع** ولا تشغيل خطوة §5.0 «بعد الـrestore» رقم 1.
+5. نفّذ §5.0 «بعد الـrestore» الخطوتين 2 و3 فقط: **المزامنة مع الـLMS** قبل الطلاب، ومعالجة الملفات الخاصة
+   التي حُذفت بعد backup (قد عادت). إن لزم GPU تأكد من موافقته وحدوده أولًا؛ لا تفتح قبل قرار المالك عند تعذر المزامنة.
+6. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، وH.
 
 **إيقاف كامل بأمان (من غير مسح أي data):** `dc down` (من غير `-v`؛ الـvolumes بتفضل). **ممنوع `dc down -v`.**
 
@@ -773,20 +980,30 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 الـbridge app مستقل (`raven_chat_bridge`، تحت `infrastructure/frappe_raven_chat_bridge/`)، والجامعة موافقة عليه.
 **مفيش patches على Raven في الـMVP.**
 
+**بوابة Press قبل أي أمر أدناه:** الـbench الجامعي داخل Docker وقد يديره Frappe Press. قبل G2 نتحقق قراءة فقط
+من service/user الخاص بالـagent وlabels محددة للـcontainer ومالك النشر، من دون environment dump أو ملفات site config.
+المالك يحدد مشغّل Press. إن كان Press يديره، هذه الأوامر اليدوية **مقفولة**: app والـwheel والـworker وإعدادات TLS
+تدخل في bench group/image والتخزين الدائم عبر مسار Press الذي يعتمده المشغّل؛ `get-app` داخل container قد يضيع عند rebuild.
+لا نستنتج طريقة Press ولا ننفّذها الآن. الأوامر التالية للـstand-in المحلي، أو bench تأكد أنه غير مُدار مع موافقة G2
+ونافذة الجامعة. تشمل البوابة §2.4 و§11.1 وأي `set-config` أو restart.
+
+
 1. **backup للـsite قبل أي حاجة:**
    `bench --site <site> backup --with-files`، واتأكد إن الملفات اتعملت في `sites/<site>/private/backups/`.
 2. الـdependency بتاعة التوقيع: `bench pip install <raven_service_auth wheel>` (من `tools/dev/build_raven_offline_wheels.sh`).
 3. `bench get-app <repo-url-or-path-of-the-bridge-app>` (أو `pip install -e apps/raven_chat_bridge` + سطر في `sites/apps.txt` زي `bootstrap.sh`).
-4. الإعدادات في `site_config.json` (`bench --site <site> set-config ...`، القايمة كاملة في `docs/env-contract.md` §8):
-   `raven_chat_bridge_enabled true` (بـ`set-config --parse`، عشان إشعارات الـLMS بتشترط JSON `true`، §11.1)، و`raven_chat_service_url https://<RAG_API_AUTHORITY>`،
-   و`raven_chat_service_token` و`raven_chat_callback_token` (نفس قيم `app.env`)، و`raven_service_auth_mode signed`،
-   و`raven_service_auth_environment production`، و`raven_service_auth_api_authority <RAG_API_AUTHORITY>`،
-   و`raven_service_auth_bridge_authority <host الـbench>`، و`raven_service_auth_replay_redis_url` (Redis **مخصّص**
-   على الـbench للـreplay، مش Redis الـcache)، وملفات الـkeyrings `bridge-*.json` (مسارات مطلقة، `0600`، برّه الـsite).
-   **ممنوع** `raven_service_auth_allow_insecure_same_host_http`.
+4. طبّق merge §2.4 المعتمد دون عرض القيم: كل tokens والـauthorities والـkeyrings اتضبطت هناك.
+   **لا تمرر tokens بـ`set-config`** حتى لا تظهر في `ps` أو history. هنا فقط:
+   `bench --site <site> set-config --parse raven_chat_bridge_enabled true`، وإعداد
+   `raven_service_auth_replay_redis_url` غير السري (Redis مخصص للـreplay، لا cache)، والـprincipal في §11.1.
+   **ممنوع** `raven_service_auth_allow_insecure_same_host_http`. لا تقرأ إعدادات الجامعة للتحقق؛ استخدم فحص round-trip المعتمد.
+
 5. `bench --site <site> install-app raven_chat_bridge`.
 6. worker للـqueue `ai_chat`: `infrastructure/frappe_raven_chat_bridge/deploy/ai_chat_worker.conf` في supervisor،
-   و`supervisorctl reread && supervisorctl update` (بيضيف برنامج جديد بس، من غير restart للباقي).
+   شغّل `supervisorctl reread` للمراجعة فقط؛ إن ظهر أي تغيير خارج برنامجنا **توقف** ولا تطبّق تحديثًا.
+   بعدها `supervisorctl update frappe-raven-ai-chat-worker` فقط (الاسم من `[program:frappe-raven-ai-chat-worker]`
+   في ملف الـworker). لا `supervisorctl update` بلا اسم لأنه قد يعيد تشغيل خدمات جامعة أخرى.
+7. بعد كل إعدادات `set-config` والـmerge: `bench restart` في النافذة المعتمدة فقط، ثم round-trip موقع وH على السيرفرين.
 
 **أثره على الـbench (عشان يبقى معروف ومكتوب):**
 - custom fields على DocTypes بتاعة Raven (`after_install`/`after_migrate` في `provisioning.py`)، يعني جداول الـsite
@@ -796,8 +1013,9 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 - زرار المساعد في صفحات الـLMS (`after_request`).
 - worker جديد على الـqueue `ai_chat`.
 
-**الرجوع:** `bench --site <site> uninstall-app raven_chat_bridge` (بيسأل ويعمل backup)، أو restore للـbackup اللي
-في الخطوة 1، وشيل برنامج الـsupervisor.
+**الرجوع:** `uninstall-app` في Frappe 16 **لا يزيل** Custom Fields أو الأعمدة الثمانية أو البوت.
+الرجوع الكامل يحتاج backup الخطوة 1 وطريقة restore يعتمدها مشغّل الجامعة/Press؛ لا SQL مباشر منا.
+إزالة worker أو uninstall/restart ليست قراءة: لا تنفّذ خارج G2 والنافذة المعتمدة.
 
 ---
 
@@ -805,7 +1023,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 
 القاعدة: **المفتاح الجديد يتضاف الأول، وبعدين الاستخدام يتحوّل، وبعدين القديم يتشال.** التدوير بنفس أداة §2.3
 بنفس `ARGS` + `--rotate <مجموعة>` (ممكن كذا مجموعة بفاصلة)، والأداة بتغيّر المجموعة دي بس وبتسيب الباقي `kept`.
-وبعد كل تغيير في `files/`: `dc --profile init up --no-deps keys-init`، وبعدين restart للخدمة اللي بتستخدمه.
+وبعد كل تغيير في `files/`: `dc --profile init run --rm keys-init`، وبعدين restart للخدمة اللي بتستخدمه.
 التدويرات اللي بتغيّر حاجة على الـbench (`service-auth`، و`chat-service-token`، و`callback-token`، و`internal-ca`،
 و`api-tls`) بترفض مع `--no-bench`: شغّلها من غيره، وانقل `bench/` تاني (§2.4).
 
@@ -826,8 +1044,8 @@ python3 "$P" "${ARGS[@]}" --rotate service-auth --retire-after-hours 24  # بي�
 | Qdrant API key | `--rotate qdrant-api-key` (`qdrant.env` و`app.env` بنفس القيمة)، و`dc up -d qdrant api dispatcher library-worker` |
 | اسم `RAG_DB_USER`/`RAG_DB_NAME` | الأداة بترفض تغييرهم بعد ما `DATABASE_URL` يتبني (MariaDB بيعمل اليوزر والقاعدة في أول تشغيل بس). التغيير يدوي: `CREATE USER`/`CREATE DATABASE` و`GRANT` جوه `mariadb-rag`، وبعدين `DATABASE_URL` في `app.env` والقيمتين في `.env.production` بنفس الأسماء |
 | كلمة سر `<RAG_DB_USER>` في MariaDB | **مش بالأداة** (لازم `ALTER USER` جوه القاعدة الشغّالة الأول): `ALTER USER '<RAG_DB_USER>'@'%' IDENTIFIED BY ...` من جوه `mariadb-rag` (من الملف، من غير عرض)، وبعدين `DATABASE_URL` في `app.env` و`files/mariadb-app-password` (الملف ده ملك UID 999 من §2.3، فتعديله بـ`sudo`، ومن غير ما القيمة تظهر)، وrestart للتطبيق |
-| `MODAL_PROXY_TOKEN` والـURLs | من Modal / `prepare2` على جهاز الإدارة (§9)، و`"${ARGS_NB[@]}" --import-env <الملفين> --rotate modal`، و`dc up -d gateway` |
-| شهادات TLS | الـgateway: `--rotate gateway-tls` قبل انتهاء الـ397 يوم. الـAPI الداخلية: `--rotate api-tls` (ولو `--api-host` اتغيّر لازم). الاتنين محتاجين `ca/ca.key` يرجع من الـoffline الأول. الـCA نفسه: `--rotate internal-ca` (بيطلّع شهادتين جديدتين و`bench/ca.crt` جديد للـbench). شهادة عامة جديدة: `--api-cert ... --api-key ... --rotate api-tls`. بعدها `keys-init` و`dc up -d api gateway` |
+| `MODAL_PROXY_TOKEN` والـURLs | من Modal / `prepare2` على جهاز الإدارة (§9)، و`python3 "$P" "${ARGS_NB[@]}" --import-env <الملفين> --rotate modal`، و`dc up -d gateway` |
+| شهادات TLS | الـgateway: `--rotate gateway-tls` قبل انتهاء الـ397 يوم. الـAPI الداخلية: `--rotate api-tls` (ولو `--api-host` اتغيّر لازم). الاتنين محتاجين `ca/ca.key` يرجع من الـoffline الأول. الـCA نفسه: `--rotate internal-ca` (بيطلّع شهادتين جديدتين و`bench/ca.crt` جديد للـbench). شهادة عامة جديدة: `--api-cert ... --api-key ... --rotate api-tls`. بعدها `keys-init` و`dc restart gateway api dispatcher library-worker`؛ محتوى volume يتغير دون تغيير compose hash، فلا يكفي `up -d` لإعادة تحميل TLS |
 | `LANGSMITH_API_KEY` | من LangSmith، و`langsmith.env`، و`dc up -d api dispatcher library-worker` |
 
 ## 9. إيقاف Modal في الطوارئ (الفلوس)
@@ -942,6 +1160,8 @@ dc exec library-worker python -m tools.lms_sync plan          # قراءة بس 
 dc exec library-worker python -m tools.lms_sync run --yes     # بيحط job مزامنة كاملة دلوقتي (بيصرف GPU عن طريق الـworker)
 dc exec library-worker python -m tools.lms_sync status        # الـjob الحالي وآخر job خلص، والموارد حسب الحالة
 dc exec library-worker python -m tools.lms_sync report        # الصفحات المقبولة والمتسابة لكل مورد + ملف عينات 0600
+# بعد تصحيح سبب رفض الاستخراج ومراجعة التقرير وموافقة GPU:
+dc exec library-worker python -m tools.lms_sync run --retry-needs-review --yes
 ```
 
 - التقارير بتتكتب في `RAVEN_LMS_SYNC_REPORT_DIR` = `/var/lib/raven-lms-sync` (volume `rag-assistant-lms-sync-reports`،
@@ -968,13 +1188,16 @@ dc exec library-worker python -m tools.lms_sync report        # الصفحات �
 ### 11.5 الإيقاف
 
 ```bash
+grep -q '^RAG_LMS_SYNC_ENABLED=' /opt/rag-assistant/config/.env.production \
+  || echo 'RAG_LMS_SYNC_ENABLED=false' >> /opt/rag-assistant/config/.env.production
 sed -i 's/^RAG_LMS_SYNC_ENABLED=.*/RAG_LMS_SYNC_ENABLED=false/' /opt/rag-assistant/config/.env.production
+grep -q '^RAG_LMS_SYNC_ENABLED=false$' /opt/rag-assistant/config/.env.production
 dc config --quiet && library_gate_ready && dc up -d api library-worker
 ```
 
 بعدها الـworker بيبطّل ياخد مزامنات وما بيحطش مزامنات دورية، والـAPI بيرفض الإشعارات صراحةً (مش بيقبل شغل
 محدش هيعمله). الـchat والمكتبة بيكمّلوا عادي، واللي اتعمله index قبل كده بيفضل موجود (الإيقاف مش بيمسح حاجة).
-عشان توقف الإشعارات من ناحية الـbench كمان: `bench --site <site> set-config raven_chat_bridge_lms_sync_principal ''`.
+تغيير الـbench لإيقاف الإشعارات يحتاج §7/G2 ثم `bench restart`؛ إيقاف API/worker أعلاه لا يغير الجامعة.
 الرجوع: نفس 11.2 بـ`true`.
 
 ### 11.6 الرفع اليدوي (احتياطي، مقفول افتراضيًا)
@@ -1010,6 +1233,36 @@ dc config --quiet && library_gate_ready && dc up -d api
 أي قيمة غير `true`/`false`
 بتخلّي الـAPI يرفض يقوم (مش بيفتح ولا بيقفل في السكوت). الأحسن دايمًا إن الملف يتضاف على الـLMS نفسه والمزامنة
 تجيبه.
+
+### 11.7 إعداد LangSmith (قبل تشغيل التتبع)
+
+التتبع الكامل approved؛ القيم يدخلها صاحب المفتاح مباشرة على السيرفر دون عرض في chat/log/history.
+`prepare_secrets.py` لا ينشئ الملف أو pseudonym key. من جلسة `ragsvc`:
+
+```bash
+cd /opt/rag-assistant/secrets
+if [ ! -e langsmith.env ]; then install -m 0600 /dev/null langsmith.env; fi
+if [ ! -e optional/trace-pseudonym.key ]; then
+  (umask 077; openssl rand -hex 32 > optional/trace-pseudonym.key)
+fi
+chmod 0600 langsmith.env optional/trace-pseudonym.key
+```
+
+املأ أسماء `secrets.example/langsmith.env.example` (من release) بقيمها دون نسخها لأي مكان آخر؛
+`RAG_TRACE_PSEUDONYM_KEY_FILE=/run/rag-secrets/trace-pseudonym.key`، والمفتاح 32 bytes على الأقل.
+لا تعيّن `LANGSMITH_TRACING*` أو `LANGCHAIN_TRACING*` في env أو الجلسة: الخدمات ترفضهما. تحقّق من **الأسماء فقط**:
+
+```bash
+if grep -Eq '^(LANGSMITH_TRACING|LANGCHAIN_TRACING)[A-Z0-9_]*=' langsmith.env app.env; then
+  echo 'tracing auto-instrumentation variable present: stop' >&2
+  exit 1
+fi
+dc --profile init run --rm keys-init
+library_gate_ready && dc up -d api dispatcher library-worker
+```
+
+التأكد في LangSmith من أسماء runs وحالاتها فقط: `library_lms_sync_job`, `library_ingestion_job`, `rag_answer_job`.
+لا تنقل نصوص الطلاب أو المفاتيح إلى السجل التشغيلي. تدوير pseudonym key يغيّر ربط الهوية بين traces ويحتاج قرارًا مستقلًا.
 
 ## 12. سؤال واقف (`uncertain`): `tools/chat_jobs`
 
