@@ -9,7 +9,11 @@ both and owns no behaviour of its own.
 
 * ``build_lms_sync`` -- for the worker process: reads ``LmsSyncSettings``
   strictly (``RAVEN_LMS_SYNC_ENABLED``, default ``false``;
-  ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``, default 3600), builds one
+  ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``, default 3600), refuses to start when
+  the sync is on and ``RAVEN_LMS_SYNC_PRINCIPAL`` is missing or malformed
+  (production turns the sync on by default since 2026-10-13, so an unset
+  principal must be a loud startup error, never a sync that silently does
+  nothing), builds one
   ``FrappeLmsReader`` from ``LmsReaderSettings.from_environment()`` and hands
   it, with the reader's transient error type, to ``LmsSyncService``.  Disabled,
   it builds nothing and reads no reader setting.
@@ -29,9 +33,11 @@ both and owns no behaviour of its own.
 """
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import Callable, Mapping
 
+from scr.integrations.lms_contract import validate_lms_sync_principal
 from scr.integrations.lms_reader import FrappeLmsReader, LmsReaderSettings, LmsReaderUnavailable
 from scr.stores.library import worker as library_worker
 from scr.stores.library.lms_sync import LmsSyncJobRequester, LmsSyncService, LmsSyncSettings
@@ -52,6 +58,15 @@ def build_lms_sync(
     settings = LmsSyncSettings.from_environment(environ)
     if not settings.enabled:
         return None
+    source = os.environ if environ is None else environ
+    try:
+        validate_lms_sync_principal((source.get("RAVEN_LMS_SYNC_PRINCIPAL") or "").strip())
+    except ValueError:
+        # The value is never echoed: only the variable and what it must be.
+        raise RuntimeError(
+            "RAVEN_LMS_SYNC_ENABLED=true requires RAVEN_LMS_SYNC_PRINCIPAL: <label>@service.invalid, "
+            "equal to the bench's raven_chat_bridge_lms_sync_principal (or set RAVEN_LMS_SYNC_ENABLED=false)"
+        ) from None
     reader = reader_factory() if reader_factory is not None else FrappeLmsReader(LmsReaderSettings.from_environment())
     service = LmsSyncService(
         reader=reader,  # type: ignore[arg-type]

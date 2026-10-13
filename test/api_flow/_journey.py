@@ -83,6 +83,9 @@ class JourneyContext:
     runtime: h.Runtime
     ids: dict[str, Any] = field(default_factory=dict)
     observations: list[str] = field(default_factory=list)
+    #: M13 (2026-10-13): whether this app was started with manual uploads open
+    #: (``RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED``; the code default is open).
+    manual_uploads: bool = True
 
     @property
     def library(self) -> bool:
@@ -209,6 +212,18 @@ def library_off(ctx: JourneyContext, response: httpx.Response) -> None:
     refused(ctx, response, 503, detail="library_not_configured")
 
 
+def manual_upload_off(ctx: JourneyContext, response: httpx.Response) -> None:
+    """A manual upload while the fallback is closed (M13, 2026-10-13).
+
+    ``ManualUploadGateMiddleware`` answers after the signed gate verified the
+    request and before FastAPI decodes its body or any identity is resolved,
+    in every runtime: one canonical 503 ``manual_upload_disabled``.  The LMS
+    sync is the primary source and never comes through these routes.
+    """
+
+    refused(ctx, response, 503, detail="manual_upload_disabled")
+
+
 def bootstrap(ctx: JourneyContext) -> None:
     """Build the Raven side of the world: two students, two DM channels."""
 
@@ -266,6 +281,9 @@ def submit_document(ctx: JourneyContext) -> None:
     # mounted the refusal is the missing runtime, never validation.
     response = upload(ctx, path="/v1/data/documents", purpose=LIB, owner=h.STUDENT_A, fields=fields,
                       filename="cardiology-notes.txt", content=PRIVATE_A_TEXT.encode())
+    if not ctx.manual_uploads:
+        manual_upload_off(ctx, response)
+        return
     if not ctx.library:
         library_off(ctx, response)
         return
@@ -393,6 +411,9 @@ def admin_submit_resource(ctx: JourneyContext) -> None:
               "idempotency_key": key("public")}
     response = upload(ctx, path="/v1/admin/academic-resources", purpose=LIB_ADMIN, owner=h.MODERATOR, fields=fields,
                       filename="guideline.txt", content=PUBLIC_TEXT.encode())
+    if not ctx.manual_uploads:
+        manual_upload_off(ctx, response)
+        return
     if not ctx.library:
         library_off(ctx, response)
         return
@@ -452,6 +473,9 @@ def admin_publication(ctx: JourneyContext) -> None:
 
 @step("POST", "/v1/admin/academic-resources/{resource_id}/reindex")
 def admin_reindex(ctx: JourneyContext) -> None:
+    if not ctx.manual_uploads:
+        manual_upload_off(ctx, moderator(ctx, "POST", f"/v1/admin/academic-resources/{uuid4()}/reindex"))
+        return
     if not ctx.library:
         library_off(ctx, moderator(ctx, "POST", f"/v1/admin/academic-resources/{uuid4()}/reindex"))
         return
@@ -503,6 +527,9 @@ def admin_submit_web(ctx: JourneyContext) -> None:
     payload = {"course_ref": h.COURSE_REF, "chapter_ref": h.CHAPTER, "title": "Society guideline (web)",
                "url": "https://guideline.api-flow.test/hf", "idempotency_key": key("public-web")}
     response = moderator(ctx, "POST", "/v1/admin/academic-resources/web", json_body=payload)
+    if not ctx.manual_uploads:
+        manual_upload_off(ctx, response)
+        return
     if not ctx.library:
         library_off(ctx, response)
         return

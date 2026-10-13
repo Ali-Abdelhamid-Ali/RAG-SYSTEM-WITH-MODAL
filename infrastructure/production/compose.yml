@@ -139,15 +139,20 @@ x-app-environment: &app-environment
   # set once here so the two can never disagree: the API installs the notice
   # requester (POST /v1/admin/lms-sync/notify) only when it is "true", and the
   # worker (scr.integrations.lms_sync_app) claims lms_sync jobs and queues the
-  # periodic reconciliation only when it is "true".  Off unless
-  # RAG_LMS_SYNC_ENABLED says otherwise.  The principal is an identifier, not
+  # periodic reconciliation only when it is "true".  ON by default: the LMS
+  # sync is the library's primary source (the owner's decision, 2026-10-13,
+  # «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»); RAG_LMS_SYNC_ENABLED=false
+  # turns it off.  With it on and RAG_LMS_SYNC_PRINCIPAL unset or malformed the
+  # worker refuses to start, naming the variable (fail-closed, never a sync
+  # that silently does nothing).  The principal is an identifier, not
   # a secret: it must equal the bench's raven_chat_bridge_lms_sync_principal
   # (<label>@service.invalid).  The API compares every notice's signed owner
   # claim with it (503 lms_sync_not_configured without it); the worker signs
   # every LMS read with it, through the same native-read keyring, bridge URL
   # and RAVEN_BRIDGE_CALLBACK_TOKEN (app.env) as the other bridge calls, and
-  # refuses to start when the switch is on and the principal is malformed.
-  RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-false}
+  # refuses to start when the switch is on and the principal is missing or
+  # malformed.
+  RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-true}
   RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}
   RAVEN_LMS_SYNC_PRINCIPAL: ${RAG_LMS_SYNC_PRINCIPAL:-}
 
@@ -186,6 +191,13 @@ services:
       <<: *app-environment
       RAG_RUN_MODE: api
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      # Manual uploads are the fallback, CLOSED by default (2026-10-13): the
+      # moderator's academic upload, web resource and reindex, and a
+      # student's private upload answer 503 manual_upload_disabled after the
+      # signature check and before the body is decoded.  Reading,
+      # publication and deletion stay open; the LMS sync stages inside the
+      # worker and is not affected.  RUNBOOK.md §11.6 opens it temporarily.
+      RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED: ${RAG_LIBRARY_MANUAL_UPLOAD_ENABLED:-false}
     env_file: *app-env-files
     # The only published port: one explicit host address (never 0.0.0.0),
     # and the host firewall admits the bench server only (RUNBOOK.md §3).

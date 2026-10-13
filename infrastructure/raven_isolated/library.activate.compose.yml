@@ -60,6 +60,10 @@ services:
       # time.  The worker later consumes that durable value; it must not infer
       # a profile from its own environment.  New uploads are indexed hybrid.
       RAVEN_LIBRARY_INGEST_INDEX_PROFILE: ${RAVEN_LIBRARY_INGEST_INDEX_PROFILE:-hybrid-v1}
+      # Manual uploads stay open here by default (local trials and tests);
+      # production closes them by default because the LMS sync is the
+      # primary source (infrastructure/production/compose.yml, 2026-10-13).
+      RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED: ${RAVEN_ISOLATED_LIBRARY_MANUAL_UPLOAD_ENABLED:-true}
       # Identity for the library path is resolved over one signed HTTP call to
       # the bridge; nothing here reads Frappe's database.  The URL is
       # validated at startup -- it must be exactly the whitelisted method

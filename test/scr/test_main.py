@@ -1681,3 +1681,59 @@ def test_the_lifespan_installs_the_readiness_probe_after_composition(monkeypatch
 
     asyncio.run(run())
     assert order == ["library:probe_installed=False", "serving:probe_installed=True"]
+
+
+# --- M13 (2026-10-13): the manual-upload fallback gate ----------------------
+
+
+def test_the_manual_upload_gate_runs_inside_the_signed_gate() -> None:
+    """Starlette's first ``user_middleware`` entry is the outermost wrapper.
+
+    The gate must sit *inside* the signed gate (a request reaches it only
+    after its signature was verified) and outside FastAPI's body decoding.
+    """
+
+    from scr.integrations.library_api import ManualUploadGateMiddleware
+
+    app = create_app()
+    assert [entry.cls for entry in app.user_middleware] == [
+        main.RequestObservabilityMiddleware,
+        main.SignedServiceAuthMiddleware,
+        ManualUploadGateMiddleware,
+    ]
+
+
+def test_the_manual_upload_gate_closes_exactly_the_operations_that_stage_or_reindex_by_hand() -> None:
+    """Set equality over the rendered schema: every staging route, nothing that reads or manages."""
+
+    from scr.integrations.library_api import MANUAL_UPLOAD_OPERATIONS, is_manual_upload_request
+
+    schema = _native_app_schema(library=True)
+    operations = {
+        (method.upper(), path)
+        for path, item in schema["paths"].items()
+        for method in item
+        if method in {"get", "post", "put", "patch", "delete"}
+    }
+    _assert_the_scan_matched_something(operations, minimum=30)
+    gated = {(method, path) for method, path in operations if is_manual_upload_request(method, _concrete_path(path))}
+    assert gated == MANUAL_UPLOAD_OPERATIONS
+    assert MANUAL_UPLOAD_OPERATIONS == {
+        ("POST", "/v1/data/documents"),
+        ("POST", "/v1/admin/academic-resources"),
+        ("POST", "/v1/admin/academic-resources/web"),
+        ("POST", "/v1/admin/academic-resources/{resource_id}/reindex"),
+    }
+    # The LMS change notice is how the sync is driven over HTTP; it is never gated.
+    assert ("POST", "/v1/admin/lms-sync/notify") in operations - gated
+
+
+def test_a_malformed_manual_upload_switch_refuses_api_startup(monkeypatch) -> None:
+    """The lifespan parses the switch strictly; a typo must not silently open or close uploads."""
+
+    from scr.shared.env_flags import library_manual_upload_enabled_from_environment
+
+    monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", "off")
+    with pytest.raises(RuntimeError, match="RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED must be true or false"):
+        library_manual_upload_enabled_from_environment()
+    assert main.library_manual_upload_enabled_from_environment is library_manual_upload_enabled_from_environment

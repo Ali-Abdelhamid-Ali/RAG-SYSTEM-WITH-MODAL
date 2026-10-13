@@ -38,12 +38,16 @@ def test_a_disabled_sync_builds_nothing_and_reads_no_reader_setting() -> None:
     assert result is None and built == []
 
 
+PRINCIPAL = "rag-lms-sync@service.invalid"
+
+
 def test_an_enabled_sync_binds_the_reader_and_its_transient_error() -> None:
     reader = _Reader()
 
     result = app_module.build_lms_sync(
         session_factory=lambda: None, originals=SimpleNamespace(),
-        environ={"RAVEN_LMS_SYNC_ENABLED": "true", "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "1800"},
+        environ={"RAVEN_LMS_SYNC_ENABLED": "true", "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "1800",
+                 "RAVEN_LMS_SYNC_PRINCIPAL": PRINCIPAL},
         reader_factory=lambda: reader,
     )
 
@@ -115,3 +119,45 @@ def test_the_run_mode_starts_the_ordinary_worker_with_the_lms_factory(monkeypatc
     assert calls == [{"lms_sync_factory": app_module.build_lms_sync}]
     with pytest.raises(SystemExit):
         app_module.main(["--provision-qdrant"])
+
+
+@pytest.mark.parametrize("principal", [None, "", "   ", "rag-lms-sync@example.edu", "not a principal"])
+def test_an_enabled_sync_without_a_well_formed_principal_refuses_to_start(principal) -> None:
+    """2026-10-13: production turns the sync on by default, so a missing
+    principal must stop the worker loudly, before any reader is built, and
+    never echo the value it was given."""
+
+    environ = {"RAVEN_LMS_SYNC_ENABLED": "true"}
+    if principal is not None:
+        environ["RAVEN_LMS_SYNC_PRINCIPAL"] = principal
+    built: list[object] = []
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL") as raised:
+        app_module.build_lms_sync(
+            session_factory=lambda: None, originals=SimpleNamespace(), environ=environ,
+            reader_factory=lambda: built.append("reader") or _Reader(),
+        )
+    assert built == []
+    if principal and principal.strip():
+        assert principal not in str(raised.value)
+
+
+def test_the_worker_reads_the_principal_from_the_process_environment(monkeypatch) -> None:
+    monkeypatch.setenv("RAVEN_LMS_SYNC_ENABLED", "true")
+    monkeypatch.delenv("RAVEN_LMS_SYNC_PRINCIPAL", raising=False)
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL"):
+        app_module.build_lms_sync(session_factory=lambda: None, originals=SimpleNamespace(), reader_factory=_Reader)
+    monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", PRINCIPAL)
+    assert app_module.build_lms_sync(session_factory=lambda: None, originals=SimpleNamespace(), reader_factory=_Reader)
+
+
+def test_the_sync_does_not_read_the_manual_upload_switch() -> None:
+    """Closing manual uploads must never stop the LMS sync: it stages inside the worker."""
+
+    for value in ("false", "true", "garbage"):
+        result = app_module.build_lms_sync(
+            session_factory=lambda: None, originals=SimpleNamespace(),
+            environ={"RAVEN_LMS_SYNC_ENABLED": "true", "RAVEN_LMS_SYNC_PRINCIPAL": PRINCIPAL,
+                     "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED": value},
+            reader_factory=_Reader,
+        )
+        assert result is not None and isinstance(result[0], LmsSyncService)

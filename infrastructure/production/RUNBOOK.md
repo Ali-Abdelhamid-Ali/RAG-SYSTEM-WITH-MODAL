@@ -507,6 +507,8 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
 - **سياسة البحث:** نفس قيم `library.hybrid.policy.activate.compose.yml` حرفيًا: hybrid، والـrerank على أحسن 20،
   و3 بس بيوصلوا للموديل، وكل واحد منهم معاه الـchunk اللي قبله واللي بعده (`RERANK_CANDIDATES=20`،
   `RERANK_KEEP=3`، `NEIGHBOR_SEEDS=3`). `RAVEN_LIBRARY_NEIGHBORS_ENABLED` اتلغى ومش متضبط (لو `true` الـprocess بيرفض يقوم).
+- **مصدر المكتبة:** المزامنة من الـLMS شغالة افتراضيًا (`RAG_LMS_SYNC_ENABLED` لو مش متحط = `true`، ولازم
+  `RAG_LMS_SYNC_PRINCIPAL`)، والرفع اليدوي مقفول افتراضيًا (`RAG_LIBRARY_MANUAL_UPLOAD_ENABLED` = `false`، §11.6).
 - **الشبكات:** `backend` (`internal: true`، كل الـdata stores هنا بس)، و`egress` (الـgateway لـModal، والـapi
   والـdispatcher والـworker للـbench وLangSmith).
 - **الحماية:** `no-new-privileges`، و`cap_drop: ALL` في كل container (MariaDB والـone-shots بياخدوا الـcaps
@@ -519,10 +521,18 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
 
 ## 11. تشغيل مزامنة الـLMS
 
+**المصدر الأساسي للمكتبة هو المزامنة من الـLMS، والرفع اليدوي مسار احتياطي مقفول افتراضيًا** (قرار صاحب
+المشروع 2026-10-13: «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»). يعني في الإنتاج: المزامنة شغالة لوحدها
+من غير ما حد يعمل حاجة، ورفع الملفات بالإيد (رفع المشرف، ورابط الويب، والـreindex اليدوي، ورفع الطالب لملفاته
+الخاصة) بيرجع `503 manual_upload_disabled` لحد ما تفتحه مؤقتًا (§11.6).
+
 المزامنة بتقرا الكورسات والدروس والملفات من الـLMS (عن طريق الـbridge، بطلبات موقّعة بس) وبتحطها في المكتبة.
 بتشتغل جوه `library-worker` نفسه (`python -m scr.integrations.lms_sync_app` = الـworker العادي + المزامنة)، ومفيش
 service جديدة. مفتاح واحد بيشغّلها أو بيوقفها في الـAPI والـworker مع بعض: `RAVEN_LMS_SYNC_ENABLED`
-(في `x-app-environment`، من `RAG_LMS_SYNC_ENABLED` في `.env.production`؛ لو مش متحط = `false`).
+(في `x-app-environment`، من `RAG_LMS_SYNC_ENABLED` في `.env.production`؛ **لو مش متحط = `true`**). وهي شغالة
+لازم `RAG_LMS_SYNC_PRINCIPAL` يبقى متظبط صح: من غيره (أو لو شكله غلط) الـ`library-worker` بيرفض يقوم وبيقول اسم
+المتغير في الـlog من غير القيمة (fail-closed، مش مزامنة ساكتة مبتعملش حاجة). لو لسه الـbench مش جاهز (§11.1)،
+اقفلها صراحةً بـ`RAG_LMS_SYNC_ENABLED=false` لحد ما يجهز.
 
 ### 11.1 على الـbench (`site_config.json`)
 
@@ -557,7 +567,7 @@ grep -E '^RAG_LMS_SYNC_(ENABLED|INTERVAL_SECONDS|PRINCIPAL)=' /opt/rag-assistant
   بيقارن بيها توقيع كل إشعار (من غيرها: `503 lms_sync_not_configured`)، والـworker بيوقّع بيها كل قراءة.
 - `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `3600`، من 300 لـ604800): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
   ما بتطلعش إشعار (ترتيب الدروس، مسح chapter).
-- `RAG_LMS_SYNC_ENABLED=true`، وبعدين:
+- `RAG_LMS_SYNC_ENABLED=true` (ده الافتراضي لو السطر مش موجود)، وبعدين:
 
 ```bash
 dc config --quiet && library_gate_ready && dc up -d api library-worker
@@ -613,6 +623,40 @@ dc config --quiet && library_gate_ready && dc up -d api library-worker
 محدش هيعمله). الـchat والمكتبة بيكمّلوا عادي، واللي اتعمله index قبل كده بيفضل موجود (الإيقاف مش بيمسح حاجة).
 عشان توقف الإشعارات من ناحية الـbench كمان: `bench --site <site> set-config raven_chat_bridge_lms_sync_principal ''`.
 الرجوع: نفس 11.2 بـ`true`.
+
+### 11.6 الرفع اليدوي (احتياطي، مقفول افتراضيًا)
+
+`RAG_LIBRARY_MANUAL_UPLOAD_ENABLED` (بيوصل للـAPI بس كـ`RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED`؛ لو مش متحط = `false`).
+وهو مقفول، الـendpoints دي بترجع `503` بـ`detail` ثابت `manual_upload_disabled`، بعد التحقق من التوقيع وقبل
+قراءة الـbody أو أي طلب هوية:
+
+- `POST /v1/admin/academic-resources` (رفع ملف من المشرف)
+- `POST /v1/admin/academic-resources/web` (رابط ويب)
+- `POST /v1/admin/academic-resources/{resource_id}/reindex` (reindex يدوي)
+- `POST /v1/data/documents` (رفع الطالب لملف خاص)
+
+القراءة والإدارة (الشجرة، القوايم، الـversions، الـpreview، النشر، المسح، الـchapters) شغالة عادي. المزامنة نفسها
+مش بتعدّي على الـendpoints دي (بتعمل stage جوه الـworker)، فقفل الرفع اليدوي ما بيأثرش عليها.
+
+عشان تفتحه مؤقتًا (مثلًا ملف مش موجود على الـLMS ولازم يتضاف دلوقتي):
+
+```bash
+sed -i 's/^RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=.*/RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=true/' /opt/rag-assistant/config/.env.production
+grep -q '^RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=' /opt/rag-assistant/config/.env.production \
+  || echo 'RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=true' >> /opt/rag-assistant/config/.env.production
+dc config --quiet && library_gate_ready && dc up -d api
+```
+
+وبعد ما ترفع اللي محتاجه، **اقفله تاني**:
+
+```bash
+sed -i 's/^RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=.*/RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=false/' /opt/rag-assistant/config/.env.production
+dc config --quiet && library_gate_ready && dc up -d api
+```
+
+أي قيمة غير `true`/`false`
+بتخلّي الـAPI يرفض يقوم (مش بيفتح ولا بيقفل في السكوت). الأحسن دايمًا إن الملف يتضاف على الـLMS نفسه والمزامنة
+تجيبه.
 
 ## 12. سؤال واقف (`uncertain`): `tools/chat_jobs`
 

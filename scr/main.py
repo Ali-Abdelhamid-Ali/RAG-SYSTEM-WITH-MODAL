@@ -37,6 +37,7 @@ from scr.integrations.chat_memory_api import install_chat_memory_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.raven_chat_service import install_library_selection_routes
 from scr.integrations.library_access import initialize_isolated_library_runtime
+from scr.integrations.library_api import MANUAL_UPLOAD_STATE, ManualUploadGateMiddleware
 from scr.integrations.lms_sync_api import install_lms_sync_routes
 from scr.integrations.lms_sync_app import install_lms_sync_requester
 from scr.stores.access.identity_retirement import install_identity_retirement_route
@@ -59,7 +60,10 @@ from scr.integrations.service_auth import (
     error_envelope,
     initialize_service_auth,
 )
-from scr.shared.env_flags import library_hybrid_enabled_from_environment
+from scr.shared.env_flags import (
+    library_hybrid_enabled_from_environment,
+    library_manual_upload_enabled_from_environment,
+)
 from scr.shared.service_auth import MAX_SIGNED_BODY_BYTES
 from scr.routes import register_rag_routes
 from scr.observability import (
@@ -772,6 +776,12 @@ async def _lifespan(app: FastAPI):
                 "legacy persistence mode; unset it"
             )
         resources = initialize_raven_chat_service(app)
+        # M13 (the owner's decision of 2026-10-13): the LMS sync is the
+        # library's primary source and uploading by hand is a fallback.  Read
+        # once, strictly (a typo refuses startup), and kept on ``app.state``
+        # for ``ManualUploadGateMiddleware``; until this line runs the gate
+        # treats uploads as closed.
+        setattr(app.state, MANUAL_UPLOAD_STATE, library_manual_upload_enabled_from_environment())
         library_runtime = initialize_isolated_library_runtime(app)
         # M13 T12: the LMS change-notice requester the notify route (T13,
         # ``scr/integrations/lms_sync_api.py``) reads from
@@ -868,6 +878,10 @@ def create_app() -> FastAPI:
         swagger_ui_parameters=_SWAGGER_UI_PARAMETERS,
         **_documentation_urls(),
     )
+    # Innermost of the three (Starlette wraps the last added outermost): the
+    # manual-upload gate sees a request only after the signed gate verified
+    # it, and refuses a closed upload before FastAPI decodes its body.
+    app.add_middleware(ManualUploadGateMiddleware)
     app.add_middleware(SignedServiceAuthMiddleware, maximum_bytes=MAX_SIGNED_BODY_BYTES)
     app.add_middleware(RequestObservabilityMiddleware)
 

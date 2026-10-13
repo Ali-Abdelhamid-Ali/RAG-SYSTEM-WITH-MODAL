@@ -48,9 +48,9 @@ from scr.integrations import library_access, raven_job_service
 from scr.integrations.frappe_native_reader import RavenDeliverySettings
 from scr.integrations.lms_contract import validate_lms_sync_principal
 from scr.integrations.lms_reader import LmsReaderSettings
-from scr.integrations.lms_sync_app import install_lms_sync_requester
+from scr.integrations.lms_sync_app import build_lms_sync, install_lms_sync_requester
 from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
-from scr.shared.env_flags import library_runtime_enabled_from_environment
+from scr.shared.env_flags import library_manual_upload_enabled_from_environment, library_runtime_enabled_from_environment
 from scr.stores.library.lms_sync import LmsSyncSettings
 
 
@@ -686,7 +686,7 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follow
 # --- M13: the LMS sync wiring (RUNBOOK.md §11) ------------------------------
 
 _LMS_SYNC_WIRING = {
-    "RAVEN_LMS_SYNC_ENABLED": "${RAG_LMS_SYNC_ENABLED:-false}",
+    "RAVEN_LMS_SYNC_ENABLED": "${RAG_LMS_SYNC_ENABLED:-true}",
     "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}",
     "RAVEN_LMS_SYNC_PRINCIPAL": "${RAG_LMS_SYNC_PRINCIPAL:-}",
 }
@@ -702,11 +702,73 @@ def test_the_api_and_the_worker_read_one_lms_sync_switch_and_principal(service: 
         assert _environment(service)[name] == reference, f"{service}: {name}"
 
 
-def test_the_lms_sync_is_off_unless_the_operator_turns_it_on() -> None:
+def test_the_lms_sync_is_on_unless_the_operator_turns_it_off() -> None:
+    """The owner's decision of 2026-10-13: the LMS sync is the primary library source."""
+
     values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
     rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
-    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=False, interval_seconds=3600)
+    assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=True, interval_seconds=3600)
     assert rendered["RAVEN_LMS_SYNC_PRINCIPAL"] == ""
+    off = {**rendered, "RAVEN_LMS_SYNC_ENABLED": _render(_LMS_SYNC_WIRING["RAVEN_LMS_SYNC_ENABLED"], {"RAG_LMS_SYNC_ENABLED": "false"})}
+    assert LmsSyncSettings.from_environment(off).enabled is False
+
+
+def test_the_default_on_sync_without_a_principal_refuses_to_start_the_worker() -> None:
+    """On by default, so an unset principal must stop the worker loudly (fail-closed), not sync nothing."""
+
+    values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
+    rendered = {name: _render(value, values) for name, value in _environment("library-worker").items()}
+    built: list[object] = []
+    with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL"):
+        build_lms_sync(
+            session_factory=lambda: None, originals=SimpleNamespace(), environ=rendered,
+            reader_factory=lambda: built.append("reader"),
+        )
+    assert built == []
+    # The example's principal is what makes the same environment start.
+    started = build_lms_sync(
+        session_factory=lambda: None, originals=SimpleNamespace(),
+        environ={**rendered, "RAVEN_LMS_SYNC_PRINCIPAL": _example_values()["RAG_LMS_SYNC_PRINCIPAL"]},
+        reader_factory=lambda: SimpleNamespace(),
+    )
+    assert started is not None and started[1] == 3600
+
+
+# --- M13 (2026-10-13): manual uploads are a closed fallback in production ---
+
+_MANUAL_UPLOAD_WIRING = "${RAG_LIBRARY_MANUAL_UPLOAD_ENABLED:-false}"
+
+
+def test_manual_uploads_are_closed_by_default_and_only_the_api_reads_the_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _environment("api")["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"] == _MANUAL_UPLOAD_WIRING
+    assert "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED" not in _COMPOSE["x-app-environment"]
+    for service in set(_SERVICES) - {"api"}:
+        assert "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED" not in _environment(service), service
+    # Unset in .env.production: closed.
+    values = {name: value for name, value in _example_values().items() if name != "RAG_LIBRARY_MANUAL_UPLOAD_ENABLED"}
+    monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", _render(_MANUAL_UPLOAD_WIRING, values))
+    assert library_manual_upload_enabled_from_environment() is False
+    # The example says the same, explicitly.
+    assert _example_values()["RAG_LIBRARY_MANUAL_UPLOAD_ENABLED"] == "false"
+    _apply_environment("api", monkeypatch)
+    assert library_manual_upload_enabled_from_environment() is False
+    # And the documented way to open it temporarily works.
+    monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", _render(_MANUAL_UPLOAD_WIRING, {"RAG_LIBRARY_MANUAL_UPLOAD_ENABLED": "true"}))
+    assert library_manual_upload_enabled_from_environment() is True
+
+
+def test_the_production_defaults_run_the_sync_and_close_manual_uploads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Both defaults at once, from this file's own values: the sync is on, the uploads are off."""
+
+    values = {
+        name: value for name, value in _example_values().items()
+        if not name.startswith("RAG_LMS_SYNC_") and name != "RAG_LIBRARY_MANUAL_UPLOAD_ENABLED"
+    }
+    api = {name: _render(value, values) for name, value in _environment("api").items()}
+    worker = {name: _render(value, values) for name, value in _environment("library-worker").items()}
+    assert LmsSyncSettings.from_environment(api).enabled and LmsSyncSettings.from_environment(worker).enabled
+    monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", api["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"])
+    assert library_manual_upload_enabled_from_environment() is False
 
 
 def test_the_example_turns_the_lms_sync_on_with_a_well_formed_principal() -> None:
@@ -783,3 +845,18 @@ def test_the_runbook_documents_the_lms_sync_settings_on_both_sides() -> None:
         "lms_sync_job",
     ):
         assert needle in section, needle
+
+
+def test_the_runbook_says_the_lms_sync_is_primary_and_manual_upload_a_closed_fallback() -> None:
+    section = _RUNBOOK.split("## 11. ", 1)[1].split("\n## 12. ", 1)[0]
+    for needle in (
+        "**المصدر الأساسي للمكتبة هو المزامنة من الـLMS، والرفع اليدوي مسار احتياطي مقفول افتراضيًا**",
+        "### 11.6 الرفع اليدوي",
+        "RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=true",
+        "RAG_LIBRARY_MANUAL_UPLOAD_ENABLED=false",
+        "manual_upload_disabled",
+        "RAG_LMS_SYNC_PRINCIPAL",
+    ):
+        assert needle in section, needle
+    for operation in ("/v1/admin/academic-resources`", "/v1/admin/academic-resources/web", "/reindex", "/v1/data/documents"):
+        assert operation in section, operation

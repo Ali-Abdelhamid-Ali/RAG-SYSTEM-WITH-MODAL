@@ -5,8 +5,10 @@ from __future__ import annotations
 from contextlib import nullcontext
 import asyncio
 import ipaddress
+import json
 from pathlib import Path
 import socket
+from types import SimpleNamespace as _Namespace
 
 import pytest
 from pptx import Presentation
@@ -24,9 +26,13 @@ from scr.DB.models.rag_library import (
 from scr.integrations.library_access import IsolatedLibraryRuntime
 from scr.controllers.basecontroller import BadRequest, DependencyUnavailable
 from scr.integrations.library_api import (
+    MANUAL_UPLOAD_DISABLED,
+    MANUAL_UPLOAD_STATE,
     LibraryApiService,
+    ManualUploadGateMiddleware,
     ResolvedLibraryActor,
     _validate_file,
+    is_manual_upload_request,
     library_error_http,
     resolve_library_actor,
     resolve_native_library_selection,
@@ -656,3 +662,101 @@ def test_the_private_listing_never_reads_an_original_to_size_it(runtime: Isolate
     monkeypatch.setattr(runtime.original_store, "read_original", lambda **_: pytest.fail("listing read file content"))
     page = service.list_private_resources_page(actor=actor, course_ref="course/hash", cursor=None, limit=10)
     assert [item.original_size_bytes for item in page.items] == [64]
+
+
+# --- M13 (2026-10-13): the manual-upload fallback gate ----------------------
+
+
+def _drive_gate(method: str, path: str, *, state: dict | None) -> tuple[list[dict], list[str], int]:
+    """Drive the gate at ASGI level: (sent messages, downstream entries, receive() calls)."""
+
+    entered: list[str] = []
+    received = [0]
+
+    async def downstream(scope, receive, send) -> None:
+        entered.append(scope["path"])
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    async def receive() -> dict:
+        received[0] += 1
+        return {"type": "http.request", "body": b"secret upload bytes", "more_body": False}
+
+    sent: list[dict] = []
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    app = _Namespace(state=_Namespace(**(state or {})))
+    scope = {"type": "http", "method": method, "path": path, "app": app, "state": {"request_id": "req-gate-1"}}
+    asyncio.run(ManualUploadGateMiddleware(downstream)(scope, receive, send))
+    return sent, entered, received[0]
+
+
+_GATED = (
+    ("POST", "/v1/data/documents"),
+    ("POST", "/v1/admin/academic-resources"),
+    ("POST", "/v1/admin/academic-resources/web"),
+    ("POST", "/v1/admin/academic-resources/0b8d1f4e-3c8a-4c43-9d55-5d1d9a1f0e11/reindex"),
+)
+_OPEN = (
+    ("GET", "/v1/data/library/tree"),
+    ("GET", "/v1/data/my-files"),
+    ("DELETE", "/v1/data/my-files/0b8d1f4e-3c8a-4c43-9d55-5d1d9a1f0e11"),
+    ("GET", "/v1/admin/academic-resources"),
+    ("GET", "/v1/admin/academic-resources/tree"),
+    ("POST", "/v1/admin/academic-resources/chapters"),
+    ("PATCH", "/v1/admin/academic-resources/0b8d1f4e-3c8a-4c43-9d55-5d1d9a1f0e11/publication"),
+    ("DELETE", "/v1/admin/academic-resources/0b8d1f4e-3c8a-4c43-9d55-5d1d9a1f0e11"),
+    ("GET", "/v1/admin/academic-resources/0b8d1f4e-3c8a-4c43-9d55-5d1d9a1f0e11/versions"),
+    ("POST", "/v1/admin/lms-sync/notify"),
+    ("GET", "/v1/data/documents"),
+    ("POST", "/v1/data/documents/extra"),
+    ("POST", "/v1/admin/academic-resources/x/reindex/more"),
+)
+
+
+@pytest.mark.parametrize(("method", "path"), _GATED)
+def test_a_closed_gate_refuses_a_manual_upload_before_reading_its_body(method: str, path: str) -> None:
+    assert is_manual_upload_request(method, path)
+    sent, entered, received = _drive_gate(method, path, state={MANUAL_UPLOAD_STATE: False})
+
+    assert entered == [] and received == 0
+    start, body = sent
+    assert start["status"] == 503
+    assert json.loads(body["body"]) == {
+        "error": "service_unavailable", "detail": MANUAL_UPLOAD_DISABLED, "request_id": "req-gate-1",
+    }
+    assert MANUAL_UPLOAD_DISABLED == "manual_upload_disabled"
+
+
+@pytest.mark.parametrize(("method", "path"), _GATED)
+def test_an_open_gate_passes_a_manual_upload_through(method: str, path: str) -> None:
+    sent, entered, _ = _drive_gate(method, path, state={MANUAL_UPLOAD_STATE: True})
+    assert entered == [path] and sent[0]["status"] == 204
+
+
+@pytest.mark.parametrize(("method", "path"), _OPEN)
+def test_a_closed_gate_leaves_reading_and_management_open(method: str, path: str) -> None:
+    assert not is_manual_upload_request(method, path)
+    sent, entered, _ = _drive_gate(method, path, state={MANUAL_UPLOAD_STATE: False})
+    assert entered == [path] and sent[0]["status"] == 204
+
+
+@pytest.mark.parametrize("state", [None, {MANUAL_UPLOAD_STATE: None}, {MANUAL_UPLOAD_STATE: "true"}, {MANUAL_UPLOAD_STATE: 1}])
+def test_a_gate_without_a_parsed_switch_fails_closed(state) -> None:
+    sent, entered, received = _drive_gate("POST", "/v1/data/documents", state=state)
+    assert entered == [] and received == 0 and sent[0]["status"] == 503
+
+
+def test_the_gate_ignores_non_http_scopes() -> None:
+    seen: list[str] = []
+
+    async def downstream(scope, receive, send) -> None:
+        seen.append(scope["type"])
+
+    async def nothing():  # pragma: no cover - never awaited
+        raise AssertionError
+
+    asyncio.run(ManualUploadGateMiddleware(downstream)({"type": "lifespan"}, nothing, nothing))
+    assert seen == ["lifespan"]

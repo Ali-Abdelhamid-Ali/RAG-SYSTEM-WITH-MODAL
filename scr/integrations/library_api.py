@@ -9,6 +9,7 @@ from io import BytesIO
 import logging
 import os
 from pathlib import Path
+import re
 import socket
 from urllib.parse import urlsplit
 from typing import Any
@@ -17,6 +18,7 @@ import zipfile
 
 from fastapi import HTTPException, Request
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 from sqlalchemy import func, select
 
 from scr.controllers.basecontroller import BadRequest, DependencyUnavailable
@@ -25,7 +27,7 @@ from scr.integrations.library_access import (
     LibraryIdentityDenied,
     LibraryIdentityUnavailable,
 )
-from scr.integrations.service_auth import require_service_request
+from scr.integrations.service_auth import error_code_for_status, error_envelope, require_service_request
 from scr.stores.library.contracts import (
     LibraryAccessDenied,
     LibraryActor,
@@ -116,6 +118,82 @@ async def resolve_library_actor(
     if purpose is ServicePurpose.LIBRARY_ADMIN and not resolved.actor.is_moderator():
         raise HTTPException(status_code=403, detail="forbidden")
     return resolved
+
+
+# ---------------------------------------------------------------------------
+# The manual-upload fallback gate (M13, the owner's decision of 2026-10-13)
+# ---------------------------------------------------------------------------
+#
+# «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»: the LMS sync is the
+# library's primary source, and uploading by hand is a fallback that
+# production keeps closed (``RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED``,
+# ``scr.shared.env_flags.library_manual_upload_enabled_from_environment``).
+# The LMS sync stages inside the library worker (``scr/stores/library/
+# lms_sync.py``), never through these routes, so closing them cannot stop it.
+
+#: The fixed ``detail`` of a closed manual upload (503).
+MANUAL_UPLOAD_DISABLED = "manual_upload_disabled"
+#: Where the composition root puts the parsed switch (``scr/main.py`` lifespan).
+MANUAL_UPLOAD_STATE = "rag_library_manual_upload_enabled"
+#: The rendered operations the gate closes: everything that stages a new file
+#: or URL by hand, or re-indexes a resource by hand.  Reading, chapters,
+#: renames, publication and deletion are not here and stay open.
+MANUAL_UPLOAD_OPERATIONS = frozenset(
+    {
+        ("POST", "/v1/data/documents"),
+        ("POST", "/v1/admin/academic-resources"),
+        ("POST", "/v1/admin/academic-resources/web"),
+        ("POST", "/v1/admin/academic-resources/{resource_id}/reindex"),
+    }
+)
+_MANUAL_UPLOAD_PATHS = frozenset(
+    path for method, path in MANUAL_UPLOAD_OPERATIONS if "{" not in path
+)
+_MANUAL_REINDEX_PATH = re.compile(r"/v1/admin/academic-resources/[^/]+/reindex")
+
+
+def is_manual_upload_request(method: str, path: str) -> bool:
+    """Whether ``method path`` is one of ``MANUAL_UPLOAD_OPERATIONS``."""
+
+    if str(method).upper() != "POST":
+        return False
+    return path in _MANUAL_UPLOAD_PATHS or _MANUAL_REINDEX_PATH.fullmatch(path) is not None
+
+
+class ManualUploadGateMiddleware:
+    """Refuse a manual upload with 503 ``manual_upload_disabled`` while the switch is off.
+
+    Installed by the composition root *inside* ``SignedServiceAuthMiddleware``,
+    so a request reaches it only after its signature was verified (an
+    unsigned or forged one is still 401), and it answers before FastAPI
+    decodes the multipart or JSON body and before any identity lookup: it
+    never calls ``receive`` and never calls the route.  The switch is read
+    from ``app.state`` (set once at startup); a state without it is closed,
+    so a process that skipped that step fails closed rather than open.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] == "http"
+            and is_manual_upload_request(scope.get("method", ""), scope.get("path", ""))
+            and not _manual_uploads_open(scope)
+        ):
+            request_id = scope.get("state", {}).get("request_id")
+            response = JSONResponse(
+                error_envelope(error=error_code_for_status(503), detail=MANUAL_UPLOAD_DISABLED, request_id=request_id),
+                status_code=503,
+            )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+def _manual_uploads_open(scope) -> bool:
+    state = getattr(scope.get("app"), "state", None)
+    return getattr(state, MANUAL_UPLOAD_STATE, False) is True
 
 
 async def resolve_native_library_selection(

@@ -255,3 +255,19 @@ def test_the_opted_in_isolated_worker_builds_the_lms_reader(monkeypatch: pytest.
     monkeypatch.setenv("RAVEN_LMS_SYNC_PRINCIPAL", "")
     with pytest.raises(RuntimeError, match="RAVEN_LMS_SYNC_PRINCIPAL must be"):
         LmsReaderSettings.from_environment(service_auth_settings=auth)
+
+
+def test_the_isolated_api_keeps_manual_uploads_open_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """M13 (2026-10-13): production closes manual uploads; the local stack keeps them open for trials and tests."""
+
+    from scr.shared.env_flags import library_manual_upload_enabled_from_environment
+
+    activation = yaml.safe_load(_LIBRARY_ACTIVATE.read_text(encoding="utf-8"))["services"]
+    api = activation["raven-isolated-api"]["environment"]
+    assert api["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"] == "${RAVEN_ISOLATED_LIBRARY_MANUAL_UPLOAD_ENABLED:-true}"
+    for service, definition in activation.items():
+        if service != "raven-isolated-api":
+            assert "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED" not in (definition.get("environment") or {}), service
+    rendered = _rendered_environment({"RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED": api["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"]})
+    monkeypatch.setenv("RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED", rendered["RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"])
+    assert library_manual_upload_enabled_from_environment() is True

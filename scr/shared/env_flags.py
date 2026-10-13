@@ -96,3 +96,29 @@ def library_runtime_enabled_from_environment() -> bool:
     """
 
     return strict_environment_boolean("RAG_LIBRARY_ENABLED", default=False)
+
+
+#: The manual-upload fallback switch (M13, the owner's decision of 2026-10-13:
+#: «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»).
+LIBRARY_MANUAL_UPLOAD_VARIABLE = "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"
+
+
+def library_manual_upload_enabled_from_environment() -> bool:
+    """Whether the manual library uploads are open (the LMS sync is the primary source).
+
+    ``false`` closes every route that stages a new file or URL by hand, or
+    re-indexes one by hand: a moderator's academic upload, web resource and
+    reindex, and a student's private upload
+    (``scr/integrations/library_api.py`` ``ManualUploadGateMiddleware``).
+    Reading, publication and deletion stay open, and the LMS sync never goes
+    through those routes (it stages inside the library worker), so it is not
+    affected.
+
+    The code default is ``true`` so a deployment that never names the switch
+    keeps the behaviour it had; ``infrastructure/production/compose.yml``
+    sets it ``false`` by default, and the isolated stack ``true``.  Parsed
+    strictly like every flag here: a typo refuses startup instead of quietly
+    opening or closing uploads.
+    """
+
+    return strict_environment_boolean(LIBRARY_MANUAL_UPLOAD_VARIABLE, default=True)

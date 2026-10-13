@@ -17,8 +17,10 @@ import pytest
 
 from scr.shared.env_flags import (
     FALSE_VALUES,
+    LIBRARY_MANUAL_UPLOAD_VARIABLE,
     TRUE_VALUES,
     library_hybrid_enabled_from_environment,
+    library_manual_upload_enabled_from_environment,
     library_runtime_enabled_from_environment,
     strict_boolean,
     strict_environment_boolean,
@@ -30,6 +32,7 @@ SEAM_PATH = "scr/shared/env_flags.py"
 
 HYBRID_VARIABLE = "RAVEN_LIBRARY_HYBRID_ENABLED"
 LIBRARY_VARIABLE = "RAG_LIBRARY_ENABLED"
+MANUAL_UPLOAD_VARIABLE = "RAVEN_LIBRARY_MANUAL_UPLOAD_ENABLED"
 
 #: Everything a tolerant parser used to accept and this seam now refuses.
 REJECTED_SPELLINGS = ("1", "0", "yes", "no", "on", "off", "True ish", "maybe", "2", "null")
@@ -138,7 +141,7 @@ def _modules_naming(variable: str) -> set[str]:
     return found
 
 
-@pytest.mark.parametrize("variable", [HYBRID_VARIABLE, LIBRARY_VARIABLE])
+@pytest.mark.parametrize("variable", [HYBRID_VARIABLE, LIBRARY_VARIABLE, MANUAL_UPLOAD_VARIABLE])
 def test_only_the_shared_seam_names_these_variables(variable) -> None:
     """One literal, one parser: a second reader cannot drift undetected."""
 
@@ -151,3 +154,21 @@ def test_integer_coercion_is_not_duplicated_in_the_seam() -> None:
     import scr.shared.env_flags as env_flags
 
     assert not any(name.endswith("integer") for name in vars(env_flags))
+
+
+def test_the_manual_upload_switch_defaults_open_and_parses_strictly(monkeypatch) -> None:
+    """M13 (2026-10-13): unset keeps the old behaviour; production sets ``false``."""
+
+    assert LIBRARY_MANUAL_UPLOAD_VARIABLE == MANUAL_UPLOAD_VARIABLE
+    monkeypatch.delenv(MANUAL_UPLOAD_VARIABLE, raising=False)
+    assert library_manual_upload_enabled_from_environment() is True
+    monkeypatch.setenv(MANUAL_UPLOAD_VARIABLE, "  ")
+    assert library_manual_upload_enabled_from_environment() is True
+    monkeypatch.setenv(MANUAL_UPLOAD_VARIABLE, "FALSE")
+    assert library_manual_upload_enabled_from_environment() is False
+    monkeypatch.setenv(MANUAL_UPLOAD_VARIABLE, "true")
+    assert library_manual_upload_enabled_from_environment() is True
+    for value in REJECTED_SPELLINGS:
+        monkeypatch.setenv(MANUAL_UPLOAD_VARIABLE, value)
+        with pytest.raises(RuntimeError, match=f"^{MANUAL_UPLOAD_VARIABLE} must be true or false$"):
+            library_manual_upload_enabled_from_environment()
