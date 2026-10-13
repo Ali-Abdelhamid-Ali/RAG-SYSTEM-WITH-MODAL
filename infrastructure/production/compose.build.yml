@@ -1,0 +1,23 @@
+# Local-only build overlay for infrastructure/production/compose.yml (M13 P2).
+#
+#   docker compose --env-file .env.production -f compose.yml -f compose.build.yml build api gateway
+#
+# compose.yml itself has no `build:` and sets `pull_policy: never`, so the
+# university server neither builds nor pulls our images: it runs only what
+# tools/production/install_release.sh loaded from a release archive.  This
+# overlay is NOT part of a release bundle (build_release.sh does not copy
+# it), and a release is built by build_release.sh from a commit, not by this
+# file from a working tree.  It exists so a developer can still build the
+# production images locally from the same Dockerfiles.
+#
+# Only `api` and `gateway` carry a build: dispatcher, library-worker,
+# qdrant-init and migrate run the same RAG_APP_IMAGE tag that `api` builds.
+services:
+  api:
+    build:
+      context: ../..
+      dockerfile: infrastructure/raven_isolated/api.Dockerfile
+  gateway:
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile

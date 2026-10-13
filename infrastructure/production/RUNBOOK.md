@@ -7,6 +7,10 @@
 - **القيم:** `infrastructure/production/.env.production.example` (عناوين وأسماء بس، **مفيش ولا سر**).
 - **أسماء الأسرار:** `infrastructure/production/secrets.example/*.env.example` (أسماء من غير قيم).
 - **الاختبار اللي بيثبّت القواعد:** `test/infrastructure/production/test_compose.py`.
+- **الـrelease:** `tools/production/build_release.sh` بيبني bundle على جهاز البناء من commit محدد، و
+  `tools/production/install_release.sh` بيثبّته على السيرفر (§2.2). **السيرفر عمره ما بيبني ولا بيسحب
+  الـimages بتاعتنا**: `compose.yml` مفيهوش build، وفيه `pull_policy: never`. الـbuild المحلي في
+  `compose.build.yml` بس، وده مش بيتنقل للسيرفر. والاختبار بتاعهم: `test/tools/production/test_release_scripts.py`.
 
 > كل أمر هنا بيتنفّذ **بإيد اللي عنده الصلاحية على السيرفر**، خطوة خطوة، ومعاه الفحص اللي بعده.
 > لو أي فحص فشل: **وقّف، وارجع للخطوة اللي قبلها** (§6)، وما تكمّلش.
@@ -80,7 +84,7 @@ df -h / /var/lib/docker; free -g
 ```bash
 sudo useradd --system --create-home --home-dir /opt/rag-assistant --shell /bin/bash ragsvc
 sudo usermod -aG docker ragsvc          # ملاحظة: جروب docker = صلاحيات root على الـhost
-sudo -u ragsvc install -d -m 0750 /opt/rag-assistant/{releases,config,ops,backups}
+sudo -u ragsvc install -d -m 0750 /opt/rag-assistant/{releases,incoming,config,ops,backups}
 sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets/{files,optional}
 ```
 
@@ -88,8 +92,10 @@ sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets/{files,optional}
 
 | المسار | المحتوى |
 |---|---|
-| `/opt/rag-assistant/releases/<tag>` | نسخة من الكود لكل release (git checkout لـtag، read-only) |
-| `/opt/rag-assistant/current` | symlink لآخر release شغّال |
+| `/opt/rag-assistant/incoming/release-<commit>` | الـbundle زي ما اتنقل من جهاز البناء (`images.tar` وmanifest وSHA256SUMS)، §2.2 |
+| `/opt/rag-assistant/releases/<commit>` | الـrelease متثبّت بـ`install_release.sh`: الـcompose والـRUNBOOK والأمثلة والسكربتات و`release.env` (tags الـimages) و`release-manifest.json`. read-only، **ومن غير source code** (الكود جوه الـimages) |
+| `/opt/rag-assistant/current` | symlink لآخر release شغّال؛ مابيتغيّرش إلا بـ`install_release.sh --activate` (بعد الـpreflight) |
+| `/opt/rag-assistant/ops/image-ids.txt` و`activations.log` | سجل الـimage IDs لكل release، وسجل كل تفعيل (من كان ← لمين)، للرجوع (§6) |
 | `/opt/rag-assistant/config/.env.production` | نسخة من `.env.production.example` بالقيم الحقيقية (مفيهاش أسرار) |
 | `/opt/rag-assistant/secrets/*.env` | `app.env`، و`gateway.env`، و`qdrant.env`، و`langsmith.env` (اختياري)، كلها `0600` |
 | `/opt/rag-assistant/secrets/files/` | ملفات الـCompose secrets (كلمات سر MariaDB، والـkeyrings، والشهادات) |
@@ -99,25 +105,59 @@ sudo -u ragsvc install -d -m 0700 /opt/rag-assistant/secrets/{files,optional}
 اختصار بنستخدمه في كل الأوامر (حطّه في `~ragsvc/.bashrc`):
 
 ```bash
-dc() { docker compose --project-directory /opt/rag-assistant/current/infrastructure/production \
-  --env-file /opt/rag-assistant/config/.env.production \
-  -f /opt/rag-assistant/current/infrastructure/production/compose.yml "$@"; }
+# dcr <release-dir> ...: الـcompose بتاع release معيّن. بيقرا .env.production الأول، وبعده release.env
+# بتاع الـrelease ده (tags الـimages اللي install_release.sh كتبها)، فالـtags دايمًا بتاعة الـrelease نفسه.
+dcr() { local r=$1; shift
+  docker compose --project-directory "$r/infrastructure/production" \
+    --env-file /opt/rag-assistant/config/.env.production \
+    --env-file "$r/infrastructure/production/release.env" \
+    -f "$r/infrastructure/production/compose.yml" "$@"; }
+dc() { dcr /opt/rag-assistant/current "$@"; }
 # قيمة من .env.production (مفيهوش أسرار، فالقراءة دي آمنة)
 env_value() { grep -m1 "^$1=" /opt/rag-assistant/config/.env.production | cut -d= -f2-; }
+# tag image من الـrelease اللي في current (مفيهوش أسرار)
+release_value() { grep -m1 "^$1=" /opt/rag-assistant/current/infrastructure/production/release.env | cut -d= -f2-; }
 ```
 
-### 2.2 الكود
+### 2.2 الـrelease (bundle من commit، من غير registry)
+
+**على جهاز البناء** (مش السيرفر؛ محتاج Docker 28 أو أحدث، وbuildx وgit وmake وpython3):
 
 ```bash
-cd /opt/rag-assistant/releases
-git clone --branch <release-tag> --depth 1 <repo-url> <release-tag>
-ln -sfn /opt/rag-assistant/releases/<release-tag> /opt/rag-assistant/current
-cp /opt/rag-assistant/current/infrastructure/production/.env.production.example /opt/rag-assistant/config/.env.production
+tools/production/build_release.sh <commit>      # الناتج: dist/release-<commit>/ (dist متجاهَل في git)
+```
+
+السكربت بياخد الـcommit بـ`git archive` (مش الـworking tree، فمفيش أي ملف مش committed بيدخل)، وبيبني
+image الـAPI والـgateway لـ`linux/amd64` بـtag ثابت `rag-assistant-{app,gateway}:<YYYY.MM.DD>-<أول 12 حرف من الـcommit>`،
+وبيشغّل `make image-smoke` بتاع الـcommit نفسه وsmoke للـgateway، وبيقرا الـAlembic head من الـimage، وبيتأكد إن
+الـimage فيه بوابة المكتبة (§0). وبعدين بيسحب الـthird-party images (MariaDB وRedis وQdrant وAlpine) **بالـdigest
+اللي في `compose.yml`**، وبيديهم tag محلي `localhost/rag-assistant-vendor/...` (لأن `docker load` مش بيرجّع الـdigest)،
+وبيتأكد إن الـconfig digest هو اللي الـdigest المثبّت بيشاور عليه. وفي الآخر بيحط كل الـimages في `images.tar` واحد،
+ومعاه `release-manifest.json` (الـcommit، والـimages والـdigests، والـAlembic head، والتاريخ) و`SHA256SUMS`.
+**مفيش push لأي registry، ومفيش deploy** (ق-س). آخر سطر بيطبع `sha256(SHA256SUMS)`: سجّله.
+
+انقل المجلد كله لـ`/opt/rag-assistant/incoming/` (مثلًا `rsync -a`)، وبعدين **على السيرفر**:
+
+```bash
+cd /opt/rag-assistant/incoming/release-<commit>
+sha256sum SHA256SUMS              # لازم يساوي الرقم اللي build_release.sh طبعه؛ لو مختلف: وقّف
+bash files/tools/production/install_release.sh "$PWD"
+```
+
+`install_release.sh` من غير `--activate`: بيتحقق من كل الـchecksums (وبيرفض أي ملف مش متسجّل)، وبعدين `docker load`،
+وبيتأكد إن كل image موجود بالـdigest بتاعه، وبينسخ الـrelease لـ`/opt/rag-assistant/releases/<commit>/` (read-only)
+ومعاه `release.env`، وبيسجّل الـIDs في `ops/image-ids.txt`. **مش بيلمس `current`، ولا بيشغّل أو يوقّف أي container،
+ولا بيمسح أي حاجة.** لو وقف في النص، الـstaging بيفضل في `releases/.incoming-<commit>` عشان تشوفه بإيدك.
+
+أول مرة بس: انسخ مثال القيم.
+
+```bash
+cp /opt/rag-assistant/releases/<commit>/infrastructure/production/.env.production.example /opt/rag-assistant/config/.env.production
 ```
 
 عدّل القيم في `/opt/rag-assistant/config/.env.production` **دلوقتي** (قبل §2.3، لأن `DATABASE_URL` بيتبني من
-`RAG_DB_USER` و`RAG_DB_NAME`): `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` = `rag-assistant-{app,gateway}:<release-tag>`،
-و`RAG_API_BIND_IP` (عنوان الـinterface اللي الـbench بيوصله، مش `0.0.0.0`)، و`RAG_API_PORT`، و`RAG_API_AUTHORITY`،
+`RAG_DB_USER` و`RAG_DB_NAME`). `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` ما تتعدّلش: `release.env` بتاع كل release بيغلبهم.
+اللي يتعدّل: `RAG_API_BIND_IP` (عنوان الـinterface اللي الـbench بيوصله، مش `0.0.0.0`)، و`RAG_API_PORT`، و`RAG_API_AUTHORITY`،
 و`RAG_FRAPPE_SITE`، و`RAG_BENCH_BASE_URL`، و`RAG_GATEWAY_KEY_ID`، و`RAG_EGRESS_SUBNET` و`RAG_BACKEND_SUBNET` (الاتنين
 ما يتعارضوش مع `docker network ls` و`ip route`، ولا مع بعض).
 
@@ -182,15 +222,18 @@ openssl x509 -req -in ca/gateway.csr -CA files/internal-ca.crt -CAkey ca/ca.key 
   بعد التوقيع، انقل `ca/ca.key` لمكان offline آمن (مش على السيرفر).
 - **شهادة الـAPI:** `files/api-tls.crt` (الـchain كاملة) و`files/api-tls.key`، باسم `RAG_API_AUTHORITY`. **مستنيين O3.**
 
-### 2.5 البناء والتجهيز
+### 2.5 التجهيز (من غير بناء: الـimages اتعملها load في §2.2)
+
+السيرفر مابيبنيش أي image: الـimages جت من `images.tar`، و`install_release.sh` سجّل الـIDs بتاعتها في
+`ops/image-ids.txt` (§6). في **أول تثبيت** `current` لسه مش موجود (بيتعمل في §2.7 بعد الـpreflight)، فـ`dc`
+بيشاور مؤقتًا على الـrelease اللي اتثبّت في §2.2 لحد §2.7:
 
 ```bash
+R=/opt/rag-assistant/releases/<commit>       # أول تثبيت بس
+dc() { dcr "$R" "$@"; }                       # مؤقت؛ §2.7 بيرجّعه لـcurrent
 # .env.production اتنسخ واتعدّل في §2.2
 dc config --quiet && echo compose-ok          # بيتأكد من القيم من غير ما يطبع حاجة
-df -h /var/lib/docker                         # البناء محتاج مساحة؛ لو أقل من 15 GB متاح، وقّف
-dc build api gateway
-docker image inspect --format '{{.Id}}' "$(grep '^RAG_APP_IMAGE=' /opt/rag-assistant/config/.env.production | cut -d= -f2)" \
-  >> /opt/rag-assistant/ops/image-ids.txt     # سجل للرجوع (§6)
+df -h /var/lib/docker                         # لو أقل من 10 GB متاح، وقّف
 dc --profile init up --no-deps keys-init originals-init      # لازم يطبع keys-init-ok ويخرج 0
 dc up -d mariadb-rag redis auth-replay qdrant
 dc ps                                                        # الأربعة healthy
@@ -223,18 +266,30 @@ BENCH_IP=<عنوان سيرفر الـbench>
 : "${RAG_API_BIND_IP:?}" "${RAG_API_PORT:?}" "${BENCH_IP:?}"
 ```
 
-**preflight البوابة (§0):** `library_gate_ready` بيتأكد إن الكود اللي في `current` فيه بوابة المكتبة اللي
-بتقبل `production` (B5). release أقدم منها بيعمل crash-loop للـ`api` والـ`dispatcher`، فـ`dc up -d` مش بيتنفّذ.
+**التفعيل (`current`):** `install_release.sh --activate` بيغيّر `current` بس بعد الـpreflight: إن image الـAPI فيه
+بوابة المكتبة (نفس الفحص اللي تحت)، وإن الـAlembic head بتاع الـimage هو اللي في `release-manifest.json`، وإن
+`mariadb-rag` الشغّال واقف على نفس الـrevision بالظبط (يعني §2.6 اتعملت). أي فحص يفشل: `current` مابيتغيّرش.
+التغيير نفسه rename واحد لـsymlink جديد (atomic)، وبيتسجّل في `ops/activations.log`.
+
+```bash
+bash "$R/tools/production/install_release.sh" "$R" --activate
+unset -f dc; source ~/.bashrc          # dc يرجع يشاور على current (§2.1)
+```
+
+**preflight البوابة (§0):** `library_gate_ready` بيتأكد إن image الـAPI بتاع الـrelease اللي في `current` فيه
+بوابة المكتبة اللي بتقبل `production` (B5). release أقدم منها بيعمل crash-loop للـ`api` والـ`dispatcher`، فـ`dc up -d`
+مش بيتنفّذ. الكود مش على السيرفر، فالفحص بيتعمل جوه الـimage نفسه (من غير network، وread-only).
 ما تشغّلش `dc up -d` لوحده.
 
 ```bash
 library_gate_ready() {
-  local s=/opt/rag-assistant/current/scr/integrations
-  # ملف ناقص = مش متأكدين = وقّف (grep على ملف مش موجود كان هيعدّي الفحص)
-  test -r "$s/library_access.py" && test -r "$s/raven_job_service.py" ||
-    { echo 'بوابة المكتبة: ملفات الكود مش موجودة في current: وقّف' >&2; return 1; }
-  grep -q 'def require_library_deployment_environment' "$s/library_access.py" &&
-    grep -q 'require_library_deployment_environment()' "$s/raven_job_service.py" ||
+  local img; img=$(release_value RAG_APP_IMAGE)
+  # من غير release.env = مش متأكدين = وقّف
+  [ -n "$img" ] || { echo 'بوابة المكتبة: مفيش release.env في current: وقّف' >&2; return 1; }
+  docker run --rm --network none --read-only --entrypoint grep "$img" \
+      -qF 'def require_library_deployment_environment' /app/scr/integrations/library_access.py &&
+    docker run --rm --network none --read-only --entrypoint grep "$img" \
+      -qF 'require_library_deployment_environment()' /app/scr/integrations/raven_job_service.py ||
     { echo 'الـrelease ده أقدم من بوابة production للمكتبة (RUNBOOK §0): وقّف' >&2; return 1; }
 }
 library_gate_ready && dc up -d   # الـlong-running + qdrant-init (الـapi والـdispatcher والـworker بيستنّوه يخلص بـ0)؛ باقي الـone-shots في profiles
@@ -340,13 +395,15 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 ## 4. ترقية لـrelease جديد
 
 1. §1.1 + backup كامل (§5).
-2. checkout للـtag الجديد في `releases/<new-tag>`، وتحديث `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` للـtag الجديد.
-3. `ln -sfn` لـ`current`، و`dc build api gateway`، وتسجيل الـimage IDs.
-4. لو فيه revision جديدة: §2.6، **قبل** `up -d`. الـreadiness بيقبل revision واحدة بس (الـhead، دلوقتي
-   `20261017_library_lms_content`)، فالـ`api` من غير migration بيفضل not-ready. الـ`qdrant-init` بيضيف الـindexes
+2. bundle جديد بـ`build_release.sh` على جهاز البناء، ونقله، و`install_release.sh` **من غير** `--activate` (§2.2).
+   `current` والـcontainers الشغّالة مابيتأثروش. `R=/opt/rag-assistant/releases/<new-commit>`.
+3. لو الـAlembic head الجديد (`release-manifest.json` → `alembic_head`) مختلف عن اللي في القاعدة: §2.6 بـ`dcr "$R"`
+   مكان `dc` (مثلًا `dcr "$R" --profile migrate run --rm migrate`)، **قبل** التفعيل. الـreadiness بيقبل revision واحدة
+   بس (الـhead)، فالـ`api` القديم بيبقى not-ready من اللحظة دي لحد `up -d`. الـ`qdrant-init` بيضيف الـindexes
    الجديدة لوحده مع `up -d`.
+4. `bash "$R/tools/production/install_release.sh" "$R" --activate` (الـpreflight بتاع §2.7؛ لو رفض، `current` زي ما هو).
 5. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
-6. **الـimages القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن).
+6. **الـimages والـreleases القديمة ما تتمسحش** (ده اللي بيخلّي الرجوع ممكن). ممنوع `docker image prune`.
 
 ---
 
@@ -415,12 +472,17 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 
 ## 6. الرجوع لنسخة سابقة
 
-1. `ln -sfn /opt/rag-assistant/releases/<old-tag> /opt/rag-assistant/current`.
-2. رجّع `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` في `.env.production` للـtag القديم (الـimage لسه موجود، وIDs في `ops/image-ids.txt`).
-3. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
+الـrelease القديم لسه متثبّت في `releases/<old-commit>` ومعاه `release.env` بتاعه (tags الـimages القديمة)، والـimages
+لسه موجودة (IDs في `ops/image-ids.txt`، وآخر تفعيل في `ops/activations.log`). فمفيش حاجة تتعدّل في `.env.production`.
+
+1. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
    revision واحدة بس). ساعتها: `dc stop api dispatcher library-worker`، وrestore لـMariaDB من backup ما قبل
    الـmigration (§5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
-4. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
+2. `O=/opt/rag-assistant/releases/<old-commit>`، وبعدين `bash "$O/tools/production/install_release.sh" "$O" --activate`.
+   نفس الـpreflight بتاع §2.7: بيتأكد من الـchecksums بتاعة الـrelease المتثبّت (`INSTALLED.sha256`)، ومن الـimages،
+   ومن البوابة، وإن القاعدة على الـAlembic head بتاع الـrelease القديم (يعني الخطوة 1 اتعملت لو كانت لازمة).
+   لو رفض، `current` زي ما هو.
+3. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 
 **إيقاف كامل بأمان (من غير مسح أي data):** `dc down` (من غير `-v`؛ الـvolumes بتفضل). **ممنوع `dc down -v`.**
 

@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# Install (and optionally activate) one release on the production server (M13 P2).
+#
+#   install_release.sh <bundle-dir> [--root /opt/rag-assistant] [--activate]
+#   install_release.sh <root>/releases/<commit> --activate      # rollback, RUNBOOK.md §6
+#
+# <bundle-dir> is a release-<commit>/ directory made by build_release.sh and
+# copied to the server.  Without --activate this script:
+#
+#   1. verifies SHA256SUMS: every file it lists has that digest, and every
+#      file in the bundle is listed (no symlink, no absolute or `..` path);
+#   2. checks release-manifest.json against the bundle (schema, commit,
+#      images.tar digest);
+#   3. copies the server files into <root>/releases/<commit>/ through a
+#      staging directory, writes infrastructure/production/release.env (the
+#      image tags compose.yml reads; RUNBOOK.md `dc` loads it after
+#      .env.production) and INSTALLED.sha256, and makes the copy read-only;
+#   4. `docker load`s images.tar and checks that every image the manifest
+#      names is present with the manifest's digest;
+#   5. appends the image IDs to <root>/ops/image-ids.txt (the rollback record).
+#
+# It never builds, pulls or pushes an image, never starts or stops a
+# container, never touches <root>/current, and never deletes anything.
+#
+# --activate additionally runs the preflight and only then repoints the
+# <root>/current symlink (atomically) at the release:
+#   * library_gate_ready: the application image carries the production library
+#     gate (the same two probes as RUNBOOK.md §2.7 and build_release.sh);
+#   * the image's single Alembic head is the manifest's alembic_head;
+#   * the running mariadb-rag of the rag-assistant project is at exactly that
+#     revision (run the migration of RUNBOOK.md §2.6 first, with `dcr`).
+# Any failure leaves <root>/current where it was.  Starting the stack stays a
+# separate, explicit step (RUNBOOK.md §2.7: `library_gate_ready && dc up -d`).
+set -Eeuo pipefail
+umask 027
+
+DOCKER=${DOCKER:-docker}
+PYTHON=${PYTHON:-python3}
+# The Compose project name, `name:` in infrastructure/production/compose.yml.
+PROJECT=rag-assistant
+
+root=/opt/rag-assistant
+activate=0
+source_dir=
+
+log() { printf 'install_release: %s\n' "$*" >&2; }
+die() { printf 'install_release: refused: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root) [ $# -ge 2 ] || die "--root needs a directory"; root=$2; shift 2 ;;
+    --activate) activate=1; shift ;;
+    -h | --help) usage; exit 0 ;;
+    -*) die "unknown option $1" ;;
+    *) [ -z "$source_dir" ] || die "exactly one bundle or release directory"; source_dir=$1; shift ;;
+  esac
+done
+[ -n "$source_dir" ] || { usage >&2; die "name the bundle directory"; }
+[ -d "$source_dir" ] || die "$source_dir is not a directory"
+[ -d "$root" ] || die "$root does not exist (RUNBOOK.md §2.1 creates it)"
+source_dir=$(cd "$source_dir" && pwd -P)
+root=$(cd "$root" && pwd -P)
+
+if [ -f "$source_dir/images.tar" ]; then
+  mode=bundle
+  sums=SHA256SUMS
+elif [ -f "$source_dir/INSTALLED.sha256" ]; then
+  mode=installed
+  sums=INSTALLED.sha256
+  [ "$activate" -eq 1 ] || die "$source_dir is already installed; pass --activate to switch to it"
+else
+  die "$source_dir is neither a release bundle (images.tar) nor an installed release (INSTALLED.sha256)"
+fi
+
+# --- 1+2. integrity: every file listed, every listed file intact -----------
+# Prints: commit, alembic_head, then one `image` line per image.
+verified=$(
+  "$PYTHON" -c '
+import hashlib, json, os, re, sys
+
+directory, sums_name, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+def fail(message):
+    sys.exit("install_release: refused: " + message)
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+listed = {}
+with open(os.path.join(directory, sums_name), encoding="utf-8") as handle:
+    for number, line in enumerate(handle, 1):
+        match = re.fullmatch(r"([0-9a-f]{64})  (\S+)\n?", line)
+        if not match:
+            fail(f"{sums_name} line {number} is malformed")
+        digest, path = match.groups()
+        parts = path.split("/")
+        if path.startswith("/") or ".." in parts or "" in parts or path in listed:
+            fail(f"{sums_name} lists an unsafe or repeated path: {path}")
+        listed[path] = digest
+present = set()
+for current, subdirectories, names in os.walk(directory):
+    for name in subdirectories + names:
+        full = os.path.join(current, name)
+        if os.path.islink(full):
+            fail(f"symlink in the release: {os.path.relpath(full, directory)}")
+    for name in names:
+        present.add(os.path.relpath(os.path.join(current, name), directory).replace(os.sep, "/"))
+present.discard(sums_name)
+if mode == "installed":
+    present.discard("SHA256SUMS")  # the bundle sums, kept for reference
+if present != set(listed):
+    fail("files and checksums disagree; unlisted: %s; missing: %s"
+         % (sorted(present - set(listed)), sorted(set(listed) - present)))
+for path, digest in sorted(listed.items()):
+    if sha256_file(os.path.join(directory, path)) != digest:
+        fail(f"checksum mismatch: {path}")
+
+manifest = json.load(open(os.path.join(directory, "release-manifest.json"), encoding="utf-8"))
+if manifest.get("schema") != "rag-assistant-release/1":
+    fail("unknown manifest schema")
+commit = manifest.get("commit", "")
+if not re.fullmatch(r"[0-9a-f]{40}", commit):
+    fail("manifest commit is not a 40-hex commit id")
+expected_name = ("release-" if mode == "bundle" else "") + commit
+if os.path.basename(directory) != expected_name:
+    fail(f"directory name is not {expected_name}")
+if mode == "bundle" and manifest["images_archive"]["sha256"] != listed.get("images.tar"):
+    fail("images.tar digest differs from the manifest")
+head = manifest.get("alembic_head", "")
+if not re.fullmatch(r"[A-Za-z0-9_]+", head):
+    fail("manifest alembic_head is malformed")
+if manifest.get("library_gate_ready") is not True:
+    fail("the manifest does not record the production library gate")
+roles = [image["role"] for image in manifest["images"]]
+if roles.count("app") != 1 or roles.count("gateway") != 1 or "third_party" not in roles:
+    fail("the manifest must name one app, one gateway and the third-party images")
+for line in manifest.get("files", []):
+    # The bundle keeps the server files under files/; an installed release
+    # holds them at its root.
+    installed = line[len("files/"):] if mode == "installed" and line.startswith("files/") else line
+    if installed not in listed:
+        fail(f"manifest file {line} is not in {sums_name}")
+print("commit", commit, sep="\t")
+print("alembic_head", head, sep="\t")
+for image in manifest["images"]:
+    env, ref = image["env"], image["ref"]
+    if not re.fullmatch(r"RAG_[A-Z0-9_]+_IMAGE", env) or not re.fullmatch(r"[a-z0-9][a-z0-9._/:-]*", ref):
+        fail(f"manifest image entry is malformed: {env} {ref}")
+    for key in ("config_digest", "manifest_digest"):
+        value = image.get(key)
+        if value is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+            fail(f"manifest {key} is malformed for {ref}")
+    print("image", image["role"], env, ref, image["config_digest"], image.get("manifest_digest") or "-", sep="\t")
+' "$source_dir" "$sums" "$mode"
+) || exit 1
+log "checksums verified ($sums)"
+
+commit=
+alembic_head=
+app_ref=
+images=
+tab=$(printf '\t')
+while IFS="$tab" read -r kind a b c d e; do
+  case "$kind" in
+    commit) commit=$a ;;
+    alembic_head) alembic_head=$a ;;
+    image)
+      images="$images$a$tab$b$tab$c$tab$d$tab$e
+"
+      if [ "$a" = app ]; then app_ref=$c; fi ;;
+  esac
+done <<EOF
+$verified
+EOF
+[ -n "$commit" ] && [ -n "$alembic_head" ] && [ -n "$app_ref" ] || die "could not read the manifest"
+
+release="$root/releases/$commit"
+
+images_present() {
+  # Every manifest image is present locally with the manifest's digest.  The
+  # classic image store reports the config digest as the image ID, the
+  # containerd store the manifest digest; either one is accepted.
+  local role variable ref config manifest id
+  while IFS="$tab" read -r role variable ref config manifest; do
+    [ -n "$role" ] || continue
+    id=$("$DOCKER" image inspect --format '{{.Id}}' "$ref" 2>/dev/null) || return 1
+    if [ "$id" != "$config" ] && [ "$id" != "$manifest" ]; then
+      log "$ref is present with ID $id, but the manifest says $config"
+      return 1
+    fi
+  done <<EOF
+$images
+EOF
+}
+
+# --- 3+4+5. install --------------------------------------------------------
+if [ "$mode" = bundle ]; then
+  if [ -e "$release" ]; then
+    cmp -s "$source_dir/release-manifest.json" "$release/release-manifest.json" ||
+      die "$release exists with a different manifest; it is never overwritten"
+    log "$release is already installed"
+  else
+    staging="$root/releases/.incoming-$commit"
+    [ ! -e "$staging" ] || die "$staging is left from an interrupted install; inspect it and remove it by hand"
+    mkdir -p "$root/releases" "$root/ops"
+    mkdir -m 0750 "$staging"
+    cp -R "$source_dir/files/." "$staging/"
+    cp "$source_dir/release-manifest.json" "$source_dir/SHA256SUMS" "$staging/"
+    {
+      printf '# Written by tools/production/install_release.sh for release %s.\n' "$commit"
+      printf '# Read by RUNBOOK.md `dc` after .env.production; do not edit.\n'
+      while IFS="$tab" read -r role variable ref config manifest; do
+        [ -n "$role" ] || continue
+        printf '%s=%s\n' "$variable" "$ref"
+      done <<EOF
+$images
+EOF
+    } >"$staging/infrastructure/production/release.env"
+    "$PYTHON" -c '
+import hashlib, os, sys
+directory = sys.argv[1]
+lines = []
+for current, subdirectories, names in os.walk(directory):
+    subdirectories.sort()
+    for name in sorted(names):
+        path = os.path.relpath(os.path.join(current, name), directory).replace(os.sep, "/")
+        if path in ("INSTALLED.sha256", "SHA256SUMS"):
+            continue
+        with open(os.path.join(current, name), "rb") as handle:
+            lines.append(f"{hashlib.sha256(handle.read()).hexdigest()}  {path}\n")
+with open(os.path.join(directory, "INSTALLED.sha256"), "w", encoding="utf-8") as handle:
+    handle.writelines(sorted(lines, key=lambda line: line[66:]))
+' "$staging"
+
+    log "loading images.tar"
+    "$DOCKER" load -i "$source_dir/images.tar" >&2
+    images_present || die "an image is missing or differs after docker load (the staging copy is at $staging)"
+
+    mv "$staging" "$release"
+    chmod -R a-w "$release"
+    log "installed $release"
+  fi
+  if ! images_present; then
+    log "an image of $commit is missing locally; loading images.tar"
+    "$DOCKER" load -i "$source_dir/images.tar" >&2
+    images_present || die "an image is missing or differs after docker load"
+  fi
+  mkdir -p "$root/ops"
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  while IFS="$tab" read -r role variable ref config manifest; do
+    [ -n "$role" ] || continue
+    id=$("$DOCKER" image inspect --format '{{.Id}}' "$ref")
+    printf '%s\t%s\t%s\t%s\t%s\n' "$stamp" "$commit" "$variable" "$ref" "$id" >>"$root/ops/image-ids.txt"
+  done <<EOF
+$images
+EOF
+else
+  [ "$source_dir" = "$release" ] || die "an installed release must be activated from $release"
+  images_present || die "an image of $commit is missing locally; install its bundle again (RUNBOOK.md §6)"
+fi
+
+if [ "$activate" -ne 1 ]; then
+  log "not activated: $root/current is unchanged"
+  log "next: migrate with dcr $release (RUNBOOK.md §2.6), then: install_release.sh $release --activate"
+  printf '%s\n' "$release"
+  exit 0
+fi
+
+# --- preflight -------------------------------------------------------------
+library_gate_ready() {
+  "$DOCKER" run --rm --network none --read-only --entrypoint grep "$app_ref" \
+    -qF 'def require_library_deployment_environment' /app/scr/integrations/library_access.py &&
+    "$DOCKER" run --rm --network none --read-only --entrypoint grep "$app_ref" \
+      -qF 'require_library_deployment_environment()' /app/scr/integrations/raven_job_service.py
+}
+library_gate_ready || die "library_gate_ready: $app_ref predates the production library gate (RUNBOOK.md §0)"
+log "library_gate_ready: ok"
+
+image_heads=$("$DOCKER" run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+  --entrypoint alembic "$app_ref" heads)
+image_head=$(printf '%s\n' "$image_heads" | sed -n 's/^\([A-Za-z0-9_]\{1,\}\) (head)$/\1/p')
+[ "$image_head" = "$alembic_head" ] ||
+  die "the image's Alembic head ($image_head) is not the manifest's ($alembic_head)"
+
+database=$("$DOCKER" ps -q \
+  --filter "label=com.docker.compose.project=$PROJECT" \
+  --filter "label=com.docker.compose.service=mariadb-rag" \
+  --filter "status=running")
+[ -n "$database" ] || die "mariadb-rag of project $PROJECT is not running; start it and migrate first (RUNBOOK.md §2.5, §2.6)"
+[ "$(printf '%s\n' "$database" | wc -l | tr -d ' ')" = 1 ] || die "more than one running mariadb-rag in project $PROJECT"
+# The root password is read inside the container and never printed
+# (RUNBOOK.md §2.6 reads the same table the same way).
+revision=$("$DOCKER" exec "$database" sh -c \
+  'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot -N -B -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"') ||
+  die "could not read rag_alembic_version; migrate first (RUNBOOK.md §2.6)"
+[ "$revision" = "$alembic_head" ] ||
+  die "the database is at '${revision}', the release needs '$alembic_head': migrate (RUNBOOK.md §2.6) or restore (§6) first"
+log "alembic head: database and release agree on $alembic_head"
+
+# --- activate: one atomic rename of a fresh symlink ------------------------
+if [ -e "$root/current" ] && [ ! -L "$root/current" ]; then
+  die "$root/current exists and is not a symlink; it is never replaced"
+fi
+previous=$(readlink "$root/current" 2>/dev/null || printf 'none')
+"$PYTHON" -c '
+import os, sys
+root, target = sys.argv[1], sys.argv[2]
+link = os.path.join(root, ".current.%d" % os.getpid())
+os.symlink(target, link)
+os.replace(link, os.path.join(root, "current"))
+' "$root" "$release"
+mkdir -p "$root/ops"
+printf '%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$previous" "$release" >>"$root/ops/activations.log"
+log "activated: $root/current -> $release (was: $previous)"
+log "next: library_gate_ready && dc up -d (RUNBOOK.md §2.7)"
+printf '%s\n' "$release"
