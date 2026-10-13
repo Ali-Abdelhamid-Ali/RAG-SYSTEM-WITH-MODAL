@@ -148,7 +148,7 @@ x-app-environment: &app-environment
   # periodic reconciliation only when it is "true".  ON by default: the LMS
   # sync is the library's primary source (the owner's decision, 2026-10-13,
   # «خلي الأساسي هو المزامنة من الـLMS مش إن حد يرفع»); RAG_LMS_SYNC_ENABLED=false
-  # turns it off.  With it on and RAG_LMS_SYNC_PRINCIPAL unset or malformed the
+  # turns it off.  With it on and app.env RAVEN_LMS_SYNC_PRINCIPAL unset or malformed the
   # worker refuses to start, naming the variable (fail-closed, never a sync
   # that silently does nothing).  The principal is an identifier, not
   # a secret: it must equal the bench's raven_chat_bridge_lms_sync_principal
@@ -160,7 +160,8 @@ x-app-environment: &app-environment
   # malformed.
   RAVEN_LMS_SYNC_ENABLED: ${RAG_LMS_SYNC_ENABLED:-true}
   RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}
-  RAVEN_LMS_SYNC_PRINCIPAL: ${RAG_LMS_SYNC_PRINCIPAL:-}
+  # RAVEN_LMS_SYNC_PRINCIPAL and RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD come
+  # only from app.env; an environment override would shadow generated values.
 
 # Secrets as environment (the code reads these names from the environment and
 # has no *_FILE form).  LangSmith is optional and off without its file.
