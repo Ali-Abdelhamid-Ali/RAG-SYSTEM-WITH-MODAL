@@ -231,8 +231,14 @@ def test_the_documented_container_commands_name_real_services() -> None:
     assert "<dispatcher>" not in (_REPO / "infrastructure/raven_isolated/api.Dockerfile").read_text()
     runbook = (_REPO / "infrastructure/production/RUNBOOK.md").read_text()
     assert "dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes" in runbook
-    # The production dispatcher runs the API image, which ships the tool.
-    assert production["dispatcher"]["build"]["dockerfile"] == "infrastructure/raven_isolated/api.Dockerfile"
+    # The production dispatcher runs the API image, which ships the tool.  M13
+    # P2: the server never builds, so the image is RAG_APP_IMAGE, which the
+    # local build overlay (and tools/production/build_release.sh) builds from
+    # the API Dockerfile.
+    assert production["dispatcher"]["image"] == production["api"]["image"]
+    assert production["api"]["image"].startswith("${RAG_APP_IMAGE:?")
+    overlay = yaml.safe_load((_REPO / "infrastructure/production/compose.build.yml").read_text())["services"]
+    assert overlay["api"]["build"]["dockerfile"] == "infrastructure/raven_isolated/api.Dockerfile"
 
 
 # --------------------------------------------------------------------------

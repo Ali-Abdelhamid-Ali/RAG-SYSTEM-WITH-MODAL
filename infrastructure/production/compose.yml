@@ -55,14 +55,18 @@ x-hardening: &hardening
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
 
-# The application image: built from the reviewed isolated Dockerfile.  It is
-# built on the server, so there is no registry digest; RAG_APP_IMAGE carries an
-# immutable release tag and RUNBOOK.md records the built image ID for rollback.
+# The application image: built from the reviewed isolated Dockerfile by
+# tools/production/build_release.sh from one commit (git archive, never a
+# working tree), shipped to the server as a `docker save` archive and loaded
+# by tools/production/install_release.sh (decision ق-س: no registry push).
+# Nothing is built or pulled on the server: there is no build section here (the
+# local-only overlay compose.build.yml adds it) and `pull_policy: never`
+# refuses to start rather than look the tag up in a registry.  RAG_APP_IMAGE
+# carries the immutable release tag; the installed release's release.env sets
+# it (RUNBOOK.md §2.2), and release-manifest.json records the image IDs.
 x-app-image: &app-image
   image: ${RAG_APP_IMAGE:?set an immutable release tag, e.g. rag-assistant-app:2026.10.12-<git-sha>}
-  build:
-    context: ../..
-    dockerfile: infrastructure/raven_isolated/api.Dockerfile
+  pull_policy: never
 
 # Non-secret settings shared by api, dispatcher and library-worker.  Secrets
 # (DATABASE_URL, tokens, keys) come only from ${RAG_SECRETS_DIR}/app.env.
@@ -318,10 +322,10 @@ services:
   # (${RAG_SECRETS_DIR}/gateway.env).  Egress to Modal only.
   gateway:
     <<: *hardening
+    # Shipped like the application image (x-app-image above); built only by
+    # build_release.sh or the local compose.build.yml overlay.
     image: ${RAG_GATEWAY_IMAGE:?set an immutable release tag, e.g. rag-assistant-gateway:2026.10.12-<git-sha>}
-    build:
-      context: ../..
-      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    pull_policy: never
     command:
       - uvicorn
       - gateway.app:app
@@ -378,6 +382,21 @@ services:
     networks: [backend, egress]
 
   # ---- data stores: backend network only, no published port ----------------
+  #
+  # Third-party images: the default of each RAG_*_IMAGE below is the reviewed
+  # digest pin.  `docker load` cannot restore a digest reference, so a release
+  # (tools/production/build_release.sh) carries each pinned image under a
+  # local alias, localhost/rag-assistant-vendor/<name>:<tag>-<digest12>
+  # (`localhost/` cannot resolve to a public registry), after proving that its
+  # config digest is the one the pinned index lists for the release platform.
+  # install_release.sh writes those aliases into the release's release.env,
+  # so an installed release starts these from the archive, offline.
+  # `pull_policy: never`: a missing alias stops `up` here instead of sending
+  # compose to a registry named `localhost`.  release.env is the last
+  # --env-file of RUNBOOK.md `dcr`, so it wins over .env.production; only an
+  # exported shell variable can still override it, and install_release.sh
+  # checks every alias against the pin it came from.  On a developer machine,
+  # `docker pull` the pinned default first.
 
   mariadb-rag:
     <<: *hardening
@@ -388,7 +407,8 @@ services:
     # Same MariaDB release as the test baseline, but NOT that digest: the
     # baseline mariadb@sha256:d61191... (infrastructure/raven_isolated/compose.yml)
     # is a single arm64 manifest that an amd64 server cannot run.
-    image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
+    image: ${RAG_MARIADB_IMAGE:-mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15}
+    pull_policy: never
     # The entrypoint chowns its data directory and drops to `mysql` with gosu.
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
     command:
@@ -423,7 +443,8 @@ services:
   # Chat locks, job leases and stream buffers (databases 2 and 3).
   redis:
     <<: *hardening
-    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
+    pull_policy: never
     user: redis
     command: ["redis-server", "--appendonly", "no", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     read_only: true
@@ -445,7 +466,8 @@ services:
   # never evicts, shared with nothing but the signed verifiers.
   auth-replay:
     <<: *hardening
-    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    image: ${RAG_REDIS_IMAGE:-redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499}
+    pull_policy: never
     user: redis
     command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--save", "", "--maxmemory", "200mb", "--maxmemory-policy", "noeviction"]
     read_only: true
@@ -465,7 +487,8 @@ services:
 
   qdrant:
     <<: *hardening
-    image: qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498
+    image: ${RAG_QDRANT_IMAGE:-qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498}
+    pull_policy: never
     # QDRANT__SERVICE__API_KEY only.  /healthz stays open without the key.
     env_file:
       - path: ${RAG_SECRETS_DIR:?set the absolute secrets directory}/qdrant.env
@@ -503,7 +526,8 @@ services:
   # again after any key or certificate rotation (RUNBOOK.md §8).
   keys-init:
     <<: *hardening
-    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    image: ${RAG_ALPINE_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}
+    pull_policy: never
     profiles: ["init"]
     user: "0:0"
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
@@ -550,7 +574,8 @@ services:
   # UID 10001 (library.activate.compose.yml).
   originals-init:
     <<: *hardening
-    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    image: ${RAG_ALPINE_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}
+    pull_policy: never
     profiles: ["init"]
     user: "0:0"
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]

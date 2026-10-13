@@ -422,11 +422,15 @@ def test_secrets_come_from_the_secrets_directory_only() -> None:
 
 
 def test_third_party_images_are_pinned_by_digest_and_ours_by_release_tag() -> None:
-    digest = re.compile(r"@sha256:[0-9a-f]{64}$")
+    # M13 P2: ours have no build section (the server never builds) and never
+    # pull; a third-party pin may be overridden only by the release's alias
+    # (tools/production/build_release.sh proves the alias is the pinned image).
+    digest = re.compile(r"^\$\{RAG_[A-Z0-9_]+_IMAGE:-[^}@]+@sha256:[0-9a-f]{64}\}$")
     for name, service in _SERVICES.items():
         image = service["image"]
-        if "build" in service:
-            assert image.startswith("${RAG_APP_IMAGE:?") or image.startswith("${RAG_GATEWAY_IMAGE:?"), name
+        assert "build" not in service, name
+        if image.startswith("${RAG_APP_IMAGE:?") or image.startswith("${RAG_GATEWAY_IMAGE:?"):
+            assert service["pull_policy"] == "never", name
         else:
             assert digest.search(image), f"{name}: {image}"
     values = _example_values()
@@ -606,9 +610,12 @@ def test_the_runbook_preflight_greps_for_the_gate_the_code_has() -> None:
         "library_access.py": "def require_library_deployment_environment",
         "raven_job_service.py": "require_library_deployment_environment()",
     }
+    # M13 P2: the server holds no source, so the probe greps inside the
+    # release's application image (release.env's RAG_APP_IMAGE).
     for module, needle in probes.items():
-        assert f"grep -q '{needle}' \"$s/{module}\"" in _RUNBOOK, module
+        assert f"-qF '{needle}' /app/scr/integrations/{module}" in _RUNBOOK, module
         assert needle in (_ROOT / "scr" / "integrations" / module).read_text(encoding="utf-8"), module
+    assert "img=$(release_value RAG_APP_IMAGE)" in _BASH_BLOCKS
     assert "library_gate_ready && dc up -d" in _BASH_BLOCKS
     # A bare whole-stack `up -d` would skip the preflight.
     assert re.search(r"^dc up -d\s*(#|$)", _BASH_BLOCKS, re.MULTILINE) is None
@@ -675,7 +682,10 @@ def test_the_runbook_writes_database_url_before_handing_the_password_file_to_mar
     final = _BASH_BLOCKS.index('python3 "$P" "${ARGS[@]}" --final')
     chown = _BASH_BLOCKS.index("sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password")
     assert first_run < final < chown
-    assert "P=/opt/rag-assistant/current/tools/production/prepare_secrets.py" in _BASH_BLOCKS
+    # It runs from the installed release (§2.2 sets R before `current` exists, §2.7).
+    r_line = _BASH_BLOCKS.index("R=/opt/rag-assistant/releases/<commit>\n")
+    p_line = _BASH_BLOCKS.index('P="$R/tools/production/prepare_secrets.py"')
+    assert r_line < p_line < first_run
     assert (_ROOT / "tools" / "production" / "prepare_secrets.py").is_file()
     # The manual generation it replaced is gone.
     assert "gen > files/" not in _BASH_BLOCKS
