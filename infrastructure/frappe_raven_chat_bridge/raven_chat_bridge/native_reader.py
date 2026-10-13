@@ -230,8 +230,9 @@ def library_identity(*, owner_user_id: str) -> dict:
       and undo the separation this method exists to create.
     * It does not apply our role or enrolment *policy*.  Which roles grant
       what, and whether an empty enrolment is a denial, are our decisions.  An
-      enabled user with no ``Student`` record gets a complete body with an
-      empty list, and the caller denies it.
+      enabled user with no ``Student`` record gets a complete body with
+      ``has_student_record: false`` and no programme courses. LMS evidence
+      is independent, and the caller applies its student-membership policy.
     * It does not log an identity or a name, and no identity appears in any
       message it raises.  An identity method handles precisely the data that
       must never reach a log line or a metric label.  Its one log line is the
@@ -269,7 +270,8 @@ def library_identity(*, owner_user_id: str) -> dict:
         limit=_MAX_IDENTITY_ROLES,
         label="role",
     )
-    enrollment = _submitted_enrollment(owner)
+    student = _student_record(owner)
+    enrollment = _submitted_enrollment(student) if student is not None else None
     program = None
     course_source_ids: list[str] = []
     if enrollment is not None:
@@ -323,6 +325,7 @@ def library_identity(*, owner_user_id: str) -> dict:
         # Always true in a body that exists; a disabled identity was denied
         # above rather than reported as a field.
         "enabled": True,
+        "has_student_record": student is not None,
         "roles": roles,
         "program": program,
         "course_source_ids": course_source_ids,
@@ -366,15 +369,8 @@ def _user_is_enabled(owner: str) -> bool:
     return isinstance(value, int) and value == 1
 
 
-def _submitted_enrollment(owner: str):
-    """Return the newest submitted enrolment for this identity, or ``None``.
-
-    ``docstatus=1`` is the filter that matters: a draft or cancelled enrolment
-    is not an enrolment.  Ordering is ``enrollment_date`` then ``creation`` so
-    two enrolments dated the same day resolve deterministically instead of by
-    whatever order the database happens to return.
-    """
-
+def _student_record(owner: str) -> str | None:
+    """Keep Student membership separate from submitted programme enrolment."""
     students = frappe.get_all(
         "Student", filters={"user": owner}, pluck="name", order_by="name asc", limit_page_length=2
     )
@@ -384,9 +380,14 @@ def _submitted_enrollment(owner: str):
         # Two Student records for one login is an ambiguous answer, and this
         # method must not pick one of them silently.
         raise frappe.ValidationError("Raven library identity student record is ambiguous")
+    return _identity_text(students[0], "student")
+
+
+def _submitted_enrollment(student: str):
+    """Return the newest submitted enrolment for one Education Student."""
     rows = frappe.get_all(
         "Program Enrollment",
-        filters={"student": _identity_text(students[0], "student"), "docstatus": 1},
+        filters={"student": student, "docstatus": 1},
         fields=["name", "program"],
         order_by="enrollment_date desc, creation desc",
         limit_page_length=1,

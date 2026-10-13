@@ -38,6 +38,7 @@ from .provisioning import (
     STUDENT_USER_FIELD,
     _assert_student_bot,
     has_configured_student_role,
+    has_required_student_record,
     require_message_handoff_custom_fields,
 )
 
@@ -1063,6 +1064,8 @@ def _student_and_bot(user: str):
     if not has_configured_student_role(user):
         return None
     if frappe.db.get_value("User", user, "enabled") != 1:
+        return None
+    if not has_required_student_record(user):
         return None
     student_raven_user = frappe.db.get_value("Raven User", {"user": user, "type": "User", "enabled": 1}, "name")
     if not isinstance(student_raven_user, str) or not student_raven_user:

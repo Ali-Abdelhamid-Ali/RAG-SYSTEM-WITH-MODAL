@@ -911,6 +911,7 @@ class FakeRavenBridge:
             "roles": list(user.roles),
             "program": user.program,
             "course_source_ids": list(user.courses),
+            "has_student_record": True,
         }})
 
     def _m_events_deliver_job_result(self, payload):

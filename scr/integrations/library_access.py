@@ -31,6 +31,11 @@ What replaces it:
   its canonical node here (``kind='course'``, ``source_system='lms'``).  An
   enrolled LMS Course with no node grants nothing and denies nothing.  A
   bridge older than T5 omits the key, which reads as no LMS enrolment.
+* **Student membership is separate from programme enrolment (M13, H1).**
+  Students need signed ``has_student_record: true`` before catalogue access;
+  moderators do not. Missing evidence is unknown and denied by default.
+  Only an explicit local/test compatibility policy opts out of that check.
+  A Student with LMS courses needs no programme enrolment.
 * **An unimported programme course is skipped, not fatal (M13, F1).**  A
   ``Program Enrollment`` course with no node here grants nothing and denies
   nothing, exactly like an LMS Course with no node: before F1 it denied the
@@ -91,7 +96,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from scr.controllers.basecontroller import DependencyUnavailable, Forbidden
 from scr.DB.validation import validate_access_user_id
-from scr.shared.env_flags import library_runtime_enabled_from_environment
+from scr.shared.env_flags import library_runtime_enabled_from_environment, strict_environment_boolean
 from scr.shared.service_auth import (
     ServiceAuthConfigurationError,
     ServiceAuthError,
@@ -202,6 +207,12 @@ class LibraryIdentityEvidence:
     program: str | None
     course_source_ids: frozenset[str]
     lms_course_ids: frozenset[str] = frozenset()
+    has_student_record: bool | None = None
+
+
+def library_student_record_required_from_environment() -> bool:
+    """Old bridge responses grant students only after an explicit policy opt-out."""
+    return strict_environment_boolean("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", default=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,8 +404,13 @@ class RavenLibraryIdentityResolver:
         session_factory: Callable[[], Any],
         *,
         identity_client: Any | None = None,
+        require_student_record: bool | None = None,
     ) -> None:
         self._session_factory = session_factory
+        self._require_student_record = (
+            library_student_record_required_from_environment()
+            if require_student_record is None else require_student_record
+        )
         # Composed eagerly from the environment when no client is injected, so
         # a misconfigured deployment fails while it is starting rather than on
         # a student's first request.
@@ -411,6 +427,13 @@ class RavenLibraryIdentityResolver:
             raise LibraryIdentityUnavailable("library identity source is invalid")
         if evidence.owner_user_id != owner or not evidence.enabled:
             raise LibraryIdentityDenied("library identity is not enabled")
+        if (
+            _MODERATOR_ROLE not in evidence.roles
+            and _STUDENT_ROLES & evidence.roles
+            and self._require_student_record
+            and evidence.has_student_record is not True
+        ):
+            raise LibraryIdentityDenied("library student record is unavailable")
         try:
             with self._session_factory() as session:
                 self._verify_schema(session)
@@ -617,6 +640,9 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
     raw_roles = payload.get("roles")
     program = payload.get("program")
     raw_courses = payload.get("course_source_ids")
+    has_student_record = payload.get("has_student_record")
+    if "has_student_record" in payload and not isinstance(has_student_record, bool):
+        raise LibraryIdentityUnavailable("library identity source is invalid")
     # A bridge older than T5 sends no ``lms_course_ids``: no LMS enrolment.
     # A bridge that sends the key is held to the contract, ``null`` included.
     lms_courses = (
@@ -646,6 +672,7 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
         program=program,
         course_source_ids=courses,
         lms_course_ids=lms_courses,
+        has_student_record=has_student_record,
     )
 
 

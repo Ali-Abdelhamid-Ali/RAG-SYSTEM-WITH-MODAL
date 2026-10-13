@@ -250,6 +250,8 @@ def lms(monkeypatch: pytest.MonkeyPatch, site: Site):
     frappe.ValidationError = ValueError
     frappe.PermissionError = PermissionError
     frappe.conf = {"raven_chat_bridge_lms_sync_principal": PRINCIPAL, "raven_chat_bridge_timezone": "Africa/Cairo"}
+    frappe.logged = []
+    frappe.log_error = lambda **kwargs: frappe.logged.append(kwargs)
     frappe.get_all = site.get_all
     frappe.get_meta = site.get_meta
     frappe.get_doc = site.get_doc
@@ -406,6 +408,28 @@ def test_the_signature_is_an_owner_only_native_read_for_the_principal(lms, site)
     assert lms.signed == [
         {"purpose": "native-read", "owner_user_id": PRINCIPAL, "channel_id": None, "require_channel_claim": False},
     ] * 3
+
+
+def test_user_collision_is_logged_without_the_principal_and_refused(lms, site) -> None:
+    site.users = {PRINCIPAL}
+    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
+        lms.lms_catalog(owner_user_id=PRINCIPAL)
+    assert lms.frappe.logged == [{
+        "title": "Raven LMS sync principal collision",
+        "message": "A User conflicts with the configured service principal; LMS sync is refused.",
+    }]
+    assert PRINCIPAL not in repr(lms.frappe.logged)
+    assert site.calls == []
+
+
+def test_collision_logging_failure_cannot_allow_the_principal(lms, site) -> None:
+    site.users = {PRINCIPAL}
+    def broken_log(**kwargs):
+        raise RuntimeError("Error Log unavailable")
+    lms.frappe.log_error = broken_log
+    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
+        lms.lms_catalog(owner_user_id=PRINCIPAL)
+    assert site.calls == []
 
 
 def test_a_signature_failure_stops_before_any_lms_read(lms, site) -> None:
@@ -780,8 +804,18 @@ def test_lms_file_never_reads_through_file_get_content(lms) -> None:
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.Call)
     }
-    assert {"get_content", "b64encode", "getLogger", "log_error"}.isdisjoint(called)
+    assert {"get_content", "b64encode", "getLogger"}.isdisjoint(called)
     assert "import logging" not in source
+    # The only log is the fixed collision diagnostic before any content read.
+    logged = [
+        (function.name, call)
+        for function in ast.parse(source).body if isinstance(function, ast.FunctionDef)
+        for call in ast.walk(function)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "log_error"
+    ]
+    assert len(logged) == 1 and logged[0][0] == "_require_lms_principal"
+    assert all(isinstance(keyword.value, ast.Constant) for keyword in logged[0][1].keywords)
 
 
 # --- the copies of the contract -------------------------------------------

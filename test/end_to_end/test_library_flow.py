@@ -158,6 +158,7 @@ class _StubRavenIdentity:
             roles=frozenset(self.roles[owner_user_id]),
             program=_PROGRAM,
             course_source_ids=frozenset(self.enrolled.get(owner_user_id, ())),
+            has_student_record=True,
         )
 
 

@@ -50,6 +50,50 @@ class _MembershipDB:
         return (filters["channel_id"], filters["user_id"]) in self.members
 
 
+def test_existing_assistant_cannot_enqueue_after_student_record_is_removed(monkeypatch) -> None:
+    owner = "student@example.invalid"
+    events = _events(monkeypatch, user=owner)
+    has_student = [True]
+    bot = types.SimpleNamespace(name="bot-1", student_user=owner, raven_user="bot-user", model_provider="Local LLM", is_ai_bot=True)
+    thread = types.SimpleNamespace(is_thread=True, is_ai_thread=True, is_dm_thread=True, thread_bot=bot.name, channel_name="root-1")
+    parent = types.SimpleNamespace(is_direct_message=True, is_thread=False, dm_user_1="student-raven", dm_user_2="bot-user")
+    reads = []
+
+    def get_value(doctype, filters, fields, **kwargs):
+        reads.append(doctype)
+        if doctype == "User":
+            return 1
+        if doctype == "Raven User":
+            return {"type": "Bot", "bot": bot.name, "enabled": 1} if kwargs.get("as_dict") else "student-raven"
+        return {"Raven Bot": bot.name, "Raven Message": "parent-1"}[doctype]
+
+    def exists(doctype, filters):
+        if doctype == "Student":
+            assert filters == {"user": owner}
+            return has_student[0]
+        assert doctype == "Raven Channel Member"
+        return True
+
+    events.frappe.db = types.SimpleNamespace(get_value=get_value, exists=exists)
+    events.frappe.get_doc = lambda doctype, name: {("Raven Bot", "bot-1"): bot, ("Raven Channel", "thread-1"): thread, ("Raven Channel", "parent-1"): parent}[(doctype, name)]
+    monkeypatch.setattr(events, "has_configured_student_role", lambda user: user == owner)
+    monkeypatch.setattr(events, "_feature_enabled", lambda: True)
+    monkeypatch.setattr(events, "_is_text_message", lambda doc: True)
+    monkeypatch.setattr(events, "_text", lambda doc: "Question")
+    monkeypatch.setattr(events, "capture_library_selection_for_source", lambda doc: None)
+    queued = []
+    monkeypatch.setattr(events, "enqueue_verified_handoff", lambda **kwargs: queued.append(kwargs))
+    message = types.SimpleNamespace(name="message-1", channel_id="thread-1", owner=owner)
+    events.enqueue_student_message(message)
+    assert len(queued) == 1
+
+    has_student[0] = False
+    reads.clear()
+    events.enqueue_student_message(message)
+    assert len(queued) == 1
+    assert reads == ["User"]
+
+
 def test_current_membership_is_checked_against_database_not_cached_permission(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -29,6 +29,7 @@ from scr.integrations.library_access import (
 )
 from scr.integrations.service_auth import error_code_for_status, error_envelope, require_service_request
 from scr.stores.library.contracts import (
+    LMS_SYNC_APPROVER,
     LibraryAccessDenied,
     LibraryActor,
     LibraryConflict,
@@ -81,9 +82,11 @@ async def resolve_library_actor_for_owner(
 ) -> ResolvedLibraryActor:
     """Resolve fresh library grants after another trusted adapter proved owner identity."""
 
-    runtime = _runtime(request)
     if not isinstance(owner_user_id, str) or not owner_user_id:
         raise HTTPException(status_code=401, detail="unauthorized")
+    if owner_user_id == LMS_SYNC_APPROVER:
+        raise HTTPException(status_code=403, detail="forbidden")
+    runtime = _runtime(request)
     try:
         actor = await run_in_threadpool(runtime.identity_resolver.resolve, owner_user_id=owner_user_id)
     except LibraryIdentityUnavailable as error:

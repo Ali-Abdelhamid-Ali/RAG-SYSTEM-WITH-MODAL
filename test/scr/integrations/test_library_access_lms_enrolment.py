@@ -76,6 +76,7 @@ class _Bridge:
         self.body: dict[str, Any] = {
             "owner_user_id": _OWNER,
             "enabled": True,
+            "has_student_record": True,
             "roles": ["Student"],
             "program": None,
             "course_source_ids": [],

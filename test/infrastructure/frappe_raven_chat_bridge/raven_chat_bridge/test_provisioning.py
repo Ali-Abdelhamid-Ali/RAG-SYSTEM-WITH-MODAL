@@ -7,6 +7,7 @@ import sys
 import types
 from pathlib import Path
 
+import click
 import pytest
 
 
@@ -307,6 +308,75 @@ def _lifecycle(monkeypatch: pytest.MonkeyPatch, *, conf: dict | None = None):
     return module, site, installer
 
 
+def _real_uninstall(module) -> None:
+    with click.Context(click.Command("uninstall-app")) as context:
+        context.params["dry_run"] = False
+        module.before_uninstall()
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", "false", [], {}])
+def test_student_policy_rejects_every_present_non_boolean_without_echo(monkeypatch, value) -> None:
+    module, _, _ = _lifecycle(monkeypatch)
+    module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = value
+    with pytest.raises(module.frappe.ValidationError, match="^Student record policy must be a JSON boolean$"):
+        module.student_record_required()
+
+
+def test_student_policy_defaults_on_and_only_json_false_disables_it(monkeypatch) -> None:
+    module, _, _ = _lifecycle(monkeypatch)
+    assert module.student_record_required() is True
+    module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = True
+    assert module.student_record_required() is True
+    module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = False
+    assert module.student_record_required() is False
+
+
+@pytest.mark.parametrize("has_student", [False, True])
+def test_assistant_provisioning_requires_a_student_record_before_any_creation(monkeypatch, has_student) -> None:
+    module, _, _ = _lifecycle(monkeypatch)
+    owner = "student@example.invalid"
+    module.frappe.session = types.SimpleNamespace(user=owner)
+    monkeypatch.setattr(module, "has_configured_student_role", lambda user: user == owner)
+    module.frappe.db = types.SimpleNamespace(
+        get_value=lambda doctype, user, field: 1 if (doctype, user, field) == ("User", owner, "enabled") else pytest.fail("unexpected read"),
+        exists=lambda doctype, filters: has_student if (doctype, filters) == ("Student", {"user": owner}) else pytest.fail("unexpected read"),
+    )
+    if has_student:
+        assert module._authenticated_student_user() == owner
+    else:
+        with pytest.raises(module.frappe.PermissionError, match="Education Student record"):
+            module.ensure_assistant()
+
+
+@pytest.mark.parametrize("command, params", [("uninstall-app", {"dry_run": True}), ("uninstall-app", {}), ("uninstall-app", {"dry_run": 0}), ("uninstall-app", {"dry_run": "false"}), ("migrate", {"dry_run": False})])
+def test_uninstall_without_exact_real_command_proof_has_zero_database_activity(monkeypatch, command, params) -> None:
+    module, _, _ = _lifecycle(monkeypatch)
+
+    class NoAccess:
+        def __getattr__(self, name):
+            pytest.fail("an unproven uninstall must not access Frappe")
+
+    module.frappe = NoAccess()
+    with click.Context(click.Command(command)) as context:
+        context.params.update(params)
+        module.before_uninstall()
+
+
+def test_uninstall_without_click_context_has_zero_database_activity(monkeypatch) -> None:
+    module, _, _ = _lifecycle(monkeypatch)
+    module.frappe = None
+    module.before_uninstall()
+
+
+@pytest.mark.parametrize("opt_in", [None, False, 0, 1, "true", "false"])
+def test_real_uninstall_keeps_student_roles_without_json_true_opt_in(monkeypatch, opt_in) -> None:
+    module, site, _ = _lifecycle(monkeypatch)
+    module.frappe.conf[module.UNINSTALL_REVOKE_ACCESS_CONFIG] = opt_in
+    monkeypatch.setattr(module, "revoke_bridge_student_raven_access", lambda: pytest.fail("revocation not opted in"))
+    _real_uninstall(module)
+    assert site.role_deletes == [] and site.raven_user_updates == []
+
+
 @pytest.mark.parametrize("value", [None, False, "true", "True", 1, "1", "yes", [True]])
 def test_patch_features_are_off_unless_the_switch_is_the_json_boolean_true(
     monkeypatch: pytest.MonkeyPatch, value: object
@@ -434,7 +504,7 @@ def test_before_uninstall_removes_actions_selection_fields_and_the_cron_but_keep
     }
     site.actions["university"] = {"action_name": "Translate", "custom_function_path": "eye_college.translate"}
 
-    module.before_uninstall()
+    _real_uninstall(module)
 
     assert set(site.custom_fields) == _CORE_KEYS
     assert list(site.actions) == ["university"]
@@ -450,7 +520,7 @@ def test_one_failing_uninstall_step_neither_blocks_the_others_nor_the_uninstall(
     site.jobs = {"job": module.RECONCILE_JOB_METHOD}
     site.fail_delete = {"Raven Message Action"}
 
-    module.before_uninstall()
+    _real_uninstall(module)
 
     assert len(site.actions) == 3
     assert set(site.custom_fields) == _CORE_KEYS
@@ -471,6 +541,7 @@ def test_before_uninstall_revokes_the_raven_role_the_bridge_gave_its_plain_stude
         "moderator@example.invalid": {"user_type": "Website User", "roles": ["Student", "Raven User", "Moderator"]},
         "colleague@example.invalid": {"user_type": "Website User", "roles": ["Student", "Raven User"]},
     }
+    module.frappe.conf[module.UNINSTALL_REVOKE_ACCESS_CONFIG] = True
     site.bot_owners = [
         "student@example.invalid",
         "graduate@example.invalid",
@@ -480,7 +551,7 @@ def test_before_uninstall_revokes_the_raven_role_the_bridge_gave_its_plain_stude
         None,
     ]
 
-    module.before_uninstall()
+    _real_uninstall(module)
 
     revoked = ["student@example.invalid", "graduate@example.invalid"]
     assert site.role_deletes == [
@@ -514,6 +585,7 @@ def test_a_failing_revocation_neither_blocks_the_other_steps_nor_the_uninstall(
     module, site, _ = _lifecycle(monkeypatch, conf={"raven_chat_bridge_patch_features": True})
     module.after_install()
     site.jobs = {"job": module.RECONCILE_JOB_METHOD}
+    module.frappe.conf[module.UNINSTALL_REVOKE_ACCESS_CONFIG] = True
     site.bot_owners = ["unknown@example.invalid"]
     site.users = {"unknown@example.invalid": {"user_type": "Website User", "roles": ["Raven User"]}}
 
@@ -522,7 +594,7 @@ def test_a_failing_revocation_neither_blocks_the_other_steps_nor_the_uninstall(
 
     site.delete = _down
 
-    module.before_uninstall()
+    _real_uninstall(module)
 
     assert site.actions == {} and site.jobs == {}
     assert any("revoke_bridge_student_raven_access" in entry["title"] for entry in module.frappe.logged)
