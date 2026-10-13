@@ -668,10 +668,17 @@ def test_the_runbook_rollback_removes_only_our_rules() -> None:
 
 
 def test_the_runbook_writes_database_url_before_handing_the_password_file_to_mariadb() -> None:
-    write = _BASH_BLOCKS.index('"$(cat files/mariadb-app-password)"')
+    # M13 P1: tools/production/prepare_secrets.py writes both password files and
+    # builds DATABASE_URL from the app password (it is the only reader), so its
+    # first run and its --final check come before the chown to MariaDB's UID.
+    first_run = _BASH_BLOCKS.index('python3 "$P" "${ARGS[@]}"\n')
+    final = _BASH_BLOCKS.index('python3 "$P" "${ARGS[@]}" --final')
     chown = _BASH_BLOCKS.index("sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password")
-    assert _BASH_BLOCKS.index("gen > files/mariadb-app-password") < write < chown
-    assert "$(env_value RAG_DB_USER)" in _BASH_BLOCKS and "$(env_value RAG_DB_NAME)" in _BASH_BLOCKS
+    assert first_run < final < chown
+    assert "P=/opt/rag-assistant/current/tools/production/prepare_secrets.py" in _BASH_BLOCKS
+    assert (_ROOT / "tools" / "production" / "prepare_secrets.py").is_file()
+    # The manual generation it replaced is gone.
+    assert "gen > files/" not in _BASH_BLOCKS
 
 
 def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follows() -> None:
