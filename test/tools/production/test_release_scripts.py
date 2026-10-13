@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -797,10 +798,13 @@ def test_mariadb_clients_use_private_options_and_clean_up_on_failure(tmp_path: P
     for forbidden in ("MYSQL_PWD", "--password", " -p$"):
         assert forbidden not in install and forbidden not in _RUNBOOK
     synthetic_password = "synthetic-test-password-123456"
-    secret = tmp_path / "test-password"
+    # Keep this regression hostile even when pytest uses a simple /tmp base.
+    secret_dir = tmp_path / "synthetic secret's folder"
+    secret_dir.mkdir()
+    secret = secret_dir / "test-password"
     secret.write_text(synthetic_password, encoding="utf-8")
     secret.chmod(0o600)
-    script = script.replace("/run/secrets/mariadb_root_password", str(secret))
+    script = script.replace("/run/secrets/mariadb_root_password", shlex.quote(str(secret)))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     report = tmp_path / "observed.json"
@@ -820,7 +824,8 @@ def test_mariadb_clients_use_private_options_and_clean_up_on_failure(tmp_path: P
     dump_client = bin_dir / "mariadb-dump"
     dump_client.write_bytes(client.read_bytes())
     dump_client.chmod(0o755)
-    scratch = tmp_path / "scratch"
+    # Exercise production option-file quoting and EXIT cleanup with this path too.
+    scratch = tmp_path / "option file's scratch"
     scratch.mkdir()
     result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
         env=_scrubbed_environment(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
