@@ -29,6 +29,7 @@ _URL = f"https://raven.example.invalid{LIBRARY_IDENTITY_METHOD_PATH}"
 _BODY = {
     "owner_user_id": _OWNER,
     "enabled": True,
+    "has_student_record": True,
     "roles": ["Student"],
     "program": "طب الأسنان السريري المتقدم",
     "course_source_ids": ["anatomy-101"],
@@ -90,6 +91,7 @@ def test_one_signed_post_resolves_identity_without_a_channel_claim() -> None:
 
     assert evidence.owner_user_id == _OWNER
     assert evidence.enabled is True
+    assert evidence.has_student_record is True
     assert evidence.roles == frozenset({"Student"})
     assert evidence.course_source_ids == frozenset({"anatomy-101"})
 
@@ -151,6 +153,7 @@ def test_a_bridge_that_times_out_fails_closed() -> None:
         {},
         {**_BODY, "enabled": "1"},
         {**_BODY, "enabled": 1},
+        *[{**_BODY, "has_student_record": value} for value in (None, 0, 1, "true", "false", [], {})],
         {**_BODY, "roles": "Student"},
         {**_BODY, "roles": [1]},
         {**_BODY, "roles": ["ok" for _ in range(65)]},
@@ -177,6 +180,15 @@ def test_an_unwrapped_frappe_body_is_accepted_like_a_wrapped_one() -> None:
     evidence = _client(_ok(wrap=False)).fetch(_OWNER)
 
     assert evidence.roles == frozenset({"Student"})
+
+
+def test_old_bridge_missing_student_evidence_stays_unknown() -> None:
+    payload = {key: value for key, value in _BODY.items() if key != "has_student_record"}
+    assert _client(_ok(payload)).fetch(_OWNER).has_student_record is None
+
+
+def test_negative_student_record_evidence_is_preserved() -> None:
+    assert _client(_ok({**_BODY, "has_student_record": False})).fetch(_OWNER).has_student_record is False
 
 
 def test_an_additive_unknown_key_does_not_blank_the_library() -> None:

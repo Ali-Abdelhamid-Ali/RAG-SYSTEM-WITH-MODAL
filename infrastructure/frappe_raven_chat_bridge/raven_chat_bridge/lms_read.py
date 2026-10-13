@@ -307,6 +307,13 @@ def _require_lms_principal(owner_user_id) -> str:
     # identities.  The lookup runs in SQL, so the site collation's case and
     # PAD SPACE rules apply exactly as they would to that user.
     if frappe.db.exists("User", configured):
+        try:
+            frappe.log_error(
+                title="Raven LMS sync principal collision",
+                message="A User conflicts with the configured service principal; LMS sync is refused.",
+            )
+        except Exception:  # noqa: BLE001 -- logging must never weaken the denial
+            pass
         _deny()
     return configured
 

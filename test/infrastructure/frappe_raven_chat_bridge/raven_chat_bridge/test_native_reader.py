@@ -212,6 +212,7 @@ def test_library_identity_response_matches_the_client_contract_and_echoes_the_ow
         "owner_user_id": "علي@example.invalid",
         "enabled": True,
         "roles": ["LMS Student", "Student"],
+        "has_student_record": True,
         "program": "MBBS",
         "course_source_ids": ["ANAT-101", "PHYS-101"],
         "lms_course_ids": [],
@@ -288,6 +289,7 @@ def test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment(
 
     assert payload == {
         "owner_user_id": "moderator@example.invalid", "enabled": True,
+        "has_student_record": False,
         "roles": ["Moderator"], "program": None, "course_source_ids": [], "lms_course_ids": [],
     }
 
@@ -465,6 +467,7 @@ def test_an_lms_read_failure_omits_the_lms_courses_and_keeps_the_identity(
     # unreadable, and the API grants no LMS source without the list.
     assert payload == {
         "owner_user_id": "student@example.invalid", "enabled": True,
+        "has_student_record": True,
         "roles": ["Student"], "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
     }
 
@@ -571,6 +574,7 @@ def test_a_name_outside_the_contract_is_dropped_and_counted_without_the_name(
     # where one bad name used to omit the whole LMS list.
     assert payload == {
         "owner_user_id": "student@example.invalid", "enabled": True, "roles": ["Student"],
+        "has_student_record": True,
         "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
         "lms_course_ids": ["anatomy-1", "surgery-1"],
     }
@@ -682,3 +686,84 @@ def _identity_reader(monkeypatch: pytest.MonkeyPatch):
     reader = _reader(monkeypatch)
     reader.frappe.conf = {}
     return reader
+
+
+@pytest.mark.parametrize("has_student, role", [(True, "Student"), (False, "Student"), (True, "LMS Student"), (False, "LMS Student"), (False, "Moderator")])
+def test_signed_identity_from_bridge_to_resolver_requires_student_without_programme(monkeypatch, has_student, role) -> None:
+    """Real bridge output and signed HTTP client; only ORM/catalogue I/O is fake."""
+    from contextlib import nullcontext
+    import httpx
+    from scr.integrations.library_access import (
+        LIBRARY_IDENTITY_METHOD_PATH, LibraryIdentityDenied,
+        RavenLibraryIdentityClient, RavenLibraryIdentityResolver, RavenLibraryIdentitySettings,
+    )
+    from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurpose
+    from scr.stores.library.contracts import canonical_lms_course_ref
+
+    owner, course = "student@example.invalid", "anatomy-101"
+    course_ref = canonical_lms_course_ref(course)
+    reader = _reader(monkeypatch)
+    _identity_site(reader, roles=(role,), students=("STUD-1",) if has_student else (),
+                   enrollments=(), courses=(), lms_enrollments=(course,),
+                   lms_courses=({"name": course, "published": 1, "upcoming": 0},))
+    signed_requests = []
+
+    def transport(request):
+        assert request.method == "POST"
+        assert "signature" in request.headers and "signature-input" in request.headers
+        assert "content-digest" in request.headers
+        body = json.loads(request.content)
+        assert body == {"owner_user_id": owner}
+        signed_requests.append(request)
+        payload = reader.library_identity(**body)
+        assert payload["has_student_record"] is has_student
+        assert payload["program"] is None and payload["course_source_ids"] == []
+        assert payload["lms_course_ids"] == [course]
+        assert "require_student_record" not in payload
+        return httpx.Response(200, json={"message": payload})
+
+    auth = ServiceAuthSettings(
+        mode="signed", environment="isolated", authority="rag-api.localhost",
+        keys=(ServiceKey(key_id="native-read-a", purpose=ServicePurpose.NATIVE_READ, site="raven.localhost", secret=b"n" * 32),),
+        replay_redis_url="redis://localhost:6379/9", allow_insecure_same_host_http=True,
+    )
+    settings = RavenLibraryIdentitySettings(
+        identity_url="https://raven.example.invalid" + LIBRARY_IDENTITY_METHOD_PATH,
+        site="raven.localhost", service_auth_settings=auth, cache_seconds=0,
+    )
+
+    class Result:
+        def __init__(self, rows):
+            self.rows = rows
+        def mappings(self):
+            return self
+        def all(self):
+            return self.rows
+
+    queries = []
+    class Catalogue:
+        def execute(self, statement, values):
+            query = str(statement)
+            queries.append(query)
+            if "information_schema.COLUMNS" in query:
+                return Result([{"table_name": "rag_library_nodes", "column_name": key} for key in (
+                    "kind", "course_ref", "source_context", "course_source_id", "study_level", "semester_ref", "source_system", "source_id", "lms_course_ref",
+                )])
+            assert "FROM rag_library_nodes" in query
+            if "SELECT DISTINCT" in query:
+                return Result([{"course_ref": course_ref}])
+            assert "source_system = :source_system" in query
+            return Result([{"course_ref": course_ref, "lms_course_ref": course_ref, "source_id": course, "source_system": "lms", "kind": "course"}])
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as http:
+        client = RavenLibraryIdentityClient(settings, client=http)
+        resolver = RavenLibraryIdentityResolver(lambda: nullcontext(Catalogue()), identity_client=client)
+        if not has_student and role != "Moderator":
+            with pytest.raises(LibraryIdentityDenied, match="student record"):
+                resolver.resolve(owner_user_id=owner)
+            assert queries == []
+        else:
+            actor = resolver.resolve(owner_user_id=owner)
+            assert actor.allowed_course_refs == frozenset({course_ref})
+            assert actor.is_moderator() is (role == "Moderator")
+    assert len(signed_requests) == 1

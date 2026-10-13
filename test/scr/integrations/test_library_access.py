@@ -23,6 +23,7 @@ from scr.integrations.library_access import (
     LibraryIdentityUnavailable,
     RavenLibraryIdentityResolver,
     initialize_isolated_library_runtime,
+    library_student_record_required_from_environment,
     require_library_deployment_environment,
 )
 from scr.shared.service_auth import ServiceAuthSettings
@@ -136,6 +137,7 @@ def _evidence(
     program: str | None = _PROGRAM,
     courses: tuple[str, ...] = (_COURSE,),
     lms: tuple[str, ...] = (),
+    has_student_record: bool | None = True,
 ) -> LibraryIdentityEvidence:
     return LibraryIdentityEvidence(
         owner_user_id=owner,
@@ -144,6 +146,7 @@ def _evidence(
         program=program,
         course_source_ids=frozenset(courses),
         lms_course_ids=frozenset(lms),
+        has_student_record=has_student_record,
     )
 
 
@@ -164,6 +167,50 @@ def test_student_actor_is_built_from_raven_evidence_and_our_own_catalogue() -> N
         "rag_library_nodes" in statement or "information_schema" in statement
         for statement, _values in session.executed
     )
+
+
+@pytest.mark.parametrize("record", [False, None])
+@pytest.mark.parametrize("role", ["Student", "LMS Student"])
+def test_student_record_is_required_before_any_catalogue_read(record, role) -> None:
+    session = _Session()
+    evidence = _evidence(roles=(role,), has_student_record=record)
+    with pytest.raises(LibraryIdentityDenied, match="student record"):
+        _resolver(session, _Client(evidence)).resolve(owner_user_id=_OWNER)
+    assert session.executed == []
+
+
+@pytest.mark.parametrize("record", [False, None])
+def test_explicit_compatibility_policy_allows_old_student_evidence(record) -> None:
+    resolver = RavenLibraryIdentityResolver(
+        lambda: nullcontext(_Session()),
+        identity_client=_Client(_evidence(has_student_record=record)),
+        require_student_record=False,
+    )
+    assert resolver.resolve(owner_user_id=_OWNER).allowed_course_refs == frozenset({_COURSE_REF})
+
+
+@pytest.mark.parametrize("record", [False, None])
+def test_moderator_does_not_need_a_student_record(record) -> None:
+    actor = _resolver(
+        _Session(), _Client(_evidence(roles=("Moderator", "Student"), has_student_record=record))
+    ).resolve(owner_user_id=_OWNER)
+    assert actor.roles == frozenset({"moderator"})
+
+
+@pytest.mark.parametrize("raw, expected", [(None, True), ("", True), ("true", True), (" TRUE ", True), ("false", False), (" FALSE ", False)])
+def test_student_record_environment_policy_is_strict_and_defaults_on(monkeypatch, raw, expected) -> None:
+    monkeypatch.delenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", raising=False)
+    if raw is not None:
+        monkeypatch.setenv("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", raw)
+    assert library_student_record_required_from_environment() is expected
+
+
+@pytest.mark.parametrize("raw", ["1", "0", "yes", "off", "null", "private-value"])
+def test_invalid_student_record_environment_policy_refuses_startup_without_value(monkeypatch, raw) -> None:
+    monkeypatch.setenv("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", raw)
+    with pytest.raises(RuntimeError, match="^RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD must be true or false$"):
+        _resolver(_Session(), _Client(_evidence()))
 
 
 def test_resolver_uses_the_shared_canonical_course_reference_for_arabic_and_spaced_catalog_values() -> None:

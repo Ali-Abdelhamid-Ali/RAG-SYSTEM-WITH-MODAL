@@ -94,6 +94,7 @@ RUN_MODES = {
     "migrate": API_MODE,
 }
 # Anchored at the end: RAVEN_CHAT_MAX_NEW_TOKENS or RAG_SECRETS_DIR are not secrets.
+_SYNTHETIC_PRINCIPAL = "rag-lms-sync-0123456789abcdef0123456789abcdef@service.invalid"
 SECRET_NAME = re.compile(r"(PASSWORD|SECRET|TOKEN|API_KEYS?|DATABASE_URL|_KEY)(_FILE)?$")
 
 
@@ -489,6 +490,7 @@ def test_both_networks_have_fixed_distinct_subnets_the_firewall_can_name() -> No
 def _apply_environment(service: str, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     values = _example_values()
     rendered = {name: _render(value, values) for name, value in _environment(service).items()}
+    rendered.update(RAVEN_LMS_SYNC_PRINCIPAL=_SYNTHETIC_PRINCIPAL, RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD="true")
     for name, value in rendered.items():
         monkeypatch.setenv(name, value)
     # A synthetic stand-in for the app.env name; not a real credential.
@@ -714,7 +716,6 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follow
 _LMS_SYNC_WIRING = {
     "RAVEN_LMS_SYNC_ENABLED": "${RAG_LMS_SYNC_ENABLED:-true}",
     "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "${RAG_LMS_SYNC_INTERVAL_SECONDS:-3600}",
-    "RAVEN_LMS_SYNC_PRINCIPAL": "${RAG_LMS_SYNC_PRINCIPAL:-}",
 }
 
 
@@ -734,7 +735,7 @@ def test_the_lms_sync_is_on_unless_the_operator_turns_it_off() -> None:
     values = {name: value for name, value in _example_values().items() if not name.startswith("RAG_LMS_SYNC_")}
     rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
     assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(enabled=True, interval_seconds=3600)
-    assert rendered["RAVEN_LMS_SYNC_PRINCIPAL"] == ""
+    assert "RAVEN_LMS_SYNC_PRINCIPAL" not in rendered
     off = {**rendered, "RAVEN_LMS_SYNC_ENABLED": _render(_LMS_SYNC_WIRING["RAVEN_LMS_SYNC_ENABLED"], {"RAG_LMS_SYNC_ENABLED": "false"})}
     assert LmsSyncSettings.from_environment(off).enabled is False
 
@@ -751,10 +752,10 @@ def test_the_default_on_sync_without_a_principal_refuses_to_start_the_worker() -
             reader_factory=lambda: built.append("reader"),
         )
     assert built == []
-    # The example's principal is what makes the same environment start.
+    # The generated app.env principal makes the same environment start.
     started = build_lms_sync(
         session_factory=lambda: None, originals=SimpleNamespace(),
-        environ={**rendered, "RAVEN_LMS_SYNC_PRINCIPAL": _example_values()["RAG_LMS_SYNC_PRINCIPAL"]},
+        environ={**rendered, "RAVEN_LMS_SYNC_PRINCIPAL": _SYNTHETIC_PRINCIPAL},
         reader_factory=lambda: SimpleNamespace(),
     )
     assert started is not None and started[1] == 3600
@@ -797,13 +798,15 @@ def test_the_production_defaults_run_the_sync_and_close_manual_uploads(monkeypat
     assert library_manual_upload_enabled_from_environment() is False
 
 
-def test_the_example_turns_the_lms_sync_on_with_a_well_formed_principal() -> None:
+def test_the_example_turns_the_lms_sync_on_and_app_env_supplies_the_principal() -> None:
     values = _example_values()
     rendered = {name: _render(_environment("library-worker")[name], values) for name in _LMS_SYNC_WIRING}
     assert LmsSyncSettings.from_environment(rendered) == LmsSyncSettings(
         enabled=True, interval_seconds=int(values["RAG_LMS_SYNC_INTERVAL_SECONDS"])
     )
-    assert validate_lms_sync_principal(rendered["RAVEN_LMS_SYNC_PRINCIPAL"]) == values["RAG_LMS_SYNC_PRINCIPAL"]
+    assert "RAG_LMS_SYNC_PRINCIPAL" not in values
+    assert "RAVEN_LMS_SYNC_PRINCIPAL" not in rendered
+    assert validate_lms_sync_principal(_SYNTHETIC_PRINCIPAL) == _SYNTHETIC_PRINCIPAL
 
 
 def _production_reader_auth(rendered: dict[str, str]) -> ServiceAuthSettings:
@@ -826,7 +829,7 @@ def test_the_worker_environment_builds_the_signed_lms_reader(monkeypatch: pytest
     bench = _example_values()["RAG_BENCH_BASE_URL"]
     for url in (settings.catalog_url, settings.lesson_content_url, settings.file_url):
         assert url.startswith(bench + "/api/method/raven_chat_bridge.lms_read.")
-    assert settings.principal == _example_values()["RAG_LMS_SYNC_PRINCIPAL"]
+    assert settings.principal == _SYNTHETIC_PRINCIPAL
     assert settings.site == rendered["RAVEN_CHAT_SITE"]
     assert settings.bridge_host is None
 
@@ -886,3 +889,18 @@ def test_the_runbook_says_the_lms_sync_is_primary_and_manual_upload_a_closed_fal
         assert needle in section, needle
     for operation in ("/v1/admin/academic-resources`", "/v1/admin/academic-resources/web", "/reindex", "/v1/data/documents"):
         assert operation in section, operation
+
+
+@pytest.mark.parametrize("service", sorted(APPLICATION))
+def test_lms_identity_and_student_policy_are_not_shadowed_by_compose(service: str) -> None:
+    assert "RAVEN_LMS_SYNC_PRINCIPAL" not in _environment(service)
+    assert "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD" not in _environment(service)
+    assert any(entry["path"].endswith("/app.env") for entry in _SERVICES[service]["env_file"])
+
+
+def test_the_runbook_documents_strict_policy_and_explicit_migration() -> None:
+    for text in ("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", "raven_chat_bridge_require_student_record",
+                 "raven_chat_bridge_revoke_student_access_on_uninstall", "dry_run is False",
+                 "Website Settings", "M1", "M3", "L3", "L4", "L6", "migration صريح لاحق"):
+        assert text in _RUNBOOK
+    assert "MYSQL_PWD" not in _RUNBOOK

@@ -638,9 +638,10 @@ def test_the_scripts_contain_no_destructive_or_registry_command(script: Path) ->
         assert re.search(pattern, code) is None, (script.name, pattern)
 
 
-def test_the_installer_removes_nothing() -> None:
+def test_the_installer_removes_only_its_private_option_file_directory() -> None:
     code = "\n".join(_code_lines(_INSTALL))
-    assert re.search(r"(^|[\s;&|(])rm\s", code) is None
+    deletes = [line for line in code.splitlines() if re.search(r"(?<![-\w])rm\s", line)]
+    assert deletes == ["trap 'rm -rf \"$d\"' EXIT"]
     assert "os.remove" not in code and "rmtree" not in code and "unlink" not in code
 
 
@@ -778,3 +779,56 @@ def test_the_runbook_installs_releases_and_never_builds_on_the_server() -> None:
     assert re.search(r"^dc\(\) \{ dcr /opt/rag-assistant/current \"\$@\"; \}$", _BASH_BLOCKS, re.MULTILINE)
     # install_release.sh writes release.env where dcr reads it.
     assert '"$staging/infrastructure/production/release.env"' in _INSTALL.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("query_exit", [0, 7])
+@pytest.mark.parametrize("source", ["installer", "runbook-revision", "runbook-dump", "runbook-restore"])
+def test_mariadb_clients_use_private_options_and_clean_up_on_failure(tmp_path: Path, query_exit: int, source: str) -> None:
+    install = _INSTALL.read_text(encoding="utf-8")
+    script = install.split("MARIADB_REVISION_SCRIPT <<'SH'", 1)[1].split("\nSH\n", 1)[0]
+    script = script.split("\n", 1)[1]  # discard the heredoc command's || true
+    prelude = (_TOOLS / "backup-lib.sh").read_text().split("MARIADB_PRELUDE <<'SH'", 1)[1].split("\nSH\n", 1)[0]
+    prelude = prelude.split("\n", 1)[1]
+    assert script.startswith(prelude + "\n")
+    if source != "installer":
+        examples = re.findall(r"'(set -eu\n[^']*--defaults-extra-file[^']*)'", _RUNBOOK)
+        assert len(examples) == 3
+        script = examples[["runbook-revision", "runbook-dump", "runbook-restore"].index(source)]
+    for forbidden in ("MYSQL_PWD", "--password", " -p$"):
+        assert forbidden not in install and forbidden not in _RUNBOOK
+    synthetic_password = "synthetic-test-password-123456"
+    secret = tmp_path / "test-password"
+    secret.write_text(synthetic_password, encoding="utf-8")
+    secret.chmod(0o600)
+    script = script.replace("/run/secrets/mariadb_root_password", str(secret))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    report = tmp_path / "observed.json"
+    client = bin_dir / "mariadb"
+    client.write_text(f"#!{Path(sys.executable).resolve()}\n" +
+        "import json, os, pathlib, stat, sys\n"
+        "options = pathlib.Path(sys.argv[1].split('=', 1)[1])\n"
+        "password = 'synthetic-test-password-123456'\n"
+        "result = {'mode': stat.S_IMODE(options.stat().st_mode), 'path': str(options),\n"
+        "          'contents_ok': options.read_text() == '[client]\\nuser=root\\npassword=\"' + password + '\"\\n',\n"
+        "          'argv_safe': all(password not in arg for arg in sys.argv),\n"
+        "          'env_safe': all(password not in value for value in os.environ.values())}\n"
+        "pathlib.Path(os.environ['OBSERVED']).write_text(json.dumps(result))\n"
+        "print('20261019_head')\n"
+        "sys.exit(int(os.environ['QUERY_EXIT']))\n", encoding="utf-8")
+    client.chmod(0o755)
+    dump_client = bin_dir / "mariadb-dump"
+    dump_client.write_bytes(client.read_bytes())
+    dump_client.chmod(0o755)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    result = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True,
+        env=_scrubbed_environment(PATH=str(bin_dir) + os.pathsep + os.environ["PATH"],
+            TMPDIR=str(scratch), MARIADB_DATABASE="synthetic_database", OBSERVED=str(report), QUERY_EXIT=str(query_exit)))
+    assert result.returncode == query_exit, result.stderr
+    observed = json.loads(report.read_text())
+    assert observed["mode"] == 0o600
+    assert observed["contents_ok"] and observed["argv_safe"] and observed["env_safe"]
+    assert not Path(observed["path"]).exists()
+    assert not list(scratch.iterdir())
+    assert synthetic_password not in result.stdout + result.stderr

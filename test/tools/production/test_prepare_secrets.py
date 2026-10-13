@@ -98,7 +98,7 @@ class Run:
             path = self.out / filename
             if path.exists():
                 for name, value in _env(path).items():
-                    if not value:
+                    if not value or name in {"RAVEN_LMS_SYNC_PRINCIPAL", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD"}:
                         continue
                     if name == "DATABASE_URL":
                         values.append(value.split(":")[2].split("@")[0])
@@ -231,7 +231,10 @@ def test_the_env_files_hold_consistent_values(run: Run) -> None:
     assert app["DATABASE_URL"] == f"mysql+pymysql://rag_app:{password}@mariadb-rag:3306/rag_assistant?charset=utf8mb4"
     assert app["RAVEN_LIBRARY_QDRANT_API_KEY"] == qdrant["QDRANT__SERVICE__API_KEY"]
     assert gateway["GATEWAY_API_KEYS"].split(",") == [app["MODEL_GATEWAY_API_KEY"]]
-    generated = [app[name] for name in tool.APP_ENV_NAMES if name != "DATABASE_URL"]
+    generated = [app[name] for name in tool.APP_ENV_NAMES
+                 if name not in {"DATABASE_URL", "RAVEN_LMS_SYNC_PRINCIPAL", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD"}]
+    assert re.fullmatch(r"rag-lms-sync-[0-9a-f]{32}@service\.invalid", app["RAVEN_LMS_SYNC_PRINCIPAL"])
+    assert app["RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD"] == "true"
     assert len(set(generated)) == len(generated)
     for value in generated:
         assert len(value) >= 32 and re.fullmatch(r"[A-Za-z0-9_-]+", value)
@@ -245,6 +248,8 @@ def test_the_bench_bundle_is_the_site_config_the_bridge_reads(run: Run) -> None:
     assert run("--bench-url", "https://lms.university.test") == tool.EXIT_OK
     config = json.loads((run.out / "bench" / "site-config.json").read_text())
     app = _env(run.out / "app.env")
+    assert config["raven_chat_bridge_lms_sync_principal"] == app["RAVEN_LMS_SYNC_PRINCIPAL"]
+    assert config["raven_chat_bridge_require_student_record"] is True
     assert config["raven_chat_service_token"] == app["RAVEN_CHAT_SERVICE_TOKEN"]
     assert config["raven_chat_callback_token"] == app["RAVEN_BRIDGE_CALLBACK_TOKEN"]
     assert config["raven_chat_service_url"] == "https://rag-api.university.test:8443"
@@ -924,3 +929,146 @@ def test_the_runbook_keeps_no_bench_on_every_rotation_the_bench_does_not_follow(
     full = (_PRODUCTION / "RUNBOOK.md").read_text(encoding="utf-8")
     (definition,) = re.findall(r"^ARGS_NB=\((.*?)\)$", full, re.MULTILINE)
     assert definition.split() == ['"${ARGS[@]}"', "--no-bench"]
+
+
+# H1/M2: persisted policy is validated before any output or TLS work.
+def _full_tree_state(root: Path) -> dict[str, tuple[int, int, str | None]]:
+    return {
+        str(path.relative_to(root)): (
+            path.lstat().st_mode, path.lstat().st_mtime_ns,
+            hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None,
+        )
+        for path in (root, *sorted(root.rglob("*")))
+    }
+
+
+@pytest.mark.parametrize(("filename", "contents", "reason"), [
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=false\n", "Student-record policy"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=TRUE\n", "Student-record policy"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=\n", "Student-record policy"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=unexpected-value\n", "Student-record policy"),
+    ("app.env", "RAVEN_LMS_SYNC_PRINCIPAL=rag-lms-sync@service.invalid\n", "explicit coordinated migration"),
+    ("app.env", "RAVEN_LMS_SYNC_PRINCIPAL=wrong@example.edu\n", "explicit coordinated migration"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true\nRAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=false\n", "duplicate LMS policy"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=false\nRAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true\n", "duplicate LMS policy"),
+    ("app.env", "RAVEN_LMS_SYNC_PRINCIPAL=custom-one@service.invalid\nRAVEN_LMS_SYNC_PRINCIPAL=custom-two@service.invalid\n", "duplicate LMS policy"),
+    ("app.env", "export RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true\n", "noncanonical LMS policy"),
+    ("app.env", "RAVEN_LMS_SYNC_PRINCIPAL\n", "noncanonical LMS policy"),
+    ("app.env", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true\nexport\tRAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=false\n", "noncanonical LMS policy"),
+    ("app.env", "RAVEN_LMS_SYNC_PRINCIPAL=valid-one@service.invalid\nexport\tRAVEN_LMS_SYNC_PRINCIPAL=valid-two@service.invalid\n", "noncanonical LMS policy"),
+    ("compose", "export\tRAG_LMS_SYNC_PRINCIPAL=valid-one@service.invalid\n", "legacy LMS principal setting"),
+    ("compose", "RAG_LMS_SYNC_PRINCIPAL=rag-lms-sync@service.invalid\n", "legacy LMS principal setting"),
+    ("compose", "RAG_LMS_SYNC_PRINCIPAL=\n", "legacy LMS principal setting"),
+    ("compose", "export RAG_LMS_SYNC_PRINCIPAL=custom-one@service.invalid\n", "legacy LMS principal setting"),
+])
+def test_unsafe_lms_settings_refuse_before_any_output_change(
+    run: Run, monkeypatch: pytest.MonkeyPatch, filename: str, contents: str, reason: str,
+) -> None:
+    target = run.out / "app.env" if filename == "app.env" else run.env_path
+    target.parent.mkdir(mode=0o700, parents=True)
+    target.write_text(contents, encoding="utf-8")
+    target.chmod(0o600)
+    (run.base / "operator-note").write_text("synthetic untouched marker", encoding="utf-8")
+    before = _full_tree_state(run.base)
+
+    def unexpected_tls(*args, **kwargs):
+        pytest.fail("preflight refusal must precede TLS work")
+
+    monkeypatch.setattr(tool, "ensure_tls", unexpected_tls)
+    assert run() == tool.EXIT_REFUSED
+    assert reason in run.last
+    assert _full_tree_state(run.base) == before
+    for value in tool.parse_env_values(contents).values():
+        if len(value) > 6:
+            assert value not in run.last
+
+
+@needs_openssl
+def test_generated_principal_is_random_once_and_mirrored(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def principal_random(size: int) -> str:
+        calls.append(size)
+        return "0123456789abcdef" * 2
+
+    monkeypatch.setattr(tool.secrets, "token_hex", principal_random)
+    assert run() == tool.EXIT_OK
+    principal = _env(run.out / "app.env")["RAVEN_LMS_SYNC_PRINCIPAL"]
+    assert principal == "rag-lms-sync-" + "0123456789abcdef" * 2 + "@service.invalid"
+    first_calls = list(calls)  # TLS certificate serials also use token_hex(16).
+    assert first_calls and set(first_calls) == {16}
+    assert run() == tool.EXIT_OK
+    assert calls == first_calls
+    assert _env(run.out / "app.env")["RAVEN_LMS_SYNC_PRINCIPAL"] == principal
+    bundle = json.loads((run.out / "bench" / "site-config.json").read_text())
+    assert bundle["raven_chat_bridge_lms_sync_principal"] == principal
+    assert bundle["raven_chat_bridge_require_student_record"] is True
+
+
+@needs_openssl
+def test_explicit_valid_custom_principal_is_preserved_and_mirrored(run: Run) -> None:
+    run.out.mkdir(mode=0o700)
+    app = run.out / "app.env"
+    app.write_text("RAVEN_LMS_SYNC_PRINCIPAL=operator-chosen@service.invalid\n"
+                   "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true\n", encoding="utf-8")
+    app.chmod(0o600)
+    assert run() == tool.EXIT_OK
+    assert _env(app)["RAVEN_LMS_SYNC_PRINCIPAL"] == "operator-chosen@service.invalid"
+    bundle = json.loads((run.out / "bench" / "site-config.json").read_text())
+    assert bundle["raven_chat_bridge_lms_sync_principal"] == "operator-chosen@service.invalid"
+    assert bundle["raven_chat_bridge_require_student_record"] is True
+
+
+@needs_openssl
+def test_copying_app_example_generates_empty_principal_once_with_strict_policy(run: Run) -> None:
+    run.out.mkdir(mode=0o700)
+    app = run.out / "app.env"
+    app.write_bytes((_PRODUCTION / "secrets.example" / "app.env.example").read_bytes())
+    app.chmod(0o600)
+    assert run() == tool.EXIT_OK
+    values = _env(app)
+    assert re.fullmatch(r"rag-lms-sync-[0-9a-f]{32}@service\.invalid", values["RAVEN_LMS_SYNC_PRINCIPAL"])
+    assert values["RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD"] == "true"
+    bundle = json.loads((run.out / "bench" / "site-config.json").read_text())
+    assert bundle["raven_chat_bridge_lms_sync_principal"] == values["RAVEN_LMS_SYNC_PRINCIPAL"]
+    assert bundle["raven_chat_bridge_require_student_record"] is True
+    before = _tree_digest(run.base)
+    assert run() == tool.EXIT_OK
+    assert _tree_digest(run.base) == before
+
+
+@needs_openssl
+@pytest.mark.parametrize("principal", ["", "operator-chosen@service.invalid"])
+def test_policy_assignment_spacing_matches_envfile_without_duplicates(run: Run, principal: str) -> None:
+    run.out.mkdir(mode=0o700)
+    app = run.out / "app.env"
+    app.write_text("  RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD = true  \n"
+                   f"  RAVEN_LMS_SYNC_PRINCIPAL = {principal}  \n", encoding="utf-8")
+    app.chmod(0o600)
+    assert run() == tool.EXIT_OK
+    env = tool.EnvFile(app)
+    assert env.get("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD") == "true"
+    generated = env.get("RAVEN_LMS_SYNC_PRINCIPAL")
+    if principal:
+        assert generated == principal
+    else:
+        assert re.fullmatch(r"rag-lms-sync-[0-9a-f]{32}@service\.invalid", generated)
+    for key in tool._LMS_CONTROLLED_NAMES:
+        assert sum(line.partition("=")[0].strip() == key for line in env.lines) == 1
+    assert run() == tool.EXIT_OK
+    assert tool.EnvFile(app).lines == env.lines
+
+
+@needs_openssl
+@pytest.mark.parametrize(("key", "value"), [
+    ("RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", "false"),
+    ("RAVEN_LMS_SYNC_PRINCIPAL", "rag-lms-sync@service.invalid"),
+])
+def test_final_refusal_preserves_a_complete_existing_output_tree(run: Run, key: str, value: str) -> None:
+    assert run() == tool.EXIT_OK
+    app = run.out / "app.env"
+    lines = app.read_text().splitlines()
+    app.write_text("\n".join(f"{key}={value}" if line.startswith(key + "=") else line for line in lines) + "\n")
+    before = _full_tree_state(run.base)
+    assert run("--final") == tool.EXIT_REFUSED
+    assert _full_tree_state(run.base) == before

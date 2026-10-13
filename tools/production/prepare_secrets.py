@@ -110,6 +110,8 @@ APP_ENV_NAMES = (
     "RAVEN_BRIDGE_CALLBACK_TOKEN",
     "MODEL_GATEWAY_API_KEY",
     "RAVEN_LIBRARY_QDRANT_API_KEY",
+    "RAVEN_LMS_SYNC_PRINCIPAL",
+    "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD",
 )
 MODAL_NAMES = ("MODAL_PROXY_TOKEN", "MEDMO_SERVER_URL", "BGE_SERVER_URL", "RERANKER_SERVER_URL", "HYBRID_BGE_SERVER_URL")
 GATEWAY_ENV_NAMES = ("GATEWAY_API_KEYS", *MODAL_NAMES)
@@ -146,6 +148,9 @@ _HOST_LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 _DB_IDENTIFIER = re.compile(r"^[A-Za-z0-9_]{1,64}$")
 _RELEASE_TAG = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_LMS_PRINCIPAL = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}@service\.invalid$")
+_LEGACY_LMS_PRINCIPAL = "rag-lms-sync@service.invalid"
+_LMS_CONTROLLED_NAMES = ("RAVEN_LMS_SYNC_PRINCIPAL", "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD")
 
 
 class Refusal(Exception):
@@ -885,6 +890,43 @@ def _fill(env: EnvFile, name: str, rotate: bool, report: Report, value: str | No
     return new
 
 
+def preflight_lms_settings(out_dir: Path, env_path: Path) -> None:
+    """Refuse unsafe/ambiguous persisted policy before mkdir, keys or TLS work."""
+
+    compose = EnvFile(env_path)
+    for raw in compose.lines:
+        line = raw.strip()
+        if re.match(r"export\s+", line):
+            line = re.sub(r"^export\s+", "", line, count=1)
+        if line.partition("=")[0].strip() == "RAG_LMS_SYNC_PRINCIPAL":
+            raise Refusal("legacy LMS principal setting present; coordinate an explicit migration before retrying")
+
+    app = EnvFile(out_dir / "app.env")
+    for name in _LMS_CONTROLLED_NAMES:
+        found: list[str] = []
+        for raw in app.lines:
+            line = raw.strip()
+            exported = re.match(r"export\s+", line) is not None
+            if exported:
+                line = re.sub(r"^export\s+", "", line, count=1)
+            key, separator, value = line.partition("=")
+            if key.strip() != name:
+                continue
+            if not separator or exported:
+                raise Refusal("noncanonical LMS policy assignment; refusing")
+            found.append(value.strip())
+        if len(found) > 1:
+            raise Refusal("duplicate LMS policy setting; refusing")
+        if not found:
+            continue
+        value = found[0]
+        if name == "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD":
+            if value != "true":
+                raise Refusal("production requires the Student-record policy to be true; refusing")
+        elif value and (value == _LEGACY_LMS_PRINCIPAL or _LMS_PRINCIPAL.fullmatch(value) is None):
+            raise Refusal("stored LMS principal requires an explicit coordinated migration; refusing")
+
+
 def _database_url_identity(url: str) -> tuple[str, str]:
     """The user and database a DATABASE_URL connects as; never its password."""
 
@@ -927,6 +969,14 @@ def ensure_secret_envs(
     _fill(app, "RAVEN_CHAT_SERVICE_TOKEN", "chat-service-token" in rotate, report)
     _fill(app, "RAVEN_CHAT_CURSOR_SECRET", "cursor-secret" in rotate, report)
     _fill(app, "RAVEN_BRIDGE_CALLBACK_TOKEN", "callback-token" in rotate, report)
+
+    # Existing settings were validated before any output directory or TLS work.
+    # A custom valid principal is an operator choice, not proof of randomness.
+    principal = app.get("RAVEN_LMS_SYNC_PRINCIPAL")
+    if not principal:
+        principal = f"rag-lms-sync-{secrets.token_hex(16)}@service.invalid"
+    _fill(app, "RAVEN_LMS_SYNC_PRINCIPAL", False, report, principal)
+    _fill(app, "RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD", False, report, "true")
 
     # Qdrant: one value in two files.
     app_qdrant, qdrant_key = app.get("RAVEN_LIBRARY_QDRANT_API_KEY"), qdrant.get("QDRANT__SERVICE__API_KEY")
@@ -989,6 +1039,7 @@ def ensure_secret_envs(
     return {
         "RAVEN_CHAT_SERVICE_TOKEN": app.get("RAVEN_CHAT_SERVICE_TOKEN"),
         "RAVEN_BRIDGE_CALLBACK_TOKEN": app.get("RAVEN_BRIDGE_CALLBACK_TOKEN"),
+        "RAVEN_LMS_SYNC_PRINCIPAL": app.get("RAVEN_LMS_SYNC_PRINCIPAL"),
     }
 
 
@@ -1234,6 +1285,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise Refusal(f"{out_dir.name}: a symlink; refusing")
         if not out_dir.parent.is_dir():
             raise Refusal(f"{out_dir.parent}: the parent of --out-dir must exist")
+        preflight_lms_settings(out_dir, env_path)
         _ensure_dir(out_dir)
         for sub in ("files", "optional", "keyrings", "bench", "ca"):
             _ensure_dir(out_dir / sub)
@@ -1304,6 +1356,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             "raven_service_auth_mode": "signed",
             "raven_service_auth_environment": "production",
             "raven_service_auth_api_authority": authority,
+            "raven_chat_bridge_lms_sync_principal": tokens["RAVEN_LMS_SYNC_PRINCIPAL"],
+            "raven_chat_bridge_require_student_record": True,
         }
         bench_url = env.get("RAG_BENCH_BASE_URL")
         if bench_url:

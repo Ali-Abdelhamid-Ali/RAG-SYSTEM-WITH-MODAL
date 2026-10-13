@@ -56,6 +56,19 @@
 الـstreaming (المعاينة وقت الكتابة) مقفول افتراضيًا (`RAG_STREAM_ENABLED=false`): محتاج الـstream relay على
 الـbench وpatches على Raven، والـMVP من غير patches. الإجابة بتوصل كاملة بالـcallback.
 
+**مخاطر مؤجلة بقرار MVP (لا تُعد مغلقة، وتراجع قبل التوسع):**
+
+| Finding | سبب التأجيل وحدوده | الإصلاح المقترح |
+|---|---|---|
+| M1 | فصل purposes/keyrings تغيير تعاقدي متعدد الخدمات، خارج إصلاحات ما قبل النشر؛ worker حاليًا يحمل أكثر من صلاحيات LMS | purpose مستقل `lms-read` وkeyring بأقل صلاحيات لكل service |
+| M3 | egress allow-list يحتاج حسم وجهات Modal/LangSmith/bench وشبكة الجامعة ضمن خطة مستقلة؛ INPUT firewall لا يقيد الخروج إلى LAN | allow-list أو egress proxy، وفصل parsing عن network |
+| L3 | تعديل hook ترقية أدوار الجامعة يحتاج مراجعة مستقلة؛ لا نغيّر قرارات صلاحيات الجامعة في X2 | عدم التراجع عن ترقية admin عند فشل lookup، وتسجيل الخطأ |
+| L4 | تشفير وتوقيع backup تلقائيًا يحتاج إدارة مفاتيح واستعادة معتمدة؛ SHA256SUMS يكشف التلف ولا يثبت المصدر | `age` بمفتاح offline وتوقيع manifest أو حفظ digest خارج السيرفر |
+| L6 | Redis authentication يتطلب تغيير secrets وURLs والـclients معًا | requirepass/ACL أو فصل شبكة replay، واختبار rotation |
+
+§5.4 لا يزال يفرض تشفير أرشيف الأسرار قبل نقله؛ تأجيل L4 لا يسمح بنقله مكشوفًا.
+L5 مغلق محليًا: backup/restore يرفضان أي symlink في volume tar قبل لمس هدف الاستعادة، حتى مع checksum صحيح.
+
 ---
 
 ## 1. قواعد الأمان (شرط صاحب المشروع، ما فيهاش استثناء)
@@ -433,7 +446,7 @@ shred -u /tmp/rag-bench/*
   و`raven_service_auth_environment production`، و`raven_service_auth_bridge_authority` (من `--bench-url`)، ومسارات
   الـkeyrings الخمسة (الافتراضي `<bench-root>/sites/<site>/private/service-auth/`، بيتغيّر بـ`--bench-root` أو
   `--bench-keyring-dir`). **مش فيه:** `raven_service_auth_replay_redis_url` (Redis مخصّص على الـbench)،
-  و`raven_chat_bridge_enabled`، وإعدادات الـLMS؛ دول في §7 و§11.1. و`bridge-admin.json` بيتنقل بس مش متضبط: الـidentity
+  و`raven_chat_bridge_enabled`؛ ده في §7. المولد يضيف principal العشوائي وسياسة Student record (§11.1). و`bridge-admin.json` بيتنقل بس مش متضبط: الـidentity
   retirement opt-in لوحده (`docs/env-contract.md` §8.1). وبعدها restart لعمليات الـbench (§11.1).
 - **CA داخلي:** `ca/ca.key` اتعمل مع الشهادات. بعد أول تشغيل ناجح انقله لمكان offline آمن (مش على السيرفر):
   الأداة مش محتاجاه غير وهي بتوقّع شهادة جديدة (`--rotate gateway-tls`/`api-tls`، §8)، ولو مش موجود ساعتها بترفض
@@ -478,8 +491,19 @@ dc run --rm qdrant-init                                     # collections وinde
    واسم القاعدة بيتقري من `$MARIADB_DATABASE` جوه الـcontainer (= `RAG_DB_NAME`)، مش مكتوب ثابت:
 
    ```bash
-   dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot -N \
-     -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"'
+   dc exec -T mariadb-rag sh -c 'set -eu
+umask 077
+d=$(mktemp -d)
+trap "rm -rf \"$d\"" EXIT
+trap "exit 130" HUP INT TERM
+pw=$(cat /run/secrets/mariadb_root_password)
+case "$pw" in
+  ""|*[!A-Za-z0-9_.~+/=-]*) echo "invalid password file" >&2; exit 3 ;;
+esac
+printf "[client]\nuser=root\npassword=\"%s\"\n" "$pw" > "$d/client.cnf"
+pw=
+mariadb --defaults-extra-file="$d/client.cnf" -N \
+  -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"'
    dc --profile migrate run --rm --no-deps migrate alembic heads     # الاتنين لازم يطلعوا نفس الـrevision
    ```
 4. الـAPI عمره ما بيعمل DDL وهو بيقوم؛ الـmigration بتتعمل بالأمر ده بس.
@@ -898,7 +922,18 @@ ls -1d /opt/rag-assistant/backups/2*Z | tail -n 1      # آخر backup كامل:
 
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); b=/opt/rag-assistant/backups/$ts; mkdir -p -m 0700 "$b"
-dc exec -T mariadb-rag sh -c 'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb-dump -uroot \
+dc exec -T mariadb-rag sh -c 'set -eu
+umask 077
+d=$(mktemp -d)
+trap "rm -rf \"$d\"" EXIT
+trap "exit 130" HUP INT TERM
+pw=$(cat /run/secrets/mariadb_root_password)
+case "$pw" in
+  ""|*[!A-Za-z0-9_.~+/=-]*) echo "invalid password file" >&2; exit 3 ;;
+esac
+printf "[client]\nuser=root\npassword=\"%s\"\n" "$pw" > "$d/client.cnf"
+pw=
+mariadb-dump --defaults-extra-file="$d/client.cnf" \
   --single-transaction --routines --triggers --events --databases "$MARIADB_DATABASE"' | gzip > "$b/mariadb-rag.sql.gz"
 gzip -t "$b/mariadb-rag.sql.gz" && (cd "$b" && sha256sum * > SHA256SUMS)
 ```
@@ -907,7 +942,18 @@ gzip -t "$b/mariadb-rag.sql.gz" && (cd "$b" && sha256sum * > SHA256SUMS)
 
 ```bash
 gunzip -c "$b/mariadb-rag.sql.gz" | dc exec -T mariadb-rag sh -c \
-  'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot'
+  'set -eu
+umask 077
+d=$(mktemp -d)
+trap "rm -rf \"$d\"" EXIT
+trap "exit 130" HUP INT TERM
+pw=$(cat /run/secrets/mariadb_root_password)
+case "$pw" in
+  ""|*[!A-Za-z0-9_.~+/=-]*) echo "invalid password file" >&2; exit 3 ;;
+esac
+printf "[client]\nuser=root\npassword=\"%s\"\n" "$pw" > "$d/client.cnf"
+pw=
+mariadb --defaults-extra-file="$d/client.cnf"'
 dc start api dispatcher library-worker
 ```
 
@@ -980,6 +1026,14 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 الـbridge app مستقل (`raven_chat_bridge`، تحت `infrastructure/frappe_raven_chat_bridge/`)، والجامعة موافقة عليه.
 **مفيش patches على Raven في الـMVP.**
 
+**بوابة H1 قبل إتاحة المساعد:** أكد من واجهة Website Settings المرئية للمشغّل المعتمد أن التسجيل العام مقفول،
+أو سجّل تأكيدًا صريحًا مؤرخًا من مشغّل الجامعة. لا SQL ولا قراءة site config ولا `bench show-config` لهذا الفحص.
+إن كانت الحالة مجهولة أو التسجيل مفتوحًا، توقف للتقييم الصريح؛ لا تغيّر إعداد signup. لا تجمع بيانات الطلاب.
+`prepare_secrets.py` يولّد `RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD=true` في `app.env` و
+`raven_chat_bridge_require_student_record=true` في bundle؛ الدليل الموقّع `has_student_record` لازم للطالب حتى لو لديه
+LMS Enrollment فقط، دون اشتراط Program Enrollment. غياب الدليل لا يمنح الوصول؛ moderator لا يحتاج Student record.
+`false` الصريح اختيار توافق محلي للـruntime فقط؛ مولّد الإنتاج يرفضه ويرفض القيم المشوهة أو duplicate قبل أي كتابة.
+
 **بوابة Press قبل أي أمر أدناه:** الـbench الجامعي داخل Docker وقد يديره Frappe Press. قبل G2 نتحقق قراءة فقط
 من service/user الخاص بالـagent وlabels محددة للـcontainer ومالك النشر، من دون environment dump أو ملفات site config.
 المالك يحدد مشغّل Press. إن كان Press يديره، هذه الأوامر اليدوية **مقفولة**: app والـwheel والـworker وإعدادات TLS
@@ -1012,6 +1066,10 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 - `scheduler_events` كل 5 دقايق (`reconcile_pending_handoffs`)، وبيبص على رسايل البوت بس.
 - زرار المساعد في صفحات الـLMS (`after_request`).
 - worker جديد على الـqueue `ai_chat`.
+
+**L2:** سحب الأدوار عند uninstall أصبح opt-in مستقلًا: `raven_chat_bridge_revoke_student_access_on_uninstall`
+بـJSON `true` صريح؛ افتراضيًا off، وغيابه يترك Has Role كما هو. كل cleanup يتطلب سياق
+`uninstall-app` المؤكد و`dry_run is False`؛ dry-run أو غياب السياق لا يكتب شيئًا. هذا لا يمنح إذن uninstall الجامعة.
 
 **الرجوع:** `uninstall-app` في Frappe 16 **لا يزيل** Custom Fields أو الأعمدة الثمانية أو البوت.
 الرجوع الكامل يحتاج backup الخطوة 1 وطريقة restore يعتمدها مشغّل الجامعة/Press؛ لا SQL مباشر منا.
@@ -1078,7 +1136,7 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
   و3 بس بيوصلوا للموديل، وكل واحد منهم معاه الـchunk اللي قبله واللي بعده (`RERANK_CANDIDATES=20`،
   `RERANK_KEEP=3`، `NEIGHBOR_SEEDS=3`). `RAVEN_LIBRARY_NEIGHBORS_ENABLED` اتلغى ومش متضبط (لو `true` الـprocess بيرفض يقوم).
 - **مصدر المكتبة:** المزامنة من الـLMS شغالة افتراضيًا (`RAG_LMS_SYNC_ENABLED` لو مش متحط = `true`، ولازم
-  `RAG_LMS_SYNC_PRINCIPAL`)، والرفع اليدوي مقفول افتراضيًا (`RAG_LIBRARY_MANUAL_UPLOAD_ENABLED` = `false`، §11.6).
+  `RAVEN_LMS_SYNC_PRINCIPAL` في `app.env`)، والرفع اليدوي مقفول افتراضيًا (`RAG_LIBRARY_MANUAL_UPLOAD_ENABLED` = `false`، §11.6).
 - **الشبكات:** `backend` (`internal: true`، كل الـdata stores هنا بس)، و`egress` (الـgateway لـModal، والـapi
   والـdispatcher والـworker للـbench وLangSmith).
 - **الحماية:** `no-new-privileges`، و`cap_drop: ALL` في كل container (MariaDB والـone-shots بياخدوا الـcaps
@@ -1100,23 +1158,30 @@ Modal بيحاسب بالثانية. الحماية الوحيدة للفلوس 
 بتشتغل جوه `library-worker` نفسه (`python -m scr.integrations.lms_sync_app` = الـworker العادي + المزامنة)، ومفيش
 service جديدة. مفتاح واحد بيشغّلها أو بيوقفها في الـAPI والـworker مع بعض: `RAVEN_LMS_SYNC_ENABLED`
 (في `x-app-environment`، من `RAG_LMS_SYNC_ENABLED` في `.env.production`؛ **لو مش متحط = `true`**). وهي شغالة
-لازم `RAG_LMS_SYNC_PRINCIPAL` يبقى متظبط صح: من غيره (أو لو شكله غلط) الـ`library-worker` بيرفض يقوم وبيقول اسم
+لازم `RAVEN_LMS_SYNC_PRINCIPAL` في `app.env` يبقى متظبط صح: من غيره (أو لو شكله غلط) الـ`library-worker` بيرفض يقوم وبيقول اسم
 المتغير في الـlog من غير القيمة (fail-closed، مش مزامنة ساكتة مبتعملش حاجة). لو لسه الـbench مش جاهز (§11.1)،
 اقفلها صراحةً بـ`RAG_LMS_SYNC_ENABLED=false` لحد ما يجهز.
 
 ### 11.1 على الـbench (`site_config.json`)
 
-بعد §7، وبنفس الـbackup بتاع §7 خطوة 1:
+بعد بوابة Press/G2 في §7 وبنفس backup، أداة `prepare_secrets.py` تكتب
+`raven_chat_bridge_lms_sync_principal` في bundle من **نفس** `RAVEN_LMS_SYNC_PRINCIPAL` في `app.env`؛
+طبّق bundle بالطريقة المعتمدة في §2.4 دون عرض القيمة أو استبدالها باسم ثابت.
+تكتب كذلك `raven_chat_bridge_require_student_record=true`. عنوان `raven_chat_service_url` مكتوب في bundle بالفعل.
 
 ```bash
-bench --site <site> set-config raven_chat_bridge_lms_sync_principal 'rag-lms-sync@service.invalid'
 bench --site <site> set-config --parse raven_chat_bridge_enabled true
-bench --site <site> set-config raven_chat_service_url 'https://<RAG_API_AUTHORITY>'
 ```
 
-- `raven_chat_bridge_lms_sync_principal`: **نفس القيمة بالظبط** اللي في `RAG_LMS_SYNC_PRINCIPAL` (الشكل
-  `<label>@service.invalid`؛ ده اسم مش سر). الـbridge بيرفض أي طلب قراءة LMS من صاحب تاني، والـAPI بيرفض أي
-  إشعار من صاحب تاني.
+- principal الجديد `rag-lms-sync-<random>@service.invalid`، حيث random من 16 bytes؛ يتولد عند الغياب أو placeholder
+  فارغ واحد غير exported ثم يبقى ثابتًا. الفراغ في مثال `app.env` مدعوم؛ الفراغ في سياسة H1 يُرفض.
+  label custom صحيح موجود في `app.env` يُحفظ كاختيار operator، ولا يعني هذا أننا أثبتنا عشوائيته.
+- القيمة القديمة الثابتة أو malformed أو duplicate تُرفض قبل إنشاء مجلدات أو توليد مفاتيح. وجود
+  `RAG_LMS_SYNC_PRINCIPAL` في `.env.production` يُرفض أيضًا حتى لو قيمته فارغة؛ لا مصادر مزدوجة ولا migration صامتة.
+- **migration صريح لاحق:** بعد موافقة المنسق للبروفة (وG2 للجامعة)، أوقف writers المعتمدين، واحفظ snapshot خاصًا
+  دون عرض القيم؛ أزل legacy key من `.env.production`. إن كانت قيمة `app.env` legacy/غير صالحة، أزلها بالقرار نفسه.
+  أعد المولد ثم طبّق bundle المعتمد على الطرف الآخر وأعد تشغيل خدماتنا/bench في النافذة المقررة، وتحقق signed round-trip.
+  لا تنفّذ هذا migration ضمن Phase A أو لتجاوز رفض المولد خلسة؛ لا تُقرأ إعدادات الجامعة لهذه العملية دون إذن مستقل.
 - `raven_chat_bridge_enabled` لازم يبقى JSON `true` (بـ`--parse`). إشعارات الـLMS (`lms_sync_notify`) بتشترط
   `is True` بالظبط، فـ`1` أو `"1"` بيشغّل الشات بس ويقفل الإشعارات من غير أي رسالة.
 - `raven_chat_service_url`: عنوان الـAPI زي §7 (الإشعار بيروح على `<url>/v1/admin/lms-sync/notify`).
@@ -1129,12 +1194,15 @@ bench --site <site> set-config raven_chat_service_url 'https://<RAG_API_AUTHORIT
 
 ### 11.2 على سيرفرنا (`.env.production`)
 
+تحقق من أسماء إعدادات interval/enabled في `.env.production` دون طباعة أي ملف أسرار:
+
 ```bash
-grep -E '^RAG_LMS_SYNC_(ENABLED|INTERVAL_SECONDS|PRINCIPAL)=' /opt/rag-assistant/config/.env.production
+grep -c '^RAG_LMS_SYNC_ENABLED=' /opt/rag-assistant/config/.env.production
+grep -c '^RAG_LMS_SYNC_INTERVAL_SECONDS=' /opt/rag-assistant/config/.env.production
 ```
 
-- `RAG_LMS_SYNC_PRINCIPAL` = نفس قيمة الـbench (بيوصل للـAPI والـworker كـ`RAVEN_LMS_SYNC_PRINCIPAL`). الـAPI
-  بيقارن بيها توقيع كل إشعار (من غيرها: `503 lms_sync_not_configured`)، والـworker بيوقّع بيها كل قراءة.
+- `RAVEN_LMS_SYNC_PRINCIPAL` و`RAVEN_LIBRARY_REQUIRE_STUDENT_RECORD` مصدرهما `secrets/app.env` فقط؛
+  Compose لا يضع override عليهما. الـAPI والـworker يستخدمان principal نفسه، وغيابه يرفض المزامنة.
 - `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `3600`، من 300 لـ604800): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
   ما بتطلعش إشعار (ترتيب الدروس، مسح chapter).
   المزامنة الكاملة اللي ما لقتش تغيير **ما بتعملش ولا نداء GPU** (اتقاس في بروفة P5: `paid_call` = 0)، فالـinterval ده مش بيصحّي Modal لوحده؛ الـGPU بيتصرف بس على الموارد اللي اتغيرت.

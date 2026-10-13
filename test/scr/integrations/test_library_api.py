@@ -35,6 +35,7 @@ from scr.integrations.library_api import (
     is_manual_upload_request,
     library_error_http,
     resolve_library_actor,
+    resolve_library_actor_for_owner,
     resolve_native_library_selection,
 )
 from scr.stores.library.contracts import LibraryActor, LibraryConflict
@@ -436,6 +437,33 @@ def test_library_admin_purpose_rejects_a_non_moderator_after_signed_owner_resolu
     with pytest.raises(HTTPException) as raised:
         asyncio.run(resolve_library_actor(request, purpose=ServicePurpose.LIBRARY_ADMIN))
 
+    assert raised.value.status_code == 403
+
+
+@pytest.mark.parametrize("purpose", [ServicePurpose.LIBRARY, ServicePurpose.LIBRARY_ADMIN])
+def test_signed_external_owner_cannot_use_reserved_lms_sync_identity(monkeypatch, purpose) -> None:
+    from fastapi import HTTPException
+    from scr.stores.library.contracts import LMS_SYNC_APPROVER
+
+    request = _Namespace(app=_Namespace(state=_Namespace(raven_chat_settings=_Namespace(site="isolated.example"))))
+    async def signed_owner(*args, **kwargs):
+        assert kwargs["require_owner"] is True
+        return _Namespace(owner_user_id=LMS_SYNC_APPROVER)
+    monkeypatch.setattr("scr.integrations.library_api.require_service_request", signed_owner)
+    monkeypatch.setattr("scr.integrations.library_api._runtime", lambda request: pytest.fail("reserved owner reached runtime/resolver"))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(resolve_library_actor(request, purpose=purpose))
+    assert raised.value.status_code == 403
+    assert raised.value.detail == "forbidden"
+
+
+def test_jobs_owner_resolution_cannot_use_reserved_lms_sync_identity(monkeypatch) -> None:
+    from fastapi import HTTPException
+    from scr.stores.library.contracts import LMS_SYNC_APPROVER
+
+    monkeypatch.setattr("scr.integrations.library_api._runtime", lambda request: pytest.fail("reserved owner reached runtime/resolver"))
+    with pytest.raises(HTTPException) as raised:
+        asyncio.run(resolve_library_actor_for_owner(object(), owner_user_id=LMS_SYNC_APPROVER))
     assert raised.value.status_code == 403
 
 

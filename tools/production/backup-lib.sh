@@ -359,6 +359,8 @@ def tar_listing(path, out):
         for member in tar:
             if not safe_member(member.name):
                 fail("unsafe path in %s: %r" % (path, member.name))
+            if member.issym():
+                fail("symlink in volume archive: %s" % path)
             if member.islnk() and not safe_member(member.linkname):
                 fail("unsafe hard link target in %s: %r" % (path, member.linkname))
             if member.isfile():
@@ -367,7 +369,7 @@ def tar_listing(path, out):
                 for block in iter(lambda: f.read(1 << 20), b""):
                     h.update(block)
                 rows.append((norm(member.name), h.hexdigest()))
-            elif not (member.isdir() or member.issym() or member.islnk()):
+            elif not (member.isdir() or member.islnk()):
                 fail("unsupported member type in %s: %s" % (path, member.name))
     names = [r[0] for r in rows]
     if len(names) != len(set(names)):

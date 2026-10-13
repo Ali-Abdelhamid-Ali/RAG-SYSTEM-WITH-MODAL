@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from hashlib import sha256
 from urllib.parse import quote
 
+import click
 import frappe
 
 
@@ -31,6 +32,8 @@ _MISSING = object()
 # including the string "true" or "1", leaves the patch-only features off.
 PATCH_FEATURES_CONFIG = "raven_chat_bridge_patch_features"
 ENABLED_CONFIG = "raven_chat_bridge_enabled"
+REQUIRE_STUDENT_RECORD_CONFIG = "raven_chat_bridge_require_student_record"
+UNINSTALL_REVOKE_ACCESS_CONFIG = "raven_chat_bridge_revoke_student_access_on_uninstall"
 DISABLED_REASON_CONFIG = "raven_chat_bridge_disabled_reason"
 RECONCILE_JOB_METHOD = "raven_chat_bridge.events.reconcile_pending_handoffs"
 RAVEN_USER_ROLE = "Raven User"
@@ -429,7 +432,24 @@ def _authenticated_student_user() -> str:
         raise frappe.PermissionError("Only students may provision this Raven bot")
     if frappe.db.get_value("User", user, "enabled") != 1:
         raise frappe.PermissionError("The current user is disabled")
+    if not has_required_student_record(user):
+        raise frappe.PermissionError("An Education Student record is required")
     return user
+
+
+def student_record_required() -> bool:
+    """Only an explicit JSON false disables the production-safe default."""
+    value = frappe.conf.get(REQUIRE_STUDENT_RECORD_CONFIG, True)
+    if not isinstance(value, bool):
+        raise frappe.ValidationError("Student record policy must be a JSON boolean")
+    return value
+
+
+def has_required_student_record(user: str) -> bool:
+    """Recheck Education membership even for an already provisioned assistant."""
+    if not student_record_required():
+        return True
+    return bool(frappe.db.exists("Student", {"user": user}))
 
 
 def configured_student_roles() -> tuple[str, ...]:
@@ -959,7 +979,9 @@ def before_uninstall() -> None:
     * the five library-selection ``Custom Field`` records, if a patched
       install created them;
     * the ``Scheduled Job Type`` of the reconcile cron;
-    * the Raven access the bridge granted (:func:`revoke_bridge_student_raven_access`):
+    * only with the explicit JSON-true site opt-in
+      `raven_chat_bridge_revoke_student_access_on_uninstall`, the Raven access
+      the bridge granted (:func:`revoke_bridge_student_raven_access`):
       for every student that owns a bridge ``Raven Bot`` and is still a plain
       Website User, its ``Raven User`` *role row* and the *enabled* flag of
       its ``Raven User`` record.  Without the ``User.validate`` hook, which
@@ -973,7 +995,7 @@ def before_uninstall() -> None:
     delivery state of every question); deleting them is deleting data, which
     this project may not do on the university's tables.  Hidden and
     read-only, they are inert once the app is gone.  Also kept: the student
-    bots, their ``Raven User`` records (disabled, see above), DMs, threads
+    bots, their ``Raven User`` records (disabled only with the opt-in above), DMs, threads
     and messages -- all Raven data.
 
     Optional, manual, only after a fresh ``bench backup`` and with the
@@ -988,17 +1010,27 @@ def before_uninstall() -> None:
         >>> frappe.db.commit()
         bench --site <site> trim-tables --dry-run   # review, then without --dry-run
 
-    Note: Frappe calls ``before_uninstall`` even for ``uninstall-app
-    --dry-run`` (``frappe/installer.py`` ``remove_app``), so a dry run also
-    performs these removals, the access revocation included.
+    Frappe calls this hook even for ``uninstall-app --dry-run``, without
+    passing the flag. Only the Click context of that exact command with
+    ``dry_run is False`` proves this is a real uninstall. Every other context
+    returns before any read, write, cleanup or Error Log entry.
     """
 
-    for step in (
+    context = click.get_current_context(silent=True)
+    if (
+        context is None
+        or context.command.name != "uninstall-app"
+        or context.params.get("dry_run") is not False
+    ):
+        return
+    steps = [
         remove_bridge_message_actions,
         remove_library_selection_custom_fields,
         remove_reconcile_scheduled_job,
-        revoke_bridge_student_raven_access,
-    ):
+    ]
+    if frappe.conf.get(UNINSTALL_REVOKE_ACCESS_CONFIG) is True:
+        steps.append(revoke_bridge_student_raven_access)
+    for step in steps:
         try:
             removed = step()
             print(f"raven_chat_bridge: {step.__name__}: removed {len(removed)}")
