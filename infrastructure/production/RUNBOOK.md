@@ -26,6 +26,8 @@
 | O3 | **شهادة TLS للـAPI لازم الـbench يثق فيها.** الـbridge بيستخدم `requests` بالـCA الافتراضي | `production` بيرفض HTTP العادي في الاتجاهين (`scr/shared/service_auth.py`)، فالـbench لازم يكلّمنا `https` | **الأداة جاهزة للطريقتين (P1)، والقرار لسه مفتوح.** **الأفضل:** شهادة عامة (Let's Encrypt بـDNS-01) لاسم زي `rag-api.<domain>`، بتتدّي للأداة بـ`--api-cert`/`--api-key` (§2.3)، ومفيش أي تعديل على الـbench. **البديل:** شهادة من الـCA الداخلي (الافتراضي في الأداة) + `REQUESTS_CA_BUNDLE` على الـbench بـ`bench/ca.crt` (§2.4). ده **تعديل على بيئة الـbench** (بيأثّر على كل طلبات `requests` في الـbench)، ومحتاج موافقة |
 | O4 | **عنوان الـbench ووصول ليه** | الـcallback والـidentity بيروحوا لـ`RAG_BENCH_BASE_URL` | من المستخدم (مكتوب في البلان) |
 | O5 | **نتيجة الفحص القرائي T0.7** | لازم نعرف: Docker متثبّت؟ إصداره؟ الـports، والفايروول، والـRAM/CPU/الديسك، والشبكات الموجودة | لو Docker **مش** متثبّت: وقّف. تثبيته بيعدّل `iptables` وممكن يتخطّى `ufw`، ومحتاج موافقة منفصلة |
+| O6 | **شهادة HTTPS بتاعة الـbench لازم الـAPI يثق فيها** (اتلقى في بروفة P5) | الـcallback والـidentity وقراءة الـLMS كلها `https` لـ`RAG_BENCH_BASE_URL`، والـAPI بيثق في الـCAs العامة + الـCA الداخلي بتاعنا بس (`ca-bundle.pem` بيتعمل في `keys-init`) | شهادة عامة على الـbench (Let's Encrypt): مفيش حاجة تتعمل. لو شهادة الـbench من CA داخلي عند الجامعة: **مفيش طريقة مدعومة دلوقتي** تضيف الـCA ده لـ`ca-bundle.pem` (البروفة ضافته بإيدها بعد `keys-init`، وده مش مسار إنتاج). يتقرر قبل التثبيت |
+| O7 | **الـbench لازم يعرف إن الطلب جاله `https`** (اتلقى في بروفة P5) | الـbridge بيحسب الـscheme من `request.is_secure`، والتوقيع مربوط بالـscheme. لو الـnginx قدّام الـgunicorn بيفك الـTLS والـgunicorn مش بيصدّق `X-Forwarded-Proto`، كل نداء من الـAPI للـbench بيترفض (callback وidentity وLMS) | اتأكد إن nginx الـbench بيبعت `X-Forwarded-Proto $scheme` وإن الـgunicorn بيصدّقه (`forwarded_allow_ips` بيشمل الـnginx؛ الافتراضي `127.0.0.1` بيكفي لو على نفس الجهاز، ومش بيكفي لو في container تاني). الفحص: نداء `deliver_job_result` من الـAPI بيرجع 2xx مش 401/403 |
 
 > **O2 اتقفل (P1، 2026-10-13):** `tools/production/prepare_secrets.py` بيولّد keyrings الإنتاج على السيرفر
 > نفسه، بنفس `LAYOUT` بتاع `infrastructure/raven_isolated/prepare_service_auth_keyrings.py` (نفس الـpurposes
@@ -142,6 +144,12 @@ image الـAPI والـgateway لـ`linux/amd64` بـtag ثابت `rag-assistan
 وبيتأكد إن الـconfig digest هو اللي الـdigest المثبّت بيشاور عليه. وفي الآخر بيحط كل الـimages في `images.tar` واحد،
 ومعاه `release-manifest.json` (الـcommit، والـimages والـdigests، والـAlembic head، والتاريخ) و`SHA256SUMS`.
 **مفيش push لأي registry، ومفيش deploy** (ق-س). آخر سطر بيطبع `sha256(SHA256SUMS)`: سجّله.
+
+> **جهاز البناء (اتلقى في بروفة P5):** لو Docker عليه بيستخدم الـcontainerd image store (Docker Desktop/OrbStack)، ممكن الـvendor
+> image يكون موجود بس من غير layers (اتمسحت بعد الـunpack)، فـ`docker save --platform` بيقع بـ`does not provide the specified platform`.
+> السكربت بيرفض ومش بيطلّع bundle ناقص. الحل: جهاز بناء نضيف، أو تحميل الـlayers تاني قبل البناء (مثلًا `docker build --output type=oci`
+> لـ`FROM <الـimage بالـdigest>`). وما تثبّتش الـbundle على **نفس** جهاز البناء من غير ما تشيل الـtags اللي البناء عملها
+> (`docker rmi` للـtag بس)، لأن `install_release.sh` بيرفض tag بيشاور على image تاني (الـindex بتاع البناء مش الـmanifest اللي في الـtar).
 
 انقل المجلد كله لـ`/opt/rag-assistant/incoming/` (مثلًا `rsync -a`)، وبعدين **على السيرفر**:
 
@@ -911,6 +919,7 @@ grep -E '^RAG_LMS_SYNC_(ENABLED|INTERVAL_SECONDS|PRINCIPAL)=' /opt/rag-assistant
   بيقارن بيها توقيع كل إشعار (من غيرها: `503 lms_sync_not_configured`)، والـworker بيوقّع بيها كل قراءة.
 - `RAG_LMS_SYNC_INTERVAL_SECONDS` (افتراضي `3600`، من 300 لـ604800): كل قد إيه مزامنة كاملة، عشان التغييرات اللي
   ما بتطلعش إشعار (ترتيب الدروس، مسح chapter).
+  المزامنة الكاملة اللي ما لقتش تغيير **ما بتعملش ولا نداء GPU** (اتقاس في بروفة P5: `paid_call` = 0)، فالـinterval ده مش بيصحّي Modal لوحده؛ الـGPU بيتصرف بس على الموارد اللي اتغيرت.
 - `RAG_LMS_SYNC_ENABLED=true` (ده الافتراضي لو السطر مش موجود)، وبعدين:
 
 ```bash
