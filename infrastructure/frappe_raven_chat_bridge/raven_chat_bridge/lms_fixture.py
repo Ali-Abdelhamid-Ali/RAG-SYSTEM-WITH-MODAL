@@ -908,6 +908,10 @@ def _uninstall_course(api: Any, course: str, delete, kept: list) -> None:
         if chapter.get("lessons"):
             chapter.set("lessons", [])
             chapter.save(ignore_permissions=True)
+    # Saving a chapter touches its course, so the copy read above is stale:
+    # read the course again before emptying its own references, or its save
+    # raises TimestampMismatchError (found by the P5 production rehearsal).
+    document = api.get_doc("LMS Course", course)
     if document.get("chapters"):
         document.set("chapters", [])
         document.save(ignore_permissions=True)

@@ -437,6 +437,33 @@ def test_a_course_is_read_again_after_its_chapters_are_created(monkeypatch):
     assert lms_fixture.install_lms_fixture() == summary
 
 
+class _ChapterSaveTouchesCourse(_StaleCheckingFrappe):
+    """LMS also writes the course when one of its chapters is saved (found by the P5 rehearsal)."""
+
+    def check_save(self, doc):
+        super().check_save(doc)
+        if doc.doctype == "Course Chapter":
+            self.versions[("LMS Course", doc.course)] += 1
+
+
+def test_a_course_is_read_again_after_its_chapters_are_emptied_on_uninstall(monkeypatch):
+    api = _ChapterSaveTouchesCourse()
+    monkeypatch.setattr(lms_fixture, "frappe", api)
+    original_save = _Doc.save
+
+    def save(self, *, ignore_permissions):
+        api.check_save(self)
+        return original_save(self, ignore_permissions=ignore_permissions)
+
+    monkeypatch.setattr(_Doc, "save", save)
+    summary = lms_fixture.install_lms_fixture()
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert result["kept"] == []
+    assert sorted(result["removed"]["LMS Course"]) == sorted(course["name"] for course in summary["courses"])
+    assert not api.store.get("LMS Course")
+
+
 def test_published_courses_have_ordered_chapters_and_lessons(fake):
     summary = lms_fixture.install_lms_fixture()
 
