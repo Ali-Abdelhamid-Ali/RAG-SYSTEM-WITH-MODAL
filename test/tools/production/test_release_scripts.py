@@ -230,6 +230,49 @@ def test_the_bundle_is_built_from_the_commit_with_its_manifest_and_sums(repo, fa
     assert sorted(p.name for p in (path / "dist").iterdir()) == [bundle.name]
 
 
+def _pulls_and_tags(fake: dict[str, object]) -> tuple[list[list[str]], list[list[str]]]:
+    calls = _calls(fake)
+    return [call for call in calls if call[0] == "pull"], [call for call in calls if call[0] == "tag"]
+
+
+@needs_tools
+@pytest.mark.parametrize("platform", ["linux/amd64", "linux/arm64"])
+def test_each_vendor_alias_is_the_pins_manifest_for_the_release_platform(repo, fake, platform) -> None:
+    """The 2026-10-13 rehearsal: an alias on the multi-platform index failed
+    `docker save --platform linux/arm64` ("does not provide the specified
+    platform").  The alias now sits on the platform manifest the pin lists."""
+    path, commit = repo
+    result = _run(_BUILD, [commit, "--repo", str(path), "--platform", platform], fake, Path(fake["build_state"]))  # type: ignore[arg-type]
+    assert result.returncode == 0, result.stderr
+    manifest = json.loads((path / "dist" / f"release-{commit}" / "release-manifest.json").read_text(encoding="utf-8"))
+    assert manifest["platform"] == platform
+    third_party = {image["ref"]: image for image in manifest["images"] if image["role"] == "third_party"}
+    pulls, tags = _pulls_and_tags(fake)
+    assert len(pulls) == len(third_party) == 4
+    for pull in pulls:
+        assert pull[pull.index("--platform") + 1] == platform
+        name, digest = pull[-1].split("@")
+        assert ":" not in name.rsplit("/", 1)[-1], f"pulled the tagged index: {pull}"
+        assert digest in {image["platform_manifest_digest"] for image in third_party.values()}
+    assert {tuple(call[1:]) for call in tags} == {
+        (f"{image['pinned'].split('@')[0].rsplit(':', 1)[0]}@{image['platform_manifest_digest']}", ref)
+        for ref, image in third_party.items()
+    }
+
+
+@needs_tools
+def test_an_image_built_for_another_platform_is_refused(repo, fake) -> None:
+    path, commit = repo
+    result = _run(
+        _BUILD, [commit, "--repo", str(path)], fake, Path(fake["build_state"]),  # type: ignore[arg-type]
+        FAKE_DOCKER_BUILD_ARCH="arm64",
+    )
+    assert result.returncode != 0
+    assert "is linux/arm64, not linux/amd64" in result.stderr and "rag-assistant-app:" in result.stderr
+    assert not (path / "dist" / f"release-{commit}").exists()
+    assert list((path / "dist").iterdir()) == []
+
+
 @needs_tools
 def test_an_existing_release_directory_is_never_overwritten(repo, fake) -> None:
     path, commit = repo
