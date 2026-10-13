@@ -411,10 +411,16 @@ def test_a_different_site_is_refused(run: Run) -> None:
 
 
 @needs_openssl
-def test_a_changed_api_host_needs_rotate_api_tls(run: Run) -> None:
+def test_a_changed_api_host_needs_a_new_constrained_ca(run: Run) -> None:
     assert run() == tool.EXIT_OK
+    before = _tree_digest(run.out, run.env_path.parent)
     assert run(api_host="rag.university.test") == tool.EXIT_REFUSED
-    assert run("--rotate", "api-tls", api_host="rag.university.test") == tool.EXIT_OK
+    # The CA can only vouch for the old name, so a new leaf alone is refused.
+    assert run("--rotate", "api-tls", api_host="rag.university.test") == tool.EXIT_REFUSED
+    assert "--rotate internal-ca" in run.last
+    assert _tree_digest(run.out, run.env_path.parent) == before
+    assert run("--rotate", "internal-ca", api_host="rag.university.test") == tool.EXIT_OK
+    assert json.loads((run.out / "prepare-secrets.json").read_text())["ca_names"] == ["gateway", "rag.university.test"]
     files = run.out / "files"
     _handshake(files / "api-tls.crt", files / "api-tls.key", files / "internal-ca.crt", "rag.university.test")
     assert _env(run.env_path)["RAG_API_AUTHORITY"] == "rag.university.test:8443"
@@ -480,7 +486,9 @@ def test_rotating_service_auth_keeps_the_old_key_verifying_until_it_retires(
     # Only the keyrings moved.
     assert {name: (run.out / name).read_bytes() for name in others} == others
     assert (run.out / "files" / "api-tls.crt").read_bytes() == tls
-    # The bench holds the same two keys, so either side may switch first.
+    # The bench holds the same two keys, so both sides still verify the retiring
+    # v1; but the side updated first signs with v2 at once, which the other side
+    # refuses until it is updated too (the window RUNBOOK §8 describes).
     bench = json.loads((run.out / "bench" / "bridge-outbound.json").read_text())
     assert {record["key_id"] for record in bench} == {"prod-jobs-v1", "prod-jobs-v2", "prod-chat-metadata-v1", "prod-chat-metadata-v2"}
     # A later rotation, after the retirement time, drops the retired key.
@@ -719,3 +727,200 @@ def test_the_runbook_commands_parse_with_this_tool() -> None:
         assert set(group.split(",")) <= set(tool.ROTATABLE), group
     # ...and the runbook documents every group the tool offers.
     assert set(tool.ROTATABLE) == {name for group in groups for name in group.split(",")}
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (M13 P1 review)
+# ---------------------------------------------------------------------------
+
+
+@needs_openssl
+def test_a_refusal_writes_nothing_even_after_a_rotation_was_planned(run: Run) -> None:
+    assert run() == tool.EXIT_OK
+    (run.out / "ca" / "ca.key").unlink()
+    before = _tree_digest(run.out, run.env_path.parent)
+    assert run("--rotate", "service-auth,gateway-tls,gateway-api-key") == tool.EXIT_REFUSED
+    assert "restore it from its offline copy" in run.last and "nothing was written" in run.last
+    assert _tree_digest(run.out, run.env_path.parent) == before
+    # No status line for a write that did not happen.
+    assert "rotated" not in run.last and "created" not in run.last
+    assert _env(run.env_path)["RAG_GATEWAY_KEY_ID"] == "prod-gateway-v1"
+
+
+@needs_openssl
+def test_a_late_refusal_does_not_leave_the_keyrings_rotated(run: Run) -> None:
+    assert run() == tool.EXIT_OK
+    (run.out / "qdrant.env").write_text("QDRANT__SERVICE__API_KEY=" + "x" * 64 + "\n")
+    before = _tree_digest(run.out, run.env_path.parent)
+    assert run("--rotate", "service-auth,gateway-api-key") == tool.EXIT_REFUSED
+    assert _tree_digest(run.out, run.env_path.parent) == before
+
+
+@needs_openssl
+@pytest.mark.parametrize("change", [("--db-user", "other_user"), ("--db-name", "otherdb")])
+def test_a_changed_database_user_or_name_is_refused(run: Run, change: tuple[str, str]) -> None:
+    assert run() == tool.EXIT_OK
+    before = _tree_digest(run.out, run.env_path.parent)
+    assert run(*change) == tool.EXIT_REFUSED
+    assert "RAG_DB_USER/RAG_DB_NAME" in run.last
+    assert _tree_digest(run.out, run.env_path.parent) == before
+    run.assert_no_secret_in_output()
+    # Repeating the names the URL was built with is fine.
+    assert run("--db-user", "rag_app", "--db-name", "rag_assistant") == tool.EXIT_OK
+
+
+@needs_openssl
+def test_a_database_user_chosen_on_the_first_run_is_used(run: Run) -> None:
+    assert run("--db-user", "rag_prod", "--db-name", "ragdb") == tool.EXIT_OK
+    assert _env(run.out / "app.env")["DATABASE_URL"].startswith("mysql+pymysql://rag_prod:")
+    assert _env(run.env_path)["RAG_DB_USER"] == "rag_prod"
+    assert run() == tool.EXIT_OK  # the env file's names are the default afterwards
+
+
+@needs_openssl
+def test_a_kept_certificate_that_expires_soon_is_pending(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool, "LEAF_DAYS", 10)
+    assert run() == tool.EXIT_OK
+    assert run() == tool.EXIT_OK
+    assert "pending files/gateway-tls.crt:expiry" in run.last and "--rotate gateway-tls" in run.last
+    assert "pending files/api-tls.crt:expiry" in run.last
+    assert run("--final") == tool.EXIT_PENDING
+    monkeypatch.setattr(tool, "LEAF_DAYS", 397)
+    assert run("--rotate", "gateway-tls,api-tls") == tool.EXIT_OK
+    assert run() == tool.EXIT_OK
+    assert "expiry" not in run.last
+
+
+@needs_openssl
+def test_an_expired_kept_certificate_is_refused(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool, "LEAF_DAYS", 0)
+    assert run() == tool.EXIT_OK  # a fresh leaf is not re-checked in the run that made it
+    assert run() == tool.EXIT_REFUSED
+    assert "expired" in run.last and "--rotate gateway-tls" in run.last
+
+
+@needs_openssl
+def test_a_kept_public_certificate_is_checked_for_expiry_and_its_key(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tool, "LEAF_DAYS", 10)
+    cert, key = _public_pair(tmp_path, API_HOST)
+    monkeypatch.setattr(tool, "LEAF_DAYS", 397)
+    assert run("--api-cert", str(cert), "--api-key", str(key)) == tool.EXIT_OK
+    assert "pending files/api-tls.crt:expiry" in run.last
+    assert run() == tool.EXIT_OK
+    assert "pending files/api-tls.crt:expiry" in run.last and "--rotate api-tls" in run.last
+    # A key that no longer matches the kept certificate is refused.
+    (tmp_path / "other").mkdir()
+    _, other_key = _public_pair(tmp_path / "other", API_HOST)
+    (run.out / "files" / "api-tls.key").write_bytes(other_key.read_bytes())
+    assert run() == tool.EXIT_REFUSED
+    assert "does not match" in run.last
+
+
+@needs_openssl
+def test_an_unreadable_public_key_is_named_as_unreadable(run: Run, tmp_path: Path) -> None:
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    cert, key = _public_pair(tmp_path, API_HOST)
+    key.chmod(0o000)
+    try:
+        assert run("--api-cert", str(cert), "--api-key", str(key)) == tool.EXIT_REFUSED
+    finally:
+        key.chmod(0o600)
+    assert "unreadable by this user" in run.last and "sudo install -o ragsvc -m 0600" in run.last
+    assert "does not match" not in run.last
+    assert not (run.out / "files").exists() or not any((run.out / "files").iterdir())
+
+
+@needs_openssl
+@pytest.mark.parametrize("content", ["not json", "[]", "null"])
+def test_a_malformed_state_file_is_a_refusal(run: Run, content: str) -> None:
+    assert run() == tool.EXIT_OK
+    (run.out / "prepare-secrets.json").write_text(content)
+    assert run() == tool.EXIT_REFUSED
+    assert "prepare-secrets.json: malformed" in run.last
+
+
+@needs_openssl
+def test_a_bench_bundle_without_the_bridge_authority_is_pending(run: Run) -> None:
+    assert run() == tool.EXIT_OK
+    assert "pending bench/site-config.json:raven_service_auth_bridge_authority (pass --bench-url)" in run.last
+    assert "raven_service_auth_bridge_authority" not in json.loads((run.out / "bench" / "site-config.json").read_text())
+    assert run("--bench-url", "https://lms.university.test") == tool.EXIT_OK
+    assert "raven_service_auth_bridge_authority" not in run.last
+
+
+def _verify(ca: Path, cert: Path) -> bool:
+    return subprocess.run(
+        [_OPENSSL, "verify", "-CAfile", str(ca), "-purpose", "sslserver", str(cert)],
+        capture_output=True, text=True, check=False,
+    ).returncode == 0
+
+
+@needs_openssl
+@pytest.mark.parametrize("api_host", [API_HOST, "10.20.30.40", "fd00::10"])
+def test_the_internal_ca_can_only_vouch_for_the_api_and_the_gateway(run: Run, tmp_path: Path, api_host: str) -> None:
+    assert run(api_host=api_host) == tool.EXIT_OK
+    files = run.out / "files"
+    ca, ca_key = files / "internal-ca.crt", run.out / "ca" / "ca.key"
+    text = subprocess.run([_OPENSSL, "x509", "-in", str(ca), "-noout", "-text"], capture_output=True, text=True, check=True).stdout
+    assert "X509v3 Name Constraints: critical" in text
+    assert _verify(ca, files / "api-tls.crt") and _verify(ca, files / "gateway-tls.crt")
+    work = tmp_path / "mint"
+    work.mkdir()
+    ssl_tool = tool.OpenSSL(_OPENSSL, work)
+    ssl_tool.config("")
+    for other in ("evil.example", "10.9.9.9", "2001:db8::1", "www.google.com", "x.gateway.evil.example"):
+        key, cert = work / f"{other}.key", work / f"{other}.crt"
+        tool._issue_leaf(ssl_tool, host=other, ca_key=ca_key, ca_cert=ca, key_out=key, cert_out=cert)
+        assert not _verify(ca, cert), other
+    assert json.loads((run.out / "prepare-secrets.json").read_text())["ca_names"] == ["gateway", api_host]
+
+
+@needs_openssl
+def test_a_ca_without_recorded_name_constraints_is_pending(run: Run) -> None:
+    assert run() == tool.EXIT_OK
+    state_path = run.out / "prepare-secrets.json"
+    state = json.loads(state_path.read_text())
+    del state["ca_names"]
+    state_path.write_text(json.dumps(state))
+    assert run() == tool.EXIT_OK
+    assert "pending files/internal-ca.crt:nameConstraints" in run.last
+    assert run("--rotate", "internal-ca") == tool.EXIT_OK
+    assert "nameConstraints" not in run.last
+
+
+@needs_openssl
+def test_key_ids_with_a_hyphenated_purpose_stay_monotone(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = {"now": 1_800_000_000}
+    monkeypatch.setattr(tool, "_now", lambda: clock["now"])
+    assert run() == tool.EXIT_OK
+    for version in (2, 3, 4):
+        clock["now"] += 2 * 3600
+        assert run("--rotate", "service-auth", "--retire-after-hours", "1") == tool.EXIT_OK
+        api = _settings(run.out / "files" / "api-runtime.json")
+        for purpose in ("chat-metadata", "library-admin", "result-write", "native-read", "stream-relay", "jobs"):
+            key = api.signing_key(purpose=ServicePurpose(purpose), site=SITE)
+            assert key.key_id == f"prod-{purpose}-v{version}"
+    assert tool._next_version("prod", "chat-metadata", [
+        {"key_id": "prod-chat-metadata-v2"}, {"key_id": "prod-chat-metadata-v3"}, {"key_id": "prod-chat-v9"},
+    ]) == 4
+
+
+def test_the_runbook_keeps_no_bench_on_every_rotation_the_bench_does_not_follow() -> None:
+    text = _runbook_sections(("## 8. ", "## 9. "))
+    bash = "\n".join(re.findall(r"```bash\n(.*?)```", text, re.DOTALL))
+    commands = [line for line in bash.splitlines() if '"$P"' in line]
+    assert commands
+    for line in commands:
+        groups = set(",".join(re.findall(r"--rotate ([a-z][a-z,-]*)", line)).split(",")) - {""}
+        if groups & tool.BENCH_ROTATIONS:
+            assert '"${ARGS[@]}"' in line, line
+        else:
+            assert '"${ARGS_NB[@]}"' in line, line
+    full = (_PRODUCTION / "RUNBOOK.md").read_text(encoding="utf-8")
+    (definition,) = re.findall(r"^ARGS_NB=\((.*?)\)$", full, re.MULTILINE)
+    assert definition.split() == ['"${ARGS[@]}"', "--no-bench"]

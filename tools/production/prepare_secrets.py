@@ -35,10 +35,13 @@ Rules it keeps:
 * it never prints a secret value: only file names, variable names and a status;
 * it is idempotent: an existing secret is kept, and is replaced only when its
   group is named in ``--rotate``; values the operator must supply stay empty
-  placeholders, and ``--final`` refuses (exit 3) while any of them is missing;
+  placeholders, and ``--final`` refuses (exit 3) while any of them is missing,
+  or while a kept certificate expires within ``RENEW_WITHIN_DAYS``;
 * it refuses (exit 2) a symlink, a group/other-accessible file or directory,
-  inconsistent existing secrets, or a different ``--site`` than the one the
-  existing keyrings are bound to.
+  inconsistent existing secrets, a different ``--site`` than the one the
+  existing keyrings are bound to, or a changed database user or name;
+* a refusal writes nothing: every change of a run is staged in memory
+  (``Staging``) and written only once every check has passed.
 """
 from __future__ import annotations
 
@@ -134,10 +137,10 @@ BENCH_ROTATIONS = frozenset({"service-auth", "chat-service-token", "callback-tok
 
 CA_DAYS = 1825
 LEAF_DAYS = 397
+RENEW_WITHIN_DAYS = 30
 GATEWAY_HOST = "gateway"
 MAX_GATEWAY_KEYS = 4
 
-_KEY_ID = re.compile(r"^(?P<prefix>[a-z0-9][a-z0-9-]{0,31})-(?P<purpose>[a-z-]+)-v(?P<version>[1-9][0-9]{0,5})$")
 _PREFIX = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _HOST_LABEL = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
 _DB_IDENTIFIER = re.compile(r"^[A-Za-z0-9_]{1,64}$")
@@ -164,9 +167,27 @@ def _token() -> str:
 
 
 class Report:
+    """Status lines, held back until the run's writes are committed.
+
+    A refused run therefore prints only its refusal, never a ``created`` or
+    ``rotated`` line for a write that did not happen.
+    """
+
     def __init__(self, out_dir: Path) -> None:
         self._out_dir = out_dir
         self.pending: list[str] = []
+        self._held: list[str] | None = []
+
+    def _emit(self, line: str) -> None:
+        if self._held is None:
+            print(line)
+        else:
+            self._held.append(line)
+
+    def flush(self) -> None:
+        for line in self._held or ():
+            print(line)
+        self._held = None
 
     def _name(self, path: Path) -> str:
         try:
@@ -176,12 +197,14 @@ class Report:
 
     def say(self, status: str, path: Path, name: str | None = None) -> None:
         label = self._name(path) + (f":{name}" if name else "")
-        print(f"{status} {label}")
+        self._emit(f"{status} {label}")
 
     def pend(self, path: Path, name: str, why: str) -> None:
         label = f"{self._name(path)}:{name}"
+        if label in self.pending:
+            return
         self.pending.append(label)
-        print(f"pending {label} ({why})")
+        self._emit(f"pending {label} ({why})")
 
 
 # ---------------------------------------------------------------------------
@@ -238,13 +261,62 @@ def _write_atomically(path: Path, data: bytes) -> None:
             temporary_path.unlink()
 
 
-def _put(path: Path, data: bytes, report: Report, *, status: str | None = None) -> bool:
-    """Write ``data`` unless the file already holds exactly it.  True on change."""
+class Staging:
+    """Every write and removal of one run, held until nothing can refuse any more.
 
-    exists = _check_file(path)
-    if exists and path.read_bytes() == data:
+    Reads go through it, so a later step sees what an earlier step staged
+    (the DATABASE_URL a new password file feeds, the CA a new leaf trusts).
+    ``commit`` is the only place the tool writes a secret.
+    """
+
+    def __init__(self) -> None:
+        self._writes: dict[Path, bytes] = {}
+        self._removals: dict[Path, None] = {}
+        self._dirs: dict[Path, None] = {}
+
+    def exists(self, path: Path) -> bool:
+        if path in self._writes:
+            return True
+        if path in self._removals:
+            return False
+        return _check_file(path)
+
+    def read(self, path: Path) -> bytes:
+        if path in self._writes:
+            return self._writes[path]
+        if path in self._removals or not _check_file(path):
+            raise Refusal(f"{path.name}: missing; refusing")
+        return _read_bytes(path)
+
+    def write(self, path: Path, data: bytes) -> None:
+        self._removals.pop(path, None)
+        self._writes[path] = data
+
+    def remove(self, path: Path) -> None:
+        self._writes.pop(path, None)
+        self._removals[path] = None
+
+    def mkdir(self, path: Path) -> None:
+        self._dirs[path] = None
+
+    def commit(self) -> None:
+        for directory in self._dirs:
+            if not directory.exists():
+                directory.mkdir(mode=0o700, parents=True)
+        for path, data in self._writes.items():
+            _write_atomically(path, data)
+        for path in self._removals:
+            if _check_file(path):
+                path.unlink()
+
+
+def _put(stage: Staging, path: Path, data: bytes, report: Report, *, status: str | None = None) -> bool:
+    """Stage ``data`` unless the file already holds exactly it.  True on change."""
+
+    exists = stage.exists(path)
+    if exists and stage.read(path) == data:
         return False
-    _write_atomically(path, data)
+    stage.write(path, data)
     report.say(status or ("updated" if exists else "created"), path)
     return True
 
@@ -284,10 +356,10 @@ class EnvFile:
         else:
             self.lines[index] = line
 
-    def save(self, report: Report) -> None:
+    def save(self, stage: Staging, report: Report) -> None:
         if self.exists and self.lines == self._original:
             return
-        _put(self.path, ("\n".join(self.lines) + "\n").encode("utf-8"), report)
+        _put(stage, self.path, ("\n".join(self.lines) + "\n").encode("utf-8"), report)
 
 
 def parse_env_values(text: str) -> dict[str, str]:
@@ -373,11 +445,15 @@ def _canonical(records: Iterable[dict[str, object]]) -> list[str]:
 
 
 def _next_version(prefix: str, purpose: str, records: list[dict[str, object]]) -> int:
+    # Built from the actual prefix and purpose: a generic pattern cannot split
+    # "prod-chat-metadata-v1" (both may contain "-").  The newest key is always
+    # kept by a rotation (as retiring), so the versions only ever go up.
+    own = re.compile(re.escape(prefix) + "-" + re.escape(purpose) + r"-v([1-9][0-9]{0,5})")
     versions = [0]
     for record in records:
-        match = _KEY_ID.match(str(record["key_id"]))
-        if match and match.group("purpose") == purpose:
-            versions.append(int(match.group("version")))
+        match = own.fullmatch(str(record["key_id"]))
+        if match:
+            versions.append(int(match.group(1)))
     taken = {str(record["key_id"]) for record in records}
     version = max(versions) + 1
     while _key_id(prefix, purpose, version) in taken:
@@ -401,7 +477,8 @@ def _rotated(records: list[dict[str, object]], *, prefix: str, purpose: str, sit
 
 
 def ensure_keyrings(
-    out_dir: Path, *, site: str, prefix: str, rotate: bool, grace: int, report: Report, write_bench: bool = True
+    out_dir: Path, *, site: str, prefix: str, rotate: bool, grace: int, stage: Staging, report: Report,
+    write_bench: bool = True,
 ) -> str:
     """Create, verify or rotate the keyrings; return the active gateway key id."""
 
@@ -437,20 +514,19 @@ def ensure_keyrings(
     def records_for(filename: str) -> list[dict[str, object]]:
         return [record for purpose in LAYOUT[filename] for record in by_purpose[purpose]]
 
-    for filename in SERVER_KEYRINGS:
-        _put(keyrings / filename, payload(records_for(filename)), report)
-
     files = out_dir / "files"
     aggregate = [record for filename in API_INPUTS for record in records_for(filename)]
     if len({str(record["key_id"]) for record in aggregate}) != len(aggregate) or len(aggregate) > 64:
         raise Refusal("api-runtime.json: key ids collide or exceed 64 entries; refusing")
-    _put(files / "api-runtime.json", payload(aggregate), report)
-    _put(files / "gateway-inbound.json", payload(records_for("gateway-inbound.json")), report)
+    for filename in SERVER_KEYRINGS:
+        _put(stage, keyrings / filename, payload(records_for(filename)), report)
+    _put(stage, files / "api-runtime.json", payload(aggregate), report)
+    _put(stage, files / "gateway-inbound.json", payload(records_for("gateway-inbound.json")), report)
 
     bench = out_dir / "bench"
     _ensure_dir(bench)
     for filename in BENCH_KEYRINGS if write_bench else ():
-        _put(bench / filename, payload(records_for(filename)), report)
+        _put(stage, bench / filename, payload(records_for(filename)), report)
 
     now = _now()
     (gateway_key,) = [
@@ -501,10 +577,36 @@ def _san(host: str) -> str:
         return f"DNS:{host}"
 
 
-def _new_ca(ssl: OpenSSL, ca_key: Path, ca_cert: Path) -> None:
+def _permitted(host: str) -> str:
+    """One nameConstraints subtree: exactly this IP, or this DNS name (and its subdomains)."""
+
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return f"permitted;DNS:{host}"
+    network = ipaddress.ip_network(f"{address}/{address.max_prefixlen}")
+    return f"permitted;IP:{address}/{network.netmask}"
+
+
+def _new_ca(ssl: OpenSSL, ca_key: Path, ca_cert: Path, names: Sequence[str] = ()) -> None:
+    """A self-signed CA; with ``names``, it can only vouch for those names.
+
+    The bench may trust this CA for all its outbound HTTPS (RUNBOOK §2.4, O3),
+    so a critical nameConstraints keeps a stolen ``ca.key`` from minting a
+    certificate for any other host.
+    """
+
+    subtrees = [_permitted(name) for name in names]
+    # A constraint binds only the name types it lists (RFC 5280 4.2.1.10):
+    # without these, any IP address SAN would still be allowed.
+    if names and not any(";IP:" in tree and ":" not in tree.split(";IP:")[1].split("/")[0] for tree in subtrees):
+        subtrees.append("excluded;IP:0.0.0.0/0.0.0.0")
+    if names and not any(";IP:" in tree and ":" in tree.split(";IP:")[1].split("/")[0] for tree in subtrees):
+        subtrees.append("excluded;IP:::/::")
+    constraints = f"nameConstraints = critical,{','.join(subtrees)}\n" if names else ""
     config = ssl.config(
         "[v3_ca]\nbasicConstraints = critical,CA:TRUE,pathlen:0\nkeyUsage = critical,keyCertSign,cRLSign\n"
-        "subjectKeyIdentifier = hash\n"
+        "subjectKeyIdentifier = hash\n" + constraints
     )
     key = ssl.work / "ca.key"
     cert = ssl.work / "ca.crt"
@@ -527,7 +629,13 @@ def _issue_leaf(ssl: OpenSSL, *, host: str, ca_key: Path, ca_cert: Path, key_out
     csr = ssl.work / "leaf.csr"
     cert = ssl.work / "leaf.crt"
     ssl.new_key(key)
-    common_name = host if len(host) <= 64 else "rag-assistant"
+    # OpenSSL checks a host-like CN against a CA's DNS name constraints too, so
+    # an IP host (whose constraint is an IP subtree) gets a neutral CN.
+    try:
+        ipaddress.ip_address(host)
+        common_name = "rag-assistant"
+    except ValueError:
+        common_name = host if len(host) <= 64 else "rag-assistant"
     ssl.run("request a leaf certificate", "req", "-new", "-key", str(key), "-subj", f"/CN={common_name}", "-config", str(config), "-out", str(csr))
     # A positive 127-bit serial (RFC 5280: unique, at most 20 octets).
     serial = "0x" + format(int(secrets.token_hex(16), 16) >> 1 | 1 << 120, "x")
@@ -552,8 +660,23 @@ def _covers(ssl: OpenSSL, cert: Path, host: str) -> bool:
     return completed.returncode == 0 and "does match" in completed.stdout and "NOT" not in completed.stdout
 
 
+def _valid_for(ssl: OpenSSL, cert: Path, seconds: int) -> bool:
+    return ssl.run(
+        "check the certificate expiry", "x509", "-in", str(cert), "-noout", "-checkend", str(seconds), check=False
+    ).returncode == 0
+
+
 def _valid_for_a_day(ssl: OpenSSL, cert: Path) -> bool:
-    return ssl.run("check the certificate expiry", "x509", "-in", str(cert), "-noout", "-checkend", "86400", check=False).returncode == 0
+    return _valid_for(ssl, cert, 86400)
+
+
+def _check_kept_expiry(ssl: OpenSSL, cert: Path, rotation: str, report: Report) -> None:
+    """Refuse an expired kept certificate; mark one that expires soon as pending."""
+
+    if not _valid_for_a_day(ssl, cert):
+        raise Refusal(f"{cert.name}: expired or expires within a day; {rotation}")
+    if not _valid_for(ssl, cert, RENEW_WITHIN_DAYS * 86400):
+        report.pend(cert, "expiry", f"expires within {RENEW_WITHIN_DAYS} days; {rotation}")
 
 
 def _pair_matches(ssl: OpenSSL, cert: Path, key: Path) -> bool:
@@ -572,6 +695,12 @@ def check_public_pair(ssl: OpenSSL, cert: Path, key: Path, host: str) -> None:
     for given in (cert, key):
         if not given.is_file():
             raise Refusal(f"{given.name}: not a readable file; refusing")
+        if not os.access(given, os.R_OK):
+            # Let's Encrypt keeps privkey.pem root-only: say so, instead of
+            # letting openssl's failure read as "the key does not match".
+            raise Refusal(
+                f"{given.name}: unreadable by this user; copy it with sudo install -o ragsvc -m 0600 (RUNBOOK §2.3)"
+            )
     if not _pair_matches(ssl, cert, key):
         raise Refusal("--api-cert/--api-key: the key does not match the certificate; refusing")
     if not _covers(ssl, cert, host):
@@ -595,9 +724,9 @@ def _precheck_public_pair(openssl: str, cert: Path, key: Path, host: str) -> Non
 
 def ensure_tls(
     out_dir: Path, *, api_host: str, rotate: set[str], api_cert: Path | None, api_key: Path | None,
-    openssl: str, state: dict[str, object], report: Report,
-) -> str:
-    """Return the API certificate's origin: ``internal`` or ``external``."""
+    openssl: str, state: dict[str, object], stage: Staging, report: Report,
+) -> tuple[str, list[str]]:
+    """Return the API certificate's origin (``internal``/``external``) and the CA's permitted names."""
 
     files = out_dir / "files"
     ca_dir = out_dir / "ca"
@@ -608,71 +737,112 @@ def ensure_tls(
     for path in (ca_key, ca_cert, gateway_key, gateway_cert, api_key_out, api_cert_out):
         _check_file(path)
 
-    work = Path(tempfile.mkdtemp(prefix=".openssl-", dir=out_dir))
+    origin = str(state.get("api_tls") or "internal")
+    if api_cert is not None:
+        api_mode = "supplied"
+    elif origin == "external" and "api-tls" not in rotate and api_cert_out.exists():
+        api_mode = "external-kept"
+    else:
+        api_mode = "internal"
+
+    # Nothing here writes to out_dir: new keys and certificates are made in a
+    # scratch directory and staged, so a refusal further on leaves no trace.
+    work = Path(tempfile.mkdtemp(prefix=".openssl-"))
     try:
+        os.chmod(work, 0o700)
         ssl = OpenSSL(openssl, work)
         ssl.config("")
         new_ca = not ca_cert.exists() or "internal-ca" in rotate
         if new_ca:
-            existed = ca_cert.exists()
-            _new_ca(ssl, ca_key, ca_cert)
-            report.say("rotated" if existed else "created", ca_cert)
+            ca_names = list(dict.fromkeys((GATEWAY_HOST, api_host)))
+            signing_key, signing_cert = work / "staged-ca.key", work / "staged-ca.crt"
+            _new_ca(ssl, signing_key, signing_cert, ca_names)
+            stage.write(ca_key, signing_key.read_bytes())
+            stage.write(ca_cert, signing_cert.read_bytes())
+            report.say("rotated" if ca_cert.exists() else "created", ca_cert)
         else:
+            signing_key, signing_cert = ca_key, ca_cert
+            recorded = state.get("ca_names")
+            if recorded is None:
+                ca_names = []
+                report.pend(ca_cert, "nameConstraints", "a CA without name constraints; --rotate internal-ca")
+            elif isinstance(recorded, list) and recorded and all(isinstance(name, str) for name in recorded):
+                ca_names = list(recorded)
+            else:
+                raise Refusal("prepare-secrets.json: malformed ca_names; refusing")
+            if api_mode == "internal" and ca_names and api_host not in ca_names:
+                raise Refusal(
+                    "--api-host: outside the internal CA's name constraints; add --rotate internal-ca "
+                    "(the bench then needs the new bench/ca.crt)"
+                )
+            _check_kept_expiry(ssl, ca_cert, "use --rotate internal-ca", report)
             report.say("kept", ca_cert)
 
         def sign(host: str, key_out: Path, cert_out: Path, label: str) -> None:
-            if not ca_key.exists():
-                raise Refusal(f"{label}: needs ca/ca.key to sign; restore it from its offline copy first")
-            _check_file(ca_key)
-            existed = cert_out.exists()
-            _issue_leaf(ssl, host=host, ca_key=ca_key, ca_cert=ca_cert, key_out=key_out, cert_out=cert_out)
-            report.say("rotated" if existed else "created", cert_out)
+            if not new_ca:
+                if not ca_key.exists():
+                    raise Refusal(f"{label}: needs ca/ca.key to sign; restore it from its offline copy first")
+                _check_file(ca_key)
+            staged_key, staged_cert = work / f"staged-{label}.key", work / f"staged-{label}.crt"
+            _issue_leaf(ssl, host=host, ca_key=signing_key, ca_cert=signing_cert, key_out=staged_key, cert_out=staged_cert)
+            stage.write(key_out, staged_key.read_bytes())
+            stage.write(cert_out, staged_cert.read_bytes())
+            report.say("rotated" if cert_out.exists() else "created", cert_out)
 
         # The gateway: always the internal CA, name "gateway" on the backend network.
         if new_ca or not gateway_cert.exists() or not gateway_key.exists() or "gateway-tls" in rotate:
-            sign(GATEWAY_HOST, gateway_key, gateway_cert, "gateway-tls.crt")
-        elif not _issued_by(ssl, gateway_cert, ca_cert) or not _covers(ssl, gateway_cert, GATEWAY_HOST):
-            raise Refusal("gateway-tls.crt: not an internal-CA certificate for 'gateway'; use --rotate gateway-tls")
+            sign(GATEWAY_HOST, gateway_key, gateway_cert, "gateway-tls")
         else:
+            # Expiry first: `openssl verify` also fails an expired certificate,
+            # and the operator should read the actual reason.
+            _check_kept_expiry(ssl, gateway_cert, "use --rotate gateway-tls", report)
+            if not _issued_by(ssl, gateway_cert, ca_cert) or not _covers(ssl, gateway_cert, GATEWAY_HOST):
+                raise Refusal("gateway-tls.crt: not an internal-CA certificate for 'gateway'; use --rotate gateway-tls")
             report.say("kept", gateway_cert)
 
         # The API.
-        if api_cert is not None:
-            assert api_key is not None
+        if api_mode == "supplied":
+            assert api_cert is not None and api_key is not None
             check_public_pair(ssl, api_cert, api_key, api_host)
-            new_cert, new_key = api_cert.read_bytes(), api_key.read_bytes()  # type: ignore[union-attr]
+            if not _valid_for(ssl, api_cert, RENEW_WITHIN_DAYS * 86400):
+                report.pend(api_cert_out, "expiry", f"--api-cert expires within {RENEW_WITHIN_DAYS} days; renew it")
+            new_cert, new_key = _read_bytes(api_cert), _read_bytes(api_key)
             if api_cert_out.exists() and api_key_out.exists():
-                same = _read_bytes(api_cert_out) == new_cert and _read_bytes(api_key_out) == new_key
+                same = stage.read(api_cert_out) == new_cert and stage.read(api_key_out) == new_key
                 if not same and "api-tls" not in rotate:
                     raise Refusal("api-tls.crt: exists and differs from --api-cert; add --rotate api-tls to replace it")
                 if same:
                     report.say("kept", api_cert_out)
-                    return "external"
+                    return "external", ca_names
             existed = api_cert_out.exists()
-            _write_atomically(api_key_out, new_key)
-            _write_atomically(api_cert_out, new_cert)
+            stage.write(api_key_out, new_key)
+            stage.write(api_cert_out, new_cert)
             report.say("rotated" if existed else "created", api_cert_out)
-            return "external"
+            return "external", ca_names
 
-        origin = str(state.get("api_tls") or "internal")
-        if origin == "external" and "api-tls" not in rotate and api_cert_out.exists():
+        renew = "renew it and pass --api-cert/--api-key with --rotate api-tls"
+        if api_mode == "external-kept":
+            if not api_key_out.exists() or not _pair_matches(ssl, api_cert_out, api_key_out):
+                raise Refusal(f"api-tls.key: does not match api-tls.crt; {renew}")
             if not _covers(ssl, api_cert_out, api_host):
-                raise Refusal("api-tls.crt: does not cover --api-host; renew it and pass --api-cert/--api-key with --rotate api-tls")
+                raise Refusal(f"api-tls.crt: does not cover --api-host; {renew}")
+            _check_kept_expiry(ssl, api_cert_out, renew, report)
             report.say("kept", api_cert_out)
-            return "external"
+            return "external", ca_names
         reissue = (
             new_ca or "api-tls" in rotate or origin == "external"
             or not api_cert_out.exists() or not api_key_out.exists()
         )
         if not reissue:
+            _check_kept_expiry(ssl, api_cert_out, "use --rotate api-tls", report)
             if not _issued_by(ssl, api_cert_out, ca_cert):
                 raise Refusal("api-tls.crt: not issued by the internal CA; use --rotate api-tls")
             if not _covers(ssl, api_cert_out, api_host):
                 raise Refusal("api-tls.crt: does not cover --api-host; use --rotate api-tls")
             report.say("kept", api_cert_out)
-            return "internal"
-        sign(api_host, api_key_out, api_cert_out, "api-tls.crt")
-        return "internal"
+            return "internal", ca_names
+        sign(api_host, api_key_out, api_cert_out, "api-tls")
+        return "internal", ca_names
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -694,13 +864,13 @@ _HEADER = (
 )
 
 
-def ensure_password_files(out_dir: Path, report: Report) -> None:
+def ensure_password_files(out_dir: Path, stage: Staging, report: Report) -> None:
     for name in ("mariadb-root-password", "mariadb-app-password"):
         path = out_dir / "files" / name
-        if _check_file(path):
+        if stage.exists(path):
             report.say("kept", path)
             continue
-        _write_atomically(path, (_token() + "\n").encode("ascii"))
+        stage.write(path, (_token() + "\n").encode("ascii"))
         report.say("created", path)
 
 
@@ -715,8 +885,19 @@ def _fill(env: EnvFile, name: str, rotate: bool, report: Report, value: str | No
     return new
 
 
+def _database_url_identity(url: str) -> tuple[str, str]:
+    """The user and database a DATABASE_URL connects as; never its password."""
+
+    try:
+        parts = urlsplit(url)
+        return parts.username or "", parts.path.lstrip("/")
+    except ValueError as exc:
+        raise Refusal("app.env:DATABASE_URL: not a URL; refusing") from exc
+
+
 def ensure_secret_envs(
-    out_dir: Path, *, rotate: set[str], db_user: str, db_name: str, imports: Sequence[Path], report: Report,
+    out_dir: Path, *, rotate: set[str], db_user: str, db_name: str, imports: Sequence[Path], stage: Staging,
+    report: Report,
 ) -> dict[str, str]:
     app = EnvFile(out_dir / "app.env", _HEADER)
     gateway = EnvFile(out_dir / "gateway.env", _HEADER)
@@ -725,9 +906,19 @@ def ensure_secret_envs(
     # DATABASE_URL: the app password is never rotated here (it needs ALTER USER
     # inside the running MariaDB first, RUNBOOK §8).
     if app.get("DATABASE_URL"):
+        if _database_url_identity(app.get("DATABASE_URL")) != (db_user, db_name):
+            # MariaDB creates MARIADB_USER/MARIADB_DATABASE on its first start
+            # only; a new name needs CREATE USER/DATABASE inside it first.
+            raise Refusal(
+                "app.env:DATABASE_URL: built for another RAG_DB_USER/RAG_DB_NAME; changing them is a manual "
+                "CREATE/ALTER USER inside mariadb-rag and a rebuilt DATABASE_URL (RUNBOOK §8); refusing"
+            )
         report.say("kept", app.path, "DATABASE_URL")
     else:
-        password = _read_text(out_dir / "files" / "mariadb-app-password").strip()
+        try:
+            password = stage.read(out_dir / "files" / "mariadb-app-password").decode("ascii").strip()
+        except UnicodeError as exc:
+            raise Refusal("mariadb-app-password: not a URL-safe token; refusing to build DATABASE_URL") from exc
         if not password or not re.fullmatch(r"[A-Za-z0-9_-]+", password):
             raise Refusal("mariadb-app-password: not a URL-safe token; refusing to build DATABASE_URL")
         app.set("DATABASE_URL", f"mysql+pymysql://{db_user}:{password}@mariadb-rag:3306/{db_name}?charset=utf8mb4")
@@ -794,7 +985,7 @@ def ensure_secret_envs(
             report.pend(gateway.path, name, "copy it from prepare2's runtime files with --import-env")
 
     for env in (app, gateway, qdrant):
-        env.save(report)
+        env.save(stage, report)
     return {
         "RAVEN_CHAT_SERVICE_TOKEN": app.get("RAVEN_CHAT_SERVICE_TOKEN"),
         "RAVEN_BRIDGE_CALLBACK_TOKEN": app.get("RAVEN_BRIDGE_CALLBACK_TOKEN"),
@@ -817,12 +1008,12 @@ def _authority(host: str, port: int) -> str:
 
 def ensure_compose_env(
     env_path: Path, example: Path, *, out_dir: Path, site: str, authority: str, port: int,
-    gateway_key_id: str, operator: dict[str, str], report: Report,
+    gateway_key_id: str, operator: dict[str, str], stage: Staging, report: Report,
 ) -> EnvFile:
     if env_path.is_symlink():
         raise Refusal(f"{env_path.name}: a symlink; refusing")
     if not env_path.parent.exists():
-        env_path.parent.mkdir(mode=0o700, parents=True)
+        stage.mkdir(env_path.parent)
     exists = _check_file(env_path)
     if exists:
         env = EnvFile(env_path)
@@ -852,21 +1043,24 @@ def ensure_compose_env(
             if current and exists:
                 report.say("updated", env_path, name)
             env.set(name, value)
-    env.save(report)
+    env.save(stage, report)
     return env
 
 
 def ensure_bench_bundle(
-    out_dir: Path, *, site_config: dict[str, object], api_tls: str, report: Report
+    out_dir: Path, *, site_config: dict[str, object], api_tls: str, stage: Staging, report: Report
 ) -> None:
     bench = out_dir / "bench"
     payload = (json.dumps(site_config, indent=1, sort_keys=True) + "\n").encode("utf-8")
-    _put(bench / "site-config.json", payload, report)
+    _put(stage, bench / "site-config.json", payload, report)
+    if "raven_service_auth_bridge_authority" not in site_config:
+        # The bridge refuses to start without it (raven_chat_bridge/service_auth.py).
+        report.pend(bench / "site-config.json", "raven_service_auth_bridge_authority", "pass --bench-url")
     ca_copy = bench / "ca.crt"
     if api_tls == "internal":
-        _put(ca_copy, _read_bytes(out_dir / "files" / "internal-ca.crt"), report)
-    elif _check_file(ca_copy):
-        ca_copy.unlink()
+        _put(stage, ca_copy, stage.read(out_dir / "files" / "internal-ca.crt"), report)
+    elif stage.exists(ca_copy):
+        stage.remove(ca_copy)
         report.say("removed", ca_copy)
 
 
@@ -1049,13 +1243,21 @@ def main(argv: Sequence[str] | None = None) -> int:
             _precheck_public_pair(args.openssl, args.api_cert, args.api_key, args.api_host)
 
         state_path = out_dir / "prepare-secrets.json"
-        state: dict[str, object] = json.loads(_read_text(state_path)) if _check_file(state_path) else {}
+        state: dict[str, object] = {}
+        if _check_file(state_path):
+            try:
+                decoded = json.loads(_read_text(state_path))
+            except json.JSONDecodeError as exc:
+                raise Refusal("prepare-secrets.json: malformed; refusing") from exc
+            if not isinstance(decoded, dict):
+                raise Refusal("prepare-secrets.json: malformed; refusing")
+            state = decoded
         if state.get("site") not in {None, args.site}:
             raise Refusal("--site: differs from the site these secrets are bound to; a new site needs a new --out-dir")
         if state.get("key_prefix") not in {None, args.key_prefix}:
             raise Refusal("--key-prefix: differs from the existing keyrings' prefix; refusing")
-        if state.get("api_host") not in {None, args.api_host} and "api-tls" not in rotate:
-            raise Refusal("--api-host: changed; the API certificate must follow, add --rotate api-tls")
+        if state.get("api_host") not in {None, args.api_host} and not rotate & {"api-tls", "internal-ca"}:
+            raise Refusal("--api-host: changed; the API certificate must follow, add --rotate api-tls (or internal-ca)")
 
         existing_env = parse_env_values(_read_text(env_path)) if _check_file(env_path) else {}
         db_user = args.db_user or existing_env.get("RAG_DB_USER") or "rag_app"
@@ -1063,17 +1265,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not (_DB_IDENTIFIER.match(db_user) and _DB_IDENTIFIER.match(db_name)):
             raise Refusal("RAG_DB_USER/RAG_DB_NAME: letters, digits and '_' only; refusing")
 
+        # Everything below is staged; nothing is written before stage.commit().
+        stage = Staging()
+        api_tls, ca_names = ensure_tls(
+            out_dir, api_host=args.api_host, rotate=rotate, api_cert=args.api_cert, api_key=args.api_key,
+            openssl=args.openssl, state=state, stage=stage, report=report,
+        )
         gateway_key_id = ensure_keyrings(
             out_dir, site=args.site, prefix=args.key_prefix, rotate="service-auth" in rotate,
-            grace=args.retire_after_hours * 3600, report=report, write_bench=not args.no_bench,
+            grace=args.retire_after_hours * 3600, stage=stage, report=report, write_bench=not args.no_bench,
         )
-        ensure_password_files(out_dir, report)
+        ensure_password_files(out_dir, stage, report)
         tokens = ensure_secret_envs(
-            out_dir, rotate=rotate, db_user=db_user, db_name=db_name, imports=args.import_env, report=report
-        )
-        api_tls = ensure_tls(
-            out_dir, api_host=args.api_host, rotate=rotate, api_cert=args.api_cert, api_key=args.api_key,
-            openssl=args.openssl, state=state, report=report,
+            out_dir, rotate=rotate, db_user=db_user, db_name=db_name, imports=args.import_env, stage=stage,
+            report=report,
         )
         authority = _authority(args.api_host, args.api_port)
         operator = {
@@ -1088,7 +1293,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             operator["RAG_DB_NAME"] = args.db_name
         env = ensure_compose_env(
             env_path, args.env_example, out_dir=out_dir, site=args.site, authority=authority, port=args.api_port,
-            gateway_key_id=gateway_key_id, operator=operator, report=report,
+            gateway_key_id=gateway_key_id, operator=operator, stage=stage, report=report,
         )
 
         keyring_dir = args.bench_keyring_dir or args.bench_root / "sites" / args.site / "private" / "service-auth"
@@ -1106,13 +1311,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         for filename, key in BENCH_KEYRING_CONFIG.items():
             site_config[key] = str(keyring_dir / filename)
         if not args.no_bench:
-            ensure_bench_bundle(out_dir, site_config=site_config, api_tls=api_tls, report=report)
+            ensure_bench_bundle(out_dir, site_config=site_config, api_tls=api_tls, stage=stage, report=report)
 
-        new_state = {
+        new_state: dict[str, object] = {
             "site": args.site, "key_prefix": args.key_prefix, "api_host": args.api_host,
             "api_port": args.api_port, "api_tls": api_tls,
         }
-        _put(state_path, (json.dumps(new_state, indent=1, sort_keys=True) + "\n").encode("utf-8"), report)
+        if ca_names:
+            new_state["ca_names"] = ca_names
+        _put(stage, state_path, (json.dumps(new_state, indent=1, sort_keys=True) + "\n").encode("utf-8"), report)
+
+        stage.commit()
+        report.flush()
 
         print("next: sudo chown 999:999 files/mariadb-root-password files/mariadb-app-password (RUNBOOK §2.3)")
         if api_tls == "internal":
@@ -1125,7 +1335,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("final: ok")
         return EXIT_OK
     except Refusal as exc:
-        print(f"refused: {exc}", file=sys.stderr)
+        print(f"refused: {exc}; nothing was written", file=sys.stderr)
         return EXIT_REFUSED
     finally:
         os.umask(old_umask)
