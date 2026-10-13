@@ -665,13 +665,22 @@ def test_the_runbook_firewall_keeps_the_bench_replies_and_comes_first() -> None:
 
 
 def test_the_runbook_rollback_removes_only_our_rules() -> None:
-    (rollback,) = re.findall(r"systemd-run[^\n]*\\\n\s*/bin/sh -c \"([^\"]*)\"", _BASH_BLOCKS)
+    rollback = _RUNBOOK.split("### 3.1 ", 1)[1].split("### 3.2 ", 1)[0]
     assert "iptables-restore" not in _BASH_BLOCKS
-    assert rollback.split("; ")[:3] == [
+    stop = rollback.index("docker compose --project-name rag-assistant")
+    verify = rollback.index("docker ps --filter label=com.docker.compose.project=rag-assistant")
+    retained = rollback.index("containers still running; firewall rules retained")
+    deletes = [rollback.index(command) for command in (
         "iptables -D DOCKER-USER $API_MATCH",
         "iptables -D INPUT $EGRESS_MATCH",
         "iptables -D INPUT $BACKEND_MATCH",
-    ]
+    )]
+    assert stop < verify < retained < min(deletes)
+    assert "stop failed; firewall rules retained" in rollback
+    assert "verification failed; firewall rules retained" in rollback
+    assert 'sudo chown root:root "$d/rollback.sh"' in rollback
+    assert 'sudo chmod 0700 "$d/rollback.sh"' in rollback
+    assert "; true" not in rollback
 
 
 def test_the_runbook_writes_database_url_before_handing_the_password_file_to_mariadb() -> None:

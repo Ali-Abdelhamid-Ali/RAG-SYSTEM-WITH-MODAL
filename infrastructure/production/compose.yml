@@ -1,7 +1,9 @@
 # Production stack for the university server (M13 T21).  One Compose project,
 # run from /opt/rag-assistant by a dedicated user; see RUNBOOK.md beside it.
 #
-#   docker compose --env-file .env.production -f compose.yml <command>
+# Run through RUNBOOK.md dcr/dc with both env files, in this order:
+#   --env-file /opt/rag-assistant/config/.env.production
+#   --env-file <release>/infrastructure/production/release.env
 #
 # It folds the reviewed isolated overlays into one file and reuses their
 # images and commands unchanged:
