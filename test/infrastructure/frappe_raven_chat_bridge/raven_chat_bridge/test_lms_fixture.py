@@ -101,6 +101,8 @@ class _Database:
     def __init__(self, api):
         self.api = api
         self.commits = 0
+        self.savepoints: dict[str, dict] = {}
+        self.rollbacks: list[str] = []
 
     def exists(self, doctype, name):
         if doctype == "DocType":
@@ -117,6 +119,15 @@ class _Database:
 
     def commit(self):
         self.commits += 1
+
+    def savepoint(self, name):
+        self.savepoints[name] = {doctype: dict(docs) for doctype, docs in self.api.store.items()}
+
+    def rollback(self, *, save_point):
+        saved = self.savepoints[save_point]
+        self.api.store.clear()
+        self.api.store.update({doctype: dict(docs) for doctype, docs in saved.items()})
+        self.rollbacks.append(save_point)
 
 
 # Who links whom, for the non-``force`` delete: (doctype, field, child table or None).
@@ -200,6 +211,12 @@ class _Frappe:
 
     def delete_doc(self, doctype, name, *, force=False, ignore_permissions=False, delete_permanently=False):
         assert ignore_permissions is True and delete_permanently is True
+        if doctype == "User":
+            # Frappe runs on_trash before the link check; Raven's User on_trash
+            # removes the user's channel memberships.
+            for key, member in list(self.store["Raven Channel Member"].items()):
+                if member.get("user_id") == name:
+                    del self.store["Raven Channel Member"][key]
         if doctype == "User" and name in self.linked_users and not force:
             raise self.LinkExistsError(name)
         if not force:
@@ -770,6 +787,18 @@ def test_uninstall_keeps_a_user_another_record_still_links(fake):
 
     assert result["kept"] == [{"doctype": "User", "name": lms_fixture.STUDENT_B, "reason": "LinkExistsError"}]
     assert set(fake.store["User"]) == {lms_fixture.STUDENT_B}
+
+
+def test_a_user_kept_for_a_link_keeps_what_its_on_trash_hooks_removed(fake):
+    lms_fixture.install_lms_fixture()
+    fake.seed({"doctype": "Raven Channel Member", "user_id": lms_fixture.STUDENT_B, "channel_id": "dm-b"})
+    fake.linked_users.add(lms_fixture.STUDENT_B)
+
+    result = lms_fixture.uninstall_lms_fixture()
+
+    assert result["kept"] == [{"doctype": "User", "name": lms_fixture.STUDENT_B, "reason": "LinkExistsError"}]
+    assert [doc.user_id for doc in fake.store["Raven Channel Member"].values()] == [lms_fixture.STUDENT_B]
+    assert fake.db.rollbacks == ["rag_lms_fixture_delete"]
 
 
 def test_uninstall_never_deletes_a_non_fixture_user_with_the_fixture_email(fake):

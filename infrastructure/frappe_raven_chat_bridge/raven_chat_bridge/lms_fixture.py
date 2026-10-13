@@ -767,6 +767,9 @@ def _ensure_education_student(api: Any, user: str) -> str:
 # --- uninstall --------------------------------------------------------------
 
 
+_DELETE_SAVEPOINT = "rag_lms_fixture_delete"
+
+
 def uninstall_lms_fixture() -> dict:
     """Delete only the fixture's own records; keep and report anything still depended on."""
 
@@ -775,9 +778,15 @@ def uninstall_lms_fixture() -> dict:
     kept: list[dict[str, str]] = []
 
     def delete(doctype: str, name: str, *, force: bool = False) -> bool:
+        # Frappe runs a document's on_trash hooks before its link check, so a
+        # delete refused for a link has already done their work: Raven's User
+        # on_trash drops the user's channel memberships, which left the kept
+        # students unable to post in their own DM (P5 rehearsal).  Undo it.
+        api.db.savepoint(_DELETE_SAVEPOINT)
         try:
             api.delete_doc(doctype, name, force=force, ignore_permissions=True, delete_permanently=True)
         except getattr(api, "LinkExistsError", ()) as error:  # noqa: PERF203
+            api.db.rollback(save_point=_DELETE_SAVEPOINT)
             kept.append({"doctype": doctype, "name": name, "reason": type(error).__name__})
             return False
         removed.setdefault(doctype, []).append(name)
