@@ -1,0 +1,95 @@
+# Disposable stack for the backup/restore round trip (M13 P4), used only by
+# test/tools/production/test_backup_restore.py when RAG_BACKUP_LIVE_E2E=1.
+#
+# It copies exactly what tools/production/{backup,restore}.sh depend on from
+# infrastructure/production/compose.yml -- the service names, the same image
+# digests, MariaDB's root password as a Compose secret at
+# /run/secrets/mariadb_root_password, MARIADB_DATABASE, Qdrant's API key from
+# an env file and its snapshots path -- and nothing else.  No port is
+# published, the network is internal, and each project (-p) gets its own
+# volumes, so the source and the target never share data.
+name: rag-backup-test
+
+services:
+  mariadb-rag:
+    image: mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-character-set-client-handshake
+    environment:
+      MARIADB_DATABASE: ${RAG_DB_NAME:-rag_assistant}
+      MARIADB_USER: ${RAG_DB_USER:-rag_app}
+      MARIADB_PASSWORD_FILE: /run/secrets/mariadb_app_password
+      MARIADB_ROOT_PASSWORD_FILE: /run/secrets/mariadb_root_password
+    secrets: [mariadb_app_password, mariadb_root_password]
+    volumes:
+      - mariadb-data:/var/lib/mysql
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    networks: [backend]
+
+  qdrant:
+    image: qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?set the test secrets directory}/qdrant.env
+        required: true
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__STORAGE__SNAPSHOTS_PATH: /qdrant/snapshots
+    volumes:
+      - qdrant-data:/qdrant/storage
+      - qdrant-snapshots:/qdrant/snapshots
+    mem_limit: 1g
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          IFS= read -r status <&3;
+          status=$$(printf "%s" "$$status" | tr -d "\\r");
+          test "$$status" = "HTTP/1.1 200 OK"'
+      interval: 3s
+      timeout: 5s
+      retries: 60
+    networks: [backend]
+
+  # Stands in for a writer (api / dispatcher / library-worker): backup.sh
+  # --stop-writers must stop and restart it, and restore.sh must refuse to run
+  # while it is up.  Started explicitly by the test; it does nothing.
+  api:
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    network_mode: none
+    command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+
+  # Creates (and labels) the two file volumes, like originals-init does.
+  volumes-init:
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    profiles: ["init"]
+    network_mode: none
+    command: ["true"]
+    volumes:
+      - library-originals:/originals
+      - lms-sync-reports:/reports
+
+networks:
+  backend:
+    internal: true
+
+volumes:
+  mariadb-data:
+  qdrant-data:
+  qdrant-snapshots:
+  library-originals:
+  lms-sync-reports:
+
+secrets:
+  mariadb_root_password:
+    file: ${RAG_SECRETS_DIR:?set the test secrets directory}/mariadb-root-password
+  mariadb_app_password:
+    file: ${RAG_SECRETS_DIR:?set the test secrets directory}/mariadb-app-password

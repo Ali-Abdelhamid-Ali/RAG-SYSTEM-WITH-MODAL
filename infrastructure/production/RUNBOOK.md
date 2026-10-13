@@ -199,7 +199,7 @@ dc up qdrant-init                                            # collections وpay
 
 ### 2.6 الـmigration (أول مرة وكل release فيه revision جديدة)
 
-1. backup لـMariaDB بتاعتنا (§5.1). (أول مرة القاعدة فاضية، وبرضه بنعمله عشان نثبت إن الأمر شغّال.)
+1. backup بـ`backup.sh --stop-writers` (§5.0؛ أو يدوي §5.1). (أول مرة القاعدة فاضية، وبرضه بنعمله عشان نثبت إن الأمر شغّال.)
 2. `dc --profile migrate run --rm migrate` (= `alembic upgrade head`).
 3. الفحص. Alembic عندنا بيكتب في `rag_alembic_version` (`alembic/env.py` `VERSION_TABLE`)، مش `alembic_version`،
    واسم القاعدة بيتقري من `$MARIADB_DATABASE` جوه الـcontainer (= `RAG_DB_NAME`)، مش مكتوب ثابت:
@@ -339,7 +339,7 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 
 ## 4. ترقية لـrelease جديد
 
-1. §1.1 + backup كامل (§5).
+1. §1.1 + backup كامل بـ`backup.sh --stop-writers` (§5.0).
 2. checkout للـtag الجديد في `releases/<new-tag>`، وتحديث `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` للـtag الجديد.
 3. `ln -sfn` لـ`current`، و`dc build api gateway`، وتسجيل الـimage IDs.
 4. لو فيه revision جديدة: §2.6، **قبل** `up -d`. الـreadiness بيقبل revision واحدة بس (الـhead، دلوقتي
@@ -354,7 +354,117 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
 
 كل الـbackups في `/opt/rag-assistant/backups/<ts>/`، ومعاها `SHA256SUMS`. انسخها برّه السيرفر بعد كل مرة.
 
-### 5.1 MariaDB بتاعتنا
+**الطريق الأساسي هو السكربتين** `tools/production/backup.sh` و`tools/production/restore.sh` (§5.0). الأوامر اليدوية
+في §5.1 لـ§5.3 بقت احتياطي، لو السكربت مش متاح. الاختبار اللي بيثبّتهم: `test/tools/production/test_backup_restore.py`
+(من غير Docker دايمًا، والـround trip الحقيقي على stack تجريبي لما `RAG_BACKUP_LIVE_E2E=1`).
+
+### 5.0 السكربتين (`backup.sh` و`restore.sh`)
+
+**الـbackup** (بيشتغل كـ`ragsvc`، من غير `sudo`):
+
+```bash
+/opt/rag-assistant/current/tools/production/backup.sh --keep 14
+# قبل migration أو ترقية (§2.6، §4): نسخة متّسقة بين MariaDB وQdrant والملفات.
+# بيوقّف api وdispatcher وlibrary-worker لحد ما يخلص، وبيرجّع يشغّلهم (فيه downtime قصير).
+/opt/rag-assistant/current/tools/production/backup.sh --keep 14 --stop-writers
+```
+
+بيكتب `/opt/rag-assistant/backups/<YYYYmmddTHHMMSSZ>/` (`0700`)، وفيه:
+
+| الملف | المحتوى |
+|---|---|
+| `mariadb.sql.gz` | `mariadb-dump --single-transaction` لقاعدتنا بس (`$MARIADB_DATABASE`)، صف في كل `INSERT` |
+| `qdrant/<collection>.snapshot` | snapshot لكل collection، بالـAPI الداخلي من جوه container الـ`qdrant` |
+| `volumes/library-originals.tar.gz` و`volumes/lms-sync-reports.tar.gz` | الملفات الأصلية وتقارير المزامنة |
+| `volumes/<name>.sha256` | SHA-256 لكل ملف جوه الأرشيف (متحسوب من الأرشيف نفسه) |
+| `manifest.json` | الـAlembic head، وعدد الصفوف في كل جدول (متعدود من الـdump نفسه، فبيوصف نفس اللحظة)، وعدد النقط في كل collection، وعدد الملفات في كل volume |
+| `SHA256SUMS` | لكل الملفات اللي فوق، وبيشتغل مع `sha256sum -c` |
+
+- **مفيش كلمة سر ولا مفتاح في أي command line.** MariaDB بتاخد كلمة السر من option file `0600` بيتكتب جوه الـcontainer
+  من الـCompose secret وبيتمسح بعدها. ومفتاح Qdrant هو متغيّر container الـ`qdrant` نفسه، ومش بيوصل للـhost.
+- **بيشتغل في `<ts>.partial`**، وبيغيّر الاسم لما كل حاجة تتكتب وتتراجع. يعني أي مجلد من غير `.partial` كامل. ولو فشل،
+  بيمسح الـ`.partial` بتاعه هو بس.
+- **الـretention (`--keep N`):** بيسيب آخر N backup كامل، وبيمسح الأقدم منهم بس: مجلدات اسمها `<timestamp>` بالظبط، وجواها
+  `SHA256SUMS` و`manifest.json`. أي حاجة تانية في `backups/`، أو برّه المجلد، ما بيلمسهاش. `--prune-only` بيعمل الـretention بس.
+- لو المساحة الفاضية أقل من `--min-free-mb` (افتراضي 5120)، بيوقف قبل ما يكتب أي حاجة.
+- **انسخ المجلد برّه السيرفر** بعد كل مرة (مثلًا `rsync` لجهاز الإدارة)، وهو لسه `0700`.
+
+**التحقق من backup من غير ما تلمس أي stack** (مش محتاج Docker):
+
+```bash
+/opt/rag-assistant/current/tools/production/restore.sh --verify-only /opt/rag-assistant/backups/<ts>
+```
+
+بيتأكد إن كل ملف مطابق لـ`SHA256SUMS` ومفيش ملف زيادة، وإن الـdump كامل، وإن أعداد الصفوف والـAlembic head اللي
+بيطلعوا من الـdump، وقوايم الملفات اللي بتطلع من الأرشيفات، مطابقين للـmanifest.
+
+**الـrestore** في stack فاضي، أو منفصل (سيرفر جديد، أو بعد كارثة). القاعدة من غير جداول، والـcollections مش موجودة أو
+فاضية، والـvolumes من غير ملفات:
+
+```bash
+dc up -d mariadb-rag qdrant                         # الـdata stores بس، من غير api/dispatcher/library-worker
+dc --profile init up --no-deps keys-init originals-init   # الأسرار، وvolume الملفات الأصلية بالملكية الصح (§2.5)
+dc up --no-start --no-deps library-worker                 # بيعمل volume تقارير المزامنة من غير ما يشغّل حاجة
+/opt/rag-assistant/current/tools/production/restore.sh /opt/rag-assistant/backups/<ts>
+library_gate_ready && dc up -d                      # §2.7 (qdrant-init بيلاقي كل حاجة موجودة، ومش بيضيف غير الناقص)
+```
+
+الترتيب: (1) نفس فحص `--verify-only`، (2) فحص الـstack الهدف: `mariadb-rag` و`qdrant` شغّالين، و**`api`/`dispatcher`/`library-worker`
+واقفين**، ومفيش data موجودة (أي حاجة غلط = بيوقف قبل ما يكتب أي حاجة)، (3) الـrestore، (4) **التحقق بالـcontent
+markers، مش بالحجم:** عدد الصفوف في كل جدول، والـAlembic head، والجداول نفسها بالظبط، والعدد الدقيق لنقط كل collection،
+والـSHA-256 لكل ملف اترجع. كلهم لازم يساووا الـmanifest، وإلا بيخرج بـ1.
+
+**الرجوع في نفس الـstack** (§6، مثلًا لـbackup قبل migration): `--only` بيحدد الأجزاء، و`--replace-database` بيعمل
+`DROP DATABASE`/`CREATE DATABASE` لقاعدتنا بس (صلاحيات `rag_app` بتفضل)، و`--replace-collections` بيسمح يكتب فوق
+collections فيها نقط. الملفات عمرها ما بتترجع فوق ملفات موجودة.
+
+```bash
+dc stop api dispatcher library-worker
+/opt/rag-assistant/current/tools/production/restore.sh --only mariadb --replace-database /opt/rag-assistant/backups/<ts>
+```
+
+**backup يومي (مقترح، مش متفعّل لوحده).** اختار الساعة بعيد عن ساعة الـbackup بتاع العملاء التانيين (من الـcron في
+الفحص القرائي T0.7)، عشان ما يبقاش فيه ضغط I/O على السيرفر في نفس الوقت:
+
+```bash
+sudo tee /etc/systemd/system/rag-backup.service >/dev/null <<'EOF'
+[Unit]
+Description=rag-assistant daily backup (tools/production/backup.sh)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+User=ragsvc
+Group=ragsvc
+WorkingDirectory=/opt/rag-assistant
+ExecStart=/opt/rag-assistant/current/tools/production/backup.sh --keep 14
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=3h
+EOF
+sudo tee /etc/systemd/system/rag-backup.timer >/dev/null <<'EOF'
+[Unit]
+Description=rag-assistant daily backup
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+sudo systemctl daemon-reload
+sudo systemctl start rag-backup.service      # تجربة يدوية أولًا، وبعدين: journalctl -u rag-backup.service
+# التفعيل خطوة منفصلة، بموافقة صاحب المشروع:
+#   sudo systemctl enable --now rag-backup.timer && systemctl list-timers rag-backup.timer
+```
+
+الإيقاف: `sudo systemctl disable --now rag-backup.timer`. الـtimer مش بيمسح غير الـbackups القديمة بتاعتنا (`--keep`).
+والنسخ برّه السيرفر لسه خطوة يدوية.
+
+### 5.1 MariaDB بتاعتنا (يدوي، احتياطي)
 
 ```bash
 ts=$(date +%Y%m%d-%H%M%S); b=/opt/rag-assistant/backups/$ts; mkdir -p -m 0700 "$b"
@@ -371,7 +481,7 @@ gunzip -c "$b/mariadb-rag.sql.gz" | dc exec -T mariadb-rag sh -c \
 dc start api dispatcher library-worker
 ```
 
-### 5.2 Qdrant (snapshots)
+### 5.2 Qdrant (snapshots، يدوي، احتياطي)
 
 الـsnapshot بيتعمل بالـAPI بتاع Qdrant من جوه الـapi container (هو اللي عنده المفتاح، ومن غير ما يتطبع):
 
@@ -396,7 +506,7 @@ docker run --rm -v rag-assistant-qdrant-snapshots:/s:ro -v "$b":/out \
 (`PUT /collections/<name>/snapshots/recover`)، حسب توثيق Qdrant للإصدار `v1.13.6`. البديل الأبسط: الـcollections
 ممكن تتبني تاني من الملفات الأصلية بإعادة الفهرسة (تكلفة embedding على Modal).
 
-### 5.3 الملفات الأصلية
+### 5.3 الملفات الأصلية (يدوي، احتياطي)
 
 ```bash
 docker run --rm -v rag-assistant-library-originals:/o:ro -v "$b":/out \
@@ -419,7 +529,7 @@ Restore: نفس الأمر بالعكس (`tar -xzf`) في volume فاضي، وب
 2. رجّع `RAG_APP_IMAGE`/`RAG_GATEWAY_IMAGE` في `.env.production` للـtag القديم (الـimage لسه موجود، وIDs في `ops/image-ids.txt`).
 3. **لو الـrelease الجديد عمل migration:** الكود القديم ممكن ما يقبلش الـschema الجديدة (الـreadiness بيقبل
    revision واحدة بس). ساعتها: `dc stop api dispatcher library-worker`، وrestore لـMariaDB من backup ما قبل
-   الـmigration (§5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
+   الـmigration: `restore.sh --only mariadb --replace-database <backup>` (§5.0؛ أو يدوي §5.1). ما تعتمدش على `alembic downgrade` إلا لو الـrevision بتدعمه ومتجرّب.
 4. `library_gate_ready && dc up -d` (§2.7)، و`dc ps`، و§1.1.
 
 **إيقاف كامل بأمان (من غير مسح أي data):** `dc down` (من غير `-v`؛ الـvolumes بتفضل). **ممنوع `dc down -v`.**
