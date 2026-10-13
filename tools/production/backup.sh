@@ -27,7 +27,7 @@
 # stops api and dispatcher for the whole run, so the file volumes match too.
 #
 # Settings (environment; defaults are production): RAG_ROOT, RAG_BACKUP_DIR,
-# RAG_COMPOSE_FILE, RAG_ENV_FILE, RAG_COMPOSE_PROJECT, RAG_ORIGINALS_VOLUME,
+# RAG_COMPOSE_FILE, RAG_ENV_FILE, RAG_RELEASE_ENV, RAG_HELPER_IMAGE, RAG_COMPOSE_PROJECT, RAG_ORIGINALS_VOLUME,
 # RAG_LMS_REPORTS_VOLUME, RAG_BACKUP_KEEP.
 set -Eeuo pipefail
 umask 077

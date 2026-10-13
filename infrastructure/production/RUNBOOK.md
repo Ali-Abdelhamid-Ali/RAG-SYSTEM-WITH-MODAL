@@ -11,6 +11,8 @@
   `tools/production/install_release.sh` بيثبّته على السيرفر (§2.2). **السيرفر عمره ما بيبني ولا بيسحب
   الـimages بتاعتنا**: `compose.yml` مفيهوش build، وفيه `pull_policy: never`. الـbuild المحلي في
   `compose.build.yml` بس، وده مش بيتنقل للسيرفر. والاختبار بتاعهم: `test/tools/production/test_release_scripts.py`.
+- **الأسرار والـbackup:** `tools/production/prepare_secrets.py` (§2.3) و`tools/production/{backup,restore}.sh` (§5.0)
+  بيتنقلوا جوه الـbundle، وبيشتغلوا من الـrelease المتثبّت (`$R` أو `current`).
 
 > كل أمر هنا بيتنفّذ **بإيد اللي عنده الصلاحية على السيرفر**، خطوة خطوة، ومعاه الفحص اللي بعده.
 > لو أي فحص فشل: **وقّف، وارجع للخطوة اللي قبلها** (§6)، وما تكمّلش.
@@ -330,6 +332,9 @@ dc up qdrant-init                                            # collections وpay
 
 1. backup بـ`backup.sh --stop-writers --label pre-upgrade` (§5.0؛ أو يدوي §5.1). الـ`--label` بيخلّي الـretention
    ما يمسحهاش أبدًا، لأنها نقطة الرجوع في §6. (أول مرة القاعدة فاضية، وبرضه بنعمله عشان نثبت إن الأمر شغّال.)
+   أول مرة `current` لسه مش موجود (§2.7)، فالسكربت بيتشغّل من الـrelease نفسه ومعاه الـcompose بتاعه
+   (`release.env` اللي جنبه بيتقري لوحده):
+   `RAG_COMPOSE_FILE="$R/infrastructure/production/compose.yml" "$R/tools/production/backup.sh" --stop-writers --label pre-upgrade`.
 2. `dc --profile migrate run --rm migrate` (= `alembic upgrade head`).
 3. الفحص. Alembic عندنا بيكتب في `rag_alembic_version` (`alembic/env.py` `VERSION_TABLE`)، مش `alembic_version`،
    واسم القاعدة بيتقري من `$MARIADB_DATABASE` جوه الـcontainer (= `RAG_DB_NAME`)، مش مكتوب ثابت:
@@ -543,6 +548,9 @@ sudo iptables -S DOCKER-USER | head -3; sudo iptables -S INPUT | head -3     # �
   كهربا، reboot)، فمفيش lock قديم بيوقف الـtimer. وأي `<timestamp>.partial` فضل من تشغيلة اتقطعت بيتمسح في أول التشغيلة
   الجاية (وهي ماسكة الـlock). ولو السكربت وقع بعد ما عمل snapshot جوه Qdrant، بيمسحه من volume الـsnapshots قبل ما يخرج.
 - لو المساحة الفاضية أقل من `--min-free-mb` (افتراضي 5120)، بيوقف قبل ما يكتب أي حاجة.
+- **الـimages بتاعة الـrelease:** السكربتين بيقروا `release.env` اللي جنب الـcompose (`RAG_RELEASE_ENV`، افتراضيًا جنب
+  `RAG_COMPOSE_FILE`) بعد `.env.production`، زي `dcr` (§2.1)، والـhelper container (`tar` للـvolumes) بيستخدم
+  `RAG_ALPINE_IMAGE` اللي فيه (الـalias المحلي اللي اتعمله load في §2.2)، فمفيش أي pull من registry.
 - **انسخ المجلد برّه السيرفر** بعد كل مرة (مثلًا `rsync` لجهاز الإدارة)، وهو لسه `0700`.
 
 **التحقق من backup من غير ما تلمس أي stack** (مش محتاج Docker):

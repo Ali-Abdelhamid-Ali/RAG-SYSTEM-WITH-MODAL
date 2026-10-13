@@ -56,6 +56,16 @@ _LIB_TEXT = _LIB.read_text(encoding="utf-8")
 _ALL_TEXT = "\n".join(p.read_text(encoding="utf-8") for p in (_BACKUP, _RESTORE, _LIB))
 
 
+def _pinned(image: str) -> str:
+    """The reviewed pin of a compose image: ``${RAG_X_IMAGE:-<pin>}`` -> ``<pin>``.
+
+    A release overrides it with its local alias in release.env (M13 P2); the
+    pin is what the alias was proved against.
+    """
+    match = re.fullmatch(r"\$\{RAG_[A-Z]+_IMAGE:-([^}]+)\}", image)
+    return match.group(1) if match else image
+
+
 def _lib_value(name: str) -> str:
     (value,) = re.findall(rf"^(?:readonly )?{name}=(?:\$\{{{name}:-)?\"?([^\"}}\n]*)", _LIB_TEXT, re.MULTILINE)
     return value
@@ -108,11 +118,54 @@ def test_the_shared_constants_are_the_production_stacks_own() -> None:
     assert _lib_value("RAG_ORIGINALS_VOLUME") == volumes["rag-library-originals"]["name"]
     assert _lib_value("RAG_LMS_REPORTS_VOLUME") == volumes["rag-lms-sync-reports"]["name"]
     assert _lib_value("RAG_COMPOSE_PROJECT") == _COMPOSE["name"]
-    assert _lib_value("RAG_HELPER_IMAGE") == services["originals-init"]["image"]
+    assert _lib_value("RAG_HELPER_IMAGE") == _pinned(services["originals-init"]["image"])
     assert services["qdrant"]["environment"]["QDRANT__STORAGE__SNAPSHOTS_PATH"] == "/qdrant/snapshots"
     assert "rag-qdrant-snapshots:/qdrant/snapshots" in services["qdrant"]["volumes"]
     assert services["mariadb-rag"]["environment"]["MARIADB_ROOT_PASSWORD_FILE"] == "/run/secrets/mariadb_root_password"
     assert "MARIADB_DATABASE" in services["mariadb-rag"]["environment"]
+
+
+def _sourced_lib(tmp_path: Path, script: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Source backup-lib.sh with a fake ``docker`` that prints its argv."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "docker"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n', encoding="utf-8")
+    fake.chmod(0o755)
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("RAG_")}
+    full = {**clean, "PATH": f"{bin_dir}{os.pathsep}{clean.get('PATH', '')}", **env}
+    return subprocess.run([_BASH, "-c", f'set -Eeuo pipefail; source "{_LIB}"; {script}'],
+                          env=full, capture_output=True, text=True, check=True)
+
+
+def test_an_installed_release_supplies_its_image_tags_and_helper_alias(tmp_path: Path) -> None:
+    # M13 P2 x P4: on the server the images come from `docker load`, which
+    # cannot restore a digest reference, so the release's release.env (beside
+    # its compose.yml) names local aliases.  The scripts must read it like
+    # RUNBOOK `dcr` does, or `docker run` of the pinned alpine would reach for a
+    # registry the server never uses.
+    production = tmp_path / "current" / "infrastructure" / "production"
+    production.mkdir(parents=True)
+    (production / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+    alias = "localhost/rag-assistant-vendor/alpine:3.20-d9e853e87e55"
+    (production / "release.env").write_text(
+        f"RAG_APP_IMAGE=rag-assistant-app:2026.10.13-abcdef012345\nRAG_ALPINE_IMAGE={alias}\n", encoding="utf-8"
+    )
+    env = {"RAG_ROOT": str(tmp_path)}
+    helper = _sourced_lib(tmp_path, 'printf "%s" "$RAG_HELPER_IMAGE"', env).stdout
+    assert helper == alias
+    argv = _sourced_lib(tmp_path, "dc ps", env).stdout.splitlines()
+    files = [argv[i + 1] for i, a in enumerate(argv) if a == "--env-file"]
+    assert files == [str(tmp_path / "config" / ".env.production"), str(production / "release.env")]
+    # An explicit helper wins; without a release.env the reviewed pin is used.
+    assert _sourced_lib(tmp_path, 'printf "%s" "$RAG_HELPER_IMAGE"',
+                        {**env, "RAG_HELPER_IMAGE": "x:1"}).stdout == "x:1"
+    (production / "release.env").unlink()
+    assert _sourced_lib(tmp_path, 'printf "%s" "$RAG_HELPER_IMAGE"', env).stdout == _pinned(
+        _COMPOSE["services"]["originals-init"]["image"]
+    )
+    argv = _sourced_lib(tmp_path, "dc ps", env).stdout.splitlines()
+    assert argv.count("--env-file") == 1
 
 
 def test_the_alembic_version_table_is_the_one_the_migrations_write() -> None:
@@ -131,7 +184,7 @@ def test_the_disposable_stack_copies_the_production_contract() -> None:
     prod = _COMPOSE["services"]
     for name in ("mariadb-rag", "qdrant"):
         svc = fixture["services"][name]
-        assert svc["image"] == prod[name]["image"], name
+        assert svc["image"] == _pinned(prod[name]["image"]), name
         assert "ports" not in svc, name
         assert svc["networks"] == ["backend"]
     assert fixture["networks"]["backend"]["internal"] is True

@@ -19,10 +19,19 @@ RAG_ROOT=${RAG_ROOT:-/opt/rag-assistant}
 RAG_BACKUP_DIR=${RAG_BACKUP_DIR:-$RAG_ROOT/backups}
 RAG_COMPOSE_FILE=${RAG_COMPOSE_FILE:-$RAG_ROOT/current/infrastructure/production/compose.yml}
 RAG_ENV_FILE=${RAG_ENV_FILE-$RAG_ROOT/config/.env.production}
+# The installed release's own image tags (install_release.sh writes it beside
+# compose.yml, RUNBOOK.md §2.2).  Read after RAG_ENV_FILE, like RUNBOOK `dcr`,
+# so compose sees the same images the running stack was started with.
+RAG_RELEASE_ENV=${RAG_RELEASE_ENV-$(dirname "$RAG_COMPOSE_FILE")/release.env}
 RAG_COMPOSE_PROJECT=${RAG_COMPOSE_PROJECT:-rag-assistant}
 RAG_ORIGINALS_VOLUME=${RAG_ORIGINALS_VOLUME:-rag-assistant-library-originals}
 RAG_LMS_REPORTS_VOLUME=${RAG_LMS_REPORTS_VOLUME:-rag-assistant-lms-sync-reports}
-# The same pinned alpine the production compose file uses for its one-shots.
+# The same alpine the production compose file uses for its one-shots.  On the
+# server that is the release's local alias (RAG_ALPINE_IMAGE in release.env):
+# `docker load` cannot restore the digest reference and the server never pulls.
+if [[ -z "${RAG_HELPER_IMAGE:-}" && -n "$RAG_RELEASE_ENV" && -f "$RAG_RELEASE_ENV" ]]; then
+  RAG_HELPER_IMAGE=$(grep -m1 '^RAG_ALPINE_IMAGE=' "$RAG_RELEASE_ENV" | cut -d= -f2- || true)
+fi
 RAG_HELPER_IMAGE=${RAG_HELPER_IMAGE:-alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc}
 
 readonly BACKUP_FORMAT="rag-assistant-backup/1"
@@ -56,6 +65,7 @@ require_commands() {
 dc() {
   local args=(-p "$RAG_COMPOSE_PROJECT" --project-directory "$(dirname "$RAG_COMPOSE_FILE")")
   if [[ -n "$RAG_ENV_FILE" ]]; then args+=(--env-file "$RAG_ENV_FILE"); fi
+  if [[ -n "$RAG_RELEASE_ENV" && -f "$RAG_RELEASE_ENV" ]]; then args+=(--env-file "$RAG_RELEASE_ENV"); fi
   docker compose "${args[@]}" -f "$RAG_COMPOSE_FILE" "$@"
 }
 

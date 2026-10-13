@@ -117,6 +117,9 @@ _REPO_FILES = (
     "tools/production/build_release.sh",
     "tools/production/install_release.sh",
     "tools/production/prepare_secrets.py",
+    "tools/production/backup.sh",
+    "tools/production/backup-lib.sh",
+    "tools/production/restore.sh",
     "Makefile",
 )
 
@@ -199,9 +202,11 @@ def test_the_bundle_is_built_from_the_commit_with_its_manifest_and_sums(repo, fa
     assert not (shipped / "scr").exists()
     assert (shipped / "tools/production/install_release.sh").exists()
     # RUNBOOK §2.3 runs the secrets tool from the installed release, which carries no source tree.
-    assert (shipped / "tools/production/prepare_secrets.py").read_bytes() == (
-        _ROOT / "tools/production/prepare_secrets.py"
-    ).read_bytes()
+    for tool in ("prepare_secrets.py", "backup.sh", "backup-lib.sh", "restore.sh"):
+        assert (shipped / "tools/production" / tool).read_bytes() == (_ROOT / "tools/production" / tool).read_bytes()
+    # RUNBOOK §5.0 and the systemd unit execute the two entry points directly.
+    for entry in ("backup.sh", "restore.sh"):
+        assert os.access(shipped / "tools/production" / entry, os.X_OK), entry
 
     sums = dict(
         reversed(line.split("  ", 1)) for line in (bundle / "SHA256SUMS").read_text(encoding="utf-8").splitlines()

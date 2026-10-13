@@ -21,7 +21,7 @@
 #      alias's config digest is the one the pinned index lists for the platform;
 #   5. writes ONE `docker save` archive (images.tar), release-manifest.json,
 #      the files the server needs (files/: compose.yml, RUNBOOK.md, the value
-#      and secret-name examples, these two scripts, prepare_secrets.py) and SHA256SUMS over all of
+#      and secret-name examples, these two scripts, prepare_secrets.py and the backup/restore scripts) and SHA256SUMS over all of
 #      it, into <out>/release-<commit>/ (default <repo>/dist, which git ignores).
 #
 # Decision ق-س: nothing is pushed to any registry and nothing is deployed.
@@ -123,6 +123,9 @@ for required in \
   tools/production/build_release.sh \
   tools/production/install_release.sh \
   tools/production/prepare_secrets.py \
+  tools/production/backup.sh \
+  tools/production/backup-lib.sh \
+  tools/production/restore.sh \
   Makefile; do
   [ -f "$src/$required" ] || die "commit $commit has no $required"
 done
@@ -262,6 +265,9 @@ SERVER_FILES = (
     "tools/production/build_release.sh",
     "tools/production/install_release.sh",
     "tools/production/prepare_secrets.py",
+    "tools/production/backup.sh",
+    "tools/production/backup-lib.sh",
+    "tools/production/restore.sh",
 )
 for relative in SERVER_FILES:
     origin = os.path.join(source, relative)
