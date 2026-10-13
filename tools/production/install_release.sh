@@ -423,12 +423,26 @@ database=$("$DOCKER" ps -q \
   --filter "status=running")
 [ -n "$database" ] || die "mariadb-rag of project $PROJECT is not running; start it and migrate first (RUNBOOK.md §2.5, §2.6)"
 [ "$(printf '%s\n' "$database" | wc -l | tr -d ' ')" = 1 ] || die "more than one running mariadb-rag in project $PROJECT"
-# The root password is read inside the container and never printed
-# (RUNBOOK.md §2.6 reads the same table the same way).
-# shellcheck disable=SC2016 # expanded by the container's sh, not here
-revision=$("$DOCKER" exec "$database" sh -c \
-  'MYSQL_PWD="$(cat /run/secrets/mariadb_root_password)" exec mariadb -uroot -N -B -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"') ||
+# Same password-file prelude as backup-lib.sh; never an environment/argv secret.
+read -r -d '' MARIADB_REVISION_SCRIPT <<'SH' || true
+set -eu
+umask 077
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+trap 'exit 130' HUP INT TERM
+pw=$(cat /run/secrets/mariadb_root_password)
+case "$pw" in
+  ''|*[!A-Za-z0-9_.~+/=-]*) echo "the root password file is empty or has a character the option file cannot carry" >&2; exit 3 ;;
+esac
+printf '[client]\nuser=root\npassword="%s"\n' "$pw" > "$d/client.cnf"
+pw=
+test -n "${MARIADB_DATABASE:-}" || { echo "MARIADB_DATABASE is not set in the container" >&2; exit 3; }
+mariadb --defaults-extra-file="$d/client.cnf" -N -B \
+  -e "SELECT version_num FROM \`$MARIADB_DATABASE\`.rag_alembic_version"
+SH
+revision=$("$DOCKER" exec "$database" sh -c "$MARIADB_REVISION_SCRIPT") ||
   die "could not read rag_alembic_version; migrate first (RUNBOOK.md §2.6)"
+
 [ "$revision" = "$alembic_head" ] ||
   die "the database is at '${revision}', the release needs '$alembic_head': migrate (RUNBOOK.md §2.6) or restore (§6) first"
 log "alembic head: database and release agree on $alembic_head"

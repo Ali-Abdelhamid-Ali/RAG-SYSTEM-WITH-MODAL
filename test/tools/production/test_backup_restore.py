@@ -1059,3 +1059,33 @@ def test_backup_and_restore_round_trip_on_two_disposable_stacks(tmp_path: Path) 
     finally:
         for env in (source, target):
             _compose(env, "--profile", "init", "down", "-v", "--remove-orphans", timeout=300)
+
+
+@pytest.mark.parametrize("target", ["/run/secrets/private", "private/u1/a.pdf", "missing-target", "../../outside"])
+def test_symlinks_are_refused_even_with_a_valid_manifest_before_docker(tmp_path: Path, target: str) -> None:
+    backup = _fake_backup(tmp_path)
+    archive = backup / "volumes" / "library-originals.tar.gz"
+    with tarfile.open(archive, "r:gz") as source:
+        regular = [(member, source.extractfile(member).read()) for member in source]
+    with tarfile.open(archive, "w:gz") as dest:
+        for member, data in regular:
+            dest.addfile(member, io.BytesIO(data))
+        link = tarfile.TarInfo("./link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = target
+        dest.addfile(link)
+    _reseal(backup)
+    result = _verify(backup)
+    assert result.returncode != 0 and "symlink in volume archive" in result.stderr
+    # Restore must reject the sealed archive before calling any target command.
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    marker = tmp_path / "docker-called"
+    docker = bin_dir / "docker"
+    docker.write_text('#!/bin/sh\n: > "$DOCKER_CALL_MARKER"\nexit 99\n', encoding="utf-8")
+    docker.chmod(0o755)
+    result = _run([_BASH, str(_RESTORE), str(backup)], env={
+        "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "DOCKER_CALL_MARKER": str(marker),
+    })
+    assert result.returncode != 0 and "symlink in volume archive" in result.stderr
+    assert not marker.exists()
