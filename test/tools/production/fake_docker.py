@@ -9,6 +9,7 @@ Knobs (environment):
   FAKE_DOCKER_GATE=0      the library-gate grep fails
   FAKE_DOCKER_HEAD=<rev>  what `alembic heads` reports (default 20261019_head)
   FAKE_DOCKER_DB=<rev>    what the running mariadb-rag reports; unset = no database
+  FAKE_DOCKER_CONTAINERD=1  inspect returns index/manifest IDs, not config IDs
   FAKE_DOCKER_BUILD_ARCH=<arch>  the architecture `build` produces, whatever
                           --platform asks (default: the requested one)
 
@@ -65,6 +66,8 @@ def main(argv: list[str]) -> int:
     images: dict[str, str] = state["images"]
     configs: dict[str, dict] = state.setdefault("configs", {})
     manifests: dict[str, str] = state.setdefault("manifests", {})
+    indexes: dict[str, str] = state.setdefault("indexes", {})
+    containerd = os.environ.get("FAKE_DOCKER_CONTAINERD") == "1"
     command = argv[0]
 
     if command == "build":
@@ -72,7 +75,19 @@ def main(argv: list[str]) -> int:
         os_name, _, arch = _option_value(argv, "--platform").partition("/")
         arch = os.environ.get("FAKE_DOCKER_BUILD_ARCH", arch)
         config = "sha256:" + _sha("build" + tag + arch)
-        images[tag] = config
+        if containerd:
+            manifest = "sha256:" + _sha("platform-manifest" + config)
+            manifests[manifest] = config
+            # Provenance defaults on; SBOM does not. Attestations wrap the
+            # single platform manifest in a different root index descriptor.
+            if "--provenance=false" not in argv or "--sbom=true" in argv:
+                index = "sha256:" + _sha("attestation-index" + manifest)
+                indexes[index] = manifest
+                images[tag] = index
+            else:
+                images[tag] = manifest
+        else:
+            images[tag] = config
         configs[config] = {"os": os_name, "architecture": arch}
         _save(state)
         return 0
@@ -83,7 +98,7 @@ def main(argv: list[str]) -> int:
         if ":" in ref.split("@", 1)[0].rsplit("/", 1)[-1] or digest not in manifests:
             print(f"fake docker: pull a platform manifest the index listed, not {ref}", file=sys.stderr)
             return 1
-        images[ref] = manifests[digest]
+        images[ref] = digest if containerd else manifests[digest]
         _save(state)
         return 0
 
@@ -129,14 +144,24 @@ def main(argv: list[str]) -> int:
         output = _option_value(argv, "-o")
         platform = _option_value(argv, "--platform")
         refs = [arg for arg in argv[1:] if not arg.startswith("-") and arg not in {output, platform}]
-        entries, blobs = [], {}
+        entries, blobs, descriptors = [], {}, []
         for ref in refs:
-            config = images[ref]
+            image = images[ref]
+            manifest = indexes.get(image, image)
+            config = manifests.get(manifest, manifest)
+            if containerd:
+                descriptors.append({
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": manifest,
+                    "annotations": {"io.containerd.image.name": ref},
+                })
             document = configs[config]
             hex_digest = config.split(":", 1)[1]
             entries.append({"Config": f"blobs/sha256/{hex_digest}", "RepoTags": [ref], "Layers": []})
             blobs[f"blobs/sha256/{hex_digest}"] = json.dumps(document).encode()
         blobs["manifest.json"] = json.dumps(entries).encode()
+        if containerd:
+            blobs["index.json"] = json.dumps({"schemaVersion": 2, "manifests": descriptors}).encode()
         with tarfile.open(output, "w") as tar:
             for name, payload in blobs.items():
                 info = tarfile.TarInfo(name)
@@ -147,10 +172,16 @@ def main(argv: list[str]) -> int:
     if command == "load":
         archive = _option_value(argv, "-i")
         with tarfile.open(archive) as tar:
+            descriptor_by_tag = {}
+            if containerd:
+                descriptor_by_tag = {
+                    item["annotations"]["io.containerd.image.name"]: item["digest"]
+                    for item in json.load(tar.extractfile("index.json"))["manifests"]
+                }
             for entry in json.load(tar.extractfile("manifest.json")):
                 config = "sha256:" + entry["Config"].rsplit("/", 1)[1]
                 for tag in entry["RepoTags"]:
-                    images[tag] = config
+                    images[tag] = descriptor_by_tag.get(tag, config)
                     print(f"Loaded image: {tag}")
         _save(state)
         return 0

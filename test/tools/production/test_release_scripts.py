@@ -376,6 +376,42 @@ def test_install_loads_copies_and_leaves_current_alone(repo, fake, tmp_path) -> 
 
 
 @needs_tools
+@pytest.mark.parametrize("platform", ["linux/amd64", "linux/arm64"])
+def test_containerd_build_installs_on_the_same_store_without_retagging(repo, fake, tmp_path, platform) -> None:
+    """Attested build indices differ from the single platform saved in the bundle."""
+    path, commit = repo
+    mode = {"FAKE_DOCKER_CONTAINERD": "1"}
+    state_path = Path(fake["build_state"])
+    built = _run(_BUILD, [commit, "--repo", str(path), "--platform", platform], fake, state_path, **mode)
+    assert built.returncode == 0, built.stderr
+    bundle = path / "dist" / f"release-{commit}"
+    manifest = json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))
+    state_before = json.loads(state_path.read_text(encoding="utf-8"))
+    root = _server_root(tmp_path)
+    previous = root / "releases" / "previous"
+    previous.mkdir()
+    (root / "current").symlink_to(previous)
+    calls_before = len(_calls(fake))
+    same_store = {**fake, "server_state": state_path}
+    result = _install(bundle, root, same_store, **mode)
+    assert result.returncode == 0, result.stderr
+    assert (root / "current").resolve() == previous
+    install_calls = _calls(fake)[calls_before:]
+    assert [call[0] for call in install_calls].count("load") == 1
+    assert {call[0] for call in install_calls} == {"image", "load"}
+    for image in manifest["images"]:
+        assert state_before["images"][image["ref"]] == image["manifest_digest"]
+        assert image["manifest_digest"] != image["config_digest"]
+        if image["role"] in {"app", "gateway"}:
+            assert image["build_host_image_id"] == image["manifest_digest"]
+    state_after = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state_after["images"] == state_before["images"], "install must not retag the build host's images"
+    builds = [call for call in _calls(fake) if call[0] == "build"]
+    assert len(builds) == 2
+    assert all("--provenance=false" in call and "--sbom=false" in call for call in builds)
+
+
+@needs_tools
 @pytest.mark.parametrize("tamper", ["changed_file", "unlisted_file", "edited_sums"])
 def test_install_refuses_a_bundle_whose_checksums_do_not_hold(repo, fake, tmp_path, tamper) -> None:
     bundle = _ship(_build(repo, fake), tmp_path)
@@ -454,10 +490,11 @@ def test_an_archive_tag_the_manifest_does_not_name_is_refused_before_load(repo, 
 
 
 @needs_tools
-def test_a_tag_that_already_names_another_image_is_never_retagged(repo, fake, tmp_path) -> None:
+@pytest.mark.parametrize("role", ["app", "gateway", "third_party"])
+def test_a_tag_that_already_names_another_image_is_never_retagged(repo, fake, tmp_path, role) -> None:
     bundle = _ship(_build(repo, fake), tmp_path)
     manifest = json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))
-    vendor = next(image["ref"] for image in manifest["images"] if image["role"] == "third_party")
+    vendor = next(image["ref"] for image in manifest["images"] if image["role"] == role)
     server_state = Path(fake["server_state"])  # type: ignore[arg-type]
     server_state.write_text(json.dumps({"images": {vendor: "sha256:" + "e" * 64}}), encoding="utf-8")
     root = _server_root(tmp_path)

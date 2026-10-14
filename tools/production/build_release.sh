@@ -139,13 +139,15 @@ gateway_ref="rag-assistant-gateway:$stamp-$short"
 created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # --- 2. our two images ------------------------------------------------------
+# The archive saves one platform. Omit attestation indices so local tags keep
+# that platform identity and pass the installer's strict no-retag check.
 log "building $app_ref for $platform"
-"$DOCKER" build --platform "$platform" \
+"$DOCKER" build --platform "$platform" --provenance=false --sbom=false \
   --label "org.opencontainers.image.revision=$commit" \
   --file "$src/infrastructure/raven_isolated/api.Dockerfile" \
   --tag "$app_ref" "$src"
 log "building $gateway_ref for $platform"
-"$DOCKER" build --platform "$platform" \
+"$DOCKER" build --platform "$platform" --provenance=false --sbom=false \
   --label "org.opencontainers.image.revision=$commit" \
   --file "$src/scr/gpu_modal/gateway/Dockerfile" \
   --tag "$gateway_ref" "$src"
