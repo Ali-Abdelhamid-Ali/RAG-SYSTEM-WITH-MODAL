@@ -233,6 +233,16 @@ class SearchCaptureChunkProvenance:
     text_sha256: str
 
 
+@dataclass(frozen=True, slots=True)
+class ExistingUploadAcceptance:
+    """A scalar snapshot of a previously accepted upload, never a lazy ORM row."""
+
+    job_id: UUID
+    resource_id: UUID
+    version_id: UUID
+    status: str
+
+
 class LibraryRepository:
     """Database core.  Callers own the surrounding short transaction."""
 
@@ -645,6 +655,57 @@ class LibraryRepository:
         self._session.flush()
         self._audit(actor, resource_id=resource.id, version_id=version.id, action="version_staged")
         return version
+
+    def read_existing_upload_acceptance(
+        self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID,
+        idempotency_key: str, request_digest: str, index_profile: str,
+    ) -> ExistingUploadAcceptance | None:
+        """Read an accepted replay under the resource lock without locking work.
+
+        Upload phase 1 already holds this resource lock. Reacquiring the same
+        row here keeps this method's authorization/serialization contract local.
+        A worker holding job/version can wait for the resource while this MVCC
+        read returns their last committed, coherent snapshot. No job is queued
+        or revived here. A bound version without an index job uses the existing
+        enqueue path; a mismatched/orphaned job must not be accepted as a replay.
+        """
+        resource = self._resource_locked(resource_id)
+        self._require_resource_writer(actor, resource)
+        if resource.lms_source_key is not None and actor.owner_user_id != LMS_SYNC_APPROVER:
+            raise LibraryConflict("LMS resource content is replaced by the LMS sync only")
+        self._require_index_profile(index_profile)
+        self._validate_idempotency(idempotency_key=idempotency_key, request_digest=request_digest)
+        expected_key = self._job_key(kind="index", version_id=version_id)
+        # Both ways a row can claim this index acceptance are inspected. A
+        # wrong target under expected_key or a wrong key under this version
+        # is an inconsistent binding, not a missing-job fallback.
+        rows = self._session.execute(select(
+            RagLibraryVersion.id.label("version_id"), RagLibraryVersion.request_digest,
+            RagLibraryVersion.state.label("version_state"),
+            RagLibraryJob.id.label("job_id"), RagLibraryJob.resource_id.label("job_resource_id"),
+            RagLibraryJob.version_id.label("job_version_id"), RagLibraryJob.kind.label("job_kind"),
+            RagLibraryJob.job_key, RagLibraryJob.state.label("job_state"),
+        ).select_from(RagLibraryVersion).outerjoin(RagLibraryJob, or_(
+            RagLibraryJob.job_key == expected_key,
+            and_(RagLibraryJob.version_id == RagLibraryVersion.id, RagLibraryJob.kind == "index"),
+        )).where(
+            RagLibraryVersion.id == version_id, RagLibraryVersion.resource_id == resource.id,
+            RagLibraryVersion.idempotency_key == idempotency_key,
+        )).all()
+        if len(rows) != 1:
+            raise LibraryConflict("existing upload binding is inconsistent")
+        row = rows[0]
+        if row.request_digest != request_digest:
+            raise LibraryConflict("idempotency key is already bound to a different replacement")
+        if row.version_state in {"deleted", "deletion_pending"}:
+            raise LibraryConflict("deleted version cannot receive work")
+        if row.job_id is None:
+            return None
+        if (row.job_resource_id, row.job_version_id, row.job_kind, row.job_key) != (
+            resource.id, row.version_id, "index", expected_key,
+        ):
+            raise LibraryConflict("existing index job binding is inconsistent")
+        return ExistingUploadAcceptance(row.job_id, resource.id, row.version_id, row.job_state)
 
     def accept_index_job(self, *, actor: LibraryActor, resource_id: UUID, version_id: UUID, max_attempts: int = 3, correlation: LibraryCorrelation | None = None) -> RagLibraryJob:
         """Queue extraction/indexing for a source-staged version; HTTP never extracts."""

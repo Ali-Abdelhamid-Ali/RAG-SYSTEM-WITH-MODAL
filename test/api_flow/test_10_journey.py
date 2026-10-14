@@ -16,13 +16,38 @@ journey is never retried: a race this walk catches once is a race.
 from __future__ import annotations
 
 import time
-import traceback
 
 import pytest
 
 from . import _harness as h
 from . import _journey as j
 from . import _schema as s
+from ._safe_errors import diagnostic
+
+_HTTP_DIAGNOSTIC_LIMIT = 4
+_HTTP_DIAGNOSTIC_BYTES = 64 * 1024
+_HTTP_DIAGNOSTIC_TRUNCATED = "\n    handled-http diagnostics truncated"
+
+
+def _handled_http_evidence(hits) -> str:
+    """At most four complete projections, including framing within 64 KiB."""
+    chunks: list[str] = []
+    size = 0
+    reserve = len(_HTTP_DIAGNOSTIC_TRUNCATED.encode("utf-8"))
+    for hit in hits:
+        if hit.safe_http_diagnostic is not None:
+            chunk = f"\n[handled-http-{hit.status}] {hit.method} {hit.path}: safe_exception={hit.safe_http_diagnostic}"
+        elif hit.http_capture_failed:
+            chunk = "\n    handled-http capture failed"
+        else:
+            continue
+        encoded_size = len(chunk.encode("utf-8"))
+        if len(chunks) >= _HTTP_DIAGNOSTIC_LIMIT or size + encoded_size + reserve > _HTTP_DIAGNOSTIC_BYTES:
+            chunks.append(_HTTP_DIAGNOSTIC_TRUNCATED)
+            break
+        chunks.append(chunk)
+        size += encoded_size
+    return "".join(chunks)
 
 
 def _successful_operations(templates, since: int) -> set[tuple[str, str]]:
@@ -44,7 +69,8 @@ def _step_evidence(api, ctx: j.JourneyContext, mark: int, started: float) -> str
         f"\n    elapsed={time.monotonic() - started:.2f}s gateway_mode={ctx.gateway.script.mode} "
         f"deliveries={len(ctx.bridge.deliveries)}"
         f"\n    requests: {exchanges}"
-        "\n    durable state:\n      " + api.durable_snapshot().replace("\n", "\n      ")
+        + _handled_http_evidence(h.RECORDED[mark:])
+        + "\n    durable state:\n      " + api.durable_snapshot().replace("\n", "\n      ")
     )
 
 
@@ -70,14 +96,8 @@ def _walk(api) -> tuple[list[str], list[tuple[str, str]], j.JourneyContext]:
             api.settle()
             function(ctx)
         except Exception as error:  # noqa: BLE001 - collected so one run reports every broken step
-            frames = traceback.extract_tb(error.__traceback__)
-            location = frames[-1]
-            # The step's own line too: an assertion raised inside a shared
-            # helper (``ok``/``refused``/``settle``) names only the helper.
-            caller = next((frame for frame in reversed(frames) if frame.name == function.__name__), location)
             failures.append(
-                f"[{item.group}] {item.method} {item.path}: {type(error).__name__}: {str(error)[:400]} "
-                f"(at {location.name}:{location.lineno}; step line {caller.name}:{caller.lineno})"
+                f"[{item.group}] {item.method} {item.path}: safe_exception={diagnostic(error)}"
                 + _step_evidence(api, ctx, mark, started)
             )
             continue

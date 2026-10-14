@@ -38,7 +38,8 @@ from scr.integrations.library_api import (
     resolve_library_actor_for_owner,
     resolve_native_library_selection,
 )
-from scr.stores.library.contracts import LibraryActor, LibraryConflict
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
+from scr.stores.library.core import LibraryRepository
 from scr.stores.library.storage import LibraryOriginalStore
 from scr.shared.service_auth import ServicePurpose
 
@@ -788,3 +789,163 @@ def test_the_gate_ignores_non_http_scopes() -> None:
 
     asyncio.run(ManualUploadGateMiddleware(downstream)({"type": "lifespan"}, nothing, nothing))
     assert seen == ["lifespan"]
+
+
+# Replays preserve acceptance and authorization without restaging existing work.
+def _replay_request(**updates):
+    fields = dict(actor=LibraryActor("student", frozenset(), frozenset({"course/hash"})),
+                  scope="private", course_ref="course/hash", chapter_ref=None, title="Notes",
+                  filename="notes.txt", content_type="text/plain", content=b"same synthetic upload bytes",
+                  idempotency_key="readonly-replay-key-001")
+    fields.update(updates)
+    return fields
+
+
+@pytest.mark.parametrize("state", ["pending", "processing", "completed", "failed", "cancelled"])
+def test_existing_upload_replay_reads_current_acceptance_without_original_or_enqueue(runtime, monkeypatch, state):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    with runtime.session_factory.begin() as session:
+        job = session.get(RagLibraryJob, first.job_id)
+        job.state = state
+        before_job = (job.id, job.state, job.attempts, job.lease_fence)
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("accepted replay performed new upload work")
+
+    for method in ("write_private_original", "write_academic_original", "read_original", "remove_uncommitted_original"):
+        monkeypatch.setattr(runtime.original_store, method, forbidden)
+    monkeypatch.setattr(LibraryRepository, "stage_source_version", forbidden)
+    monkeypatch.setattr(LibraryRepository, "accept_index_job", forbidden)
+    statements = []
+    engine = runtime.session_factory.kw["bind"]
+
+    def observe(_connection, clause, _multiparams, _params, _options):
+        statements.append(clause)
+
+    event.listen(engine, "before_execute", observe)
+    try:
+        replay = service.stage_file(**_replay_request())
+    finally:
+        event.remove(engine, "before_execute", observe)
+    assert (replay.job_id, replay.resource_id, replay.version_id, replay.status) == (
+        first.job_id, first.resource_id, first.version_id, state)
+    # Statement structure, not SQLite's omission of FOR UPDATE, proves that
+    # the coherent version/job snapshot itself is a nonlocking read.
+    snapshots = [statement for statement in statements if getattr(statement, "is_select", False)
+                 and "job_version_id" in {column.key for column in statement.selected_columns}]
+    assert len(snapshots) == 1 and snapshots[0]._for_update_arg is None
+    assert all(getattr(statement, "is_select", False) for statement in statements)
+    locking_reads = [statement for statement in statements if statement._for_update_arg is not None]
+    assert locking_reads, "replay must retain its resource authorization lock"
+    assert all(
+        {getattr(table, "name", None) for table in statement.get_final_froms()}
+        == {RagLibraryResource.__tablename__}
+        for statement in locking_reads
+    ), "replay must never lock the worker's version or job rows"
+    with runtime.session_factory() as session:
+        job = session.get(RagLibraryJob, first.job_id)
+        assert (job.id, job.state, job.attempts, job.lease_fence) == before_job
+        assert tuple(session.query(model).count() for model in (RagLibraryResource, RagLibraryVersion, RagLibraryJob)) == (1, 1, 1)
+
+
+def test_existing_upload_replay_still_validates_filename_and_does_not_recover_missing_original(runtime, monkeypatch):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    with pytest.raises(LibraryConflict, match="filename"):
+        service.stage_file(**_replay_request(filename="../notes.txt"))
+    with runtime.session_factory() as session:
+        path = runtime.original_store._root / session.get(RagLibraryVersion, first.version_id).original_relative_path
+    path.unlink()  # This test-created file only; exercise an already-lost original.
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("lost-response replay touched the original")
+
+    monkeypatch.setattr(runtime.original_store, "read_original", forbidden)
+    monkeypatch.setattr(runtime.original_store, "write_private_original", forbidden)
+    assert service.stage_file(**_replay_request()) == first
+    assert not path.exists()
+
+
+def test_existing_upload_replay_keeps_payload_owner_and_current_grant_checks(runtime):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    with pytest.raises(LibraryConflict, match="idempotency"):
+        service.stage_file(**_replay_request(content=b"different content"))
+    other = LibraryActor("moderator", frozenset(), frozenset({"course/hash"}))
+    with pytest.raises(LibraryAccessDenied):
+        service.stage_file(**_replay_request(actor=other, resource_id=first.resource_id))
+    with pytest.raises(LibraryAccessDenied):
+        service.stage_file(**_replay_request(actor=LibraryActor("student", frozenset(), frozenset())))
+    independent = service.stage_file(**_replay_request(actor=other))
+    assert independent.resource_id != first.resource_id and independent.version_id != first.version_id
+    assert independent.job_id != first.job_id
+
+
+@pytest.mark.parametrize(("model", "attribute", "value"), [
+    (RagLibraryResource, "publication_state", "deletion_pending"), (RagLibraryResource, "publication_state", "deleted"),
+    (RagLibraryVersion, "state", "deletion_pending"), (RagLibraryVersion, "state", "deleted"),
+    (RagLibraryResource, "lms_source_key", "File:synthetic-readonly-replay"),
+])
+def test_existing_upload_replay_does_not_bypass_deletion_or_lms_ownership(runtime, model, attribute, value):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    with runtime.session_factory.begin() as session:
+        identifier = first.resource_id if model is RagLibraryResource else first.version_id
+        setattr(session.get(model, identifier), attribute, value)
+    with pytest.raises(LibraryConflict):
+        service.stage_file(**_replay_request())
+
+
+def test_existing_upload_replay_keeps_catalog_and_config_validation(runtime, monkeypatch):
+    with runtime.session_factory.begin() as session:
+        session.add(RagLibraryNode(source_system="synthetic", source_id="chapter", local_alias="chapter",
+                                  kind="chapter", title="Chapter", course_ref="course/hash"))
+    service = LibraryApiService(runtime)
+    args = _replay_request(chapter_ref="chapter")
+    service.stage_file(**args)
+    monkeypatch.setenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "unsupported")
+    with pytest.raises(ValueError, match="RAVEN_LIBRARY_INGEST_INDEX_PROFILE"):
+        service.stage_file(**args)
+    monkeypatch.setenv("RAVEN_LIBRARY_INGEST_INDEX_PROFILE", "dense-v1")
+    with runtime.session_factory.begin() as session:
+        session.query(RagLibraryNode).filter_by(local_alias="chapter").one().course_ref = "different/course"
+    with pytest.raises(LibraryConflict, match="chapter"):
+        service.stage_file(**args)
+
+
+@pytest.mark.parametrize("damage", ["wrong_key", "wrong_kind", "wrong_resource", "wrong_version", "duplicate_index"])
+def test_existing_upload_replay_refuses_inconsistent_job_binding(runtime, damage):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    other = service.stage_file(**_replay_request(idempotency_key="readonly-replay-other", content=b"other"))
+    with runtime.session_factory.begin() as session:
+        job = session.get(RagLibraryJob, first.job_id)
+        if damage == "wrong_key":
+            job.job_key = "0" * 64
+        elif damage == "wrong_kind":
+            job.kind = "cleanup"
+        elif damage == "wrong_resource":
+            job.resource_id = other.resource_id
+        elif damage == "wrong_version":
+            job.version_id = other.version_id
+        else:
+            session.add(RagLibraryJob(job_key="0" * 64, resource_id=first.resource_id,
+                                      version_id=first.version_id, kind="index"))
+    with pytest.raises(LibraryConflict, match="binding"):
+        service.stage_file(**_replay_request())
+
+
+def test_existing_upload_version_without_job_keeps_enqueue_fallback_without_original_write(runtime, monkeypatch):
+    service = LibraryApiService(runtime)
+    first = service.stage_file(**_replay_request())
+    with runtime.session_factory.begin() as session:
+        session.delete(session.get(RagLibraryJob, first.job_id))
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("existing version must not rewrite the original")
+
+    monkeypatch.setattr(runtime.original_store, "write_private_original", forbidden)
+    replay = service.stage_file(**_replay_request())
+    assert replay.resource_id == first.resource_id and replay.version_id == first.version_id
+    assert replay.job_id != first.job_id and replay.status == "pending"

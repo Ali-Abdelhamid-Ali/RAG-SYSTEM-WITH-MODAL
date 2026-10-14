@@ -44,6 +44,7 @@ from scr.shared.service_auth import (
 from scr.stores.library.contracts import canonical_course_ref
 
 from . import _fakes
+from ._safe_errors import WorkerFailure, diagnostic
 
 # ---------------------------------------------------------------------------
 # Fixed synthetic world
@@ -239,10 +240,13 @@ class Hit:
     path: str
     status: int | None
     test: str | None
+    safe_http_diagnostic: str | None = None
+    http_capture_failed: bool = False
 
 
 RECORDED: list[Hit] = []
 CURRENT_TEST: list[str | None] = [None]
+_HIT_SCOPE_KEY = "api_flow.recorded_hit"
 
 
 class RecordingASGI:
@@ -258,6 +262,7 @@ class RecordingASGI:
             return
         hit = Hit(self.runtime, scope["method"], scope["path"], None, CURRENT_TEST[0])
         RECORDED.append(hit)
+        scope[_HIT_SCOPE_KEY] = hit
 
         async def send_recorded(message) -> None:
             if message["type"] == "http.response.start":
@@ -265,6 +270,28 @@ class RecordingASGI:
             await send(message)
 
         await self.app(scope, receive, send_recorded)
+
+
+def _capture_handled_http_errors(app) -> None:
+    """Wrap this app's handler before startup; retain only bounded metadata."""
+    from inspect import iscoroutinefunction
+
+    from starlette.exceptions import HTTPException
+
+    assert app.middleware_stack is None, "HTTP diagnostics must be installed before startup"
+    original = app.exception_handlers[HTTPException]
+    assert iscoroutinefunction(original), "The API HTTP handler must remain async"
+
+    async def capture(request, error):
+        hit = request.scope.get(_HIT_SCOPE_KEY)
+        if type(error.status_code) is int and 500 <= error.status_code <= 599 and isinstance(hit, Hit):
+            try:
+                hit.safe_http_diagnostic = diagnostic(error)
+            except Exception:  # A diagnostic must not change the original response.
+                hit.http_capture_failed = True
+        return await original(request, error)
+
+    app.add_exception_handler(HTTPException, capture)
 
 
 class DownstreamProbe:
@@ -558,7 +585,7 @@ class _AnswerWorker:
         if self._future is not None and self._future.done() and not self._future.cancelled():
             error = self._future.exception()
             if error is not None:
-                raise AssertionError(f"answer worker stopped: {type(error).__name__}") from error
+                raise WorkerFailure("answer", error) from None
 
     def status(self) -> str:
         if self._future is None:
@@ -619,7 +646,7 @@ class _LibraryWorker:
 
     def raise_if_failed(self) -> None:
         if self._error is not None:
-            raise AssertionError(f"library worker stopped: {type(self._error).__name__}") from self._error
+            raise WorkerFailure("library", self._error) from None
 
     def status(self) -> str:
         if self._thread is None:
@@ -674,6 +701,7 @@ def running_api(
     from scr.main import create_app
 
     app = create_app()
+    _capture_handled_http_errors(app)
     # Innermost user middleware: anything recorded here passed the signed
     # pre-parse authentication layer.
     app.user_middleware.append(Middleware(DownstreamProbe))
