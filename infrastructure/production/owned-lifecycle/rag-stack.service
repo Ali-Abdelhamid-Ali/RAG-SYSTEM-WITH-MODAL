@@ -1,0 +1,17 @@
+[Unit]
+Description=Only the approved RAG stack and independent bridge replay
+Requires=rag-port-guard.service
+After=rag-port-guard.service docker.service tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/python3 /opt/rag-assistant/ops/owned_stack.py preflight --plan /opt/rag-assistant/ops/owned-stack-plan.json
+ExecStart=/usr/bin/python3 /opt/rag-assistant/ops/owned_stack.py up --plan /opt/rag-assistant/ops/owned-stack-plan.json
+ExecStopPost=/usr/bin/python3 /opt/rag-assistant/ops/owned_stack.py stop --plan /opt/rag-assistant/ops/owned-stack-plan.json
+RemainAfterExit=yes
+UMask=0077
+TimeoutStartSec=3600
+TimeoutStopSec=900
+
+[Install]
+WantedBy=multi-user.target
