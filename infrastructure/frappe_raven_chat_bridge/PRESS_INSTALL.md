@@ -40,3 +40,10 @@
 على حدة. لا يُستبدل التغليف الدائم في Press بتثبيت يدوي مؤقت داخل بيئة التشغيل.
 
 سلوك GitHub Contents للروابط موثق رسميًا: https://docs.github.com/en/rest/repos/contents#get-repository-content .
+
+
+### ثقة CA خاصة بالبريدج
+
+عند استخدام API بشهادة CA داخلية، اضبط إعداد تطبيقنا `raven_chat_bridge_ca_bundle` على مسار absolute لملف PEM صالح ومقروء داخل bench. يُستخدم فقط في طلبات HTTP الخاصة بالبريدج؛ لا تضبط `REQUESTS_CA_BUNDLE` للـbench أو تغيّر trust settings لتطبيق آخر. عند غياب الإعداد أو `None` تبقى TLS verification الافتراضية مفعلة. إعداد غير صالح أو فشل TLS يرفض الطلب، ولا يوجد fallback إلى `verify=False`. الطلبات الموقعة لا تتبع redirects.
+
+Streaming يبقى disabled؛ هذا الإعداد لا يغيّر WebSocket trust. Replay Redis يستخدم إعداد تطبيقنا الموجود `raven_service_auth_replay_redis_url` مع `rediss://` وCA path خاص به وcertificate/hostname verification؛ CA الخاصة بـHTTP لا تضبط Redis.

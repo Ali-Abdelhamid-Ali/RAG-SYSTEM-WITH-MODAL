@@ -95,6 +95,7 @@ import requests
 from .events import _service_url
 from .lms_read import LMS_SYNC_PRINCIPAL_CONF, _is_name, _is_principal, _rfc3339, _utc
 from .service_auth import BridgeServiceAuthError, json_bytes, service_purpose, signed_headers
+from .transport_tls import bridge_tls_verify
 
 # Frozen with the API (``scr/integrations/lms_sync_api.LMS_SYNC_NOTIFY_PATH``):
 # an RFC 9421 signature covers the request target.
@@ -220,7 +221,7 @@ def post_lms_sync_notice(*, notice: dict) -> None:
     headers["content-type"] = "application/json"
     try:
         response = requests.post(
-            url, headers=headers, data=body, timeout=_REQUEST_TIMEOUT_SECONDS, allow_redirects=False
+            url, headers=headers, data=body, timeout=_REQUEST_TIMEOUT_SECONDS, allow_redirects=False, verify=bridge_tls_verify()
         )
     except requests.RequestException:
         # Not retried: a missed notice is covered by the periodic reconciliation.

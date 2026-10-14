@@ -8,10 +8,10 @@ never exposes an API key or forwards a browser URL as source material.
 
 from __future__ import annotations
 
-from hashlib import sha256
 import json
-from pathlib import Path
 import secrets
+from hashlib import sha256
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
@@ -21,6 +21,7 @@ import requests
 from .events import _service_url
 from .library_selection import library_session_owner
 from .service_auth import BridgeServiceAuthError, json_bytes, service_purpose, signed_headers
+from .transport_tls import bridge_tls_verify
 
 _MAX_LIBRARY_FILE_BYTES = 50 * 1024 * 1024
 _MAX_IDENTIFIER = 255
@@ -197,7 +198,7 @@ def _api_json(
         headers["content-type"] = "application/json"
     try:
         response = requests.request(
-            method, url, headers=headers, data=raw_body, timeout=(10, 45), allow_redirects=False,
+            method, url, headers=headers, data=raw_body, timeout=(10, 45), allow_redirects=False, verify=bridge_tls_verify(),
         )
     except requests.RequestException as error:
         raise frappe.ValidationError("library service is unavailable") from error

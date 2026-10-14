@@ -179,7 +179,9 @@ def test_retirement_confirmation_posts_an_admin_signed_retired_state_only(
     class _Response:
         status_code = 200
 
-    def post(url, *, headers, data, timeout):
+    def post(url, *, headers, data, timeout, verify, allow_redirects):
+        assert verify is True
+        assert allow_redirects is False
         sent.update({"url": url, "headers": headers, "data": data, "timeout": timeout})
         return _Response()
 

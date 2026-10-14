@@ -56,6 +56,7 @@ import requests
 
 from .events import _queue_name, _service_url
 from .service_auth import BridgeServiceAuthError, json_bytes, service_purpose, signed_headers
+from .transport_tls import bridge_tls_verify
 
 # Frozen with the API: an RFC 9421 signature covers the request target, so a
 # path rename here is a synchronised change with
@@ -143,7 +144,7 @@ def post_retirement_confirmation(*, user_id: str, confirmation_reference: str) -
         return
     try:
         response = requests.post(
-            url, headers=headers, data=body, timeout=_CONFIRMATION_TIMEOUT_SECONDS
+            url, headers=headers, data=body, timeout=_CONFIRMATION_TIMEOUT_SECONDS, allow_redirects=False, verify=bridge_tls_verify()
         )
     except requests.RequestException:
         # Not retried here. A retry loop around a DELETE-bearing endpoint is a

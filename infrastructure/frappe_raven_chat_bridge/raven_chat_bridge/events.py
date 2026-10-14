@@ -2,31 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from html import escape, unescape
-import re
-from hashlib import sha256
 import hmac
-from ipaddress import ip_address, ip_network
 import json
+import re
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from html import escape, unescape
+from ipaddress import ip_address, ip_network
 from math import exp, isfinite
-from uuid import UUID, uuid5
 from urllib.parse import urlsplit
+from uuid import UUID, uuid5
 
 import frappe
 import requests
 
-from .timing import BridgeTiming
-from .stream_relay import raven_ui_terminal
-from .service_auth import (
-    BridgeServiceAuthError,
-    BridgeServiceAuthUnavailable,
-    json_bytes,
-    service_purpose,
-    signed_headers,
-    verify_frappe_request,
-)
-from .library_selection import bind_library_course_after_acceptance, bound_library_course, saved_library_selection, capture_library_selection_for_source, source_library_selection
+from .library_selection import bind_library_course_after_acceptance, bound_library_course, capture_library_selection_for_source, saved_library_selection, source_library_selection
 from .provisioning import (
     HANDOFF_ATTEMPTS_FIELD,
     HANDOFF_CHANNEL_FIELD,
@@ -41,7 +31,17 @@ from .provisioning import (
     has_required_student_record,
     require_message_handoff_custom_fields,
 )
-
+from .service_auth import (
+    BridgeServiceAuthError,
+    BridgeServiceAuthUnavailable,
+    json_bytes,
+    service_purpose,
+    signed_headers,
+    verify_frappe_request,
+)
+from .stream_relay import raven_ui_terminal
+from .timing import BridgeTiming
+from .transport_tls import bridge_tls_verify
 
 # This is the same durable, non-secret identifier used by the API persistence
 # adapter.  Keeping the source-message-derived IDs identical on both trusted
@@ -196,6 +196,7 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
             ),
             data=body,
             timeout=(10, _acceptance_timeout()),
+            verify=bridge_tls_verify(), allow_redirects=False,
         )
     except requests.RequestException:
         _mark_retryable(question_id, attempts, source_revision=source_revision)
@@ -1332,6 +1333,8 @@ def _service_json(
             ),
             "timeout": timeout if timeout is not None else (10, _acceptance_timeout()),
             "data": body,
+            "verify": bridge_tls_verify(),
+            "allow_redirects": False,
         }
         response = request(url, **request_kwargs)
     except requests.RequestException:

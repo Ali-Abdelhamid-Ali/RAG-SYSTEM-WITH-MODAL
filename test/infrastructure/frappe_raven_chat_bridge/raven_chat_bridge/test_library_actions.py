@@ -44,7 +44,7 @@ def test_private_file_staging_reads_only_owned_private_raven_file_and_signs_exac
     monkeypatch.setattr(module, "_service_url", lambda: "http://rag-chat-api:8080")
     monkeypatch.setattr(module, "service_purpose", lambda name: name)
     monkeypatch.setattr(module, "signed_headers", lambda **kwargs: sent.update(kwargs) or {"signature": "safe"})
-    module.requests.request = lambda method, url, headers, data, timeout, allow_redirects: types.SimpleNamespace(
+    module.requests.request = lambda method, url, headers, data, timeout, allow_redirects, verify: types.SimpleNamespace(
         status_code=202, json=lambda: {"job_id": "job-a", "status": "pending"}
     )
 

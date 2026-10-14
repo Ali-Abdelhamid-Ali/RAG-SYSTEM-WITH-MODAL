@@ -500,7 +500,9 @@ class _Response:
 def _capture_post(monkeypatch, module, *, response=None, error: Exception | None = None) -> list[dict]:
     sent: list[dict] = []
 
-    def post(url, *, headers, data, timeout, allow_redirects):
+    def post(url, *, headers, data, timeout, allow_redirects, verify):
+        assert verify is True
+        assert allow_redirects is False
         sent.append({"url": url, "headers": headers, "data": data, "timeout": timeout, "redirects": allow_redirects})
         if error is not None:
             raise error
