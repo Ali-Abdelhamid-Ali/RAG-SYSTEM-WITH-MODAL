@@ -30,6 +30,7 @@ from scr.trace_langsmith import (
 )
 from scr.trace_redaction import FULL, IDENTIFIERS_ONLY, TraceConfigurationRefused, TraceExportSettings, TraceRedactor
 from test.scr.test_trace_export import (
+    RAW_COMPLETION,
     DictLoader,
     FakeClock,
     ingestion_record,
@@ -113,7 +114,8 @@ def test_one_answer_becomes_one_langsmith_run_tree() -> None:
 def test_full_mode_shows_question_rewrite_documents_prompt_answer_tokens_and_model() -> None:
     by_name = {run["name"]: run for run in build_langsmith_runs(redacted(), project_name="p")}
     root, retrieval, generation = by_name["rag_answer_job"], by_name["retrieval"], by_name["generation"]
-    assert QUESTION in root["inputs"]["question"] and root["outputs"]["answer"] == ANSWER
+    assert QUESTION in root["inputs"]["question"] and root["outputs"]["final_answer"] == ANSWER
+    assert "answer" not in root["outputs"]
     assert root["outputs"]["answer_outcome"] == "model"
     assert retrieval["inputs"]["query"] == f"rewritten {QUESTION}"
     documents = retrieval["outputs"]["documents"]
@@ -129,7 +131,7 @@ def test_full_mode_shows_question_rewrite_documents_prompt_answer_tokens_and_mod
     assert [message["content"] for message in by_name["prompt_build"]["outputs"]["messages"]] == [FILE_NAME, ARABIC]
     assert [message["content"] for message in generation["inputs"]["messages"]] == [FILE_NAME, ARABIC]
     choice = generation["outputs"]["choices"][0]
-    assert choice["message"] == {"role": "assistant", "content": ANSWER} and choice["finish_reason"] == "stop"
+    assert choice["message"] == {"role": "assistant", "content": RAW_COMPLETION} and choice["finish_reason"] == "stop"
     assert generation["outputs"]["usage_metadata"] == {"input_tokens": 3100, "output_tokens": 240, "total_tokens": 3340}
     assert generation["extra"]["metadata"]["ls_model_name"] == "rag-query-medmo"
     assert generation["extra"]["metadata"]["latency_ms"] == 2000

@@ -71,18 +71,20 @@ from queue import Empty, Full, Queue
 import threading
 import time
 from typing import Protocol, runtime_checkable
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from scr.operational_metrics import add_safe_event_observer, remove_safe_event_observer
 from scr.trace_redaction import (
     LMS_PAGE_SKIP_REASONS,
     LMS_SYNC_FAILURE_CODES,
+    PromptContextCapture,
     RawSpan,
     RawTrace,
     RedactedTrace,
     TraceConfigurationRefused,
     TraceExportSettings,
     TraceRedactor,
+    text_expectation,
     trace_id_from_traceparent,
 )
 
@@ -94,6 +96,122 @@ _POLL_SECONDS = 0.5
 # Recorded facts.  A loader fills these from the tables that already exist;
 # every field maps to a column named in its comment.
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, repr=False)
+class ModelStartFact:
+    run_id: UUID
+    kind: str
+    prompt_snapshot_complete: bool
+    # Produced as immutable text-free summaries, never live prompt/source data.
+    prompt: tuple | None = field(default=None, repr=False)
+    context: object | None = field(default=None, repr=False)
+
+
+@dataclass(repr=False)
+class VerificationLifecycle:
+    """One bounded in-memory generation lifecycle; never durable evidence."""
+
+    token: UUID = field(default_factory=uuid4, repr=False)
+    lifecycle_started: bool = False
+    loss_detected: bool = False
+    last_attempt: int | None = None
+    lease_fence: int | None = None
+    requeued: bool = False
+    starts: list[ModelStartFact] = field(default_factory=list, repr=False)
+    expected_final_invocation_id: UUID | None = None
+    final_binding_id: UUID | None = None
+    no_answer_reason: str | None = None
+
+    def claim(self, *, attempts, lease_fence):
+        valid = type(attempts) is int and 1 <= attempts <= 2**31 - 1
+        valid = valid and type(lease_fence) is int and 1 <= lease_fence <= 2**63 - 1
+        if not valid:
+            self.loss_detected = True
+            return None
+        if self.last_attempt is None:
+            self.lifecycle_started = attempts == 1
+            self.loss_detected |= not self.lifecycle_started
+        elif not (self.requeued and attempts == self.last_attempt + 1
+                  and lease_fence > self.lease_fence and self.final_binding_id is None
+                  and self.no_answer_reason is None):
+            self.loss_detected = True
+        self.last_attempt, self.lease_fence = attempts, lease_fence
+        self.requeued = False
+        return self.token
+
+    def current_token(self, lease_fence):
+        if type(lease_fence) is not int or lease_fence != self.lease_fence:
+            self.loss_detected = True
+            return None
+        return self.token if self.lifecycle_started else None
+
+    def requeue(self, lease_fence):
+        if type(lease_fence) is not int or lease_fence != self.lease_fence or self.requeued:
+            self.loss_detected = True
+            return
+        self.requeued = True
+
+    def _accept(self, token):
+        if type(token) is not UUID or token != self.token or not self.lifecycle_started:
+            self.loss_detected = True
+            return False
+        return True
+
+    def plan_answer(self, token, run_id):
+        if not self._accept(token):
+            return
+        if type(run_id) is not UUID or self.final_binding_id is not None or self.no_answer_reason is not None:
+            self.loss_detected = True
+            return
+        self.expected_final_invocation_id = run_id
+
+    def start(self, token, fact):
+        if not self._accept(token):
+            return
+        if type(fact) is not ModelStartFact or type(fact.run_id) is not UUID or fact.kind not in {
+            "answer", "query_rewrite", "title", "summary"
+        } or len(self.starts) >= 16 or any(item.run_id == fact.run_id for item in self.starts):
+            self.loss_detected = True
+            return
+        if fact.kind == "answer" and fact.run_id != self.expected_final_invocation_id:
+            self.loss_detected = True
+        self.starts.append(fact)
+
+    def bind(self, token, run_id):
+        if not self._accept(token):
+            return
+        if type(run_id) is not UUID or run_id != self.expected_final_invocation_id or self.final_binding_id is not None:
+            self.loss_detected = True
+            return
+        self.final_binding_id = run_id
+
+    def no_answer(self, token, reason):
+        if not self._accept(token):
+            return
+        if reason not in {"clarification", "course_choice"} or self.no_answer_reason is not None \
+                or self.expected_final_invocation_id is not None or self.final_binding_id is not None:
+            self.loss_detected = True
+            return
+        self.no_answer_reason = reason
+
+    def expectation(self, *, question, final_answer, completions, digest):
+        """Return counts/hashes only; actual outbound comparison happens later."""
+        return {
+            "lifecycle_started": self.lifecycle_started,
+            "loss_detected": self.loss_detected,
+            "expected_final_invocation_id": str(self.expected_final_invocation_id) if self.expected_final_invocation_id else None,
+            "final_binding_id": str(self.final_binding_id) if self.final_binding_id else None,
+            "no_answer_reason": self.no_answer_reason,
+            "question": digest(question) if type(question) is str else None,
+            "final_answer": digest(final_answer) if type(final_answer) is str else None,
+            "starts": [{"run_id": str(fact.run_id), "kind": fact.kind,
+                "prompt_snapshot_complete": fact.prompt_snapshot_complete,
+                "prompt": fact.prompt, "context": fact.context} for fact in self.starts],
+            "completions": [{"run_id": str(fact.run_id), "kind": fact.invocation_kind, "outcome": fact.outcome,
+                "raw_completion": digest(fact.raw_completion) if type(fact.raw_completion) is str else None}
+                for fact in completions],
+        }
 
 
 @dataclass(frozen=True)
@@ -143,6 +261,9 @@ class ModelRunFact:
     has_image: bool | None = None
     # The exact rendered prompt -- exported only in ``full`` mode.
     prompt_messages: tuple[Mapping[str, str], ...] | None = field(default=None, repr=False)
+    raw_completion: str | None = field(default=None, repr=False)
+    prompt_context: PromptContextCapture | None = field(default=None, repr=False)
+    prompt_snapshot_complete: bool = False
 
 
 @dataclass(frozen=True)
@@ -227,6 +348,7 @@ class JobTraceRecord:
     search_query: str | None = field(default=None, repr=False)
     rewritten_query: str | None = field(default=None, repr=False)
     stage_timings: tuple[StageTimingFact, ...] = ()
+    verification_expectation: Mapping[str, object] | None = field(default=None, repr=False)
 
 
 def _span_id(job_id: UUID, *parts: object) -> str:
@@ -281,6 +403,7 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                 "query_rewrite_status": record.query_rewrite_status,
                 "question_text": record.question_text,
                 "answer_text": record.answer_text,
+                "verification_expectation": record.verification_expectation,
                 "search_query": record.search_query,
                 "rewritten_query": record.rewritten_query,
             },
@@ -344,6 +467,9 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     "temperature": run.temperature,
                     "has_image": run.has_image,
                     "prompt_messages": run.prompt_messages,
+                    "prompt_context": run.prompt_context,
+                    "prompt_snapshot_complete": run.prompt_snapshot_complete,
+                    "raw_completion": run.raw_completion,
                 },
             )
         )
@@ -489,7 +615,8 @@ class _JobFacts:
     stages: list[StageTimingFact] = field(default_factory=list)
     search_query: str | None = field(default=None, repr=False)
     rewritten_query: str | None = field(default=None, repr=False)
-    model_runs: list[ModelRunFact] = field(default_factory=list)
+    model_runs: list[ModelRunFact] = field(default_factory=list, repr=False)
+    verification: VerificationLifecycle = field(default_factory=VerificationLifecycle, repr=False)
 
     def apply(self, record: JobTraceRecord) -> JobTraceRecord:
         merged: dict[str, StageTimingFact] = {}
@@ -511,6 +638,9 @@ class _JobFacts:
         return replace(
             record,
             model_runs=tuple(self.model_runs) or record.model_runs,
+            verification_expectation=self.verification.expectation(
+                question=record.question_text, final_answer=record.answer_text,
+                completions=self.model_runs, digest=text_expectation),
             stage_timings=tuple(ordered) or record.stage_timings,
             search_query=self.search_query if self.search_query is not None else record.search_query,
             rewritten_query=self.rewritten_query if self.rewritten_query is not None else record.rewritten_query,
@@ -613,10 +743,42 @@ class JobTraceFactBuffer:
                 return
             with self._lock:
                 facts = self._facts_for(parsed)
+                if fact.started_at is None or any(item.run_id == fact.run_id for item in facts.model_runs):
+                    facts.verification.loss_detected = True
                 if len(facts.model_runs) < _MAX_RUNS_PER_JOB:
                     facts.model_runs.append(fact)
+                else:
+                    facts.verification.loss_detected = True
         except Exception:
             return
+
+    def verification_event(self, job_id, event, **values):
+        """Bounded diagnostic state only; never changes job execution."""
+        try:
+            parsed = _job_uuid(job_id)
+            if parsed is None:
+                return None
+            with self._lock:
+                state = self._facts_for(parsed).verification
+                if event == "claim":
+                    return state.claim(attempts=values.get("attempts"), lease_fence=values.get("lease_fence"))
+                if event == "token":
+                    return state.current_token(values.get("lease_fence"))
+                if event == "requeue":
+                    state.requeue(values.get("lease_fence"))
+                elif event == "plan":
+                    state.plan_answer(values.get("token"), values.get("run_id"))
+                elif event == "start":
+                    state.start(values.get("token"), values.get("fact"))
+                elif event == "bind":
+                    state.bind(values.get("token"), values.get("run_id"))
+                elif event == "no_answer":
+                    state.no_answer(values.get("token"), values.get("reason"))
+                else:
+                    state.loss_detected = True
+        except Exception:
+            return None
+        return None
 
     def take(self, job_id: UUID) -> _JobFacts | None:
         with self._lock:
@@ -750,6 +912,15 @@ class BoundedJobTraceSink:
         """Remember one model call of a job (M8.2).  Never raises or blocks."""
 
         self.facts.record_model_run(job_id, fact)
+
+    @property
+    def captures_full_text(self) -> bool:
+        return self._redactor.mode == "full"
+
+    def record_verification_event(self, job_id, event, **values):
+        if self.captures_full_text:
+            return self.facts.verification_event(job_id, event, **values)
+        return None
 
     @property
     def capacity(self) -> int:

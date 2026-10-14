@@ -34,6 +34,7 @@ COST_SCHEMA = "student-simulation-cost/1"
 QUALITY_SCHEMA = "student-simulation-quality/1"
 LATENCY_SCHEMA = "student-simulation-latency/1"
 MANIFEST_SCHEMA = "student-simulation-run/1"
+REPLY_TEXT_CONTRACT = "raven-bridge-reply-text/1"
 
 #: Fixed report wording, spelled as identifiers so the writer's own rule holds.
 RECEIPT_NOTE = "reservation-ceiling-not-an-invoice"
@@ -67,7 +68,7 @@ OUTCOME_VALUES = frozenset(get_args(Outcome))
 #: from the question-word rule (an outcome named ``model`` must stay writable
 #: when a question happens to say "model"); everything else is checked.
 TEXT_FREE_VOCABULARY = frozenset({
-    RECEIPT_NOTE, MODAL_SOURCE, MODAL_BASIS, COST_SCHEMA, QUALITY_SCHEMA, LATENCY_SCHEMA, MANIFEST_SCHEMA,
+    RECEIPT_NOTE, MODAL_SOURCE, MODAL_BASIS, COST_SCHEMA, QUALITY_SCHEMA, LATENCY_SCHEMA, MANIFEST_SCHEMA, REPLY_TEXT_CONTRACT,
     "answer", "auxiliary", "embedding", "rerank",
     *OUTCOME_VALUES, "unknown", "none", "mixed", "ar", "en",
     "stop", "length", "content_filter", "reranker_fallback", "rewrite_fallback",
@@ -431,6 +432,11 @@ class QuestionObservation:
     job_id: str | None = None
     source_message_id: str | None = None
     reply_message_id: str | None = None
+    # Exact bridge-decoded text from the selected Raven row; never the text itself.
+    reply_text_contract: str | None = None
+    reply_text_complete: bool = False
+    reply_text_sha256: str | None = None
+    reply_text_utf8_bytes: int | None = None
     thread_id: str | None = None
     job_status: str | None = None
     outcome: str | None = None
@@ -525,6 +531,10 @@ def question_quality(observation: QuestionObservation) -> dict[str, Any]:
         "kind": observation.kind,
         "job_id": observation.job_id,
         "reply_message_id": observation.reply_message_id,
+        "reply_text_contract": observation.reply_text_contract,
+        "reply_text_complete": observation.reply_text_complete,
+        "reply_text_sha256": observation.reply_text_sha256,
+        "reply_text_utf8_bytes": observation.reply_text_utf8_bytes,
         "job_status": observation.job_status,
         "outcome": observation.outcome,
         "finish_reason": observation.finish_reason,

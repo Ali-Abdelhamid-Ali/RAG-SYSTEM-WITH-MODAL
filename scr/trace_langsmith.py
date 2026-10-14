@@ -54,11 +54,15 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
+import json
 import os
+from pathlib import PurePath
+import stat
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from scr.trace_redaction import RedactedSpan, RedactedTrace, TraceConfigurationRefused, TraceExportSettings
+from scr.trace_redaction import (RedactedSpan, RedactedTrace, TraceConfigurationRefused, TraceExportSettings,
+                                 text_expectation, verification_expectation_payload)
 
 ENV_API_KEY = "LANGSMITH_API_KEY"
 ENV_PROJECT = "LANGSMITH_PROJECT"
@@ -227,7 +231,7 @@ def _document(span: RedactedSpan, keys: tuple[str, ...]) -> dict[str, object]:
     return {"page_content": attributes.get("chunk_text", ""), "type": "Document", "metadata": metadata}
 
 
-@dataclass
+@dataclass(repr=False)
 class _Run:
     span: RedactedSpan
     run_id: UUID
@@ -399,7 +403,7 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
         if "question_text" in attributes:
             run.inputs["question"] = take("question_text")
         if "answer_text" in attributes:
-            run.outputs["answer"] = take("answer_text")
+            run.outputs["final_answer"] = take("answer_text")
         if "answer_outcome" in attributes:
             run.outputs["answer_outcome"] = attributes["answer_outcome"]
         if attributes.get("job_state") in {"failed", "uncertain"}:
@@ -424,9 +428,12 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
         messages = _messages(take("prompt_messages"))
         if messages is not None:
             run.inputs["messages"] = messages
+        if "prompt_context" in attributes:
+            run.inputs["context"] = take("prompt_context")
+        raw_completion = take("raw_completion")
         kind = attributes.get("invocation_kind")
         if kind == "answer":
-            answer = root_attributes.get("answer_text")
+            answer = raw_completion
             choice: dict[str, object] = {"finish_reason": attributes.get("finish_reason")}
             if isinstance(answer, str):
                 choice["message"] = {"role": "assistant", "content": answer}
@@ -476,6 +483,221 @@ def _fill(run: _Run, root_attributes: Mapping[str, object], *, mode: str) -> Non
 # ---------------------------------------------------------------------------
 
 
+def _receipt_canonical(value):
+    return json.dumps(value, ensure_ascii=True, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+
+def _receipt_hash(value):
+    return hashlib.sha256(_receipt_canonical(value)).hexdigest()
+
+
+def _receipt_uuid(value, *, nullable=False):
+    if nullable and value is None:
+        return None
+    if type(value) is UUID:
+        return str(value)
+    if type(value) is str and len(value) == 36 and str(UUID(value)) == value:
+        return value
+    raise ValueError("invalid receipt identity")
+
+
+def _outbound_context_expectation(sources):
+    if type(sources) is not list or len(sources) > 20:
+        raise ValueError("invalid outbound context")
+    values = []
+    for source in sources:
+        if type(source) is not dict or type(source.get("text")) is not str:
+            raise ValueError("invalid outbound source")
+        metadata = source["metadata"]
+        parts = source["parts"]
+        if type(parts) is not list or not 1 <= len(parts) <= 3:
+            raise ValueError("invalid outbound parts")
+        part_values = []
+        for part in parts:
+            if type(part.get("start")) is not int or type(part.get("end")) is not int \
+                    or not 0 <= part["start"] < part["end"] <= len(source["text"]) \
+                    or part["text"] != source["text"][part["start"]:part["end"]]:
+                raise ValueError("invalid outbound excerpt")
+            part_values.append({"chunk_index": part["chunk_index"], "start": part["start"], "end": part["end"],
+                                **text_expectation(part["text"])})
+        values.append({"rank": source["rank"], "label": source["label"], **text_expectation(source["text"]),
+                       "parts": part_values, "pages_count": len(metadata["pages"]),
+                       "source_spans_count": len(metadata["source_spans"])})
+    return {"source_count": len(sources), "part_count": sum(len(value["parts"]) for value in values),
+            "text_utf8_bytes": sum(value["utf8_bytes"] for value in values),
+            "ordered_text_sha256": _receipt_hash(values), "items": values}
+
+
+def _outbound_prompt_expectation(messages):
+    if type(messages) is not list or not 1 <= len(messages) <= 64:
+        raise ValueError("invalid prompt shape")
+    prompt = []
+    for message in messages:
+        if type(message) is not dict or set(message) != {"role", "content"}:
+            raise ValueError("invalid prompt message")
+        prompt.append({"role": message["role"], **text_expectation(message["content"])})
+    return prompt
+
+
+def _outbound_raw_completion(outputs):
+    choices = outputs["choices"]
+    if type(choices) is not list or len(choices) != 1 or choices[0]["message"].get("role") != "assistant":
+        raise ValueError("invalid completion shape")
+    raw = choices[0]["message"]["content"]
+    if type(raw) is not str:
+        raise ValueError("invalid completion text")
+    return text_expectation(raw)
+
+
+def _receipt_completeness(payloads, *, mode):
+    reasons = set()
+    root = payloads[0]
+    expected = root.get("extra", {}).get("metadata", {}).get("verification_expectation")
+    if mode != "full":
+        reasons.add("full_mode_required")
+    if expected is None:
+        return {"complete": False, "reasons": sorted(reasons | {"expectation_missing"}), "expected": None}
+    # Revalidate the text-free boundary shape; malformed metadata is never proof.
+    expected = verification_expectation_payload(expected)
+    if expected["lifecycle_started"] is not True or expected["loss_detected"] is not False:
+        reasons.add("lifecycle_incomplete")
+    for actual, wanted in ((root.get("inputs", {}).get("question"), expected["question"]),
+                           (root.get("outputs", {}).get("final_answer"), expected["final_answer"])):
+        if type(actual) is not str or wanted is None or text_expectation(actual) != wanted:
+            reasons.add("root_text_incomplete")
+    starts = {value["run_id"]: value for value in expected["starts"]}
+    finishes = {value["run_id"]: value for value in expected["completions"]}
+    models = {}
+    model_count = 0
+    for payload in payloads:
+        metadata = payload.get("extra", {}).get("metadata", {})
+        if metadata.get("invocation_kind") is None:
+            continue
+        model_count += 1
+        models[_receipt_uuid(metadata.get("run_id"))] = payload
+    if len(starts) != len(expected["starts"]) or len(finishes) != len(expected["completions"]) \
+            or len(models) != model_count or not (set(starts) == set(finishes) == set(models)):
+        reasons.add("invocation_set_mismatch")
+    for run_id, started in starts.items():
+        finished = finishes.get(run_id)
+        model = models.get(run_id)
+        metadata = {} if model is None else model.get("extra", {}).get("metadata", {})
+        if finished is None or finished["kind"] != started["kind"] \
+                or metadata.get("invocation_kind") != started["kind"] \
+                or metadata.get("run_outcome") != finished["outcome"]:
+            reasons.add("invocation_outcome_mismatch")
+        if model is None or finished is None:
+            continue
+        inputs, outputs = model.get("inputs", {}), model.get("outputs", {})
+        if started["prompt"] is not None:
+            try:
+                if started["prompt_snapshot_complete"] is not True or metadata.get("prompt_snapshot_complete") is not True \
+                        or _outbound_prompt_expectation(inputs.get("messages")) != started["prompt"]:
+                    reasons.add("prompt_incomplete")
+            except (KeyError, TypeError, ValueError):
+                reasons.add("prompt_incomplete")
+        if started["context"] is not None:
+            try:
+                if _outbound_context_expectation(inputs.get("context")) != started["context"]:
+                    reasons.add("context_incomplete")
+            except (KeyError, TypeError, ValueError):
+                reasons.add("context_incomplete")
+        if finished["raw_completion"] is not None:
+            try:
+                if started["kind"] != "answer" or _outbound_raw_completion(outputs) != finished["raw_completion"]:
+                    reasons.add("raw_completion_incomplete")
+            except (KeyError, TypeError, ValueError):
+                reasons.add("raw_completion_incomplete")
+    final_id = expected["expected_final_invocation_id"]
+    if expected["no_answer_reason"] is not None:
+        if final_id is not None or expected["final_binding_id"] is not None \
+                or any(value["kind"] == "answer" for value in (*starts.values(), *finishes.values())):
+            reasons.add("no_answer_evidence_mismatch")
+    elif final_id is None or final_id != expected["final_binding_id"]:
+        reasons.add("final_binding_missing")
+    else:
+        if any(value["kind"] == "answer" and run_id != final_id and value["outcome"] != "failed"
+               for run_id, value in finishes.items()):
+            reasons.add("prior_answer_outcome_invalid")
+        start, finish, model = starts.get(final_id), finishes.get(final_id), models.get(final_id)
+        if start is None or finish is None or model is None or start["kind"] != "answer" or finish["outcome"] != "succeeded":
+            reasons.add("final_invocation_missing")
+        elif start["prompt_snapshot_complete"] is not True or start["prompt"] is None \
+                or start["context"] is None or finish["raw_completion"] is None:
+            reasons.add("final_capture_incomplete")
+    return {"complete": not reasons, "reasons": sorted(reasons), "expected": expected}
+
+
+def build_verification_receipt(payloads, *, mode):
+    if type(payloads) is not list or not payloads or len(payloads) > 1024:
+        raise ValueError("invalid receipt payload count")
+    root = payloads[0]
+    root_id = _receipt_uuid(root["id"])
+    if root["parent_run_id"] is not None or _receipt_uuid(root["trace_id"]) != root_id:
+        raise ValueError("invalid receipt root")
+    rows, seen = [], set()
+    for payload in payloads:
+        run_id = _receipt_uuid(payload["id"])
+        parent = _receipt_uuid(payload["parent_run_id"], nullable=True)
+        if run_id in seen or _receipt_uuid(payload["trace_id"]) != root_id \
+                or (run_id != root_id and parent not in seen):
+            raise ValueError("invalid receipt graph")
+        seen.add(run_id)
+        metadata = payload.get("extra", {}).get("metadata", {})
+        kind = metadata.get("invocation_kind")
+        rows.append({"id": run_id, "trace_id": root_id, "parent_run_id": parent,
+                     "name": payload["name"], "dotted_order": payload["dotted_order"],
+                     "invocation_id": _receipt_uuid(metadata.get("run_id"), nullable=True) if kind is not None else None,
+                     "invocation_kind": kind, "inputs_sha256": _receipt_hash(payload["inputs"]),
+                     "outputs_sha256": _receipt_hash(payload["outputs"])})
+    return {"schema": "raven-langsmith-export-attempt/1", "verification_scope": "final_answer_with_prompt_context",
+            "state": "prepared", "root_run_id": root_id,
+            "job_id": _receipt_uuid(root["extra"]["metadata"]["job_id"]), "redaction_mode": mode,
+            "payloads_sha256": _receipt_hash(rows), "runs": rows,
+            "completeness": _receipt_completeness(payloads, mode=mode)}
+
+
+def publish_verification_receipt(directory, receipt):
+    """Exclusive publication through held directory FDs; no symlink traversal."""
+    if type(directory) is not str or not directory.startswith("/"):
+        raise ValueError("receipt directory must be absolute")
+    parts = PurePath(directory).parts
+    if any(part in (".", "..") for part in directory.split("/")):
+        raise ValueError("invalid receipt directory components")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open("/", flags)
+    temporary = None
+    try:
+        for part in parts[1:]:
+            child = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        info = os.fstat(descriptor)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            raise ValueError("receipt directory must be owned and private")
+        root_id = _receipt_uuid(receipt["root_run_id"])
+        digest = receipt["payloads_sha256"]
+        if type(digest) is not str or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            raise ValueError("invalid receipt filename digest")
+        name = f"{root_id}.{digest}.json"
+        candidate = f".{root_id}.{uuid4().hex}.tmp"
+        payload = _receipt_canonical(receipt)
+        output = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=descriptor)
+        temporary = candidate  # Cleanup only the file this invocation actually created.
+        with os.fdopen(output, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+        # link is atomic and fails if the final name already exists; rename would overwrite.
+        os.link(temporary, name, src_dir_fd=descriptor, dst_dir_fd=descriptor, follow_symlinks=False)
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary, dir_fd=descriptor)
+            except FileNotFoundError:
+                pass
+        os.close(descriptor)
+
+
 class LangSmithTraceExporter:
     """Export redacted traces to LangSmith through the official SDK client."""
 
@@ -484,8 +706,10 @@ class LangSmithTraceExporter:
         settings: LangSmithSettings,
         *,
         client_factory: Callable[[LangSmithSettings], Any] | None = None,
+        receipt_directory: str | None = None,
     ) -> None:
         self._settings = settings
+        self._receipt_directory = receipt_directory
         self._client = (client_factory or _default_client)(settings)
 
     def __repr__(self) -> str:
@@ -494,7 +718,14 @@ class LangSmithTraceExporter:
     def export_sync(self, trace: RedactedTrace) -> None:
         if not isinstance(trace, RedactedTrace):
             raise TypeError("the LangSmith exporter accepts only a RedactedTrace")
-        for run in build_langsmith_runs(trace, project_name=self._settings.project):
+        payloads = build_langsmith_runs(trace, project_name=self._settings.project)
+        if self._receipt_directory is not None:
+            # Optional local evidence cannot suppress an export or change an answer.
+            # Prepared is not persistence proof; the evaluation verifier reads back.
+            with suppress(Exception):
+                receipt = build_verification_receipt(payloads, mode=trace.mode)
+                publish_verification_receipt(self._receipt_directory, receipt)
+        for run in payloads:
             self._client.create_run(**run)
 
     async def export(self, trace: RedactedTrace) -> None:
@@ -525,7 +756,9 @@ def langsmith_trace_exporter_factory(
 ) -> LangSmithTraceExporter:
     """The exporter factory both entry points compose (dispatcher and worker)."""
 
-    return LangSmithTraceExporter(LangSmithSettings.from_environment(settings, environ))
+    values = os.environ if environ is None else environ
+    return LangSmithTraceExporter(LangSmithSettings.from_environment(settings, environ),
+        receipt_directory=values.get("RAG_TRACE_VERIFICATION_RECEIPT_DIR") or None)
 
 
 __all__ = [

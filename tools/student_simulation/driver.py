@@ -78,6 +78,7 @@ from tools.student_simulation.guard import (
 from tools.student_simulation.questions import Conversation, Question, question_fragments
 from tools.student_simulation.reports import (
     QuestionObservation,
+    REPLY_TEXT_CONTRACT,
     ReportDirectoryRefused,
     ReportNotTextFree,
     build_cost_receipt,
@@ -179,6 +180,11 @@ class BotReply(_Closed):
     latin_letters: int = Field(ge=0)
     cite_markers_total: int = Field(ge=0)
     cite_labels: list[int]
+    # Optional for older probes: absent evidence never means an empty answer.
+    reply_text_contract: str | None = Field(default=None, max_length=64, repr=False)
+    reply_text_complete: bool = False
+    reply_text_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    reply_text_utf8_bytes: int | None = Field(default=None, ge=0)
 
 
 class BenchStatus(_Closed):
@@ -458,6 +464,34 @@ def _pick_reply(status: BenchStatus, expected: str, streamed: str | None) -> Bot
     return None
 
 
+def _record_reply_text(observation: QuestionObservation, reply: BotReply) -> None:
+    """Attach optional evidence only to the selected, observed reply ID.
+
+    This does not change the simulation's best-effort success policy. A trace
+    verifier must separately require complete evidence and compare both the
+    reply ID and digest with the actual exported final answer.
+    """
+
+    observation.reply_text_contract = None
+    observation.reply_text_complete = False
+    observation.reply_text_sha256 = None
+    observation.reply_text_utf8_bytes = None
+    if not reply.name or reply.name != observation.reply_message_id or reply.reply_text_contract != REPLY_TEXT_CONTRACT:
+        return
+    observation.reply_text_contract = REPLY_TEXT_CONTRACT
+    digest = reply.reply_text_sha256
+    length = reply.reply_text_utf8_bytes
+    if (
+        reply.reply_text_complete is not True
+        or not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+        or type(length) is not int or length < 0
+    ):
+        return
+    observation.reply_text_complete = True
+    observation.reply_text_sha256 = digest
+    observation.reply_text_utf8_bytes = length
+
+
 def _ask_question(
     *,
     deps: Deps,
@@ -567,6 +601,7 @@ def _ask_question(
             raise StageFailed("no_reply")
         return thread
     observation.reply_message_id = reply.name
+    _record_reply_text(observation, reply)
     observation.answer_chars = reply.chars
     observation.arabic_letters = reply.arabic_letters
     observation.latin_letters = reply.latin_letters

@@ -109,7 +109,7 @@ from scr.trace_export import (
     require_trace_ports,
     running_job_trace_sink,
 )
-from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings
+from scr.trace_redaction import FULL as TRACE_FULL_TEXT_MODE, TraceExportSettings, capture_prompt_context
 from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, LibraryConflict
 from scr.stores.library.retrieval_context import (
     AuthorizedLibraryRetrievalService,
@@ -1060,6 +1060,7 @@ class NativeRavenJobGenerationHandler:
         raise NativeRavenGenerationError("invalid native generation job")
 
     async def _generate_answer(self, job: Any) -> None:
+        trace_token = _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "token", lease_fence=job.lease_fence)
         if not job.question or not job.question_digest:
             raise NativeRavenGenerationError("invalid native answer job")
         from scr.integrations.raven_chat_service import (
@@ -1121,7 +1122,7 @@ class NativeRavenJobGenerationHandler:
             # retrieval or any model call -- once the source is re-proven.
             assistant_turn = await self._assistant_turn(job=job, access=access, source=source)
             if assistant_turn is not None:
-                await self._persist_assistant_turn(job=job, access=access, lease=lease, turn=assistant_turn)
+                await self._persist_assistant_turn(job=job, access=access, lease=lease, turn=assistant_turn, trace_token=trace_token)
                 return
             superseded_reply_ids = await self._superseded_native_reply_message_ids(
                 access=access,
@@ -1284,6 +1285,7 @@ class NativeRavenJobGenerationHandler:
                             provider="gateway",
                             logical_request_id=str(job.id),
                             prompt_version="raven-library-query-rewrite-v1",
+                            verification_token=trace_token,
                         ),
                     )
                 additional_instruction = _native_library_additional_instruction(
@@ -1350,6 +1352,9 @@ class NativeRavenJobGenerationHandler:
                         library_context=library_context, citation_valid_count=0, citation_unknown_count=0,
                         finish_reason=None,
                     )
+                    # Capture the generation choice before persistence can become
+                    # visible to delivery; this is not proof of a durable commit.
+                    _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "no_answer", token=trace_token, reason="clarification")
                     await self._native_call(
                         "persist_native_no_context_answer_if_fenced",
                         job_id=job.id,
@@ -1464,6 +1469,8 @@ class NativeRavenJobGenerationHandler:
                 owner=access,
                 logical_request_id=str(job.id),
                 prompt_version=prompt_version,
+                verification_token=trace_token,
+                prompt_context=_trace_prompt_context(trace_token, library_context),
                 # The telemetry snapshot never records the image bytes, data
                 # URI, Frappe handle, or attachment ID.  It retains only the
                 # fixed safe metadata needed to prove a verified image crossed
@@ -1479,6 +1486,7 @@ class NativeRavenJobGenerationHandler:
                 ),
             )
             run_id = invocation.run_id
+            _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "plan", token=trace_token, run_id=run_id)
             await self._native_library_remaining_or_fail(job)
             await self._repo_call("mark_generation_started", job_id=job.id, lease_fence=job.lease_fence)
             generation_started = True
@@ -1747,6 +1755,9 @@ class NativeRavenJobGenerationHandler:
                 finish_reason=_native_finish_reason(getattr(outcome, "finish_reason", None)),
                 observation_kind=observation_kind,
             )
+            # Delivery can observe persistence before this coroutine resumes.
+            # Bind the chosen generation now; durable/readback gates stay separate.
+            _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "bind", token=trace_token, run_id=run_id)
             await self._native_call(
                 "persist_native_answer_if_fenced",
                 job_id=job.id,
@@ -2340,7 +2351,7 @@ class NativeRavenJobGenerationHandler:
         return await anyio.to_thread.run_sync(partial(read, course_keys=course_keys))
 
     async def _persist_assistant_turn(
-        self, *, job: Any, access: StudentAccessContext, lease: Any, turn: AssistantTurn
+        self, *, job: Any, access: StudentAccessContext, lease: Any, turn: AssistantTurn, trace_token: UUID | None = None
     ) -> None:
         """Store the fixed reply and its course choice; no model, no retrieval."""
 
@@ -2350,6 +2361,8 @@ class NativeRavenJobGenerationHandler:
             outcome="clarification", prompt_version=ASSISTANT_TURN_PROMPT_VERSION, library_context=None,
             citation_valid_count=0, citation_unknown_count=0, finish_reason=None,
         )
+        # This records the model-free choice, not successful persistence.
+        _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "no_answer", token=trace_token, reason="course_choice")
         await self._native_call(
             "persist_native_assistant_answer_if_fenced",
             job_id=job.id,
@@ -3165,6 +3178,9 @@ class RavenJobDispatcher:
             await self._run_claimed_generation_in_span(job)
 
     async def _run_claimed_generation_in_span(self, job: Any) -> None:
+        if getattr(job, "kind", None) == "answer":
+            _trace_verification_event(getattr(self, "_trace_sink", None), job.id, "claim",
+                attempts=getattr(job, "attempts", None), lease_fence=getattr(job, "lease_fence", None))
         claim_started = time.monotonic()
         accepted_deadline = _native_library_accepted_deadline(job)
         if accepted_deadline is not None:
@@ -3977,6 +3993,26 @@ _TRACE_TERMINAL_WHEN_TRUE = frozenset({
 })
 
 
+def _trace_verification_event(sink, job_id, event, **values):
+    try:
+        if getattr(sink, "captures_full_text", False) is not True:
+            return None
+        record = getattr(sink, "record_verification_event", None)
+        return record(job_id, event, **values) if callable(record) else None
+    except Exception:
+        return None
+
+
+def _trace_prompt_context(token, library_context):
+    if type(token) is not UUID:
+        return None
+    try:
+        prompt = None if library_context is None else library_context.prompt
+        return capture_prompt_context(() if prompt is None else prompt.sources)
+    except Exception:
+        return capture_prompt_context(None)
+
+
 def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, Any], result: Any) -> None:
     """Hand a job that just reached a terminal state to the trace sink.
 
@@ -3991,6 +4027,8 @@ def _submit_trace_after_transition(sink: Any, method: str, kwargs: Mapping[str, 
             or (method in _TRACE_TERMINAL_WHEN_TRUE and result is True)
         )
         job_id = kwargs.get("job_id")
+        if method in _TRACE_TERMINAL_WHEN_EXHAUSTED and result is PreDispatchRescheduleResult.REQUEUED:
+            _trace_verification_event(sink, job_id, "requeue", lease_fence=kwargs.get("lease_fence"))
         if terminal and job_id is not None:
             sink.submit_job_completed(job_id)
     except Exception:

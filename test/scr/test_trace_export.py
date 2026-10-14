@@ -42,6 +42,7 @@ from test.scr.test_trace_redaction import (
 KEY = b"k" * 32
 T0 = datetime(2026, 10, 6, 9, 0, tzinfo=UTC)
 TRACEPARENT = "00-fedcba9876543210fedcba9876543210-0123456789abcdef-01"
+RAW_COMPLETION = '  {"answer":"provider output before rendering"}\n'
 
 
 def record(job_id: UUID | None = None, **overrides: object) -> JobTraceRecord:
@@ -71,6 +72,7 @@ def record(job_id: UUID | None = None, **overrides: object) -> JobTraceRecord:
                 completed_at=T0 + timedelta(seconds=3), latency_ms=2000, input_tokens=3100, output_tokens=240,
                 total_tokens=3340, cached_tokens=0, finish_reason="stop", upstream_http_status=200,
                 usage_source="upstream_reported",
+                raw_completion=RAW_COMPLETION,
                 prompt_messages=({"role": "system", "content": FILE_NAME}, {"role": "user", "content": ARABIC}),
             ),
         ),
