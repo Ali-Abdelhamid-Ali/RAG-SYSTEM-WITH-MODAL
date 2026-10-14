@@ -1137,6 +1137,7 @@ class MedMoHttpChatClient:
                         returned_model=returned_model,
                         finish_reason=finish_reason,
                         usage=usage,
+                        raw_completion=answer,
                     )
                     _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=response.status_code, bytes_received=len(response.content), retry_count=0, finish_reason=finish_reason or "unknown", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
                     return ModelAnswer(
@@ -1443,6 +1444,7 @@ class MedMoHttpChatClient:
                         returned_model=returned_model,
                         finish_reason=finish_reason,
                         usage=usage,
+                        raw_completion="".join(text_parts),
                     )
                     _model_stage("stage_end", stage="stream_closed", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown", transport_result="closed", prompt_tokens=usage.input_tokens, completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens, cached_tokens=usage.cached_tokens)
                     _model_stage("stage_end", stage="generation", invocation=invocation, outcome="success", duration_ms=elapsed_ms, http_status=200, bytes_received=transport_bytes, chunk_count=transport_chunks, retry_count=0, finish_reason=finish_reason or "unknown")
@@ -1561,6 +1563,7 @@ class MedMoHttpChatClient:
         returned_model: str | None = None,
         finish_reason: str | None = None,
         usage: ProviderUsage = ProviderUsage(),
+        raw_completion: str | None = None,
     ) -> None:
         if invocation is None:
             return
@@ -1575,6 +1578,7 @@ class MedMoHttpChatClient:
                 returned_model=returned_model,
                 finish_reason=finish_reason,
                 usage=usage,
+                raw_completion=raw_completion,
             ),
         )
         LOGGER.info(
@@ -1672,6 +1676,9 @@ def _with_actual_request_snapshot(
 
     if invocation is None:
         return None
+    # Each request must prove its own snapshot; never reuse an older one.
+    invocation = replace(invocation, prompt_snapshot_complete=False,
+                         prompt_messages=None, request_parameters=None)
     messages = payload.get("messages")
     model = payload.get("model")
     max_tokens = payload.get("max_tokens")
@@ -1711,6 +1718,7 @@ def _with_actual_request_snapshot(
     return replace(
         invocation,
         prompt_messages=tuple(snapshots),
+        prompt_snapshot_complete=bool(snapshots),
         request_parameters=RequestParametersSnapshot(model=model, max_tokens=max_tokens),
     )
 

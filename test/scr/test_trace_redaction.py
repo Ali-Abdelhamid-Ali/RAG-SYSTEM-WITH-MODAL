@@ -279,7 +279,8 @@ def test_full_mode_adds_only_the_closed_text_keys_and_still_pseudonymises_identi
                 assert key in {"source_name", "source_title", "source_media_type"}, key
     assert set(FULL_TEXT_FIELDS) == {
         "question_text", "answer_text", "prompt_messages", "search_query", "rewritten_query", "chunk_text",
-        "source_title", "source_name", "source_media_type",
+        "source_title", "source_name", "source_media_type", "prompt_context", "raw_completion",
+        "verification_expectation",
     }
     assert set(FULL_TEXT_FIELDS).isdisjoint(IDENTIFIER_FIELDS)
 

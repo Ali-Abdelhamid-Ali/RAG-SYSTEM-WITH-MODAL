@@ -27,14 +27,16 @@ in bulk is not submitted.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import threading
+from types import MappingProxyType
 from typing import Callable, Literal, Protocol
 from uuid import UUID
 
 from scr.DB.schemas.raven_provenance import RavenMessageRef
-from scr.trace_export import ModelRunFact, NullJobTraceSink
+from scr.trace_export import ModelRunFact, ModelStartFact, NullJobTraceSink
+from scr.trace_redaction import PromptContextCapture, prompt_context_expectation, text_expectation
 
 
 # Query rewriting is an optional, separately ledgered model call.  It is not
@@ -53,7 +55,7 @@ class PromptMessageSnapshot:
     """
 
     role: Literal["system", "user", "assistant", "tool"]
-    content: str
+    content: str = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -89,7 +91,10 @@ class ModelInvocation:
     # The job id for native work: the trace key the run is filed under.
     logical_request_id: str | None = None
     prompt_version: str | None = None
-    prompt_messages: tuple[PromptMessageSnapshot, ...] | None = None
+    prompt_messages: tuple[PromptMessageSnapshot, ...] | None = field(default=None, repr=False)
+    prompt_context: PromptContextCapture | None = field(default=None, repr=False)
+    prompt_snapshot_complete: bool = False
+    verification_token: UUID | None = field(default=None, repr=False)
     request_parameters: RequestParametersSnapshot | None = None
     input_attachment: InputAttachmentSnapshot | None = None
     native_ref: RavenMessageRef | None = None
@@ -127,6 +132,8 @@ class ModelInvocationFinish:
     returned_model: str | None = None
     finish_reason: str | None = None
     usage: ProviderUsage = ProviderUsage()
+    # Exact provider content, before structured parsing or presentation.
+    raw_completion: str | None = field(default=None, repr=False)
 
 
 class ModelRunRecorder(Protocol):
@@ -170,6 +177,7 @@ class TraceModelRunRecorder:
         # (prompt messages included) only to drop it is wasted work.
         record = None if sink is None or isinstance(sink, NullJobTraceSink) else getattr(sink, "record_model_run", None)
         self._record = record if callable(record) else None
+        self._verification = getattr(sink, "record_verification_event", None)
         self._clock = clock
         self._lock = threading.Lock()
         self._started: dict[UUID, datetime] = {}
@@ -185,6 +193,9 @@ class TraceModelRunRecorder:
                 if len(self._started) >= _MAX_PENDING_RUNS:
                     self._started.pop(next(iter(self._started)))
                 self._started[invocation.run_id] = self._clock()
+            if invocation.verification_token is not None and callable(self._verification):
+                self._verification(invocation.logical_request_id, "start",
+                    token=invocation.verification_token, fact=model_start_fact(invocation))
         except Exception:
             pass
         return True
@@ -202,6 +213,27 @@ class TraceModelRunRecorder:
             return True
         except Exception:
             return False
+
+
+def _immutable_summary(value):
+    """Freeze only the known text-free summary produced by capture helpers."""
+    if type(value) is dict:
+        return MappingProxyType({key: _immutable_summary(item) for key, item in value.items()})
+    if type(value) in (tuple, list):
+        return tuple(_immutable_summary(item) for item in value)
+    if value is None or type(value) in (str, int, bool):
+        return value
+    raise ValueError("invalid verification summary")
+
+
+def model_start_fact(invocation: ModelInvocation) -> ModelStartFact:
+    prompt = None if invocation.prompt_messages is None else tuple(
+        MappingProxyType({"role": message.role, **text_expectation(message.content)})
+        for message in invocation.prompt_messages
+    )
+    return ModelStartFact(run_id=invocation.run_id, kind=invocation.kind,
+        prompt_snapshot_complete=invocation.prompt_snapshot_complete,
+        prompt=prompt, context=_immutable_summary(prompt_context_expectation(invocation.prompt_context)))
 
 
 def model_run_fact(
@@ -230,6 +262,9 @@ def model_run_fact(
         total_tokens=result.usage.total_tokens,
         cached_tokens=result.usage.cached_tokens,
         finish_reason=result.finish_reason,
+        raw_completion=result.raw_completion,
+        prompt_context=invocation.prompt_context,
+        prompt_snapshot_complete=invocation.prompt_snapshot_complete,
         failure_kind=result.failure_kind,
         upstream_http_status=result.upstream_http_status,
         usage_source=result.usage.usage_source,

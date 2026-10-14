@@ -95,6 +95,7 @@ from datetime import UTC, datetime
 import hashlib
 import hmac
 import ipaddress
+import json
 import math
 import os
 from pathlib import Path
@@ -314,6 +315,7 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "temperature": "float",
     "pages": "int_tuple",
     "query_rewrite_status": "enum:query_status",
+    "prompt_snapshot_complete": "bool",
     "index_profile": "enum:index_profile",
     "source_kind": "enum:source_kind",
     "ingestion_kind": "enum:ingestion_kind",
@@ -360,8 +362,11 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
 #: The only extra keys ``full`` mode adds.  Still an allowlist.
 FULL_TEXT_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "question_text": "text",
+    "raw_completion": "text",
     "answer_text": "text",
     "prompt_messages": "messages",
+    "prompt_context": "context",
+    "verification_expectation": "verification",
     # M8.1 (the owner's approval, 2026-10-12): the rest of the RAG path.
     "search_query": "text",
     "rewritten_query": "text",
@@ -709,7 +714,7 @@ class RawSpan:
     parent_span_id: str | None
     start: datetime | None
     end: datetime | None
-    attributes: Mapping[str, Any]
+    attributes: Mapping[str, Any] = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -732,7 +737,7 @@ class RedactedSpan:
     parent_span_id: str | None
     start_time_utc: str | None
     end_time_utc: str | None
-    attributes: Mapping[str, int | float | str | bool | tuple[int, ...] | tuple[Mapping[str, str], ...]]
+    attributes: Mapping[str, Any] = field(repr=False)
     _mint: object = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -819,6 +824,411 @@ def _messages(value: object) -> tuple[Mapping[str, str], ...] | None:
     return tuple(rendered)
 
 
+MAX_CONTEXT_SOURCES = 20
+
+
+MAX_PARTS_PER_SOURCE = 3
+
+
+MAX_CONTEXT_PARTS = 60
+
+
+MAX_CONTEXT_BYTES = 65_535
+
+
+MAX_CONTEXT_TEXT_CHARS = 32_768
+
+
+MAX_CONTEXT_PROVENANCE_ITEMS = 256
+
+
+def _uint(value):
+    if type(value) is not int or not 0 <= value < 2**53:
+        raise ValueError("invalid context integer")
+    return value
+
+
+def _page(value):
+    return None if value is None else _uint(value)
+
+
+def _text(value, *, optional=False, limit=512):
+    if optional and value is None:
+        return None
+    if type(value) is not str or len(value) > limit:
+        raise ValueError("invalid context text")
+    return value
+
+
+def _uuid(value):
+    if type(value) is not UUID:
+        raise ValueError("invalid context identity")
+    return str(value)
+
+
+def _score(value):
+    if value is None:
+        return None
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError("invalid context score")
+    return value
+
+
+def text_expectation(text):
+    if type(text) is not str:
+        raise ValueError("invalid captured text")
+    encoded = text.encode("utf-8")
+    return {"characters": len(text), "utf8_bytes": len(encoded), "sha256": hashlib.sha256(encoded).hexdigest()}
+
+
+@dataclass(frozen=True, repr=False)
+class ContextSpan:
+    page: int | None
+    start: int
+    end: int
+
+    def payload(self):
+        page, start, end = _page(self.page), _uint(self.start), _uint(self.end)
+        if end <= start:
+            raise ValueError("invalid context span")
+        return {"page": page, "start": start, "end": end}
+
+
+def _provenance(page, pages, spans):
+    if type(pages) is not tuple or type(spans) is not tuple:
+        raise ValueError("invalid context provenance shape")
+    if len(pages) > MAX_CONTEXT_PROVENANCE_ITEMS or len(spans) > MAX_CONTEXT_PROVENANCE_ITEMS:
+        raise ValueError("context provenance exceeds limit")
+    rendered_pages = [_uint(item) for item in pages]
+    if rendered_pages != sorted(set(rendered_pages)):
+        raise ValueError("invalid context pages")
+    if any(type(item) is not ContextSpan for item in spans):
+        raise ValueError("invalid context span type")
+    rendered_spans = [item.payload() for item in spans]
+    if any(left["end"] > right["start"] for left, right in zip(rendered_spans, rendered_spans[1:])):
+        raise ValueError("unordered context spans")
+    return {"page": _page(page), "pages": rendered_pages, "source_spans": rendered_spans}
+
+
+@dataclass(frozen=True, repr=False)
+class ContextPart:
+    chunk_index: int
+    start: int
+    end: int
+    page: int | None
+    pages: tuple[int, ...]
+    source_spans: tuple[ContextSpan, ...]
+
+    def payload(self, source_text, seed_index):
+        start, end = _uint(self.start), _uint(self.end)
+        if not start < end <= len(source_text):
+            raise ValueError("invalid context part range")
+        excerpt = source_text[start:end]
+        return {"chunk_index": _uint(self.chunk_index), "seed": self.chunk_index == seed_index,
+                "start": start, "end": end, "text": excerpt, **text_expectation(excerpt),
+                **_provenance(self.page, self.pages, self.source_spans)}
+
+
+@dataclass(frozen=True, repr=False)
+class ContextSource:
+    rank: int
+    label: str
+    resource_id: UUID
+    version_id: UUID
+    seed_point_id: UUID
+    seed_chunk_index: int
+    collection_name: str
+    scope: str
+    course_ref: str
+    chapter_ref: str | None
+    owner_user_id: str | None
+    text: str = field(repr=False)
+    parts: tuple[ContextPart, ...] = field(repr=False)
+    page: int | None
+    pages: tuple[int, ...]
+    source_spans: tuple[ContextSpan, ...]
+    source_name: str | None
+    resource_title: str | None
+    lesson_title: str | None
+    course_title: str | None
+    component: str | None
+    seed_text_digest: str
+    vector_score: float | None
+    reranker_score: float | None
+    reranker_relevance: float | None
+    reranker_relevance_transform: str | None
+    sparse_score: float | None
+    fused_rank_score: float | None
+    score_basis: str
+    collection_policy_version: str
+    seed_text_previously_truncated: bool
+
+    def payload(self, *, owner_pseudonym):
+        # Only a boundary-owned pseudonym callback is accepted by composition;
+        # raw owner names never enter the returned context payload.
+        text = _text(self.text, limit=MAX_CONTEXT_TEXT_CHARS)
+        if type(self.parts) is not tuple or not 1 <= len(self.parts) <= MAX_PARTS_PER_SOURCE:
+            raise ValueError("invalid context parts")
+        if any(type(part) is not ContextPart for part in self.parts):
+            raise ValueError("invalid context part type")
+        seed = _uint(self.seed_chunk_index)
+        parts = [part.payload(text, seed) for part in self.parts]
+        indexes = [part["chunk_index"] for part in parts]
+        if indexes != sorted(set(indexes)) or sum(part["seed"] for part in parts) != 1:
+            raise ValueError("invalid context part order")
+        if any(left["end"] > right["start"] for left, right in zip(parts, parts[1:])):
+            raise ValueError("overlapping context ranges")
+        if type(self.seed_text_previously_truncated) is not bool:
+            raise ValueError("invalid context clipping flag")
+        rank = _uint(self.rank)
+        if not 1 <= rank <= MAX_CONTEXT_SOURCES or self.label != f"S{rank}":
+            raise ValueError("invalid context label")
+        owner = _text(self.owner_user_id, optional=True, limit=140)
+        owner_key = None if owner is None else owner_pseudonym(owner)
+        if owner is not None and (type(owner_key) is not str or len(owner_key) != _PSEUDONYM_HEX_CHARACTERS or any(c not in "0123456789abcdef" for c in owner_key)):
+            raise ValueError("invalid context owner pseudonym")
+        metadata = {
+            "resource_id": _uuid(self.resource_id), "version_id": _uuid(self.version_id),
+            "seed_point_id": _uuid(self.seed_point_id), "seed_chunk_index": seed,
+            "collection_name": _text(self.collection_name), "scope": _text(self.scope),
+            "course_ref": _text(self.course_ref), "chapter_ref": _text(self.chapter_ref, optional=True),
+            "owner_key": owner_key,
+            "source_name": _text(self.source_name, optional=True),
+            "resource_title": _text(self.resource_title, optional=True),
+            "lesson_title": _text(self.lesson_title, optional=True),
+            "course_title": _text(self.course_title, optional=True),
+            "component": _text(self.component, optional=True),
+            "seed_text_digest": _text(self.seed_text_digest, limit=64),
+            "vector_score": _score(self.vector_score), "reranker_score": _score(self.reranker_score),
+            "reranker_relevance": _score(self.reranker_relevance),
+            "reranker_relevance_transform": _text(self.reranker_relevance_transform, optional=True),
+            "sparse_score": _score(self.sparse_score), "fused_rank_score": _score(self.fused_rank_score),
+            "score_basis": _text(self.score_basis), "collection_policy_version": _text(self.collection_policy_version),
+            "seed_text_previously_truncated": self.seed_text_previously_truncated,
+            **_provenance(self.page, self.pages, self.source_spans),
+        }
+        return {"rank": rank, "label": self.label, "text": text, **text_expectation(text),
+                "metadata": metadata, "parts": parts}
+
+
+@dataclass(frozen=True, repr=False)
+class PromptContextCapture:
+    sources: tuple[ContextSource, ...] = field(repr=False)
+    original_source_count: int
+    original_part_count: int
+    original_text_bytes: int
+    complete: bool
+    failure_code: str | None = None
+
+    def payload(self, *, owner_pseudonym):
+        if self.complete is not True or self.failure_code is not None:
+            raise ValueError("context capture is incomplete")
+        if type(self.sources) is not tuple or len(self.sources) > MAX_CONTEXT_SOURCES:
+            raise ValueError("context source count exceeds limit")
+        if any(type(source) is not ContextSource for source in self.sources):
+            raise ValueError("invalid context source type")
+        values = [source.payload(owner_pseudonym=owner_pseudonym) for source in self.sources]
+        parts = sum(len(value["parts"]) for value in values)
+        byte_count = sum(value["utf8_bytes"] for value in values)
+        if parts > MAX_CONTEXT_PARTS or byte_count > MAX_CONTEXT_BYTES:
+            raise ValueError("context total exceeds limit")
+        if [value["rank"] for value in values] != list(range(1, len(values) + 1)):
+            raise ValueError("context sources are unordered")
+        expected = tuple(_uint(value) for value in (self.original_source_count, self.original_part_count, self.original_text_bytes))
+        if (len(values), parts, byte_count) != expected:
+            raise ValueError("context capture counts differ")
+        return values
+
+
+def context_text_expectation(sources):
+    """Pre-bound counts and text hashes; no text or raw owner identities."""
+    if type(sources) is not tuple or any(type(source) is not ContextSource for source in sources):
+        raise ValueError("invalid context expectation source")
+    if len(sources) > MAX_CONTEXT_SOURCES:
+        raise ValueError("context expectation exceeds source limit")
+    values = []
+    for source in sources:
+        rank = _uint(source.rank)
+        if not 1 <= rank <= MAX_CONTEXT_SOURCES or source.label != f"S{rank}":
+            raise ValueError("invalid context expectation label")
+        if type(source.parts) is not tuple or len(source.parts) > MAX_PARTS_PER_SOURCE:
+            raise ValueError("context expectation exceeds part limit")
+        if any(type(part) is not ContextPart for part in source.parts):
+            raise ValueError("invalid context expectation part")
+        values.append({"rank": rank, "label": f"S{rank}", **text_expectation(source.text),
+                       "parts": [{"chunk_index": _uint(part.chunk_index), "start": _uint(part.start), "end": _uint(part.end),
+                                  **text_expectation(source.text[part.start:part.end])} for part in source.parts],
+                       "pages_count": len(source.pages), "source_spans_count": len(source.source_spans)})
+    encoded = json.dumps(values, ensure_ascii=True, sort_keys=True, separators=(",", ":")).encode("ascii")
+    return {"source_count": len(sources), "part_count": sum(len(source.parts) for source in sources),
+            "text_utf8_bytes": sum(len(source.text.encode("utf-8")) for source in sources),
+            "ordered_text_sha256": hashlib.sha256(encoded).hexdigest(), "items": values}
+
+
+def copy_context_source(source, rank):
+    """Copy only declared LibrarySource fields; never retain the live source."""
+    def spans(values):
+        if type(values) is not tuple:
+            raise ValueError("invalid context source spans")
+        if len(values) > MAX_CONTEXT_PROVENANCE_ITEMS:
+            raise ValueError("context source spans exceed limit")
+        return tuple(ContextSpan(value.page, value.start, value.end) for value in values)
+
+    text = source.text
+    parts = source.merged_parts
+    if type(parts) is not tuple or len(parts) > MAX_PARTS_PER_SOURCE:
+        raise ValueError("context source parts exceed limit")
+    copied_parts = tuple(ContextPart(part.chunk_index, part.start, part.end, part.page,
+        tuple(part.pages), spans(part.source_spans)) for part in parts)
+    if not copied_parts:
+        copied_parts = (ContextPart(source.chunk_index, 0, len(text), source.page,
+            tuple(source.pages or ()), spans(source.source_spans)),)
+    return ContextSource(rank=rank, label=source.label, resource_id=source.resource_id,
+        version_id=source.version_id, seed_point_id=source.point_id, seed_chunk_index=source.chunk_index,
+        collection_name=source.collection_name, scope=source.scope, course_ref=source.course_ref,
+        chapter_ref=source.chapter_ref, owner_user_id=source.owner_user_id, text=text, parts=copied_parts,
+        page=source.page, pages=tuple(source.pages or ()), source_spans=spans(source.source_spans),
+        source_name=source.source_name, resource_title=source.resource_title, lesson_title=source.lesson_title,
+        course_title=source.course_title, component=source.component, seed_text_digest=source.text_digest,
+        vector_score=source.score, reranker_score=source.reranker_score,
+        reranker_relevance=source.reranker_relevance, reranker_relevance_transform=source.reranker_relevance_transform,
+        sparse_score=source.sparse_score, fused_rank_score=source.fused_rank_score,
+        score_basis=source.score_basis, collection_policy_version=source.collection_policy_version,
+        seed_text_previously_truncated=source.text_truncated)
+
+
+def capture_prompt_context(sources):
+    """Best-effort full-mode snapshot of the already-budgeted prompt sources."""
+    count = parts_count = byte_count = None
+    try:
+        if type(sources) is not tuple:
+            raise ValueError("invalid context source collection")
+        count = len(sources)
+        # Once the outer cap is exceeded, unmeasured totals remain unknown.
+        if count > MAX_CONTEXT_SOURCES:
+            raise ValueError("context source count exceeds limit")
+        parts_count = sum(len(source.merged_parts) or 1 for source in sources)
+        byte_count = sum(len(source.text.encode("utf-8")) for source in sources)
+        copied = tuple(copy_context_source(source, rank) for rank, source in enumerate(sources, 1))
+        captured = PromptContextCapture(copied, count, parts_count, byte_count, True)
+        # Structural validation only; the real redactor still owns pseudonymization.
+        captured.payload(owner_pseudonym=lambda _: "0" * _PSEUDONYM_HEX_CHARACTERS)
+        return captured
+    except Exception:
+        return PromptContextCapture((), count, parts_count, byte_count, False, "capture_incomplete")
+
+
+def prompt_context_expectation(captured):
+    if type(captured) is not PromptContextCapture:
+        return None
+    if not captured.complete:
+        return {"source_count": captured.original_source_count,
+                "part_count": captured.original_part_count,
+                "text_utf8_bytes": captured.original_text_bytes,
+                "ordered_text_sha256": None, "items": []}
+    return context_text_expectation(captured.sources)
+
+
+def _verification_shape(value, keys):
+    if not isinstance(value, Mapping) or set(value) != set(keys):
+        raise ValueError("invalid verification shape")
+    return value
+
+
+def _verification_digest(value, *, nullable=False):
+    if value is None and nullable:
+        return None
+    value = _verification_shape(value, ("characters", "utf8_bytes", "sha256"))
+    characters, byte_count = _uint(value["characters"]), _uint(value["utf8_bytes"])
+    if not characters <= byte_count <= characters * 4:
+        raise ValueError("invalid verification text lengths")
+    digest = value["sha256"]
+    if type(digest) is not str or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+        raise ValueError("invalid verification digest")
+    return {"characters": characters, "utf8_bytes": byte_count, "sha256": digest}
+
+
+def _verification_id(value, *, nullable=False):
+    if value is None and nullable:
+        return None
+    if type(value) is not str or len(value) != 36 or str(UUID(value)) != value:
+        raise ValueError("invalid verification identity")
+    return value
+
+
+def _verification_list(value, limit):
+    if type(value) not in (tuple, list) or len(value) > limit:
+        raise ValueError("invalid verification count")
+    return value
+
+
+def _verification_context(value):
+    if value is None:
+        return None
+    value = _verification_shape(value, ("source_count", "part_count", "text_utf8_bytes", "ordered_text_sha256", "items"))
+    items = []
+    for source in _verification_list(value["items"], MAX_CONTEXT_SOURCES):
+        source = _verification_shape(source, ("rank", "label", "characters", "utf8_bytes", "sha256",
+                                              "parts", "pages_count", "source_spans_count"))
+        rank = _uint(source["rank"])
+        if not 1 <= rank <= MAX_CONTEXT_SOURCES or source["label"] != f"S{rank}":
+            raise ValueError("invalid verification rank")
+        parts = []
+        for part in _verification_list(source["parts"], MAX_PARTS_PER_SOURCE):
+            part = _verification_shape(part, ("chunk_index", "start", "end", "characters", "utf8_bytes", "sha256"))
+            parts.append({"chunk_index": _uint(part["chunk_index"]), "start": _uint(part["start"]),
+                          "end": _uint(part["end"]), **_verification_digest({key: part[key] for key in ("characters", "utf8_bytes", "sha256")})})
+        items.append({"rank": rank, "label": f"S{rank}", "parts": parts,
+                      "pages_count": _uint(source["pages_count"]), "source_spans_count": _uint(source["source_spans_count"]),
+                      **_verification_digest({key: source[key] for key in ("characters", "utf8_bytes", "sha256")})})
+    digest = value["ordered_text_sha256"]
+    if digest is not None and (type(digest) is not str or len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest)):
+        raise ValueError("invalid verification context digest")
+    return {"source_count": None if value["source_count"] is None else _uint(value["source_count"]),
+            "part_count": None if value["part_count"] is None else _uint(value["part_count"]),
+            "text_utf8_bytes": None if value["text_utf8_bytes"] is None else _uint(value["text_utf8_bytes"]),
+            "ordered_text_sha256": digest, "items": items}
+
+
+def verification_expectation_payload(value):
+    """Explicit shape, enums, numeric counts and hashes only; no text fallback."""
+    value = _verification_shape(value, ("lifecycle_started", "loss_detected", "expected_final_invocation_id",
+        "final_binding_id", "no_answer_reason", "question", "final_answer", "starts", "completions"))
+    if type(value["lifecycle_started"]) is not bool or type(value["loss_detected"]) is not bool:
+        raise ValueError("invalid verification flags")
+    reason = value["no_answer_reason"]
+    if reason not in (None, "clarification", "course_choice"):
+        raise ValueError("invalid verification reason")
+    starts, completions = [], []
+    for start in _verification_list(value["starts"], 16):
+        start = _verification_shape(start, ("run_id", "kind", "prompt_snapshot_complete", "prompt", "context"))
+        if start["kind"] not in ("answer", "query_rewrite", "title", "summary") or type(start["prompt_snapshot_complete"]) is not bool:
+            raise ValueError("invalid verification invocation")
+        prompt = None
+        if start["prompt"] is not None:
+            prompt = []
+            for message in _verification_list(start["prompt"], 64):
+                message = _verification_shape(message, ("role", "characters", "utf8_bytes", "sha256"))
+                if message["role"] not in ("system", "user", "assistant", "tool"):
+                    raise ValueError("invalid verification role")
+                prompt.append({"role": message["role"], **_verification_digest({key: message[key] for key in ("characters", "utf8_bytes", "sha256")})})
+        starts.append({"run_id": _verification_id(start["run_id"]), "kind": start["kind"],
+                       "prompt_snapshot_complete": start["prompt_snapshot_complete"], "prompt": prompt,
+                       "context": _verification_context(start["context"])})
+    for completed in _verification_list(value["completions"], 16):
+        completed = _verification_shape(completed, ("run_id", "kind", "outcome", "raw_completion"))
+        if completed["kind"] not in ("answer", "query_rewrite", "title", "summary") \
+                or completed["outcome"] not in ("succeeded", "failed", "cancelled", "uncertain"):
+            raise ValueError("invalid verification completion")
+        completions.append({"run_id": _verification_id(completed["run_id"]), "kind": completed["kind"],
+                            "outcome": completed["outcome"], "raw_completion": _verification_digest(completed["raw_completion"], nullable=True)})
+    return {"lifecycle_started": value["lifecycle_started"], "loss_detected": value["loss_detected"],
+            "expected_final_invocation_id": _verification_id(value["expected_final_invocation_id"], nullable=True),
+            "final_binding_id": _verification_id(value["final_binding_id"], nullable=True), "no_answer_reason": reason,
+            "question": _verification_digest(value["question"], nullable=True),
+            "final_answer": _verification_digest(value["final_answer"], nullable=True), "starts": starts, "completions": completions}
+
+
 class TraceRedactor:
     """The single function every outbound trace payload passes through."""
 
@@ -884,6 +1294,18 @@ class TraceRedactor:
             return _bounded_text(value)
         if kind == "messages":
             return _messages(value)
+        if kind == "verification":
+            try:
+                return verification_expectation_payload(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+        if kind == "context":
+            if type(value) is not PromptContextCapture:
+                return None
+            try:
+                return value.payload(owner_pseudonym=self.student_pseudonym)
+            except (TypeError, ValueError, OverflowError):
+                return None
         return None
 
     def redact_attributes(self, attributes: Mapping[str, Any]) -> dict[str, Any]:
