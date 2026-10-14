@@ -2479,7 +2479,7 @@
     ],
     "type_checking_only_imports": 2
   },
-  "inventory_sha256": "298eacdac07fd38e55a53e9d9153f455a92f6908a6f8f9da5efd1191d73f8f20",
+  "inventory_sha256": "c8f1233aacf25a141b6bee60c3890e4621350e6988a1411e2f4b52a674e2c83e",
   "migration_chain": [
     {
       "down_revision": null,
@@ -19075,7 +19075,7 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 330,
+      "end_line": 335,
       "execution_evidence": "not_measured",
       "kind": "function",
       "line": 326,
@@ -19088,10 +19088,10 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 343,
+      "end_line": 348,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 333,
+      "line": 338,
       "methods": [],
       "mirrored_test_path": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
       "path": "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
@@ -19101,10 +19101,10 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 359,
+      "end_line": 364,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 346,
+      "line": 351,
       "methods": [],
       "mirrored_test_path": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
       "path": "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
@@ -19114,10 +19114,10 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 366,
+      "end_line": 371,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 362,
+      "line": 367,
       "methods": [],
       "mirrored_test_path": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
       "path": "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
@@ -19127,10 +19127,10 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 378,
+      "end_line": 383,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 369,
+      "line": 374,
       "methods": [],
       "mirrored_test_path": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
       "path": "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
@@ -19140,10 +19140,10 @@
     },
     {
       "classification": "raven_bridge",
-      "end_line": 383,
+      "end_line": 388,
       "execution_evidence": "not_measured",
       "kind": "function",
-      "line": 381,
+      "line": 386,
       "methods": [],
       "mirrored_test_path": "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_service_auth.py",
       "path": "infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
