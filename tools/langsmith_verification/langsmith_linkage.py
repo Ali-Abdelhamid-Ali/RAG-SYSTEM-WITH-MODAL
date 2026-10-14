@@ -23,6 +23,8 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from tools.student_simulation.questions import load_question_file
+
 SCOPE = "final_answer_with_prompt_context"
 CONTRACT = "raven-bridge-reply-text/1"
 MAX_RUNS = 1024
@@ -191,7 +193,6 @@ class ReadPolicy:
 def _dataset_question(request: VerificationRequest, loader: Callable | None) -> str:
     _read_artifact(request.dataset_path, request.dataset_sha256)
     if loader is None:
-        from tools.student_simulation.questions import load_question_file
         loader = load_question_file
     loaded = loader(request.dataset_path)
     _require(_get(loaded, "sha256") == request.dataset_sha256, "dataset_binding_mismatch")

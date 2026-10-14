@@ -365,12 +365,13 @@ def test_known_rejection_retry_preserves_all_attempts(case, outcome, accepted):
 
 
 def test_default_loader_is_exact_driver_loader_not_parent_evalset(case, monkeypatch):
-    import sys
+    from tools.student_simulation.questions import load_question_file
+    assert m.load_question_file is load_question_file
     calls = []
     def loader(path):
         calls.append(path)
         return case.loader(path)
-    monkeypatch.setitem(sys.modules, "tools.student_simulation.questions", SimpleNamespace(load_question_file=loader))
+    monkeypatch.setattr(m, "load_question_file", loader)
     result = m.verify_linkage(case.request(), client=case.client, policy=m.ReadPolicy(interval=0), sleep=lambda _: None)
     assert result["complete"] is True
     assert calls == [case.request().dataset_path]
