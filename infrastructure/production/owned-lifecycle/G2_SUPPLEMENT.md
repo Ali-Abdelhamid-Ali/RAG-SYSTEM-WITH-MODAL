@@ -25,17 +25,17 @@ python3 tools/production/build_owned_ops.py \
   --out "$NEW_ARTIFACT_PARENT"
 ```
 
-يقرأ builder ملفات committed R ويقارنها بالمحلي، وينتج tar وops-manifest.json وSHA256SUMS. ملفات tar ذات UID/GID0 وmode0644 ودون هوية Mac؛ الوحدتان تشيران إلى `/opt/rag-assistant/ops/owned-lifecycle-R/` المحدد. قبل extraction، يتحقق root من digest tar وبصمة SHA256SUMS وكل محتوياته في directory جديد، ويراجع أسماء الأعضاء وغياب symlinks؛ لا overwrite لمسار قائم. صلاحيات directory تكون root-owned0750. بعدها ينسخ الوحدتين فقط إلى systemd ويجري daemon-reload وsystemd-analyze verify؛ لا shared drop-in أو restart.
+يقرأ builder ملفات committed R ويقارنها بالمحلي، وينتج tar وops-manifest.json وSHA256SUMS. ملفات tar ذات UID/GID0 وmode0644 ودون هوية Mac؛ الوحدتان تشيران إلى `/opt/rag-owned-lifecycle/R/` المحدد. قبل extraction، يتحقق root من digest tar وبصمة SHA256SUMS وكل محتوياته في directory جديد، ويراجع أسماء الأعضاء وغياب symlinks؛ لا overwrite لمسار قائم. صلاحيات directory تكون root-owned0750. بعدها ينسخ الوحدتين فقط إلى systemd ويجري daemon-reload وsystemd-analyze verify؛ لا shared drop-in أو restart.
 
 خطة JSON الخاصة تحتاج مدخلات root التالية:
 
 - ملفات Compose بالترتيب الكامل: base، كل overrides القائمة ومنها trace receipts، ثم restart-no.override.yml أخيرًا. لا تختلق أو تحذف override. receipt يحتفظ بالمسارات والبصمات والـcontainer/image IDs فقط.
 - exact image IDs لكل12service في stack وreplay، من artifact المراجع. local tag مقبول مع expected image ID مطابق؛ لا retag أو pull، ولا افتراض RepoDigest لصورة docker-load.
-- exact IDs للحاويات المهيأة الموجودة وbind allowlist لكل حاوية: source وtarget وUID/GID وmode وread_only. تشمل trace directory UID10001 وTLS/ACL/health-password UIDRedis بالمسارات المعتمدة فقط. config inputs تبقى root-owned/private؛ السماح بملكية leaf لا يرخي ancestor safety.
+- exact IDs للحاويات المهيأة الموجودة وbind allowlist لكل حاوية: source وtarget وUID/GID وmode وread_only. تشمل trace directory UID10001 وTLS/ACL/health-password UIDRedis بالمسارات المعتمدة فقط. config/Compose/env inputs القائمة تحت /opt/rag-assistant تسمح root أو dedicated ragsvc فقط، بلا group/world write ومع SHA256 لكل input مربوط بخطة root. لا رخصة لمستخدم UID يحدده caller؛ pwd.getpwnam يحدد الحساب الموجود. السماح بملكية leaf لا يرخي بقية الشروط.
 - provisioning_receipt خاص، وبصمته، يثبت root فيه preprovisioned وmigration_head_verified وactivation_verified من إيصالات فعلية. لا يكتب generator إثباتاتtrue ولا ينفذ probe DB.
-- env file الخاص بمشروعنا، وreceipt directory0700، ومسارات root-owned بلا symlink ancestors داخل ownroots. لا قراءة site_config/common_site_config أو أسرار مشروع آخر.
+- قائمة env_files المرتبة: `.env.production` أولًا، ثم `release.env` الخاص بالـrelease، ثم أي ملفات إضافية معتمدة، وreceipt directory0700، ومسارات helpers/plan/approval/receipts root-owned بلا symlink ancestors داخل /opt/rag-owned-lifecycle فقط. لا قراءة site_config/common_site_config أو أسرار مشروع آخر.
 
-`render_owned_stack_plan.py` يطلب هذه المدخلات صراحة ويكتب plan0600 حتى لو umask022. يمكنه التحقق من الشكل، لكنه لا يعرف override حذف عمدًا من المدخلات؛ root يطابق القائمة مع الجرد. إتاحة تشغيل خدماتنا بعد boot تتطلب قبول plan وcontainer IDs الجديدين عند أي إعادة provisioning.
+`render_owned_stack_plan.py` يقبل `--stack-env-file` متكررًا ويحافظ على الترتيب، ويرفض غياب release.env أو عكس الملفين؛ كل استدعاء Compose يحصل على --env-file لكل ملف بنفس الترتيب. لا يقرأ generator قيمها أو يدمجها أو يطبعها. ويطلب بقية المدخلات صراحة ويكتب plan0600 حتى لو umask022. يمكنه التحقق من الشكل، لكنه لا يعرف override حذف عمدًا من المدخلات؛ root يطابق القائمة مع الجرد. إتاحة تشغيل خدماتنا بعد boot تتطلب قبول plan وcontainer IDs الجديدين عند أي إعادة provisioning.
 
 ## replay مستقل
 
@@ -76,7 +76,7 @@ ACL: default off، المستخدمrag_replay، prefix `raven:service-auth:nonce
 3. `systemctl enable --now rag-port-guard.service` بعد اعتماد أثر boot. table يبقى عند stop. لا reboot الجامعة للاختبار.
 4. تجهيز replay الأسرار والملفات والحجم/container بالخطوات المحددة المراجعة، مع guard active. ترتيب المهام لا يمنح إذن site schema/worker/CA أوbench restart؛ أثر هذه التغييرات يعرض منفصلًا للمالك.
 5. تجهيز stack containers وone-shots/migration/activation ضمن إجراء G2 منفصل، ثم provisioning receipt الحقيقي وplan الخاص. كل one-shot موجود يجب أن يكون stopped/exit0؛ لا يبدأ wrapper أيone-shot. لا SQL الجامعة.
-6. `owned_stack.py preflight --plan /opt/rag-assistant/ops/owned-stack-plan.json`. يتحقق من guard وconfig وexact image IDs وexact container IDs وmount policy؛ inspect يستخدم --format whitelist بلاConfig.Env أوhealth logs. raw stdout/stderr محجوبان وtimeouts محددة.
+6. `owned_stack.py preflight --plan /opt/rag-owned-lifecycle/owned-stack-plan.json`. يتحقق من guard وconfig وexact image IDs وexact container IDs وmount policy؛ inspect يستخدم --format whitelist بلاConfig.Env أوhealth logs. raw stdout/stderr محجوبان وtimeouts محددة.
 7. `owned_stack.py up --plan ...` لا ينفذ Composeup أوcreate. يبدأ exact approved IDs بـdocker start بعد إعادة فحص هوياتها: replay، ثمstores/auth/qdrant، ثمgateway، ثمreadonly/networknone/pullnever library gate المطابق لـRUNBOOK242، ثمAPIhealth، ثمdispatcher/libraryworker. كلstage يسبقه actualguardcheck وينتظرhealthy بdeadline90s. هوية تغيرت أوحاوية غابت تعنيrefusal، لاcreate بديل.
 8. `owned_stack.py verify --plan ...` ثمH وdurability وsigned round-trip وفق الموافقات. unit ExecStartPre يعيدpreflight؛ enable ownstack لاحقًا بقرارroot بعد full VM proof، لا ضمن بدءguard.
 
@@ -90,3 +90,20 @@ ACL: default off، المستخدمrag_replay، prefix `raven:service-auth:nonce
 
 
 المراجعة النهائية: final postchecks وحفظ receipt داخل نطاق up failure cleanup أيضًا. ExecStopPost وحده ينفذ stop المحدود بعد فشل أو timeout بدء الوحدة، بدل ExecStop لتجنب ازدواج الأمر. root تحقق من [مصدر systemd upstream](https://raw.githubusercontent.com/systemd/systemd/main/man/systemd.service.xml): الأسطر403–406 تعالج فشل/timeout ExecStartPre/ExecStart/ExecStartPost بالانتقال إلىExecStopPost؛ والأسطر514–533 توضح failed startup وunexpected exit وإمكان غيابExecStop. هذا دليل semantics فقط؛ SIGTERM/SIGKILL/start-timeout ومسار cleanup الفعلي تحتاج VM، ولا تؤكد معالجة host crash أوglobalflush.
+
+
+تحديث ordered env inputs مستقل بعد commit P4 الأول: schema يستخدم env_files list بدل env_file المفرد، وreplay قائمتها فارغة. قرار ownership اللاحق موثق أدناه؛ لا chown لمسارات المشروع القائمة.
+
+
+## توافق ملكية المشروع القائم — قرار root
+
+root رصد /opt root:root0755؛ و/opt/rag-assistant وreleases وops بملكية ragsvc0750، وrelease4d بملكيةragsvc0550. حساب ragsvc UID999/GID987 وعضوdocker988 قائم سابقًا؛ لا grant جديد. config directory0750 و.env.production0600، وcompose/release.env0440، كلها ragsvc. لا chown لهذه الشجرة.
+
+المسار المستقل `/opt/rag-owned-lifecycle` يملكه root، وartifactR يثبت في `/opt/rag-owned-lifecycle/<R>` بعد مراجعة SHA والتار وأسماء أعضائه. فك archive داخل directoryR جديد بـstrip-components1 بعد تحقق member prefix؛ لا استخراج فوق شجرة موجودة. الوحدتان المولدتان تشيران لهذا المسار المحدد. plan وapproval وreceipts تحت newroot فقط وبصلاحيات خاصة. لا helpers أوplan داخل ops المملوك لـragsvc.
+
+project inputs محصورة في /opt/rag-assistant و/opt/rag-bridge-replay؛ السماح بـragsvc للـancestor/input داخل الأول فقط، بعد resolve للحساب الموجود والتحقق UID/GID غيرصفر وhomeمطابق. replay يبقى root-owned. لا symlink أوgroup/world writable. خطة root تحمل input_sha256 map لكل Compose/env file؛ verify يعيد hash قبل كل استدعاءCompose ولا يطبع قيمenv. bind data تسمح root/ragsvc ancestors داخل stack فقط، وleaf policy الدقيقة UID/GID/mode/read_only تبقى صريحة للـtrace وTLS. أي drift يرفض التشغيل بدل تعديل الملفات.
+
+الـplan generator يحتاج --approved-input-sha256 يشير إلى JSON غير سري يحوي project→path→SHA256، من جرد root. لا يستنتج hashes من ملفاتالجامعة أوأسرارها، ولا ينشئ موافقة provisioning. اختبارات provisioning الإضافية تستخدم مفاتيح وشهادات synthetic داخل temp فقط، مع OpenSSL فعلي وmockللـroot/chownpreconditions؛ لا serverkeys أوDocker.
+
+
+تصحيح final input layout: restart-no.override.yml داخل `/opt/rag-owned-lifecycle/<R>` مقبول كـinput صريح مع root-only ancestors وSHA binding نفسه؛ هذا لا يتيح ragsvc في newroot. أول env `.env.production` يجب أن يبقى private بـmode&077=0؛ release.env غير السري0440 مقبول. root تحقق أن home حسابragsvc هو/opt/rag-assistant وshell/bin/bash، دون تعديل الحساب. SHAcheckقبلComposeيكشفdrift،لكنهليسنسخةimmutableولاlock؛إجراءrootيمنعconcurrentinputmutationفيالنافذة،ويعيدالجردعندأيdrift.

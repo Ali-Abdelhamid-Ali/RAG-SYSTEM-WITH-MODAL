@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import pwd
 import stat
 import subprocess
 import sys
@@ -29,18 +30,56 @@ def require(result: subprocess.CompletedProcess) -> str:
     return result.stdout
 
 
+OPS_ROOT = Path('/opt/rag-owned-lifecycle')
+PROJECT_ROOTS = (Path('/opt/rag-assistant'), Path('/opt/rag-bridge-replay'))
+
+
+def ragsvc_ids():
+    account=pwd.getpwnam('ragsvc')
+    if account.pw_uid<=0 or account.pw_gid<=0 or account.pw_dir!='/opt/rag-assistant': raise ValueError('dedicated existing ragsvc account required')
+    return account.pw_uid,account.pw_gid
+
+
+def check_ancestors(p, *, project=False, include_leaf=True):
+    if not p.is_absolute() or '..' in p.parts: raise ValueError('absolute normalized path required')
+    ragsvc_uid,_=ragsvc_ids() if project else (0,0)
+    for component in ([p] if include_leaf else [])+list(p.parents):
+        if component.is_symlink(): raise ValueError('symlink ancestor refused')
+        info=component.stat()
+        within_stack=component==PROJECT_ROOTS[0] or PROJECT_ROOTS[0] in component.parents
+        allowed={0,ragsvc_uid} if project and within_stack else {0}
+        if info.st_uid not in allowed or info.st_mode&0o022: raise ValueError('unsafe ownership or writable ancestor')
+
+
 def owned_path(name: str, *, directory=False, private=False) -> Path:
-    p = Path(name)
-    roots = (Path('/opt/rag-assistant'), Path('/opt/rag-bridge-replay'))
-    if not p.is_absolute() or '..' in p.parts or not any(p == r or r in p.parents for r in roots):
-        raise ValueError('path outside owned roots')
-    for component in [p, *p.parents]:
-        if component.is_symlink(): raise ValueError('symlink input refused; use resolved release path')
-        st = component.stat()
-        if st.st_uid != 0 or st.st_mode & 0o022: raise ValueError('root-owned non-writable path required')
+    p=Path(name)
+    if not (p==OPS_ROOT or OPS_ROOT in p.parents): raise ValueError('root-only ops path required')
+    check_ancestors(p)
     if directory != p.is_dir() or (not directory and not p.is_file()): raise ValueError('unexpected path type')
-    if private and p.stat().st_mode & 0o077: raise ValueError('private input/receipt permissions required')
+    if private and p.stat().st_mode&0o077: raise ValueError('private ops input required')
     return p
+
+
+def project_input(name):
+    p=Path(name)
+    if OPS_ROOT in p.parents: return owned_path(name)
+    if not any(r in p.parents for r in PROJECT_ROOTS): raise ValueError('input outside exact owned project roots')
+    check_ancestors(p,project=True)
+    if not p.is_file(): raise ValueError('input must be a regular file')
+    return p
+
+
+def verify_inputs(project):
+    paths=project['compose_files']+project['env_files']
+    hashes=project['input_sha256']
+    if set(hashes)!=set(paths): raise ValueError('root-plan SHA binding required for every input')
+    for name in paths:
+        expected=hashes[name]
+        if not re.fullmatch('[0-9a-f]{64}',expected): raise ValueError('invalid input SHA')
+        path=project_input(name)
+        if project['name']=='rag-assistant' and name==project['env_files'][0] and path.stat().st_mode&0o077:
+            raise ValueError('first production env file must remain private')
+        if hashlib.sha256(path.read_bytes()).hexdigest()!=expected: raise ValueError('project input changed since root approval')
 
 
 def load_plan(path: Path) -> dict:
@@ -57,7 +96,7 @@ def load_plan(path: Path) -> dict:
     if [p.get('name') for p in plan['projects']] != ['rag-assistant', 'rag-bridge-replay']:
         raise ValueError('exact owned project order required')
     for project in plan['projects']:
-        if set(project) != {'name', 'compose_files', 'env_file', 'services', 'expected_image_ids', 'expected_container_ids', 'binds'}: raise ValueError('unexpected project schema')
+        if set(project) != {'name', 'compose_files', 'env_files', 'services', 'expected_image_ids', 'expected_container_ids', 'binds', 'input_sha256'}: raise ValueError('unexpected project schema')
         expected = RUNNING_STACK if project['name'] == 'rag-assistant' else {'replay'}
         all_names = STACK_SERVICES if project['name'] == 'rag-assistant' else {'replay'}
         if len(project['services']) != len(expected) or set(project['services']) != expected: raise ValueError('runtime inventory mismatch')
@@ -67,15 +106,20 @@ def load_plan(path: Path) -> dict:
             raise ValueError('explicit approved preprovisioned container IDs required')
         if set(project['binds']) != set(project['expected_container_ids']): raise ValueError('exact per-container approved bind policy required')
         if not project['compose_files'] or len(set(project['compose_files'])) != len(project['compose_files']): raise ValueError('explicit ordered compose inputs required')
-        for value in project['compose_files']: owned_path(value)
-        if project['env_file']: owned_path(project['env_file'], private=True)
+        env_files=project['env_files']
+        if not isinstance(env_files,list) or len(set(env_files))!=len(env_files): raise ValueError('ordered unique env files required')
+        if project['name']=='rag-assistant':
+            if len(env_files)<2 or [Path(f).name for f in env_files[:2]]!=['.env.production','release.env']: raise ValueError('production env then release env required')
+        elif env_files: raise ValueError('replay has no env files')
+        verify_inputs(project)
     owned_path(plan['receipt_directory'], directory=True, private=True)
     return plan
 
 
 def compose_prefix(project: dict) -> list[str]:
+    verify_inputs(project)
     argv = ['docker', 'compose', '--project-name', project['name']]
-    if project['env_file']: argv += ['--env-file', project['env_file']]
+    for value in project['env_files']: argv += ['--env-file', value]
     for name in project['compose_files']: argv += ['-f', name]
     return argv
 
@@ -113,10 +157,8 @@ def validate_binds(actual, approved):
         p=Path(mount['Source'])
         roots=(Path('/opt/rag-assistant'),Path('/opt/rag-bridge-replay'))
         if not p.is_absolute() or '..' in p.parts or not any(r in p.parents for r in roots): raise ValueError('bind outside owned roots')
-        for component in [p,*p.parents]:
-            if component.is_symlink(): raise ValueError('symlink bind ancestor refused')
-            info=component.stat()
-            if component!=p and (info.st_uid!=0 or info.st_mode&0o022): raise ValueError('unsafe bind ancestor')
+        check_ancestors(p,project=True,include_leaf=False)
+        if p.is_symlink(): raise ValueError('symlink bind leaf refused')
         info=p.stat()
         if info.st_uid!=policy['uid'] or info.st_gid!=policy['gid'] or stat.S_IMODE(info.st_mode)!=int(policy['mode'],8) or info.st_mode&0o022: raise ValueError('approved bind ownership/mode mismatch')
 
