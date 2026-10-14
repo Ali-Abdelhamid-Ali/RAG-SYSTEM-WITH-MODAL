@@ -262,6 +262,18 @@ def test_two_jobs_with_same_question_cannot_share_one_case(case):
         m.load_inputs(Path(manifest["path"]), manifest["sha256"], "a" * 40)
 
 
+@pytest.mark.parametrize("change", ["rehearsal_sources", "rehearsal_schema", "unknown_schema"])
+def test_existing_simulator_manifest_cannot_be_relabelled_or_extended(case, change):
+    spec = copy.deepcopy(case.spec)
+    if change == "rehearsal_sources":
+        spec["evidence_sources"] = {}
+    else:
+        spec["schema"] = "raven-langsmith-rehearsal-inputs/1" if change == "rehearsal_schema" else "unknown/1"
+    manifest = case.save("wrong-profile.json", spec)
+    with pytest.raises((m.LiveRefused, linkage.LinkageRefused)):
+        m.load_inputs(Path(manifest["path"]), manifest["sha256"], "a" * 40)
+
+
 def test_default_cli_validates_without_reading_key_or_starting_child(case, monkeypatch, capsys):
     monkeypatch.setattr(m, "_key_bytes", lambda *args: pytest.fail("key read"))
     monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: pytest.fail("child started"))
