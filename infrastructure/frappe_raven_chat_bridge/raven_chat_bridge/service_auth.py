@@ -324,8 +324,13 @@ def _text_conf(name: str) -> str:
 
 
 def _path_conf(name: str) -> str:
-    value = _text_conf(name)
-    if not value.startswith("/") or len(value) > 512:
+    value = frappe.conf.get(name)
+    if (
+        not isinstance(value, str)
+        or not value.startswith("/")
+        or len(value) > 512
+        or any(ord(char) < 32 or ord(char) == 127 for char in value)
+    ):
         raise BridgeServiceAuthError("Raven service authentication keyring path is invalid")
     return value
 

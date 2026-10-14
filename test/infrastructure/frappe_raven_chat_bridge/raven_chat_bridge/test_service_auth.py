@@ -378,3 +378,104 @@ def test_owner_only_signature_still_covers_the_body_digest_and_the_request_targe
     substituted[core.OWNER_HEADER] = "someone-else@example.invalid"
     with pytest.raises(core.ServiceAuthError):
         verify(request_headers=substituted)
+
+
+def test_keyring_paths_with_spaces_apostrophe_and_unicode_sign_and_verify(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    keyring_dir = tmp_path / "student's signed ملفات"
+    keyring_dir.mkdir()
+    adapter = _adapter(monkeypatch, keyring_dir)
+    core = adapter._core()
+    _keyring(keyring_dir / "outbound.json", purpose="jobs")
+    outbound = adapter.signed_headers(
+        method="POST", url="http://rag-chat-api:8080/v1/raven/jobs",
+        purpose=core.ServicePurpose.JOBS, site="raven.localhost",
+        owner_user_id="student@example.invalid", channel_id="thread", body=b"fixture",
+    )
+    assert "Signature" in outbound
+    assert outbound["x-raven-purpose"] == "jobs"
+
+    _keyring(keyring_dir / "read.json", purpose="native-read")
+    settings = adapter._settings(str(keyring_dir / "read.json"), "raven.localhost")
+    request = _IdentityRequest()
+    body = request.get_data(cache=True)
+    headers = core.sign_http_request(
+        core.ServiceAuthRequest(
+            method="POST", scheme="http", authority="raven.localhost",
+            path=_IDENTITY_PATH, query="", headers={}, body=body,
+        ),
+        key=settings.signing_key(purpose=core.ServicePurpose.NATIVE_READ, site="raven.localhost"),
+        owner_user_id="student@example.invalid", channel_id=None, nonce="p" * 24,
+    )
+    request.headers = {**headers, "Host": "raven.localhost", "Content-Type": "application/json"}
+    adapter.frappe.request = request
+
+    class Replay(_Replay):
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(core.RedisReplayStore, "from_url", staticmethod(lambda _url: Replay()))
+    principal = adapter.verify_frappe_request(
+        purpose=core.ServicePurpose.NATIVE_READ,
+        owner_user_id="student@example.invalid", channel_id=None,
+    )
+    assert principal.owner_user_id == "student@example.invalid"
+    assert principal.channel_id is None
+    monkeypatch.setattr(request, "get_data", lambda **_kwargs: b"tampered")
+    with pytest.raises(adapter.BridgeServiceAuthError, match="unauthorized"):
+        adapter.verify_frappe_request(
+            purpose=core.ServicePurpose.NATIVE_READ,
+            owner_user_id="student@example.invalid", channel_id=None,
+        )
+
+
+@pytest.mark.parametrize("value", ["/" + "x" * 511, "/keys/student's ملف .json "])
+def test_keyring_path_preserves_valid_absolute_value_at_the_path_boundary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    adapter.frappe.conf["raven_service_auth_outbound_keyring_file"] = value
+    assert adapter._path_conf("raven_service_auth_outbound_keyring_file") == value
+
+
+@pytest.mark.parametrize("value", [None, 7, False, "", "relative/keyring.json", "/" + "x" * 512])
+def test_keyring_path_refuses_missing_nonstring_relative_or_overlong_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    adapter.frappe.conf["raven_service_auth_outbound_keyring_file"] = value
+    with pytest.raises(adapter.BridgeServiceAuthError, match="keyring path is invalid"):
+        adapter._configuration()
+
+
+@pytest.mark.parametrize("codepoint", [*range(32), 127])
+def test_keyring_path_refuses_ascii_controls_including_optional_admin(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, codepoint: int
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    adapter.frappe.conf["raven_service_auth_admin_keyring_file"] = "/keys/admin" + chr(codepoint) + ".json"
+    with pytest.raises(adapter.BridgeServiceAuthError, match="keyring path is invalid"):
+        adapter._configuration()
+
+
+def test_optional_admin_stays_absent_with_valid_spaced_keyring_paths(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path / "student's signed ملفات")
+    assert adapter._configuration().admin_keyring_file is None
+    with pytest.raises(adapter.BridgeServiceAuthError, match="admin service authentication"):
+        adapter.signed_headers(
+            method="POST", url="http://rag-chat-api:8080/v1/admin/identity-retirements",
+            purpose=adapter.service_purpose("admin"), site="raven.localhost",
+            owner_user_id=None, channel_id=None, body=b"{}",
+        )
+
+
+def test_text_configuration_still_refuses_spaces(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    adapter = _adapter(monkeypatch, tmp_path)
+    adapter.frappe.conf["raven_service_auth_api_authority"] = "rag chat-api:8080"
+    with pytest.raises(adapter.BridgeServiceAuthError, match="configuration is invalid"):
+        adapter._configuration()
