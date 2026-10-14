@@ -1897,7 +1897,44 @@ AUTHORED_MODULE_TESTS = {
         "test/tools/test_chat_jobs.py::test_a_failed_commit_is_reported_as_unknown_not_as_unchanged",
         "test/tools/test_chat_jobs.py::test_each_written_outcome_tells_the_operator_what_follows",
     ),
+    # P4's offline scenario suite exercises these operational modules through
+    # their real entry points. It is not a claim that every symbol is tested.
+    "tools/production/owned_port_guard.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_guard_valid_and_only_owned_atomic_transaction",
+        "test/tools/production/test_owned_lifecycle.py::test_guard_rejects_semantic_drift",
+        "test/tools/production/test_owned_lifecycle.py::test_failed_atomic_precheck_does_not_apply",
+    ),
+    "tools/production/owned_stack.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_compose_fails_closed",
+        "test/tools/production/test_owned_lifecycle.py::test_guard_failure_prevents_any_compose",
+        "test/tools/production/test_owned_lifecycle.py::test_runtime_refuses_replaced_approved_container",
+        "test/tools/production/test_owned_lifecycle.py::test_stop_writers_first_replay_last_and_verify_each_group",
+    ),
+    "tools/production/render_owned_replay.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_replay_tls_acl_storage_resources",
+        "test/tools/production/test_owned_lifecycle.py::test_replay_rejects_unapproved_inputs",
+    ),
+    "tools/production/owned_replay_health.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_replay_health_resp_fail_closed",
+        "test/tools/production/test_owned_lifecycle.py::test_resp_deep_nesting_rejected",
+    ),
+    "tools/production/build_owned_ops.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_ops_artifact_renders_versioned_unit_paths",
+        "test/tools/production/test_owned_lifecycle.py::test_tar_metadata_root_owned_and_no_mac_identity",
+    ),
+    "tools/production/render_owned_stack_plan.py": (
+        "test/tools/production/test_owned_lifecycle.py::test_plan_output_private_even_umask022",
+    ),
 }
+
+# P1's one-to-one mirror tests directly call the scoped TLS helper. The
+# packaging checks in that file are separate evidence, not a second behavior
+# claim for this symbol.
+AUTHORED_BEHAVIOR_TESTS["infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/transport_tls.py:bridge_tls_verify"] = (
+    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_default_and_none_verify",
+    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_invalid_config_is_safe_and_closed",
+    "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_spaces_apostrophe_valid_bundle",
+)
 
 # Static constructor-call discovery intentionally cannot see ORM defaults,
 # row transitions, or assignment-based writers.  These narrow notes prevent a
