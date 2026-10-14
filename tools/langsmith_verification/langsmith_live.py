@@ -34,6 +34,8 @@ from urllib3.util.retry import Retry
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.langsmith_verification import langsmith_linkage as linkage
+from tools.langsmith_verification import receipt_collection as collection
+from tools.langsmith_verification import rehearsal_evidence as rehearsal
 from tools.student_simulation.guard import tool_sources_sha256
 
 RESPONSE_BYTES = 4 * 1024 * 1024
@@ -109,8 +111,15 @@ class Inputs:
 
 
 def load_inputs(path, digest, commit):
-    """Pin the driver, exact observation and approved grade before any network."""
+    """Pin either fixture evidence contract before any network; never a university.
+
+    Rehearsal source hashes are operator-pinned Git blobs from the same trusted
+    commit. Comparing installed bytes proves snapshot compatibility only, not
+    execution of the observer/collector or remote persistence.
+    """
     manifest = read_json_artifact(path, digest)
+    if manifest.get("schema") == "raven-langsmith-rehearsal-inputs/1":
+        return _load_rehearsal_inputs(manifest, digest, commit)
     linkage._keys(manifest, {"schema", "commit", "case_id", "dataset", "rubric", "driver_manifest",
                              "quality_report", "evaluation", "export_receipt"})
     require(manifest["schema"] == "raven-langsmith-live-inputs/1"
@@ -159,6 +168,109 @@ def load_inputs(path, digest, commit):
     require(type(grade["score"]) in (int, float) and 0 <= grade["score"] <= 1
             and grade["verdict"] in {"pass", "fail"}
             and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", grade["rubric_id"] or "") is not None, "grade_invalid")
+    return Inputs(request, receipt, digest)
+
+
+_REHEARSAL_SOURCES = ("tools/langsmith_verification/rehearsal_evidence.py",
+                      "tools/langsmith_verification/receipt_collection.py")
+_OBSERVATION_KEYS = frozenset("schema evidence_scope case_id question_id dataset_sha256 rubric_sha256 commit site "
+    "owner_user_id parent_channel_id channel_id question_message_id source_revision job_id job_status reply_message_id "
+    "reply_text_contract reply_text_complete reply_text_sha256 reply_text_utf8_bytes question_sha256 observed_at "
+    "sent_receipt_sha256 release_manifest_sha256 bridge_installation_sha256 site_metadata_sha256 site_timezone "
+    "frappe_version runtime_before_sha256 runtime_after_sha256 containers bridge_source_sha256 "
+    "bridge_runtime_execution_proven remote_persistence_verified requests response_bytes".split())
+
+
+def _rehearsal_runtime(observation):
+    containers = linkage._keys(observation["containers"], {"api", "dispatcher"})
+    observed = collection.moment(observation["observed_at"])
+    for service, container in containers.items():
+        linkage._keys(container, {"id", "image", "image_ref", "started_at", "running", "labels"})
+        linkage._digest(container["id"])
+        require(type(container["image"]) is str and re.fullmatch(r"sha256:[0-9a-f]{64}", container["image"])
+                and type(container["image_ref"]) is str
+                and re.fullmatch(r"rag-assistant-app:[A-Za-z0-9._-]{1,128}", container["image_ref"])
+                and container["running"] is True and container["labels"] == {
+                    "com.docker.compose.project": "rag-assistant", "com.docker.compose.service": service}
+                and collection.moment(container["started_at"]) <= observed, "rehearsal_runtime_binding")
+    require(containers["api"]["id"] != containers["dispatcher"]["id"]
+            and containers["api"]["image"] == containers["dispatcher"]["image"]
+            and containers["api"]["image_ref"] == containers["dispatcher"]["image_ref"], "rehearsal_runtime_binding")
+    return containers["dispatcher"]
+
+
+def _load_rehearsal_inputs(manifest, digest, commit):
+    linkage._keys(manifest, {"schema", "commit", "case_id", "dataset", "rubric", "observation", "collection",
+                             "evaluation", "export_receipt", "evidence_sources"})
+    require(type(commit) is str and re.fullmatch(r"[0-9a-f]{40}", commit) is not None
+            and manifest["commit"] == commit, "candidate_binding")
+    sources = linkage._keys(manifest["evidence_sources"], set(_REHEARSAL_SOURCES))
+    root = Path(__file__).resolve().parents[2]
+    for name in _REHEARSAL_SOURCES:
+        linkage._read_artifact(root / name, linkage._digest(sources[name]))
+    dataset, dataset_sha = artifact(manifest["dataset"])
+    rubric, rubric_sha = artifact(manifest["rubric"])
+    receipt_path, receipt_sha = artifact(manifest["export_receipt"])
+    observation_path, observation_sha = artifact(manifest["observation"])
+    observation = linkage._keys(read_json_artifact(observation_path, observation_sha), _OBSERVATION_KEYS)
+    require(observation["schema"] == "raven-rehearsal-observation/1"
+            and observation["evidence_scope"] == "local-fixture-operator-attested"
+            and observation["case_id"] == observation["question_id"] == manifest["case_id"]
+            and observation["commit"] == commit and observation["dataset_sha256"] == dataset_sha
+            and observation["rubric_sha256"] == rubric_sha and observation["site"] == rehearsal.SITE
+            and observation["frappe_version"] == "16.34.0"
+            and observation["bridge_runtime_execution_proven"] is False
+            and observation["remote_persistence_verified"] is False, "rehearsal_observation_binding")
+    for key in _OBSERVATION_KEYS:
+        if key.endswith("_sha256"):
+            linkage._digest(observation[key])
+    for key in ("owner_user_id", "parent_channel_id", "channel_id", "question_message_id", "reply_message_id"):
+        require(type(observation[key]) is str
+                and re.fullmatch(r"[A-Za-z0-9._@:-]{1,140}", observation[key]), "rehearsal_identity")
+    revision = collection.uint(observation["source_revision"])
+    require(0 < collection.uint(observation["requests"], MAX_PAGES)
+            and collection.uint(observation["response_bytes"], CASE_BYTES) > 0, "rehearsal_observation_bound")
+    require(type(observation["site_timezone"]) is str and (observation["site_timezone"] == "UTC"
+            or re.fullmatch(r"[A-Za-z_]+(?:/[A-Za-z0-9_+.-]+){1,3}", observation["site_timezone"])), "rehearsal_timezone")
+    job_id = uuid_text(observation["job_id"])
+    identity = (rehearsal.SITE, observation["channel_id"], observation["question_message_id"], revision)
+    require(job_id == str(rehearsal.deterministic_job_id(*identity))
+            and observation["reply_message_id"] == str(rehearsal.deterministic_reply_id(*identity))
+            and observation["job_status"] == "delivered" and observation["reply_text_complete"] is True
+            and observation["reply_text_contract"] == linkage.CONTRACT, "rehearsal_delivery_binding")
+    collection.uint(observation["reply_text_utf8_bytes"], 65535)
+    dispatcher = _rehearsal_runtime(observation)
+    collected = linkage._keys(read_json_artifact(*artifact(manifest["collection"])), {
+        "schema", "job_id", "root_run_id", "payloads_sha256", "export_receipt", "observer_sha256",
+        "source_before_sha256", "source_after_sha256", "dispatcher", "matching_receipts", "state",
+        "remote_persistence_verified"})
+    require(collected["schema"] == "raven-rehearsal-receipt-collection/1"
+            and collected["state"] == "collected_prepared_not_persisted"
+            and collected["remote_persistence_verified"] is False
+            and type(collected["matching_receipts"]) is int and collected["matching_receipts"] == 1
+            and collected["observer_sha256"] == observation_sha and collected["job_id"] == job_id
+            and collected["dispatcher"] == dispatcher
+            and artifact(collected["export_receipt"]) == (receipt_path, receipt_sha), "rehearsal_collection_binding")
+    for key in ("source_before_sha256", "source_after_sha256"):
+        linkage._digest(collected[key])
+    receipt = collection.validate_export_receipt(linkage._read_artifact(receipt_path, receipt_sha), receipt_path.name)
+    require(receipt["root_run_id"] == collected["root_run_id"] and receipt["job_id"] == job_id
+            and receipt["payloads_sha256"] == collected["payloads_sha256"], "rehearsal_receipt_binding")
+    evaluation_path, evaluation_sha = artifact(manifest["evaluation"])
+    grade = rehearsal.bind_evaluation(observation, collection.Artifact(evaluation_path, evaluation_sha))
+    request = linkage.VerificationRequest(dataset_path=dataset, dataset_sha256=dataset_sha,
+        case_id=manifest["case_id"], commit=commit, rubric_path=rubric, rubric_id=grade["rubric_id"],
+        rubric_sha256=rubric_sha, score=grade["score"], verdict=grade["verdict"], observation=observation,
+        export_receipt_path=receipt_path, export_receipt_sha256=receipt_sha)
+    question = linkage._dataset_question(request, None)
+    loaded = rehearsal.load_question_file(dataset)
+    require(loaded.sha256 == dataset_sha and loaded.file.site == rehearsal.SITE
+            and loaded.file.student.owner_user_id == observation["owner_user_id"]
+            and loaded.file.student.parent_channel_id == observation["parent_channel_id"]
+            and linkage._text(question)["sha256"] == observation["question_sha256"]
+            and receipt["completeness"]["expected"]["question"] == linkage._text(question), "rehearsal_question_binding")
+    linkage._read_artifact(rubric, rubric_sha)
+    linkage._receipt(request)
     return Inputs(request, receipt, digest)
 
 
