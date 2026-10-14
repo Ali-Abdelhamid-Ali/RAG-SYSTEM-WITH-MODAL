@@ -39,6 +39,8 @@ from tools.check_modal_runtime_cost import CommandResult
 from tools.student_simulation import guard
 from tools.student_simulation.driver import (
     API_BASE_URL,
+    BotReply,
+    _record_reply_text,
     OUTSTANDING_SETTLE_SECONDS,
     TERMINAL_JOB_STATES,
     WAKE_POLL_SECONDS,
@@ -49,7 +51,7 @@ from tools.student_simulation.driver import (
     run_simulation,
 )
 from tools.student_simulation.questions import question_fragments
-from tools.student_simulation.reports import title_digest
+from tools.student_simulation.reports import QuestionObservation, title_digest
 
 STOP = ("app", "stop", "rag-query-path-inference", "--yes")
 
@@ -887,3 +889,61 @@ def test_title_digests_follow_the_reported_labels_when_the_api_order_differs(tmp
     for path in _report_dir(rig).iterdir():
         text = path.read_text(encoding="utf-8")
         assert TITLE_MARKER not in text and SECOND_TITLE_MARKER not in text
+
+
+def _digest_reply(**updates):
+    fields = {"name": "reply-1", "creation_utc": None, "chars": 10, "arabic_letters": 0,
+              "latin_letters": 5, "cite_markers_total": 0, "cite_labels": [],
+              "reply_text_contract": "raven-bridge-reply-text/1", "reply_text_complete": True,
+              "reply_text_sha256": "a" * 64, "reply_text_utf8_bytes": 12}
+    fields.update(updates)
+    return BotReply.model_validate(fields)
+
+
+def test_reply_text_evidence_follows_only_the_selected_reply() -> None:
+    observation = QuestionObservation(question_id="q1", conversation_id="c1", language="ar", kind="in_sources",
+                                      reply_message_id="reply-1")
+    _record_reply_text(observation, _digest_reply())
+    assert observation.reply_text_complete and observation.reply_text_sha256 == "a" * 64
+    assert observation.reply_text_utf8_bytes == 12 and observation.reply_message_id == "reply-1"
+    _record_reply_text(observation, _digest_reply(name="reply-other"))
+    assert not observation.reply_text_complete and observation.reply_text_contract is None
+    assert observation.reply_text_sha256 is None and observation.reply_text_utf8_bytes is None
+
+
+@pytest.mark.parametrize("updates", [{"reply_text_contract": "unknown/2"}, {"reply_text_complete": False},
+                                      {"reply_text_sha256": None}, {"reply_text_utf8_bytes": None}])
+def test_reply_text_missing_or_unsupported_evidence_does_not_fail_simulation(updates) -> None:
+    observation = QuestionObservation(question_id="q1", conversation_id="c1", language="en", kind="in_sources",
+                                      reply_message_id="reply-1")
+    _record_reply_text(observation, _digest_reply(**updates))
+    assert observation.reply_text_complete is False and observation.reply_text_sha256 is None
+    assert observation.failed_stages == []
+
+
+def test_reply_text_old_probe_has_unverified_defaults() -> None:
+    reply = BotReply.model_validate({"name": "reply-1", "creation_utc": None, "chars": 0, "arabic_letters": 0,
+                                    "latin_letters": 0, "cite_markers_total": 0, "cite_labels": []})
+    observation = QuestionObservation(question_id="q1", conversation_id="c1", language="en", kind="in_sources",
+                                      reply_message_id="reply-1")
+    _record_reply_text(observation, reply)
+    assert not observation.reply_text_complete and observation.reply_text_utf8_bytes is None
+
+
+def test_reply_text_digest_reaches_the_quality_report_in_a_mocked_run(tmp_path: Path) -> None:
+    rig = build_rig(tmp_path)
+    original = rig.world.bench
+
+    def bench(command, stdin):
+        result = original(command, stdin)
+        for reply in result.get("bot_replies", []):
+            reply.update(reply_text_contract="raven-bridge-reply-text/1", reply_text_complete=True,
+                         reply_text_sha256="a" * 64, reply_text_utf8_bytes=12)
+        return result
+
+    rig.world.bench = bench
+    assert _run(rig) == 0
+    rows = _reports(rig)["quality-report.json"]["questions"]
+    assert len(rows) == 5 and all(row["reply_text_complete"] for row in rows)
+    assert all(row["reply_text_sha256"] == "a" * 64 and row["reply_text_utf8_bytes"] == 12 for row in rows)
+    assert {row["reply_message_id"] for row in rows} == {job.reply for job in rig.world.jobs.values()}

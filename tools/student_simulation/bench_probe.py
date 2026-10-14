@@ -11,7 +11,7 @@ object on stdout:
   on stdin only -- never in argv, which ``ps`` and Docker events can show.
 * ``status`` -> handoff state, job id, thread and, per bot reply in the
   thread, sizes and ``[S#]`` counts.  The reply text is read here and never
-  leaves this process: only counts are printed.
+  leaves this process: only counts and a versioned digest/UTF-8 length are printed.
 
 This file must stay standard-library only at module level: the bench image has
 no ``scr`` package.  ``frappe`` and the Raven/bridge entry points are resolved
@@ -21,6 +21,8 @@ fake ``frappe``.
 
 from __future__ import annotations
 
+import hashlib
+from html import unescape
 import json
 import re
 import sys
@@ -34,6 +36,7 @@ SELECTION_FIELD = "rag_library_chat_selection_json"
 HANDOFF_CHANNEL_FIELD = "rag_chat_handoff_channel_id"
 MAX_STDIN_BYTES = 64 * 1024
 MAX_BOT_REPLIES = 64
+REPLY_TEXT_CONTRACT = "raven-bridge-reply-text/1"
 _CITE = re.compile(r"\[S(\d{1,3})\]")
 _IDENTIFIER = re.compile(r"\A[A-Za-z0-9._@:-]{1,140}\Z")
 COMMANDS = ("check", "ask", "status")
@@ -62,6 +65,47 @@ def _courses(frappe, channel_id: str) -> list | None:
     return courses if isinstance(courses, list) else None
 
 
+def _canonical_bridge_reply_text(raw) -> str | None:
+    """Pure copy of bridge/events.py's decoder; pinned by equivalence tests.
+
+    Importing the bridge would import Frappe. Keep this standalone probe
+    stdlib-only, and change the contract version if the decoder changes.
+    """
+
+    if not isinstance(raw, str) or not raw.startswith("<p>") or not raw.endswith("</p>"):
+        return None
+    body = re.sub(r"<br\s*/?>", "\n", raw[3:-4])
+    if "<" in body or ">" in body:
+        return None
+    return unescape(body)
+
+
+def reply_text_fingerprint(raw: object, reply_id: object) -> dict:
+    """Text-free readback evidence, not a verdict that a trace was delivered.
+
+    The digest is unsalted and only suitable for this synthetic rehearsal.
+    Unsupported HTML/UTF-8 or a missing message ID is unverified, never a
+    digest of a fallback tag-stripper or silently normalized text.
+    """
+
+    result = {
+        "reply_text_contract": REPLY_TEXT_CONTRACT,
+        "reply_text_complete": False,
+        "reply_text_sha256": None,
+        "reply_text_utf8_bytes": None,
+    }
+    plain = _canonical_bridge_reply_text(raw)
+    if plain is None or _identifier(reply_id) is None:
+        return result
+    try:
+        encoded = plain.encode("utf-8")
+    except UnicodeError:
+        return result
+    result.update(reply_text_complete=True, reply_text_sha256=hashlib.sha256(encoded).hexdigest(),
+                  reply_text_utf8_bytes=len(encoded))
+    return result
+
+
 def reply_counts(frappe, row) -> dict:
     """Sizes and citation-marker counts of one bot reply; the text stays here."""
 
@@ -75,6 +119,7 @@ def reply_counts(frappe, row) -> dict:
         "latin_letters": sum(1 for character in plain if character.isascii() and character.isalpha()),
         "cite_markers_total": len(labels),
         "cite_labels": sorted(set(labels)),
+        **reply_text_fingerprint(row.get("text"), row.get("name")),
     }
 
 

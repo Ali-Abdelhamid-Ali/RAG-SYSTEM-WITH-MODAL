@@ -469,3 +469,22 @@ def test_quality_rows_carry_title_digests_not_titles(tmp_path: Path) -> None:
     for word in ("glaucoma", "Glaucoma", "handout", "report", "vision", "accessible"):
         assert word not in written
     assert all(digest in written for digest in digests)
+
+
+def test_reply_text_quality_report_preserves_only_versioned_digest_and_identity(tmp_path: Path) -> None:
+    observation = _observation(reply_text_contract="raven-bridge-reply-text/1", reply_text_complete=True,
+                               reply_text_sha256="a" * 64, reply_text_utf8_bytes=123)
+    row = question_quality(observation)
+    assert row["reply_message_id"] == observation.reply_message_id
+    assert row["reply_text_contract"] == "raven-bridge-reply-text/1" and row["reply_text_complete"] is True
+    assert row["reply_text_sha256"] == "a" * 64 and row["reply_text_utf8_bytes"] == 123
+    target = tmp_path / "delivery" / "evidence.json"
+    write_text_free_json(target, row, fragments=frozenset({"CANARY-ANSWER".lower()}))
+    saved = json.loads(target.read_text())
+    assert saved == row and "CANARY-ANSWER" not in target.read_text() + repr(observation)
+
+
+def test_reply_text_unobserved_is_not_an_empty_or_verified_answer() -> None:
+    row = question_quality(_observation())
+    assert row["reply_text_contract"] is None and row["reply_text_complete"] is False
+    assert row["reply_text_sha256"] is None and row["reply_text_utf8_bytes"] is None
