@@ -361,6 +361,7 @@ bridge_python_files=(
   raven_chat_bridge/stream_adapter.py
   raven_chat_bridge/stream_relay.py
   raven_chat_bridge/timing.py
+  raven_chat_bridge/transport_tls.py
   raven_chat_bridge/ui_actions.py
   raven_chat_bridge/raven_chat_bridge/__init__.py
 )
