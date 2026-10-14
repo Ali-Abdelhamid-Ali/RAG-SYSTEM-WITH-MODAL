@@ -34,6 +34,7 @@ from urllib3.util.retry import Retry
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.langsmith_verification import langsmith_linkage as linkage
+from tools.student_simulation.guard import tool_sources_sha256
 
 RESPONSE_BYTES = 4 * 1024 * 1024
 CASE_BYTES = 32 * 1024 * 1024
@@ -126,7 +127,6 @@ def load_inputs(path, digest, commit):
             and type(driver.get("questions_file")) is dict
             and driver["questions_file"].get("sha256") == dataset_sha, "driver_binding")
     # A receipt cannot borrow another copy of the simulator silently.
-    from tools.student_simulation.guard import tool_sources_sha256
     require(driver.get("tool_sources_sha256") == tool_sources_sha256(), "driver_source_binding")
     require(quality.get("schema") == "student-simulation-quality/1"
             and type(quality.get("questions")) is list and 1 <= len(quality["questions"]) <= 20, "quality_shape")
