@@ -420,7 +420,7 @@ class LibraryApiService:
         retention = "private" if scope == "private" else "academic_ephemeral"
         written_path: str | None = None
         committed = False
-        resource, created_resource, replayed_version_id = self._staged_resource(
+        resource, created_resource, replayed_version_id, replay_acceptance = self._staged_resource(
             actor=actor,
             scope=scope,
             course_ref=course_ref,
@@ -430,6 +430,7 @@ class LibraryApiService:
             key=key,
             request_digest=request_digest,
             resource_id=resource_id,
+            index_profile=index_profile,
         )
         planned_path = self._runtime.original_store.relative_path_for(
             retention=retention,
@@ -437,6 +438,10 @@ class LibraryApiService:
             version_id=version_id,
             filename=filename,
         )
+        # Keep the filename/path validation above even for a replay: the
+        # request digest binds its basename, not arbitrary path components.
+        if replay_acceptance is not None:
+            return replay_acceptance
         try:
             if replayed_version_id is None:
                 writer = (
@@ -521,11 +526,13 @@ class LibraryApiService:
         key: str,
         request_digest: str,
         resource_id: UUID | None,
-    ) -> tuple[Any, bool, UUID | None]:
+        index_profile: str,
+    ) -> tuple[Any, bool, UUID | None, LibraryJobAcceptance | None]:
         """Resolve or create the owning resource in one short transaction.
 
         Returns the resource, whether this call created it, and the id of an
-        already-staged version bound to this scoped idempotency key, if any.
+        already-staged version bound to this scoped idempotency key, and a
+        scalar acceptance snapshot if its index job already exists.
 
         ``create_resource`` is idempotent under ``(owner, scope, key)`` and
         refuses a key already bound to a different request digest, so a retry
@@ -573,6 +580,7 @@ class LibraryApiService:
                     )
                     or 0
                 )
+                replay_acceptance = None
                 replayed = session.scalar(
                     select(RagLibraryVersion.id).where(
                         RagLibraryVersion.resource_id == resource.id,
@@ -580,10 +588,19 @@ class LibraryApiService:
                         RagLibraryVersion.request_digest == request_digest,
                     )
                 )
+                if replayed is not None:
+                    existing = repository.read_existing_upload_acceptance(
+                        actor=actor, resource_id=resource.id, version_id=replayed,
+                        idempotency_key=key, request_digest=request_digest, index_profile=index_profile,
+                    )
+                    if existing is not None:
+                        replay_acceptance = LibraryJobAcceptance(
+                            existing.job_id, existing.resource_id, existing.version_id, existing.status,
+                        )
             # ``created_resource`` is true only for a resource this call brought
             # into existence with no versions at all; an idempotent hit on an
             # existing row must never be compensated away.
-            return resource, resource_id is None and existing_count == 0, replayed
+            return resource, resource_id is None and existing_count == 0, replayed, replay_acceptance
 
     def _discard_empty_resource(
         self, *, actor: LibraryActor, resource_id: UUID, created_resource: bool
