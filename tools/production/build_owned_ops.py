@@ -29,10 +29,10 @@ def build(repo: Path, revision: str, out: Path):
         content=git(repo,'show',revision+':'+source)
         if (repo/source).read_bytes()!=content: raise ValueError('working source differs from approved commit')
         if target.endswith('.service'):
-            content=content.replace(b'/opt/rag-assistant/ops/owned_port_guard.py',f'/opt/rag-assistant/ops/owned-lifecycle-{revision}/owned_port_guard.py'.encode()).replace(b'/opt/rag-assistant/ops/owned_stack.py',f'/opt/rag-assistant/ops/owned-lifecycle-{revision}/owned_stack.py'.encode())
+            content=content.replace(b'/opt/rag-owned-lifecycle/owned_port_guard.py',f'/opt/rag-owned-lifecycle/{revision}/owned_port_guard.py'.encode()).replace(b'/opt/rag-owned-lifecycle/owned_stack.py',f'/opt/rag-owned-lifecycle/{revision}/owned_stack.py'.encode())
         (directory/target).write_bytes(content)
         sums.append(hashlib.sha256(content).hexdigest()+'  '+target+'\n')
-    manifest={'source_commit':revision,'install_root':'/opt/rag-assistant/ops/owned-lifecycle-'+revision,'files':[target for _,target in paths],'shared_units_modified':False}
+    manifest={'source_commit':revision,'install_root':'/opt/rag-owned-lifecycle/'+revision,'files':[target for _,target in paths],'shared_units_modified':False}
     content=(json.dumps(manifest,indent=2)+'\n').encode();(directory/'ops-manifest.json').write_bytes(content);sums.append(hashlib.sha256(content).hexdigest()+'  ops-manifest.json\n')
     (directory/'SHA256SUMS').write_text(''.join(sums))
     archive=out/('owned-lifecycle-'+revision+'.tar')

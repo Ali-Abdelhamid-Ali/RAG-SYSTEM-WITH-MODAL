@@ -7,7 +7,7 @@ Wants=network-pre.target
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 /opt/rag-assistant/ops/owned_port_guard.py apply
+ExecStart=/usr/bin/python3 /opt/rag-owned-lifecycle/owned_port_guard.py apply
 RemainAfterExit=yes
 UMask=0077
 

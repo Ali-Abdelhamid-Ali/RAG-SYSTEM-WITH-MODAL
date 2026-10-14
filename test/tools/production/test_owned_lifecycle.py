@@ -106,18 +106,20 @@ def test_compose_fails_closed(change):
     with pytest.raises(ValueError): stack.validate_compose(doc, "rag-assistant")
 
 
-def test_explicit_order_preserves_trace_override(tmp_path):
+def test_explicit_order_preserves_trace_override(tmp_path,monkeypatch):
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
     inputs = []
     for name in ["compose.yml", "production.override.yml", "trace.override.yml", "restart-no.override.yml"]:
         p = tmp_path / name
         p.write_text("services: {}\n")
         inputs.append(str(p))
-    project = {"name": "rag-assistant", "compose_files": inputs, "env_file": None, "services": sorted(stack.RUNNING_STACK)}
+    project = {"name": "rag-assistant", "compose_files": inputs, "env_files": [], "services": sorted(stack.RUNNING_STACK)}
     argv = stack.compose_prefix(project)
     assert [argv[i + 1] for i, value in enumerate(argv) if value == "-f"] == inputs
 
 
 def test_guard_failure_prevents_any_compose(monkeypatch):
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
     monkeypatch.setattr(stack.os, "geteuid", lambda: 0)
     monkeypatch.setattr(stack, "load_plan", lambda path: {"projects": []})
     monkeypatch.setattr(stack, "host_preflight", lambda: None)
@@ -177,7 +179,8 @@ def inspect_runtime_commands():
 
 
 def test_actual_stopped_check_and_restart_no(monkeypatch):
-    project = {"name":"rag-bridge-replay","compose_files":["/opt/rag-bridge-replay/compose.json"],"env_file":None,"services":["replay"],"expected_image_ids":{"replay":"sha256:"+"a"*64},"expected_container_ids":{"replay":"id"},"binds":{"replay":[]}}
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
+    project = {"name":"rag-bridge-replay","compose_files":["/opt/rag-bridge-replay/compose.json"],"env_files":[],"services":["replay"],"expected_image_ids":{"replay":"sha256:"+"a"*64},"expected_container_ids":{"replay":"id"},"binds":{"replay":[]}}
     values = ["id", "sha256:"+"a"*64, True, 0, "healthy", "rag-bridge-replay", "replay", "no", {"6379/tcp":[{"HostIp":"100.84.70.7","HostPort":"16379"}]}, "rag-bridge-replay-network", False, {"rag-bridge-replay-network":{}}, []]
     def command(argv, **kw):
         out = "id\n" if "ps" in argv else json.dumps(values)
@@ -191,7 +194,8 @@ def test_actual_stopped_check_and_restart_no(monkeypatch):
 
 
 def test_image_id_mismatch_refused(monkeypatch):
-    project = {"name":"rag-bridge-replay","compose_files":[],"env_file":None,"services":["replay"],"expected_image_ids":{"replay":"sha256:"+"a"*64},"expected_container_ids":{"replay":"id"},"binds":{"replay":[]}}
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
+    project = {"name":"rag-bridge-replay","compose_files":[],"env_files":[],"services":["replay"],"expected_image_ids":{"replay":"sha256:"+"a"*64},"expected_container_ids":{"replay":"id"},"binds":{"replay":[]}}
     values=["id","sha256:"+"b"*64,True,0,"healthy","rag-bridge-replay","replay","no",{},"rag-bridge-replay-network",False,{},[]]
     monkeypatch.setattr(stack,"command",lambda argv,**kw: subprocess.CompletedProcess(argv,0,"id\n" if "ps" in argv else json.dumps(values),""))
     with pytest.raises(ValueError): stack.assert_runtime(project)
@@ -270,12 +274,13 @@ def test_ops_artifact_renders_versioned_unit_paths(tmp_path, monkeypatch):
     builder.build(repo,revision,out)
     for name in ['rag-stack.service','rag-port-guard.service']:
         text=(out/('owned-lifecycle-'+revision)/name).read_text()
-        assert '/opt/rag-assistant/ops/owned-lifecycle-'+revision+'/' in text
-        assert '/opt/rag-assistant/ops/owned_stack.py' not in text
-        assert '/opt/rag-assistant/ops/owned_port_guard.py' not in text
+        assert '/opt/rag-owned-lifecycle/'+revision+'/' in text
+        assert '/opt/rag-owned-lifecycle/owned_stack.py' not in text
+        assert '/opt/rag-owned-lifecycle/owned_port_guard.py' not in text
 
 
 def test_real_owned_bind_policy_allows_approved_trace_and_tls(monkeypatch):
+    monkeypatch.setattr(stack,"ragsvc_ids",lambda:(999,987))
     from types import SimpleNamespace
     def info(path):
         if str(path)=='/opt/rag-assistant/trace-receipts': return SimpleNamespace(st_uid=10001,st_gid=10001,st_mode=0o40700)
@@ -296,7 +301,8 @@ def test_real_owned_bind_policy_allows_approved_trace_and_tls(monkeypatch):
 
 
 def test_runtime_refuses_replaced_approved_container(monkeypatch):
-    project={"name":"rag-bridge-replay","compose_files":[],"env_file":None,"expected_container_ids":{"replay":"approved"}}
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
+    project={"name":"rag-bridge-replay","compose_files":[],"env_files":[],"expected_container_ids":{"replay":"approved"}}
     monkeypatch.setattr(stack,"command",lambda argv,**kw:subprocess.CompletedProcess(argv,0,"substituted\n",""))
     with pytest.raises(ValueError): stack.assert_runtime(project,healthy=False)
 
@@ -304,7 +310,7 @@ def test_runtime_refuses_replaced_approved_container(monkeypatch):
 def test_plan_output_private_even_umask022(tmp_path, monkeypatch):
     import os
     renderer=load('render_owned_stack_plan');images=tmp_path/'images.json';images.write_text('{}');policy=tmp_path/'policy.json';policy.write_text(json.dumps({p:{'expected_container_ids':{},'binds':{}} for p in ['rag-assistant','rag-bridge-replay']}));out=tmp_path/'plan.json'
-    argv=['render','--stack-compose','/opt/rag-assistant/base.yml','--stack-compose','/opt/rag-assistant/restart-no.override.yml','--stack-env-file','/opt/rag-assistant/runtime.env','--replay-compose','/opt/rag-bridge-replay/compose.json','--receipts','/opt/rag-assistant/receipts','--stack-image-ids',str(images),'--replay-image-id','sha256:'+'a'*64,'--approved-container-policy',str(policy),'--provisioning-receipt','/opt/rag-assistant/approval.json','--provisioning-receipt-sha256','a'*64,'--out',str(out)]
+    argv=['render','--stack-compose','/opt/rag-assistant/base.yml','--stack-compose','/opt/rag-assistant/restart-no.override.yml','--stack-env-file','/opt/rag-assistant/config/.env.production','--stack-env-file','/opt/rag-assistant/releases/approved/infrastructure/production/release.env','--replay-compose','/opt/rag-bridge-replay/compose.json','--receipts','/opt/rag-assistant/receipts','--stack-image-ids',str(images),'--replay-image-id','sha256:'+'a'*64,'--approved-container-policy',str(policy),'--approved-input-sha256',str(policy),'--provisioning-receipt','/opt/rag-assistant/approval.json','--provisioning-receipt-sha256','a'*64,'--out',str(out)]
     monkeypatch.setattr(sys,'argv',argv);previous=os.umask(0o022)
     try: renderer.main()
     finally: os.umask(previous)
@@ -330,7 +336,8 @@ def test_resp_deep_nesting_rejected():
 
 @pytest.mark.parametrize('failure',['final_postcheck','receipt'])
 def test_failed_up_final_checks_or_receipt_stop_owned_ids(monkeypatch, failure):
-    projects=[{'name':'rag-assistant','compose_files':[],'env_file':None,'expected_image_ids':{'api':'sha256:'+'a'*64}}, {'name':'rag-bridge-replay','compose_files':[],'env_file':None,'expected_image_ids':{'replay':'sha256:'+'a'*64}}]
+    monkeypatch.setattr(stack,'verify_inputs',lambda project:None)
+    projects=[{'name':'rag-assistant','compose_files':[],'env_files':[],'expected_image_ids':{'api':'sha256:'+'a'*64}}, {'name':'rag-bridge-replay','compose_files':[],'env_files':[],'expected_image_ids':{'replay':'sha256:'+'a'*64}}]
     plan={'projects':projects};starts=[];stops=[];checks=[]
     monkeypatch.setattr(stack.os,'geteuid',lambda:0)
     monkeypatch.setattr(stack,'load_plan',lambda path:plan)
@@ -363,6 +370,131 @@ def test_failed_systemd_start_contract_uses_execstoppost_only():
     text=(ROOT/'infrastructure/production/owned-lifecycle/rag-stack.service').read_text()
     values=dict(line.split('=',1) for line in text.splitlines() if '=' in line)
     assert 'ExecStop' not in values
-    assert values['ExecStopPost'].endswith(' stop --plan /opt/rag-assistant/ops/owned-stack-plan.json')
+    assert values['ExecStopPost'].endswith(' stop --plan /opt/rag-owned-lifecycle/owned-stack-plan.json')
     assert values['Requires']=='rag-port-guard.service'
     assert int(values['TimeoutStartSec'])>=3600 and int(values['TimeoutStopSec'])>=900
+
+
+def test_every_compose_command_preserves_both_env_files_order_without_reading(monkeypatch,tmp_path):
+    monkeypatch.setattr(stack,"verify_inputs",lambda project:None)
+    first=tmp_path/'.env.production';second=tmp_path/'release.env'
+    first.write_bytes(b'OFFLINE_MARKER=first\n');second.write_bytes(b'OFFLINE_MARKER=second\n')
+    before={p:p.read_bytes() for p in (first,second)}
+    project={'name':'rag-assistant','env_files':[str(first),str(second)],'compose_files':['/opt/rag-assistant/base.yml','/opt/rag-assistant/trace.override.yml','/opt/rag-assistant/restart-no.override.yml']}
+    original=Path.read_text
+    def guarded_read(path,*args,**kwargs):
+        if path in before: raise AssertionError('env contents must not be read by lifecycle')
+        return original(path,*args,**kwargs)
+    monkeypatch.setattr(Path,'read_text',guarded_read)
+    for suffix in [['config','--format','json'],['ps','--all','--quiet']]:
+        argv=stack.compose_prefix(project)+suffix
+        envs=[argv[i+1] for i,arg in enumerate(argv) if arg=='--env-file']
+        assert envs==[str(first),str(second)]
+        assert argv.index(str(second))<argv.index('-f')
+    assert {p:p.read_bytes() for p in before}==before
+
+
+def test_generator_keeps_env_order_without_touching_contents(tmp_path,monkeypatch):
+    renderer=load('render_owned_stack_plan');first=tmp_path/'.env.production';second=tmp_path/'release.env';first.write_bytes(b'DUMMY_ONLY=production\n');second.write_bytes(b'DUMMY_ONLY=release\n');original={p:p.read_bytes() for p in (first,second)}
+    images=tmp_path/'ids.json';images.write_text('{}');policy=tmp_path/'policy.json';policy.write_text(json.dumps({p:{'expected_container_ids':{},'binds':{}} for p in ['rag-assistant','rag-bridge-replay']}));output=tmp_path/'plan.json'
+    argv=['render','--stack-compose','/opt/rag-assistant/base.yml','--stack-compose','/opt/rag-assistant/restart-no.override.yml','--stack-env-file',str(first),'--stack-env-file',str(second),'--replay-compose','/opt/rag-bridge-replay/compose.json','--receipts','/opt/rag-assistant/receipts','--stack-image-ids',str(images),'--replay-image-id','sha256:'+'a'*64,'--approved-container-policy',str(policy),'--approved-input-sha256',str(policy),'--provisioning-receipt','/opt/rag-assistant/approval.json','--provisioning-receipt-sha256','a'*64,'--out',str(output)]
+    monkeypatch.setattr(sys,'argv',argv);renderer.main()
+    result=json.loads(output.read_text())
+    assert result['projects'][0]['env_files']==[str(first),str(second)]
+    assert result['projects'][1]['env_files']==[]
+    assert {p:p.read_bytes() for p in original}==original
+    assert 'DUMMY_ONLY' not in output.read_text()
+
+
+@pytest.mark.parametrize('envs',[['/opt/rag-assistant/release.env','/opt/rag-assistant/.env.production'],['/opt/rag-assistant/.env.production']])
+def test_generator_refuses_dropped_or_reversed_release_env(tmp_path,monkeypatch,envs):
+    renderer=load('render_owned_stack_plan');argv=['render','--stack-compose','/opt/rag-assistant/base.yml','--stack-compose','/opt/rag-assistant/restart-no.override.yml']
+    for env in envs: argv+=['--stack-env-file',env]
+    argv+=['--replay-compose','/opt/rag-bridge-replay/compose.json','--receipts','/opt/rag-assistant/receipts','--stack-image-ids',str(tmp_path/'unused'),'--replay-image-id','sha256:'+'a'*64,'--approved-container-policy',str(tmp_path/'unused'),'--approved-input-sha256',str(tmp_path/'unused'),'--provisioning-receipt','/opt/rag-assistant/approval.json','--provisioning-receipt-sha256','a'*64,'--out',str(tmp_path/'plan')]
+    monkeypatch.setattr(sys,'argv',argv)
+    with pytest.raises(SystemExit): renderer.main()
+    assert not (tmp_path/'plan').exists()
+
+
+def test_dedicated_account_only_not_arbitrary_trusted_uid(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(stack.pwd,'getpwnam',lambda name:SimpleNamespace(pw_uid=999,pw_gid=987,pw_dir='/opt/rag-assistant'))
+    assert stack.ragsvc_ids()==(999,987)
+    monkeypatch.setattr(stack.pwd,'getpwnam',lambda name:SimpleNamespace(pw_uid=0,pw_gid=0,pw_dir='/opt/rag-assistant'))
+    with pytest.raises(ValueError): stack.ragsvc_ids()
+
+
+def test_existing_ragsvc_inputs_and_root_only_ops_separation(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(stack,'ragsvc_ids',lambda:(999,987))
+    monkeypatch.setattr(Path,'is_symlink',lambda p:False)
+    def info(path):
+        if str(path).startswith('/opt/rag-assistant'): return SimpleNamespace(st_uid=999,st_gid=987,st_mode=0o40550)
+        return SimpleNamespace(st_uid=0,st_gid=0,st_mode=0o40755)
+    monkeypatch.setattr(Path,'stat',info)
+    stack.check_ancestors(Path('/opt/rag-assistant/releases/reviewed/infrastructure/production/compose.yml'),project=True)
+    with pytest.raises(ValueError): stack.owned_path('/opt/rag-assistant/ops/helper.py')
+    monkeypatch.setattr(Path,'stat',lambda p:SimpleNamespace(st_uid=999,st_gid=987,st_mode=0o40750))
+    with pytest.raises(ValueError): stack.check_ancestors(Path('/opt/rag-owned-lifecycle/helper.py'))
+
+
+def test_root_plan_hash_binding_rechecked_each_compose_command(tmp_path,monkeypatch):
+    first=tmp_path/'.env.production';second=tmp_path/'release.env';compose=tmp_path/'compose.yml'
+    for path,text in [(first,b'OFFLINE_FIRST=1\n'),(second,b'OFFLINE_SECOND=2\n'),(compose,b'services: {}\n')]: path.write_bytes(text)
+    first.chmod(0o600)
+    import hashlib
+    paths=[str(compose),str(first),str(second)]
+    project={'name':'rag-assistant','compose_files':[str(compose)],'env_files':[str(first),str(second)],'input_sha256':{name:hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in paths}}
+    monkeypatch.setattr(stack,'project_input',lambda name:Path(name))
+    stack.compose_prefix(project)
+    second.write_bytes(b'OFFLINE_SECOND=changed\n')
+    with pytest.raises(ValueError): stack.compose_prefix(project)
+    assert first.read_bytes()==b'OFFLINE_FIRST=1\n'
+
+
+def test_untrusted_project_ancestor_and_symlink_rejected(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(stack,'ragsvc_ids',lambda:(999,987))
+    monkeypatch.setattr(Path,'stat',lambda p:SimpleNamespace(st_uid=1234,st_gid=1234,st_mode=0o40700))
+    monkeypatch.setattr(Path,'is_symlink',lambda p:False)
+    with pytest.raises(ValueError): stack.check_ancestors(Path('/opt/rag-assistant/file'),project=True)
+    monkeypatch.setattr(Path,'is_symlink',lambda p:True)
+    with pytest.raises(ValueError): stack.check_ancestors(Path('/opt/rag-owned-lifecycle/file'))
+
+
+@pytest.fixture
+def final_input_layout(monkeypatch):
+    from types import SimpleNamespace
+    import hashlib
+    production='/opt/rag-assistant/config/.env.production'
+    release='/opt/rag-assistant/releases/'+'4d'*20+'/infrastructure/production/'
+    ops='/opt/rag-owned-lifecycle/'+'c'*40+'/restart-no.override.yml'
+    files={production:[999,987,0o600],release+'release.env':[999,987,0o440],release+'compose.yml':[999,987,0o440],'/opt/rag-assistant/config/lifecycle.override.yml':[0,0,0o600],ops:[0,0,0o644]}
+    monkeypatch.setattr(stack,'ragsvc_ids',lambda:(999,987))
+    monkeypatch.setattr(Path,'is_symlink',lambda p:False)
+    def info(path):
+        if str(path) in files:
+            uid,gid,mode=files[str(path)];return SimpleNamespace(st_uid=uid,st_gid=gid,st_mode=0o100000|mode)
+        uid,gid=(999,987) if str(path).startswith('/opt/rag-assistant') else (0,0)
+        return SimpleNamespace(st_uid=uid,st_gid=gid,st_mode=0o40750)
+    monkeypatch.setattr(Path,'stat',info)
+    monkeypatch.setattr(Path,'read_bytes',lambda p:b'SYNTHETIC_INPUT_ONLY')
+    project={'name':'rag-assistant','compose_files':[release+'compose.yml','/opt/rag-assistant/config/lifecycle.override.yml',ops],'env_files':[production,release+'release.env']}
+    project['input_sha256']={name:hashlib.sha256(b'SYNTHETIC_INPUT_ONLY').hexdigest() for name in project['compose_files']+project['env_files']}
+    return project,files,production,ops
+
+
+def test_final_ragsvc_release_and_root_ops_override_layout(final_input_layout):
+    project,files,production,ops=final_input_layout
+    stack.verify_inputs(project)
+    argv=stack.compose_prefix(project)
+    assert [argv[i+1] for i,v in enumerate(argv) if v=='-f'][-1]==ops
+    files[ops][0]=999
+    with pytest.raises(ValueError): stack.verify_inputs(project)
+
+
+def test_first_env_private_but_nonsecret_release_440_accepted(final_input_layout):
+    project,files,production,ops=final_input_layout
+    stack.verify_inputs(project)
+    files[production][2]=0o640
+    with pytest.raises(ValueError): stack.verify_inputs(project)
