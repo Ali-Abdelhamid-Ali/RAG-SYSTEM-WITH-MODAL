@@ -24,13 +24,15 @@ import pytest
 from sqlalchemy.orm import Session, sessionmaker
 
 from scr.integrations.raven_job_trace_loader import SqlAlchemyJobTraceLoader, _manifest_chunks, _pages
-from scr.trace_export import BoundedJobTraceSink
+from scr.trace_export import BoundedJobTraceSink, JobTraceRecord
 from scr.trace_langsmith import LangSmithSettings, LangSmithTraceExporter
 from scr.trace_redaction import FULL, IDENTIFIERS_ONLY, TraceRedactor
 
 OWNER = "synthetic.student@example.invalid"
 QUESTION = "ما أسباب فقر الدم بنقص الحديد عند الأطفال؟"
 ANSWER = "أهم الأسباب نقص الحديد في الغذاء وفقدان الدم المزمن [S1]."
+# Exact provider bytes differ from the rendered/persisted answer. Never borrow it.
+RAW_COMPLETION = "  " + json.dumps({"answer": ANSWER, "citations": ["S1"]}, ensure_ascii=False) + "\n"
 CHUNK_TEXTS = ("Iron deficiency anaemia in children: dietary causes. " * 20, "Chronic blood loss and malabsorption.")
 PROMPT = [{"role": "system", "content": "Answer only from the sources [S1] [S2]."}, {"role": "user", "content": QUESTION}]
 
@@ -97,6 +99,7 @@ def _run_facts(job_id: UUID, rewrite_id: UUID, answer_id: UUID, native_ref, sour
         )
         finish = ModelInvocationFinish(
             outcome="succeeded", latency_ms=1_800 if kind == "answer" else 300, returned_model="rag-query-medmo",
+            raw_completion=RAW_COMPLETION if kind == "answer" else "iron deficiency anaemia causes children",
             finish_reason="stop", usage=ProviderUsage(
                 input_tokens=2_400 if kind == "answer" else 90, output_tokens=180 if kind == "answer" else 12,
                 total_tokens=2_580 if kind == "answer" else 102, usage_source="upstream_reported",
@@ -265,7 +268,7 @@ def test_a_delivered_answer_reaches_a_fake_langsmith_client_as_one_full_run_tree
     assert {"rag_answer_job", "queue_wait", "retrieval", "embedding", "qdrant_search", "rerank", "query_rewrite",
             "prompt_build", "generation", "delivery", "feedback"} <= set(by_name)
     root = by_name["rag_answer_job"]
-    assert root["inputs"] == {"question": QUESTION} and root["outputs"]["answer"] == ANSWER
+    assert root["inputs"] == {"question": QUESTION} and root["outputs"]["final_answer"] == ANSWER
     retrieval = by_name["retrieval"]
     assert retrieval["inputs"] == {"query": "iron deficiency anaemia causes children"}
     documents = retrieval["outputs"]["documents"]
@@ -275,7 +278,7 @@ def test_a_delivered_answer_reaches_a_fake_langsmith_client_as_one_full_run_tree
     assert by_name["query_rewrite"]["outputs"]["rewritten_query"] == "iron deficiency anaemia causes children"
     generation = by_name["generation"]
     assert generation["inputs"]["messages"] == PROMPT
-    assert generation["outputs"]["choices"][0]["message"]["content"] == ANSWER
+    assert generation["outputs"]["choices"][0]["message"]["content"] == RAW_COMPLETION
     assert generation["outputs"]["usage_metadata"] == {"input_tokens": 2_400, "output_tokens": 180, "total_tokens": 2_580}
     # M8.2: the request parameters captured in process reach LangSmith too.
     assert generation["extra"]["metadata"]["ls_max_tokens"] == 512
@@ -310,3 +313,61 @@ def test_identifiers_only_mode_is_the_loaders_include_text_false() -> None:
     source = inspect.getsource(jobs.run_native_dispatcher_from_environment)
     assert "include_text=trace_settings.mode == TRACE_FULL_TEXT_MODE" in source
     assert IDENTIFIERS_ONLY != FULL
+
+
+def test_in_process_trace_keeps_provider_completion_distinct_from_delivered_answer() -> None:
+    """Exercise the same model facts/export contract without a database or network."""
+    from scr.DB.schemas.raven_provenance import RavenMessageRef
+    from scr.trace_langsmith import build_verification_receipt
+
+    job_id, rewrite_id, answer_id = uuid4(), uuid4(), uuid4()
+    accepted = datetime(2026, 10, 12, 9, 0, tzinfo=UTC)
+    record = JobTraceRecord(
+        job_id=job_id, kind="answer", state="delivered", owner_user_id=OWNER,
+        site="synthetic.test", channel_id="trace-channel", question_message_id="trace-question",
+        source_revision=1, question_text=QUESTION, answer_text=ANSWER,
+        accepted_at=accepted, completed_at=accepted + timedelta(seconds=6), answer_outcome="model",
+    )
+    native_ref = RavenMessageRef(
+        owner_user_id=OWNER, site=record.site, channel_id=record.channel_id,
+        message_id=record.question_message_id,
+    )
+
+    class Loader:
+        def load_job_trace(self, requested_id):
+            assert requested_id == job_id
+            return record
+
+    class FakeClient:
+        def __init__(self):
+            self.runs = []
+
+        def create_run(self, **kwargs):
+            self.runs.append(kwargs)
+
+    client = FakeClient()
+    sink = BoundedJobTraceSink(
+        loader=Loader(),
+        exporter=LangSmithTraceExporter(
+            LangSmithSettings(endpoint="https://api.smith.langchain.com", api_key="sentinel" * 4),
+            client_factory=lambda _settings: client,
+        ),
+        redactor=TraceRedactor(mode=FULL, pseudonym_key=b"k" * 32), capacity=4, max_age_seconds=60.0,
+    )
+    for fact in _run_facts(job_id, rewrite_id, answer_id, native_ref, record.source_revision):
+        sink.record_model_run(str(job_id), fact)
+    assert sink.submit_job_completed(job_id) is True
+    assert asyncio.run(sink.drain_once()) == 1 and sink.counters.exported == 1
+    by_name = {run["name"]: run for run in client.runs}
+    root, generation = by_name["rag_answer_job"], by_name["generation"]
+    assert root["inputs"] == {"question": QUESTION}
+    assert root["outputs"]["final_answer"] == ANSWER
+    assert generation["inputs"]["messages"] == PROMPT
+    assert generation["outputs"]["choices"][0]["message"]["content"] == RAW_COMPLETION
+    assert RAW_COMPLETION != ANSWER
+    assert OWNER not in repr(client.runs)
+    # This fixture has no claim/start/bind lifecycle or captured context. Exported
+    # text alone must not manufacture verification completeness.
+    receipt = build_verification_receipt(client.runs, mode=FULL)
+    assert receipt["completeness"]["complete"] is False
+    assert "lifecycle_incomplete" in receipt["completeness"]["reasons"]
