@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "raven-chat-bridge"
+name = "raven_chat_bridge"
 version = "0.1.0"
 description = "Scoped Frappe/Raven bridge for the standalone MedMo chat service"
 # Floor only, with no `<3.13` upper bound on purpose. This distribution is
@@ -16,7 +16,16 @@ description = "Scoped Frappe/Raven bridge for the standalone MedMo chat service"
 # image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
 # nothing installs.
 requires-python = ">=3.12"
-dependencies = []
+# Press builds this monorepo at /home/frappe/frappe-bench/apps/raven_chat_bridge.
+# The local-file dependency is intentionally limited to that deployment layout;
+# isolated bootstrap continues to install the nested app and scr/shared separately.
+dependencies = [
+  "websockets>=10,<17",
+  "http-message-signatures>=2.0.1,<3.0",
+  "requests>=2.31,<3.0",
+  "redis>=5,<8",
+  "raven-service-auth @ file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/raven_service_auth-0.1.1-py3-none-any.whl#sha256=751ac4591b86cc883394c0ced96d7070d23fb82c2bf9a88308cfb941f801b64b",
+]
 
 [tool.bench]
 app_name = "raven_chat_bridge"
@@ -30,7 +39,7 @@ include-package-data = true
 where = ["infrastructure/frappe_raven_chat_bridge"]
 
 [tool.setuptools.package-data]
-raven_chat_bridge = ["modules.txt"]
+raven_chat_bridge = ["modules.txt", "patches.txt"]
 
 # ---------------------------------------------------------------------------
 # P1 modular-monolith enforcement. Tool configuration only.
