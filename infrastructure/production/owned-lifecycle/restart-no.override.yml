@@ -1,0 +1,14 @@
+# Must be LAST, after all existing approved overrides (including trace receipts).
+services:
+  api: {restart: "no"}
+  dispatcher: {restart: "no"}
+  library-worker: {restart: "no"}
+  gateway: {restart: "no"}
+  mariadb-rag: {restart: "no"}
+  redis: {restart: "no"}
+  auth-replay: {restart: "no"}
+  qdrant: {restart: "no"}
+  keys-init: {restart: "no"}
+  originals-init: {restart: "no"}
+  qdrant-init: {restart: "no"}
+  migrate: {restart: "no"}
