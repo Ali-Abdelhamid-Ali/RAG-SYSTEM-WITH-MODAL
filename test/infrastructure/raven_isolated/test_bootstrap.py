@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -190,7 +191,7 @@ def test_service_auth_source_copy_excludes_regenerated_packaging_artifacts(tmp_p
     copy_pipeline = "tar --exclude" + copy_pipeline
     assert copy_pipeline.count("tar ") == 2
 
-    source = tmp_path / "source"
+    source = tmp_path / "source with space's"
     (source / "build/lib/raven_service_auth").mkdir(parents=True)
     (source / "raven_service_auth.egg-info").mkdir(parents=True)
     (source / "__pycache__").mkdir(parents=True)
@@ -201,11 +202,11 @@ def test_service_auth_source_copy_excludes_regenerated_packaging_artifacts(tmp_p
     (source / "raven_service_auth.egg-info/PKG-INFO").write_text("Name: raven-service-auth\n")
     (source / "__pycache__/service_auth.cpython-312.pyc").write_bytes(b"\x00")
     (source / "service_auth.pyc").write_bytes(b"\x00")
-    dest = tmp_path / "dest"
+    dest = tmp_path / "destination with space's"
     dest.mkdir()
 
-    script = copy_pipeline.replace("/workspace/raven-service-auth", str(source))
-    script = script.replace('"$auth_package_dir"', f'"{dest}"')
+    script = copy_pipeline.replace("/workspace/raven-service-auth", shlex.quote(str(source)))
+    script = script.replace('"$auth_package_dir"', shlex.quote(str(dest)))
     result = subprocess.run(
         ["bash", "-c", "set -Eeuo pipefail\n" + script],
         capture_output=True,
