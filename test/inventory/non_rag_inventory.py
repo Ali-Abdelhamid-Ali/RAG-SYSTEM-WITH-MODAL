@@ -1936,6 +1936,19 @@ AUTHORED_BEHAVIOR_TESTS["infrastructure/frappe_raven_chat_bridge/raven_chat_brid
     "test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_transport_tls.py::test_spaces_apostrophe_valid_bundle",
 )
 
+# The synthetic provisioning fixture runs the real main path with only root
+# identity/chown mocked. These tests inspect its actual certificate, ACL and
+# file-mode outputs; they do not claim a server deployment or error-path proof
+# for the OpenSSL wrapper.
+AUTHORED_BEHAVIOR_TESTS["tools/production/provision_owned_replay_tls.py:main"] = (
+    "test/tools/production/test_provision_owned_replay_tls.py::test_real_certificate_chain_san_and_wrong_ca_ip_refused",
+    "test/tools/production/test_provision_owned_replay_tls.py::test_private_material_not_mounted_and_modes_acl_tls_settings",
+    "test/tools/production/test_provision_owned_replay_tls.py::test_provisioning_refuses_overwrite_existing_secret_root",
+)
+AUTHORED_BEHAVIOR_TESTS["tools/production/provision_owned_replay_tls.py:write_private"] = (
+    "test/tools/production/test_provision_owned_replay_tls.py::test_private_material_not_mounted_and_modes_acl_tls_settings",
+)
+
 # Static constructor-call discovery intentionally cannot see ORM defaults,
 # row transitions, or assignment-based writers.  These narrow notes prevent a
 # blank scanner result from being misreported as an unwired column.
