@@ -33,6 +33,7 @@ dispatcher composes a trace sink -- so its client keeps the null recorder.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import partial
 import os
 from typing import Any
 
@@ -48,6 +49,7 @@ from scr.DB.database import create_session_factory
 from scr.integrations.chat_api import install_chat_api_routes
 from scr.integrations.chat_metadata_api import install_chat_metadata_routes
 from scr.integrations.frappe_native_reader import NativeRavenRuntimePorts, build_native_raven_runtime_ports
+from scr.integrations.library_browser import BrowserLibraryService
 from scr.integrations.model_gateway_readiness import (
     ModelGatewayReadiness,
     ModelGatewayWarmer,
@@ -64,6 +66,7 @@ from scr.integrations.raven_chat_service import (
     RedisLeaseManager,
     ServiceConfigurationError,
     raven_router,
+    accept_native_job,
 )
 from scr.integrations.raven_job_service import (
     RavenJobRuntimeSettings,
@@ -442,6 +445,8 @@ def install_native_raven_job_lifecycle(app: Any) -> NativeRavenRuntimePorts:
     # (503 ``native_read_not_configured``) -- there is no projection to read.
     app.state.raven_native_read_enabled = True
     app.state.raven_native_runtime_ports = ports
+    app.state.raven_native_accept_job = partial(accept_native_job, fresh_library_identity=True)
+    app.state.browser_library_factory = BrowserLibraryService
     return ports
 
 

@@ -1,0 +1,26 @@
+{
+  "provenance": [
+    {
+      "path": "scr/trace_export.py",
+      "sha256": "0e99bed2fbabe1d1e6ce5dfe0adb9d2551da6245f510c43c92282c1b74d08a12"
+    },
+    {
+      "path": "scr/trace_langsmith.py",
+      "sha256": "ebfb7c4e1e8caa60362f8b1e6fb23b1cbc82a380431cb3624c4328cc94239675"
+    }
+  ],
+  "cases": [
+    {
+      "job_id": "d0883144-908b-4536-b41a-6625631aef3b",
+      "traceparent": null,
+      "accepted_at": "2026-10-16T02:03:04.987654+00:00",
+      "root_run_id": "01a14272-d79b-7078-b9d1-0b98e0b138aa"
+    },
+    {
+      "job_id": "d0883144-908b-4536-b41a-6625631aef3b",
+      "traceparent": "00-1234567890abcdef1234567890abcdef-1234567890abcdef-01",
+      "accepted_at": "2026-10-16T02:03:04.987654+00:00",
+      "root_run_id": "01a14272-d79b-7f7a-953b-2e88d1113602"
+    }
+  ]
+}

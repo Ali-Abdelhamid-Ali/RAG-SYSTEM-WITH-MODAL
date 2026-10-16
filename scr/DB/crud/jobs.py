@@ -20,6 +20,7 @@ from ..models.base import normalize_utc, utc_now
 from ..models.rag_chat_job import RagChatJob
 from ..models.user_memory_fact import UserMemoryFact
 from scr.DB.schemas.course_selection import CourseSelectionState
+from scr.stores.library.answer_contract import is_canonical_cited_literal_refusal
 from ..schemas.native_library import NativeAnswerDecision, NativeLibrarySelection, outside_sources_declared
 from ..validation import (
     MAX_TEXT_BYTES,
@@ -516,7 +517,12 @@ class RagChatJobRepository:
         # ``outside_sources`` answer that does not open with exactly one fixed
         # declaration and the separator is refused here too, so the worker's
         # rule is never the only guard.
-        if answer_decision.outcome == "outside_sources" and not outside_sources_declared(content):
+        if (answer_decision.outcome == "outside_sources" and not outside_sources_declared(content)
+                and not is_canonical_cited_literal_refusal(
+                    content, prompt_version=answer_decision.prompt_version,
+                    outcome=answer_decision.outcome, source_count=answer_decision.source_count,
+                    valid_citation_count=answer_decision.valid_citation_count,
+                    cited_sentence_count=answer_decision.cited_sentence_count)):
             raise ValueError("outside-sources native answer must open with its declaration")
         job = self._active_lease(job_id=job_id, lease_fence=lease_fence, state="generating", now=utc_now())
         if (

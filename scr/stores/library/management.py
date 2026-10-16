@@ -45,6 +45,7 @@ class LibrarySearchCandidate:
     # policy.  Search backends must reject an unknown value instead of mapping
     # a route parameter to a collection.
     index_profile: IndexProfile = "dense-v1"
+    chapter_title: str | None = None
 
 
 #: The bounds of one ``NativeLibrarySelection`` (``scr/DB/schemas/native_library.py``
@@ -354,6 +355,7 @@ class LibraryManagementService:
         private_resource_ids: tuple[UUID, ...] | list[UUID],
         images=(),
         public_resource_ids: tuple[UUID, ...] | list[UUID] = (),
+        lesson_refs: tuple[str, ...] | list[str] = (),
     ) -> NativeLibrarySelection:
         """Resolve bridge IDs into a durable, actor-authorized source snapshot.
 
@@ -371,6 +373,8 @@ class LibraryManagementService:
             if not actor.permits_course(course_ref):
                 raise LibraryAccessDenied("selected library course is unavailable")
             aliases = tuple(chapter_refs)
+            lessons = _authorized_lesson_aliases(session, actor=actor, course_ref=course_ref,
+                lesson_refs=tuple(lesson_refs), chapter_refs=aliases)
             resource_ids = tuple(private_resource_ids)
             if aliases:
                 chapters = list(session.scalars(
@@ -403,10 +407,11 @@ class LibraryManagementService:
                 ))
                 if retrievable != set(books):
                     raise LibraryAccessDenied("selected library book is unavailable")
+            if books or lessons:
                 return NativeLibrarySelection.from_course_selections(
                     course_selections=(NativeLibraryCourseSelection.from_values(
                         course_ref=course_ref, chapter_refs=aliases,
-                        private_resource_ids=resource_ids, public_resource_ids=books,
+                        private_resource_ids=resource_ids, public_resource_ids=books, lesson_refs=tuple(lessons),
                     ),),
                     images=images,
                 )
@@ -429,7 +434,7 @@ class LibraryManagementService:
             # actor grant, catalog chapters, private ownership, and activity
             # of each private version independently.
             single = self.validate_native_raven_selection(
-                actor=actor, course_ref=entry.course_ref, chapter_refs=entry.chapter_refs,
+                actor=actor, course_ref=entry.course_ref, chapter_refs=entry.chapter_refs, lesson_refs=entry.lesson_refs,
                 private_resource_ids=tuple(UUID(value) for value in entry.private_resource_ids),
                 public_resource_ids=tuple(UUID(value) for value in entry.public_resource_ids),
             )
@@ -573,6 +578,28 @@ class LibraryManagementService:
         return self._read(read)
 
     def acquire_search_candidates(
+        self, *, actor: LibraryActor, course_ref: str, holder: str,
+        chapter_refs: frozenset[str], private_resource_ids: frozenset[UUID],
+        lease_seconds: int = 180, public_resource_ids: frozenset[UUID] = frozenset(),
+        lesson_refs: frozenset[str] = frozenset(),
+    ) -> list[LibrarySearchCandidate]:
+        """Acquire authoritative search leases, revalidating every selected resource."""
+        return self._search_candidates(actor=actor, course_ref=course_ref, holder=holder,
+            chapter_refs=chapter_refs, private_resource_ids=private_resource_ids,
+            lease_seconds=lease_seconds, public_resource_ids=public_resource_ids, lesson_refs=lesson_refs)
+
+    def has_search_candidates(
+        self, *, actor: LibraryActor, course_ref: str, chapter_refs: frozenset[str],
+        private_resource_ids: frozenset[UUID], public_resource_ids: frozenset[UUID] = frozenset(),
+        lesson_refs: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Metadata observation only, never a grant or substitute for search leases."""
+        return bool(self._search_candidates(actor=actor, course_ref=course_ref,
+            chapter_refs=chapter_refs, private_resource_ids=private_resource_ids,
+            public_resource_ids=public_resource_ids, lesson_refs=lesson_refs,
+            holder="metadata-preflight", inspect_only=True))
+
+    def _search_candidates(
         self,
         *,
         actor: LibraryActor,
@@ -581,8 +608,10 @@ class LibraryManagementService:
         chapter_refs: frozenset[str],
         private_resource_ids: frozenset[UUID],
         lease_seconds: int = 180,
+        inspect_only: bool = False,
         public_resource_ids: frozenset[UUID] = frozenset(),
-    ) -> list[LibrarySearchCandidate]:
+        lesson_refs: frozenset[str] = frozenset(),
+    ) -> list[LibrarySearchCandidate] | bool:
         """Return only active, actor-readable candidates under short leases.
 
         The caller may pass these opaque identifiers to the worker-side vector
@@ -593,7 +622,9 @@ class LibraryManagementService:
         like a chosen private resource.
         """
 
-        def write(repository: LibraryRepository, session: Session) -> list[LibrarySearchCandidate]:
+        def write(repository: LibraryRepository, session: Session) -> list[LibrarySearchCandidate] | bool:
+            lesson_parents = _authorized_lesson_aliases(session, actor=actor, course_ref=course_ref,
+                lesson_refs=tuple(lesson_refs), chapter_refs=tuple(chapter_refs))
             # A selected opaque alias/UUID must be usable by this actor and
             # course.  Silently skipping a bad selection would make a search
             # fall back to unrelated material, while a distinct 404 would
@@ -630,7 +661,7 @@ class LibraryManagementService:
                 ):
                     raise LibraryAccessDenied("selected library book is unavailable")
 
-            if not chapter_refs and not private_resource_ids and not public_resource_ids:
+            if not chapter_refs and not lesson_refs and not private_resource_ids and not public_resource_ids:
                 return []
             public_filter = and_(
                 RagLibraryResource.scope == "public",
@@ -646,8 +677,16 @@ class LibraryManagementService:
                 RagLibraryResource.publication_state == "published",
                 RagLibraryResource.id.in_(tuple(public_resource_ids)),
             )
+            lesson_filter = and_(
+                RagLibraryResource.scope == "public",
+                RagLibraryResource.publication_state == "published",
+                or_(*(and_(RagLibraryResource.lesson_ref == alias,
+                    RagLibraryResource.chapter_ref == parent)
+                    for alias, parent in lesson_parents.items())),
+            )
             selected_filters = [filter_ for filter_, selected in (
-                (public_filter, chapter_refs), (private_filter, private_resource_ids),
+                (public_filter, chapter_refs if not lesson_refs else ()), (private_filter, private_resource_ids),
+                (lesson_filter, lesson_refs),
                 (book_filter, public_resource_ids),
             ) if selected]
             statement = (
@@ -660,6 +699,7 @@ class LibraryManagementService:
             if len(resources) > 100:
                 raise LibraryConflict("library search selection is too large")
             candidates: list[LibrarySearchCandidate] = []
+            available = False
             for resource in resources:
                 if resource.active_version_id is None:
                     # Explicit selection of an inactive private source cannot
@@ -669,7 +709,17 @@ class LibraryManagementService:
                     if resource.id in public_resource_ids:
                         raise LibraryConflict("selected library book has no active version")
                     continue
+                if inspect_only:
+                    repository.get_resource_metadata(actor=actor, resource_id=resource.id)
+                    version_state = session.scalar(select(RagLibraryVersion.state).where(
+                        RagLibraryVersion.id == resource.active_version_id,
+                        RagLibraryVersion.resource_id == resource.id))
+                    if version_state != "active":
+                        raise LibraryConflict("search requires the active version")
+                    available = True
+                    continue
                 version = repository.get_active_version(actor=actor, resource_id=resource.id)
+                available = True
                 lease = repository.acquire_search_lease(
                     actor=actor,
                     resource_id=resource.id,
@@ -684,13 +734,17 @@ class LibraryManagementService:
                         course_ref=resource.course_ref,
                         chapter_ref=resource.chapter_ref,
                         scope=resource.scope,
+                        chapter_title=session.scalar(select(RagLibraryNode.title).where(
+                            RagLibraryNode.local_alias == resource.chapter_ref,
+                            RagLibraryNode.course_ref == course_ref, RagLibraryNode.kind == "chapter",
+                        )),
                         index_profile=version.index_profile,
                         lease=lease,
                     )
                 )
-            return candidates
+            return available if inspect_only else candidates
 
-        return self._write(write)
+        return self._read(write) if inspect_only else self._write(write)
 
     def release_search_candidate(self, *, lease_id: UUID, holder: str) -> None:
         self._write(lambda repository, _session: repository.release_search_lease(
@@ -949,3 +1003,28 @@ def _parent_first_nodes(nodes) -> list[RagLibraryNode]:
     for node in sorted(indexed.values(), key=lambda value: (value.kind, value.title, str(value.id))):
         emit(node)
     return result
+
+
+def _authorized_lesson_aliases(session, *, actor, course_ref, lesson_refs, chapter_refs=()):
+    """Resolve imported catalog aliases and their parent, never raw LMS IDs."""
+    if not actor.permits_course(course_ref):
+        raise LibraryAccessDenied("selected library course is unavailable")
+    aliases = tuple(lesson_refs)
+    if len(aliases) > 50 or len(set(aliases)) != len(aliases):
+        raise LibraryAccessDenied("selected library lesson is unavailable")
+    if not aliases:
+        return {}
+    lessons = list(session.scalars(select(RagLibraryNode).where(
+        RagLibraryNode.local_alias.in_(aliases), RagLibraryNode.kind == "lesson",
+        RagLibraryNode.course_ref == course_ref,
+    )))
+    if {node.local_alias for node in lessons} != set(aliases):
+        raise LibraryAccessDenied("selected library lesson is unavailable")
+    parents = {node.id: node for node in session.scalars(select(RagLibraryNode).where(
+        RagLibraryNode.id.in_(tuple(node.parent_id for node in lessons)),
+        RagLibraryNode.kind == "chapter", RagLibraryNode.course_ref == course_ref,
+    ))}
+    if any(node.parent_id not in parents or (chapter_refs and
+        parents[node.parent_id].local_alias not in chapter_refs) for node in lessons):
+        raise LibraryAccessDenied("selected library lesson is unavailable")
+    return {node.local_alias: parents[node.parent_id].local_alias for node in lessons}

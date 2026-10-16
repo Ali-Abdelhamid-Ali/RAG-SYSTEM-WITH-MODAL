@@ -24,6 +24,8 @@ live product write needs:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
 from hashlib import sha256
 
 from sqlalchemy import select
@@ -50,6 +52,9 @@ class DeliveredAnswer:
     question_message_id: str
     question_digest: str | None
     question: str | None
+    job_id: UUID | None = None
+    accepted_at: datetime | None = None
+    traceparent: str | None = None
 
 
 class AnswerReadModel:
@@ -57,6 +62,16 @@ class AnswerReadModel:
 
     def __init__(self, session: Session) -> None:
         self._session = session
+
+    def student_feedback_trace_owner(self, job_id: UUID) -> str:
+        """Metadata-only delivery port; never loads question or answer text."""
+        owner = self._session.scalar(select(RagChatJob.owner_user_id).where(
+            RagChatJob.id == job_id, RagChatJob.kind == "answer",
+            RagChatJob.chat_id.is_(None), RagChatJob.state == "delivered",
+        ))
+        if not isinstance(owner, str) or not owner:
+            raise DeliveredAnswerNotFound("feedback trace owner is unavailable")
+        return owner
 
     def require_delivered_answer(self, *, answer: RavenMessageRef, content: str) -> DeliveredAnswer:
         """Lock and verify the delivered native job that produced ``answer``.
@@ -87,4 +102,5 @@ class AnswerReadModel:
             question_message_id=job.question_message_id,
             question_digest=job.question_digest,
             question=job.question,
+            job_id=job.id, accepted_at=job.accepted_at, traceparent=job.traceparent,
         )

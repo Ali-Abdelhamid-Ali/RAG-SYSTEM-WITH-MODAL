@@ -1,0 +1,95 @@
+# Overlay only: combine with compose.vendor.yml; never use against another project.
+name: rag-fastapi-modal-20261016
+x-runtime: &runtime
+  image: ${LOCAL_APP_IMAGE:?immutable local dependency image required}
+  pull_policy: never
+  platform: linux/amd64
+  working_dir: /app
+  init: true
+  env_file:
+    - ${LOCAL_FIXTURE_DIR}/app-db.env
+    - ${LOCAL_FIXTURE_DIR}/app-runtime.env
+  environment:
+    PYTHON_DOTENV_DISABLED: "1"
+    LANGSMITH_TRACING: "false"
+    LANGSMITH_TRACING_V2: "false"
+    LANGCHAIN_TRACING: "false"
+    LANGCHAIN_TRACING_V2: "false"
+    RAG_TRACE_EXPORT_ENABLED: "false"
+  volumes:
+    - ${LOCAL_CODE_DIR:?absolute candidate worktree required}:/app:ro
+    - ${LOCAL_FIXTURE_DIR}/runtime-keys:/run/rag-local:ro
+    - library-originals:/var/lib/raven-library/originals
+    - ${LOCAL_FIXTURE_DIR}/runtime-reports:/var/lib/validation
+    - ${LOCAL_MODEL_ARTIFACTS:?absolute pinned tokenizer artifact directory required}:/run/model-artifacts:ro
+  networks: [local]
+services:
+  init-data:
+    image: ${LOCAL_APP_IMAGE}
+    pull_policy: never
+    platform: linux/amd64
+    user: "0:0"
+    network_mode: none
+    command: ["python", "-c", "import os; paths=('/originals','/receipts'); [(os.chown(p,10001,10001),os.chmod(p,0o700)) for p in paths]"]
+    volumes:
+      - library-originals:/originals
+      - fixture-callbacks:/receipts
+    profiles: [prepare]
+  migrate:
+    <<: *runtime
+    environment:
+      RAG_RUN_MODE: api
+      RAVEN_LEGACY_PROJECTION_RETIRE: "1"
+    command: ["alembic", "upgrade", "head"]
+    profiles: [prepare]
+  provision-qdrant:
+    <<: *runtime
+    command: ["python", "-m", "scr.stores.library.worker", "--provision-qdrant"]
+    profiles: [prepare]
+  api:
+    <<: *runtime
+    environment:
+      RAG_RUN_MODE: api
+    command: ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers", "--no-access-log"]
+    ports: ["127.0.0.1:18400:8000"]
+  dispatcher:
+    <<: *runtime
+    environment:
+      RAG_RUN_MODE: job-dispatcher
+    command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+  library-worker:
+    <<: *runtime
+    environment:
+      RAG_RUN_MODE: library-worker
+    command: ["python", "-m", "scr.integrations.lms_sync_app"]
+  gateway:
+    image: ${LOCAL_GATEWAY_IMAGE:?immutable local gateway dependency image required}
+    pull_policy: never
+    platform: linux/amd64
+    init: true
+    working_dir: /app
+    command: ["uvicorn", "gateway.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-access-log"]
+    env_file:
+      - ${LOCAL_FIXTURE_DIR}/gateway-runtime.env
+      - ${LOCAL_FIXTURE_DIR}/modal-endpoints.runtime.env
+      - ${LOCAL_FIXTURE_DIR}/modal-proxy.runtime.env
+    volumes:
+      - ${LOCAL_CODE_DIR}/scr/gpu_modal/gateway:/app/gateway:ro
+      - ${LOCAL_CODE_DIR}/scr/shared:/app/scr/shared:ro
+      - ${LOCAL_FIXTURE_DIR}/runtime-keys:/run/rag-local:ro
+    networks: [local]
+  bridge-fixture:
+    <<: *runtime
+    command: ["uvicorn", "tools.fastapi_modal_validation.bridge_fixture:create_app", "--factory", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-access-log"]
+    env_file: ["${LOCAL_FIXTURE_DIR}/bridge-runtime.env"]
+    volumes:
+      - ${LOCAL_CODE_DIR}:/app:ro
+      - ${LOCAL_FIXTURE_DIR}/runtime-keys:/run/rag-local:ro
+      - ${LOCAL_VALIDATION_BUNDLE:?absolute synthetic validation bundle required}:/run/validation/fixture:ro
+      - fixture-callbacks:/var/lib/validation
+    networks:
+      local:
+        aliases: [raven-bridge]
+volumes:
+  library-originals:
+  fixture-callbacks:

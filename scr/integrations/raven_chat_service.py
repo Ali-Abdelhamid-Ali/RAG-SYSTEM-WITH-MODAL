@@ -2065,8 +2065,21 @@ async def mounted_raven_job(
 ) -> RavenJobAccepted:
     """Durably acknowledge an already-authorized bridge event without inference."""
 
+    require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+    return await accept_native_job(payload, request)
+
+
+async def accept_native_job(payload: RavenJobRequest, request: Request, *, fresh_library_identity: bool = False, selection_cleared: bool = False) -> RavenJobAccepted:
+    """Shared application acceptance after the caller authenticates its own boundary.
+
+    The caller supplies server-derived identity and trusted native envelope only.
+    This use case independently resolves and compares current native evidence;
+    it neither authenticates browser tokens nor fabricates service principals.
+    """
     try:
-        require_claims(principal, owner_user_id=payload.owner_user_id, channel_id=payload.channel_id)
+        payload = RavenJobRequest.model_validate(payload)
+        if type(selection_cleared) is not bool or (selection_cleared and payload.library_selection is not None):
+            raise ValueError("invalid native selection clear")
         lifecycle = getattr(request.app.state, "raven_native_job_lifecycle", None)
         if lifecycle is None:
             # Native acceptance must be explicitly composed with a
@@ -2102,6 +2115,7 @@ async def mounted_raven_job(
         ):
             raise HTTPException(status_code=409, detail="native_source_conflict")
         library_selection = None
+        selection_options = {"fresh_identity": True} if fresh_library_identity else {}
         assistant_turn = False
         image_needs_course = False
 
@@ -2127,7 +2141,7 @@ async def mounted_raven_job(
                 raise HTTPException(status_code=409, detail="native_image_source_conflict")
             return (image_reference,)
 
-        if payload.library_selection is None:
+        if payload.library_selection is None and not selection_cleared:
             # M13 T15: the no-patch bridge sends no selection; the student
             # chose courses with chat commands instead.  A command is answered
             # by the dispatcher itself (no selection, binding untouched).  A
@@ -2169,39 +2183,43 @@ async def mounted_raven_job(
                 # question answers from exactly those books.
                 library_selection = await resolve_saved_book_selection(
                     request, owner_user_id=source.owner_user_id,
-                    book_refs=saved.books, images=await selected_images(),
+                    book_refs=saved.books, images=await selected_images(), **selection_options,
                 )
                 assistant_turn = library_selection is None
             elif saved is not None and saved.selected:
                 library_selection = await resolve_saved_course_selection(
                     request, owner_user_id=source.owner_user_id,
-                    course_keys=saved.selected, images=await selected_images(),
+                    course_keys=saved.selected, images=await selected_images(), **selection_options,
                 )
                 assistant_turn = library_selection is None
             elif payload.image_attachment_id is not None:
                 assistant_turn = True
                 image_needs_course = True
-        else:
+        elif payload.library_selection is not None:
             images = await selected_images()
             selection_request = payload.library_selection
             if selection_request.courses:
                 from scr.DB.schemas.native_library import NativeLibraryCourseSelection
                 course_selections = tuple(NativeLibraryCourseSelection.from_values(
-                    course_ref=item.course_ref, chapter_refs=item.chapter_refs,
+                    course_ref=item.course_ref, chapter_refs=item.chapter_refs, lesson_refs=item.lesson_refs,
                     private_resource_ids=item.private_resource_ids,
                 ) for item in selection_request.courses)
                 library_selection = await resolve_native_library_selection(
                     request, owner_user_id=source.owner_user_id,
-                    course_selections=course_selections, images=images,
+                    course_selections=course_selections, images=images, **selection_options,
                 )
             else:
                 library_selection = await resolve_native_library_selection(
                     request, owner_user_id=source.owner_user_id,
                     course_ref=selection_request.course_ref,
                     chapter_refs=selection_request.chapter_refs,
+                    lesson_refs=selection_request.lesson_refs,
                     private_resource_ids=selection_request.private_resource_ids,
-                    images=images,
+                    images=images, **selection_options,
                 )
+        elif payload.image_attachment_id is not None:
+            assistant_turn = True
+            image_needs_course = True
         if image_needs_course:
             accepted = await lifecycle.accept_verified_source(source, assistant_turn=True, image_needs_course=True)
         elif assistant_turn:

@@ -62,8 +62,8 @@ class _Inspector:
         self._present_legacy_table = present_legacy_table
 
     def has_table(self, table: str) -> bool:
-        if table == "tabUser":
-            return True
+        if table.startswith("tab"):
+            raise AssertionError("ERP metadata inspection is forbidden for the owned schema")
         return table == self._present_legacy_table
 
     def get_columns(self, table: str):
@@ -237,6 +237,6 @@ def test_native_postflight_reads_only_the_guarded_disposable_native_head(
     # The fixture upgrades to ``head``, which is now
     # ``20261016_drop_trace_tables`` (M8.2).  The verifier accepts only
     # revisions in its compatible set, which is the required head alone.
-    assert "revision=20261019_library_lms_sync_job" in output
-    assert module.COMPATIBLE_REVISIONS == frozenset({"20261019_library_lms_sync_job"})
+    assert "revision=20261020_student_feedback_events" in output
+    assert module.COMPATIBLE_REVISIONS == frozenset({"20261020_student_feedback_events"})
     assert "table=rag_chat_jobs columns_ok=" in output

@@ -42,7 +42,7 @@ disappeared with no record and no code anyone could point to.  Replacing it
 with an equally invisible orphan-row condition would be worse, so the
 replacement is explicit and testable:
 
-``IDENTITY_COLUMNS`` is the registry of every column that stores an identity,
+``ACTIVE_IDENTITY_COLUMNS`` is the registry of every active identity column,
 and ``purge_retired_identity`` is the one mechanism that acts on a retirement.
 It reproduces, in our own database and under our own control, exactly the three
 rules the foreign keys used to encode:
@@ -97,7 +97,7 @@ from .external_user import external_user_table, is_external_erp_table
 
 HISTORICAL_OWNED_TABLES = frozenset({
     "chats", "messages", "rag_chat_jobs", "user_memory_facts", "model_runs", "chat_events",
-    "message_feedback", "retrieval_results", "training_examples",
+    "message_feedback", "retrieval_results", "training_examples", "rag_student_feedback_events", "rag_student_feedback_gate",
 })
 
 # Historical revisions must retain authority to create and then retire the
@@ -116,7 +116,11 @@ LIBRARY_OWNED_TABLES = frozenset({
     "rag_library_nodes", "rag_library_resources", "rag_library_versions",
     "rag_library_jobs", "rag_library_search_leases",
 })
-ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES
+BROWSER_AUTH_OWNED_TABLES = frozenset({
+    "rag_browser_auth_transactions", "rag_browser_auth_identities", "rag_browser_auth_families",
+    "rag_browser_auth_refresh", "rag_browser_auth_access", "rag_browser_auth_gate",
+})
+ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES
 # Compatibility name for historical tests and handwritten revisions.  It must
 # not be used as the active autogenerate filter.
 OWNED_TABLES = HISTORICAL_OWNED_TABLES
@@ -162,6 +166,15 @@ IDENTITY_COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 
+# Frozen input of applied migration 20261014: adding later tables here would
+# make a clean migration reflect tables that do not exist at that revision.
+BROWSER_AUTH_IDENTITY_COLUMNS = (
+    ("rag_browser_auth_families", "owner_user_id", PURGE_ROW),
+    ("rag_browser_auth_identities", "owner_user_id", PURGE_ROW),
+)
+ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS
+
+
 def purge_retired_identity(connection, user_id: str) -> dict[str, int]:
     """Apply this package's retention rules for one retired identity.
 
@@ -179,7 +192,7 @@ def purge_retired_identity(connection, user_id: str) -> dict[str, int]:
         raise ValueError("a retired identity must be a non-empty identifier")
 
     report: dict[str, int] = {}
-    for table, column, rule in IDENTITY_COLUMNS:
+    for table, column, rule in ACTIVE_IDENTITY_COLUMNS:
         if table not in ACTIVE_OWNED_TABLES:
             raise RuntimeError(f"RAG migrations do not own table {table!r}")
         if rule == RETAIN_ROW:
@@ -209,7 +222,7 @@ def owned_table_name(name: str) -> str:
     helper for every table operation they own.
     """
 
-    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | RETIRED_TRACE_TABLES:
+    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RETIRED_TRACE_TABLES:
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name
 
@@ -446,7 +459,7 @@ def drop_column_reclaiming_row_size(bind, table: str, column: str) -> None:
 # FK target and is not part of ``active_metadata``.
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
-    "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "LIBRARY_OWNED_TABLES",
+    "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "ACTIVE_IDENTITY_COLUMNS", "BROWSER_AUTH_OWNED_TABLES", "LIBRARY_OWNED_TABLES",
     "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",

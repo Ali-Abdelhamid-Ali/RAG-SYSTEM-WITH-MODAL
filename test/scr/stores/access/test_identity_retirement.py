@@ -21,7 +21,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from scr.DB.migration import CLEAR_REFERENCE, IDENTITY_COLUMNS, PURGE_ROW, RETAIN_ROW
+from scr.DB.alembic_ownership import CLEAR_REFERENCE, ACTIVE_IDENTITY_COLUMNS as IDENTITY_COLUMNS, PURGE_ROW, RETAIN_ROW
 from scr.observability import configure_safe_namespace_logging
 from scr.shared.service_auth import ServiceAuthSettings
 from scr.stores.access.identity_retirement import (

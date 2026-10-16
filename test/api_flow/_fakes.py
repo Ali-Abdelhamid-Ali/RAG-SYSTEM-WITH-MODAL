@@ -645,7 +645,21 @@ class FakeGateway:
         if self.script.mode == "fixed" and self.script.fixed_text is not None:
             text = self.script.fixed_text
         else:
-            text = f"Synthetic answer about: {question[-120:]}"
+            # A grounded fake quotes the actual sent excerpt, never the question.
+            # Otherwise identifiers in a question become unsupported document facts.
+            excerpts = []
+            for message in messages:
+                content = message.get("content")
+                if not isinstance(content, str):
+                    continue
+                for block in re.findall(r"<source_data_json>\n(.*?)\n</source_data_json>", content, re.S):
+                    header, _, encoded = block.partition("\n")
+                    match = re.match(r"\[(S[1-9][0-9]*)\]", header)
+                    if match:
+                        excerpts.append((match.group(1), json.loads(encoded)))
+            chosen_for_text = self.script.chosen_labels(labels)
+            text = next((excerpt for label, excerpt in excerpts if label in chosen_for_text),
+                        "The selected sources do not establish an answer.")
         chosen = self.script.chosen_labels(labels)
         markers = "".join(f"[{label}]" for label in chosen)
         if self.script.inline is not None and chosen:

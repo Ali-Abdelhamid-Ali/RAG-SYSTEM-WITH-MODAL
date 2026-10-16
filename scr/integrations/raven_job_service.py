@@ -10,7 +10,7 @@ from __future__ import annotations
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
 
 import asyncio
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, suppress, AsyncExitStack
 from dataclasses import dataclass, replace as _dataclass_replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -135,7 +135,11 @@ from scr.stores.library.answer_contract import (
     AnswerContractError,
     StructuredAnswerTextStreamDecoder,
     parse_structured_answer,
+    canonicalize_validated_citation_markers,
     structured_answer_json_schema,
+)
+from scr.stores.library.literal_grounding import (
+    validate_cited_literals, insufficient_literal_response,
 )
 from scr.DB.crud.jobs import (
     ASSISTANT_TURN_IMAGE_REASON,
@@ -245,6 +249,8 @@ def _structured_answer_instruction(*, allow_visual_observation: bool = False, ha
         f"kind is {kinds}. text is the user-visible response. "
         f"citations is a unique array of provided source labels; {citation_rule}. "
         f"{inline_marker_rule}"
+        "Never invent a document-specific value, revision or quoted identifier: it must be in the cited excerpt. "
+        "If absent, state that the excerpts do not establish it; neither the question nor history supplies document facts. "
         f"{general_knowledge_rule}"
         "Do not include tokens, timing, model, run, retrieval, source text, or any other metadata."
     )
@@ -1259,6 +1265,27 @@ class NativeRavenJobGenerationHandler:
                     raise LibraryRetrievalUnavailable("native image binding is unavailable")
                 if self._library_context_assembler is None:
                     raise LibraryRetrievalUnavailable("library retrieval is not composed")
+                # Selected work proves current authority/availability before readiness.
+                # Empty selection reaches the existing fenced no-context branch below.
+                available = True if self._preview_dispatcher is None else await anyio.to_thread.run_sync(partial(
+                    self._library_context_assembler.preflight,
+                    owner_user_id=job.owner_user_id, site=job.site, channel_id=job.channel_id,
+                    selection_json=selection_json,
+                    selection_digest=getattr(job, "rag_library_selection_digest", None),
+                    selection_version=getattr(job, "rag_library_selection_version", None)))
+                if image_reference is not None and self._preview_dispatcher is not None:
+                    # Re-prove image metadata before a cold wait can wake a model.
+                    # Bytes remain deferred until the existing pre-model read below.
+                    current_image = await anyio.to_thread.run_sync(partial(
+                        self._image_resolver.resolve_image_reference,
+                        access=access, channel_id=job.channel_id,
+                        question_message_id=source.message_id,
+                        question_source_revision=source.source_revision,
+                        attachment_id=image_reference.attachment_id))
+                    if current_image != image_reference:
+                        raise NativeRavenSourceStale("native image source changed")
+                if available and self._preview_dispatcher is not None and await self._preview_dispatcher._defer_for_cold_model(job):
+                    return
                 prior_messages = (native_memory_result.prior_messages if native_memory_result is not None
                     else tuple((item.role, item.content) for item in history))
                 query_rewriter = None
@@ -1324,7 +1351,7 @@ class NativeRavenJobGenerationHandler:
                     # temporary provider outage.
                     raise LibraryRetrievalUnavailable("native library context is invalid") from error
                 self._record_trace_retrieval_query(job, library_context)
-                if image_reference is not None:
+                if image_reference is not None and (available or library_context.general_prompt is not None):
                     # Resolve library authority first, then re-read the image
                     # immediately before the model boundary.  The bridge
                     # re-proves same owner/thread/batch and byte digest.
@@ -1337,7 +1364,8 @@ class NativeRavenJobGenerationHandler:
                 if (
                     library_context.no_context_answer is not None
                     and selected_image is None
-                    and getattr(library_context, "terminal_outcome", "no_context") == "clarification"
+                    and (getattr(library_context, "terminal_outcome", "no_context") == "clarification"
+                         or (not available and library_context.general_prompt is None))
                 ):
                     # The deterministic unresolved-reference route stays
                     # model-free: general knowledge cannot resolve a missing
@@ -1505,6 +1533,10 @@ class NativeRavenJobGenerationHandler:
                 if self._on_delta is not None
                 else None
             )
+            if library_context is not None and library_context.prompt is not None:
+                # Cited claims are not safe to show until the terminal literal
+                # evidence gate has run. Status events remain available.
+                callback = None
             first_delta_observed = False
             structured_stream_decoder = StructuredAnswerTextStreamDecoder() if structured_answer_enabled else None
 
@@ -1539,6 +1571,7 @@ class NativeRavenJobGenerationHandler:
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
             observation_kind: str | None = None
+            literal_grounding_rejected = False
             if structured_answer_enabled:
                 try:
                     if structured_stream_decoder is not None and callback is not None:
@@ -1669,6 +1702,20 @@ class NativeRavenJobGenerationHandler:
                 # labels stripped; structured: the declared labels the text
                 # marks inline), so it is exactly the set of labels the
                 # delivered answer cites.
+                if citation_valid_count:
+                    grounding = validate_cited_literals(answer, {
+                        item.label: item.text for item in library_context.prompt.sources
+                    })
+                    if not grounding.supported:
+                        # Do not salvage part of an unsupported claim, borrow
+                        # question/history evidence, or spend another model call.
+                        literal_grounding_rejected = True
+                        answer = insufficient_literal_response(library_context.prompt.language)
+                        displayed_cited_labels = citation_valid_labels = ()
+                        citation_valid_count = 0
+                    if not grounding.supported:
+                        log_metric("library_audit", audit_action=grounding.reason,
+                            job_id=str(job.id), run_id=str(run_id))
                 await self._record_native_library_retrieval(
                     job=job, source=source, run_id=run_id, sources=library_context.prompt.sources,
                     cited_labels=displayed_cited_labels,
@@ -1711,8 +1758,11 @@ class NativeRavenJobGenerationHandler:
                 # page or slide from the source metadata -- the model never
                 # writes a page number.  Part of the stored and delivered text;
                 # stripped again before it can be history.
+                display_answer = canonicalize_validated_citation_markers(
+                    answer, cited_labels=displayed_cited_labels,
+                ) if structured_answer_enabled else answer
                 answer = apply_cited_sources_block(
-                    answer, sources=library_context.prompt.sources, cited_labels=displayed_cited_labels,
+                    display_answer, sources=library_context.prompt.sources, cited_labels=displayed_cited_labels,
                 )
                 if len(answer.encode("utf-8")) > 60_000:
                     if delta_buffer is not None:
@@ -1723,7 +1773,8 @@ class NativeRavenJobGenerationHandler:
                     )
                     self._preview(job, "uncertain", state="uncertain")
                     return
-            if outside_sources:
+            if outside_sources and not literal_grounding_rejected:
+                answer = apply_cited_sources_block(answer, sources=(), cited_labels=())
                 if observation_kind is not None:
                     raise NativeRavenGenerationError("outside-sources answer cannot be a visual observation")
                 declared_prompt = library_context.prompt if library_context.prompt is not None else library_context.general_prompt
@@ -3206,7 +3257,9 @@ class RavenJobDispatcher:
             return
         # M13 T15: an assistant turn (marked at acceptance) never calls a
         # model, so it never waits for a cold one.  The wait itself is B4's.
-        if getattr(job, "answer_reason", None) not in ASSISTANT_TURN_REASONS and await self._defer_for_cold_model(job):
+        if (getattr(job, "rag_library_selection_json", None) is None
+                and getattr(job, "answer_reason", None) not in ASSISTANT_TURN_REASONS
+                and await self._defer_for_cold_model(job)):
             _stage_timing(job.id, "claim", claim_started, outcome="deferred")
             return
         if not await self._enter_owner(job.owner_user_id):
@@ -4360,6 +4413,7 @@ async def run_dispatcher_from_environment(
     *,
     trace_loader_factory: Callable[..., Any] | None = None,
     trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
+    feedback_maintenance: Callable[..., Any] | None = None,
 ) -> None:
     """Process entrypoint for the durable worker; it is never mounted in FastAPI.
 
@@ -4391,6 +4445,7 @@ async def run_dispatcher_from_environment(
     require_native_persistence_mode()
     await run_native_dispatcher_from_environment(
         trace_loader_factory=trace_loader_factory, trace_exporter_factory=trace_exporter_factory,
+        feedback_maintenance=feedback_maintenance,
     )
 
 
@@ -4398,6 +4453,7 @@ async def run_native_dispatcher_from_environment(
     *,
     trace_loader_factory: Callable[..., Any] | None = None,
     trace_exporter_factory: Callable[[TraceExportSettings], Any] | None = None,
+    feedback_maintenance: Callable[..., Any] | None = None,
 ) -> None:
     """Run only native Raven jobs with the callback-token evidence reader.
 
@@ -4531,7 +4587,9 @@ async def run_native_dispatcher_from_environment(
             # student's selectable courses; absent without a library runtime.
             course_catalog=getattr(library_context_assembler, "course_catalog", None),
         )
-        async with running_job_trace_sink(trace_sink):
+        async with running_job_trace_sink(trace_sink), AsyncExitStack() as maintenance:
+            if feedback_maintenance is not None:
+                await maintenance.enter_async_context(feedback_maintenance(session_factory, trace_settings, trace_exporter))
             await dispatcher.run_forever()
     finally:
         if model_readiness is not None:
@@ -4643,7 +4701,10 @@ class _NativeLibraryActorResolver:
         from scr.integrations.library_access import LibraryIdentityDenied, LibraryIdentityUnavailable
 
         try:
-            actor = self._identity_resolver.resolve(owner_user_id=owner_user_id)
+            resolve = getattr(self._identity_resolver, "resolve_fresh", None)
+            if not callable(resolve):
+                resolve = self._identity_resolver.resolve
+            actor = resolve(owner_user_id=owner_user_id)
         except LibraryIdentityDenied as error:
             raise LibraryAccessDenied("native library access is no longer permitted") from error
         except LibraryIdentityUnavailable as error:

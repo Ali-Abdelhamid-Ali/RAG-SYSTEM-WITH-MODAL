@@ -13,9 +13,10 @@ import pytest
 from scr.DB.external_user import ERP_USER_NAME, external_user_table, is_external_erp_table
 from scr.DB.alembic_ownership import (
     ACTIVE_OWNED_TABLES,
+    BROWSER_AUTH_OWNED_TABLES,
     CLEAR_REFERENCE,
     HISTORICAL_OWNED_TABLES,
-    IDENTITY_COLUMNS,
+    ACTIVE_IDENTITY_COLUMNS as IDENTITY_COLUMNS,
     LIBRARY_OWNED_TABLES,
     PURGE_ROW,
     RETAIN_ROW,
@@ -25,14 +26,15 @@ from scr.DB.alembic_ownership import (
     purge_retired_identity,
     suppress_external_erp_foreign_keys,
 )
+import scr.DB.models.browser_session  # Register new owned auth metadata explicitly.
 from scr.DB.models import Base
 from scr.DB.models.base import UTC_DATETIME
 
 
 def test_active_database_scope_has_only_retained_native_tables() -> None:
     assert ACTIVE_OWNED_TABLES == {
-        "rag_chat_jobs", "user_memory_facts", "message_feedback",
-        "retrieval_results", *LIBRARY_OWNED_TABLES,
+        "rag_chat_jobs", "user_memory_facts", "message_feedback", "rag_student_feedback_events", "rag_student_feedback_gate",
+        "retrieval_results", *LIBRARY_OWNED_TABLES, *BROWSER_AUTH_OWNED_TABLES,
     }
     assert LIBRARY_OWNED_TABLES == {
         "rag_library_nodes", "rag_library_resources", "rag_library_versions",
@@ -126,14 +128,15 @@ def test_every_identity_column_in_the_schema_is_registered_with_a_retention_rule
         f"{sorted(discovered - registered)}; registered but absent: "
         f"{sorted(registered - discovered)}"
     )
-    assert len(IDENTITY_COLUMNS) == 9
+    assert len(IDENTITY_COLUMNS) == 11
     assert {rule for _t, _c, rule in IDENTITY_COLUMNS} == {PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW}
+    # Browser auth adds two owned PURGE_ROW identities without ERP FKs.
     # The rules the dropped ERP foreign keys encoded (9 CASCADE, 2 SET NULL,
     # 3 RESTRICT), less the five on the trace tables dropped in M8.2
     # (3 CASCADE: training_examples, chat_events, model_runs; 1 SET NULL:
     # training_examples.reviewer_user_id; 1 RESTRICT: rag_library_audit).
     counts = {rule: sum(1 for _t, _c, r in IDENTITY_COLUMNS if r == rule) for rule in (PURGE_ROW, CLEAR_REFERENCE, RETAIN_ROW)}
-    assert counts == {PURGE_ROW: 6, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
+    assert counts == {PURGE_ROW: 8, CLEAR_REFERENCE: 1, RETAIN_ROW: 2}
     assert {table for table, _c, _r in IDENTITY_COLUMNS}.isdisjoint(RETIRED_TRACE_TABLES)
     assert {table for table, _c, _r in IDENTITY_COLUMNS} <= ACTIVE_OWNED_TABLES
 

@@ -35,6 +35,8 @@ transcript fields and never derives local Chat/Message UUIDs.
 
 from __future__ import annotations
 
+from .student_feedback_events import enqueue_feedback
+
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
@@ -235,7 +237,9 @@ class NativeConversationActivityRepository:
         transaction.
         """
         reference = self._assistant_reference(source)
-        delivered_answers.require_delivered_answer(answer=reference, content=source.content)
+        binding = delivered_answers.require_delivered_answer(answer=reference, content=source.content)
+        # Enqueue in this same transaction even when API trace export is off.
+        enqueue_feedback(self._session, binding=binding, rating=payload.feedback)
         key = canonical_raven_provenance_key(
             record_type="native_feedback",
             values=(reference.owner_user_id, reference.site, reference.channel_id, reference.message_id, "feedback"),

@@ -85,7 +85,7 @@ def test_readiness_checks_the_native_contract_whatever_the_flag_says(monkeypatch
     """``verify_schema`` no longer reads the environment at all."""
 
     monkeypatch.delenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", raising=False)
-    session = _SchemaSession(columns=_native_columns(), revision="20261019_library_lms_sync_job")
+    session = _SchemaSession(columns=_native_columns(), revision="20261020_student_feedback_events")
     persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
     assert (session.column_queries, session.revision_queries) == (1, 1)
 
@@ -135,17 +135,17 @@ def test_native_readiness_uses_one_mariadb_metadata_query_and_current_head(monke
     assert session.revision_queries == 1
     assert "chats" not in persistence._REQUIRED_NATIVE_SCHEMA
     assert "messages" not in persistence._REQUIRED_NATIVE_SCHEMA
-    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261019_library_lms_sync_job"
-    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261019_library_lms_sync_job"})
+    assert persistence._REQUIRED_NATIVE_SCHEMA_REVISION == "20261020_student_feedback_events"
+    assert persistence._COMPATIBLE_NATIVE_SCHEMA_REVISIONS == frozenset({"20261020_student_feedback_events"})
     assert "cited" in persistence._REQUIRED_NATIVE_SCHEMA["retrieval_results"]
 
 
 @pytest.mark.parametrize(
     "revision",
-    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary"],
+    ["20261012_library_multicourse", "20261013_library_utc_default", "20261014_local_identity_boundary", "20261019_library_lms_sync_job", "unreviewed_future_head"],
 )
 def test_native_readiness_rejects_every_head_without_the_cited_column(monkeypatch, revision) -> None:
-    """The ORM reads and writes ``retrieval_results.cited``; an older head lacks it."""
+    """Only the exact reviewed complete schema head passes, never old/future heads."""
     monkeypatch.setenv("RAVEN_NATIVE_PERSISTENCE_ENABLED", "1")
     session = _SchemaSession(columns=_native_columns(), revision=revision)
     with pytest.raises(RuntimeError, match="required migration head"):
@@ -207,3 +207,10 @@ def test_native_readiness_requires_span_columns_even_with_current_revision(monke
     session = _SchemaSession(columns=columns, revision="20261011_library_spans")
     with pytest.raises(RuntimeError, match="columns are missing from retrieval_results"):
         persistence.SQLAlchemyRavenChatCrud(lambda: session).verify_schema()
+
+
+@pytest.mark.parametrize('table',['rag_student_feedback_events','rag_student_feedback_gate'])
+def test_current_head_without_feedback_operational_table_is_not_ready(table):
+    columns=_native_columns();columns.pop(table)
+    session=_SchemaSession(columns=columns,revision='20261020_student_feedback_events')
+    with pytest.raises(RuntimeError):persistence.SQLAlchemyRavenChatCrud(lambda:session).verify_schema()

@@ -47,6 +47,12 @@ RAVEN_PERSISTENCE_NAMESPACE = UUID("6e0b4d40-0dfd-5a56-9760-1df29b4e380b")
 # and ``retrieval_results.model_run_id`` with them; model calls, UI events and
 # library audit are traced, not stored.
 _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
+    "rag_student_feedback_gate": {"id"},
+    "rag_student_feedback_events": {
+        "id", "job_id", "revision", "rating", "event_state", "supersedes",
+        "accepted_at", "traceparent", "created_at", "status", "available_at",
+        "lease_expires_at", "fence", "attempts", "destination_scope", "delivered_at", "failure_code",
+    },
     "user_memory_facts": {
         "id", "user_id", "source_chat_id", "source_message_id", "content",
         "record_type", "raven_site", "raven_channel_id", "raven_source_message_id",
@@ -95,7 +101,8 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # M13 T12 (``20261019_library_lms_sync_job``): the library ORM maps
 # ``rag_library_jobs.lms_sync_targets`` (the LMS sync job's scope), so
 # ``20261018`` would fail the first library job query.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261019_library_lms_sync_job"
+# Browser sessions and durable feedback extend the owned schema; exact head is required.
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261020_student_feedback_events"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

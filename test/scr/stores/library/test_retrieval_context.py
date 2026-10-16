@@ -40,6 +40,9 @@ class _Management:
     candidates: list[LibrarySearchCandidate]
     released: list[tuple[object, str]]
 
+    def has_search_candidates(self, **kwargs):
+        return True  # This fixture models an existing scope even when vector hits are empty.
+
     def acquire_search_candidates(self, **kwargs):
         self.acquire = kwargs
         return self.candidates
@@ -1083,7 +1086,7 @@ def test_prior_assistant_answer_is_conversation_only_and_cannot_dominate_retriev
     assert "أريد شرح العين" not in query
     assert query.endswith("user: ما وظيفة الشبكية؟")
     instructions = _instructions("ar")
-    assert "عقد الإجابة بالمصادر v7" in instructions
+    assert "عقد الإجابة بالمصادر v8" in instructions
     assert "إجابات المساعد السابقة" in instructions and "دليلًا طبيًا" in instructions
     # v5 (M5.3): unsupported excerpts are answered from general knowledge,
     # not with a clarification; underspecified study help still asks.
@@ -1091,7 +1094,7 @@ def test_prior_assistant_answer_is_conversation_only_and_cannot_dominate_retriev
     assert "من المعرفة الطبية العامة دون [S#]" in instructions
     assert "اسأل عن الموضوع أو المنهج" in instructions
     english = _instructions("en")
-    assert "Source-grounded answer contract v7" in english
+    assert "Source-grounded answer contract v8" in english
     assert "one concise clarification" not in english
     assert "from general medical knowledge, without [S#], source notice or clarification" in english
     assert "ask for the topic or syllabus" in english
@@ -1109,7 +1112,7 @@ def test_source_grounded_prompt_v5_requires_direct_language_matched_cited_answer
 
     prompt = build_source_grounded_prompt(question="ما وظيفة الشبكية؟", decision=decision)
     instructions = prompt.messages[0][1]
-    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v7"
+    assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v8"
     assert prompt.language == "ar"
     assert "إجابة مباشرة ومختصرة" in instructions
     assert "يبدأ كل مصدر بسطر علامته مثل [S1]" in instructions
@@ -1884,7 +1887,7 @@ def test_prompt_contract_digest_covers_the_declarations_and_the_general_instruct
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v7"
+    assert before["prompt_version"] == "raven-native-library-answer-v8"
     monkeypatch.setattr(
         module, "OUTSIDE_SOURCES_DECLARATIONS", {**module.OUTSIDE_SOURCES_DECLARATIONS, "en": "Different."},
     )
@@ -2889,14 +2892,14 @@ def test_v6_instructions_forbid_model_written_page_numbers() -> None:
     for has_image in (False, True):
         assert "never write page or slide numbers" in _instructions("en", has_image=has_image)
         assert "لا تكتب أرقام صفحات أو شرائح" in _instructions("ar", has_image=has_image)
-        assert "Source-grounded answer contract v7" in _instructions("en", has_image=has_image)
+        assert "Source-grounded answer contract v8" in _instructions("en", has_image=has_image)
 
 
 def test_prompt_contract_digest_covers_the_source_header_shape(monkeypatch) -> None:
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v7"
+    assert before["prompt_version"] == "raven-native-library-answer-v8"
     monkeypatch.setattr(module, "SOURCE_PROMPT_HEADER_SHAPE", "another-header")
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]
 
@@ -3084,14 +3087,14 @@ def test_the_source_block_lists_only_the_cited_labels_in_prompt_order() -> None:
     sources = (first, replace(first, label="S2", resource_title="Book B"), replace(first, label="S3", resource_title="Book C"))
     answered = apply_cited_sources_block("Light [S3] and [S1].", sources=sources, cited_labels=("S3", "S1"))
     assert answered == (
-        "Light [S3] and [S1].\n\n" + CITED_SOURCES_HEADER + "\n[S1] 📕 Book A — ص 4\n[S3] 📕 Book C — ص 4"
+        "Light (📕 Book C — ص 4) and (📕 Book A — ص 4).\n\n" + CITED_SOURCES_HEADER + "\n📕 Book A — ص 4\n📕 Book C — ص 4"
     )
     # No cited label, no block; a block already there is replaced, never doubled.
     assert apply_cited_sources_block("Plain.", sources=sources, cited_labels=()) == "Plain."
     assert apply_cited_sources_block(answered, sources=sources, cited_labels=("S2",)).endswith(
-        CITED_SOURCES_HEADER + "\n[S2] 📕 Book B — ص 4"
+        CITED_SOURCES_HEADER + "\n📕 Book B — ص 4"
     )
-    assert strip_cited_sources_block(answered) == "Light [S3] and [S1]."
+    assert strip_cited_sources_block(answered) == "Light (📕 Book C — ص 4) and (📕 Book A — ص 4)."
     # A label the prompt never carried is a defect, not a line.
     with pytest.raises(LibraryConflict):
         apply_cited_sources_block("Light [S9].", sources=sources, cited_labels=("S9",))
@@ -3190,8 +3193,8 @@ def test_v7_instructions_lead_with_the_citation_rule_and_one_format_only_example
     for has_image in (False, True):
         english = _instructions("en", has_image=has_image)
         arabic = _instructions("ar", has_image=has_image)
-        assert english.startswith("Source-grounded answer contract v7.\n")
-        assert arabic.startswith("عقد الإجابة بالمصادر v7.\n")
+        assert english.startswith("Source-grounded answer contract v8.\n")
+        assert arabic.startswith("عقد الإجابة بالمصادر v8.\n")
         assert english.index("Citation rule:") < english.index("If excerpts do not support")
         assert arabic.index("قاعدة الاستشهاد") < arabic.index("إذا لم تدعم النصوص")
         assert 'Format example only: "X is defined as Y [S1]."' in english
@@ -3228,6 +3231,6 @@ def test_prompt_contract_digest_covers_the_v7_line_and_reminder(monkeypatch, nam
     import scr.stores.library.retrieval_context as module
 
     before = module.source_grounded_prompt_contract_evidence()
-    assert before["prompt_version"] == "raven-native-library-answer-v7"
+    assert before["prompt_version"] == "raven-native-library-answer-v8"
     monkeypatch.setattr(module, name, value)
     assert module.source_grounded_prompt_contract_evidence()["prompt_contract_sha256"] != before["prompt_contract_sha256"]

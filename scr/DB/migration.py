@@ -49,6 +49,8 @@ from .alembic_ownership import (
     ER_TOO_BIG_ROWSIZE,
     HISTORICAL_OWNED_TABLES,
     IDENTITY_COLUMNS,
+    ACTIVE_IDENTITY_COLUMNS,
+    BROWSER_AUTH_OWNED_TABLES,
     LIBRARY_OWNED_TABLES,
     OWNED_TABLES,
     PURGE_ROW,
@@ -67,7 +69,7 @@ from .alembic_ownership import (
 
 __all__ = [
     "ACTIVE_OWNED_TABLES", "CLEAR_REFERENCE", "ER_TOO_BIG_ROWSIZE",
-    "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "LIBRARY_OWNED_TABLES",
+    "HISTORICAL_OWNED_TABLES", "IDENTITY_COLUMNS", "ACTIVE_IDENTITY_COLUMNS", "BROWSER_AUTH_OWNED_TABLES", "LIBRARY_OWNED_TABLES",
     "OWNED_TABLES", "PURGE_ROW", "RETAIN_ROW", "RETIRED_TRACE_TABLES", "active_metadata",
     "drop_column_reclaiming_row_size", "external_user_table", "include_name",
     "include_object", "is_row_size_error", "owned_table_name",

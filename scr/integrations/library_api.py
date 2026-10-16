@@ -78,7 +78,7 @@ class ResolvedLibraryActor:
 
 
 async def resolve_library_actor_for_owner(
-    request: Request, *, owner_user_id: str
+    request: Request, *, owner_user_id: str, fresh_identity: bool = False
 ) -> ResolvedLibraryActor:
     """Resolve fresh library grants after another trusted adapter proved owner identity."""
 
@@ -88,7 +88,8 @@ async def resolve_library_actor_for_owner(
         raise HTTPException(status_code=403, detail="forbidden")
     runtime = _runtime(request)
     try:
-        actor = await run_in_threadpool(runtime.identity_resolver.resolve, owner_user_id=owner_user_id)
+        resolve = runtime.identity_resolver.resolve_fresh if fresh_identity else runtime.identity_resolver.resolve
+        actor = await run_in_threadpool(resolve, owner_user_id=owner_user_id)
     except LibraryIdentityUnavailable as error:
         raise HTTPException(status_code=503, detail="library_identity_unavailable") from error
     except LibraryIdentityDenied as error:
@@ -205,17 +206,19 @@ async def resolve_native_library_selection(
     owner_user_id: str,
     course_ref: str | None = None,
     chapter_refs: tuple[str, ...] | list[str] = (),
+    lesson_refs: tuple[str, ...] | list[str] = (),
     private_resource_ids: tuple[UUID, ...] | list[UUID] = (),
     course_selections: tuple[NativeLibraryCourseSelection, ...] | list[NativeLibraryCourseSelection] = (),
     images=(),
+    fresh_identity: bool = False,
 ):
     """Build a server-authorized immutable selection for native Raven acceptance."""
 
-    resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+    resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id, **({"fresh_identity": True} if fresh_identity else {}))
     service = LibraryManagementService(resolved.runtime.session_factory)
     try:
         if course_selections:
-            if course_ref is not None or chapter_refs or private_resource_ids:
+            if course_ref is not None or chapter_refs or lesson_refs or private_resource_ids:
                 raise ValueError("library selection cannot mix legacy and multi-course fields")
             return await run_in_threadpool(
                 service.validate_native_raven_multi_selection,
@@ -224,7 +227,7 @@ async def resolve_native_library_selection(
         if course_ref is None:
             raise ValueError("library selection course is required")
         return await run_in_threadpool(service.validate_native_raven_selection, actor=resolved.actor,
-            course_ref=course_ref, chapter_refs=chapter_refs,
+            course_ref=course_ref, chapter_refs=chapter_refs, lesson_refs=lesson_refs,
             private_resource_ids=private_resource_ids, images=images)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="invalid_library_selection") from error
@@ -238,6 +241,7 @@ async def resolve_saved_course_selection(
     owner_user_id: str,
     course_keys: tuple[str, ...],
     images=(),
+    fresh_identity: bool = False,
 ):
     """Rebuild a question's selection from the courses its chat chose (M13 T15).
 
@@ -256,7 +260,7 @@ async def resolve_saved_course_selection(
     if getattr(request.app.state, "rag_library_runtime", None) is None:
         return None
     try:
-        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id, **({"fresh_identity": True} if fresh_identity else {}))
     except HTTPException as error:
         if error.status_code == 403:
             return None
@@ -284,6 +288,7 @@ async def resolve_saved_book_selection(
     owner_user_id: str,
     book_refs: tuple[str, ...],
     images=(),
+    fresh_identity: bool = False,
 ):
     """Rebuild a question's selection from the books its chat chose (M13 T20).
 
@@ -300,7 +305,7 @@ async def resolve_saved_book_selection(
     if getattr(request.app.state, "rag_library_runtime", None) is None:
         return None
     try:
-        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id)
+        resolved = await resolve_library_actor_for_owner(request, owner_user_id=owner_user_id, **({"fresh_identity": True} if fresh_identity else {}))
     except HTTPException as error:
         if error.status_code == 403:
             return None
@@ -384,7 +389,16 @@ class LibraryApiService:
         content: bytes,
         idempotency_key: str,
         resource_id: UUID | None = None,
+        authorize_before_stage=None,
     ) -> LibraryJobAcceptance:
+        if authorize_before_stage is not None and not callable(authorize_before_stage):
+            raise BadRequest("stage authorization callback is invalid")
+        original_owner = actor.owner_user_id
+        def current_actor():
+            fresh = actor if authorize_before_stage is None else authorize_before_stage()
+            if not isinstance(fresh, LibraryActor) or fresh.owner_user_id != original_owner or not fresh.permits_course(course_ref):
+                raise LibraryAccessDenied("private source access changed")
+            return fresh
         index_profile = configured_ingestion_index_profile()
         media_type = _validate_file(filename=filename, content_type=content_type, content=content)
         if scope not in {"private", "public"}:
@@ -441,6 +455,8 @@ class LibraryApiService:
         # Keep the filename/path validation above even for a replay: the
         # request digest binds its basename, not arbitrary path components.
         if replay_acceptance is not None:
+            if authorize_before_stage is not None:
+                current_actor()
             return replay_acceptance
         try:
             if replayed_version_id is None:
@@ -457,6 +473,8 @@ class LibraryApiService:
                 )
                 if written_path != planned_path or stored_digest != digest:
                     raise LibraryConflict("staged original digest does not match accepted bytes")
+            if authorize_before_stage is not None:
+                actor = current_actor()
             with self._runtime.session_factory() as session:
                 with session.begin():
                     repository = LibraryRepository(session)

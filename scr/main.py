@@ -26,6 +26,7 @@ from starlette.responses import Response
 
 from scr.controllers.basecontroller import DomainError
 from scr.DB.crud.answer_read_model import AnswerReadModel
+from scr.integrations.browser_auth.composition import install_browser_auth, initialize_browser_auth, close_browser_auth
 from scr.integrations.raven_chat_app import (
     close_model_wake_on_open,
     initialize_raven_chat_service,
@@ -802,6 +803,7 @@ async def _lifespan(app: FastAPI):
         # reads ``app.state`` at request time, so a resource closed during
         # shutdown is reported not ready rather than served.
         app.state.rag_readiness_probe = lambda: _readiness_probe(app)
+        await initialize_browser_auth(app)
         yield
     except BaseException as error:
         # Keep application shutdown/cancellation semantics intact.  Cleanup
@@ -829,6 +831,7 @@ async def _close_lifespan_resources(
     """Attempt every owned shutdown step without hiding an earlier failure."""
 
     closers: list[tuple[str, object]] = [
+        ("browser_auth", lambda: close_browser_auth(app)),
         ("service_auth", lambda: close_service_auth(app)),
         ("model_wake_on_open", lambda: close_model_wake_on_open(app)),
     ]
@@ -934,6 +937,7 @@ def create_app() -> FastAPI:
         )
     register_rag_routes(app)
     install_raven_chat_routes(app)
+    install_browser_auth(app)
     install_raven_stream_routes(app)
     install_chat_api_routes(app)
     # Feedback is accepted only on a delivered answer; ``answering`` proves it.

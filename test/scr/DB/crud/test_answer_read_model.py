@@ -76,6 +76,8 @@ def test_delivered_answer_is_verified_against_state_kind_owner_text_and_digest(m
             question_message_id="question-1",
             question_digest=sha256(b"question 1").hexdigest(),
             question="question 1",
+            job_id=UUID(int=1),
+            accepted_at=datetime(2026, 3, 1, 12),
         )
         for answer, content in (
             (_ref("answer-1"), "edited answer"),
@@ -101,7 +103,7 @@ def test_the_read_model_reads_only_rag_chat_jobs() -> None:
         node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module
     }
     assert imported == {
-        "__future__", "dataclasses", "hashlib", "sqlalchemy", "sqlalchemy.orm",
+        "__future__", "dataclasses", "datetime", "uuid", "hashlib", "sqlalchemy", "sqlalchemy.orm",
         "scr.DB.models.rag_chat_job", "scr.DB.schemas.raven_provenance",
     }
     assert set(answer_read_model.__all__) == {"AnswerReadModel", "DeliveredAnswer", "DeliveredAnswerNotFound"}

@@ -23,14 +23,22 @@ def test_module_entrypoint_runs_the_canonical_dispatcher_once(monkeypatch) -> No
         actual_run(coroutine)
 
     monkeypatch.setattr(asyncio, "run", run_coroutine)
-    runpy.run_module("scr.integrations.raven_job_dispatcher", run_name="__main__")
+    namespace = runpy.run_module("scr.integrations.raven_job_dispatcher", run_name="__main__")
 
     assert called == ["canonical-dispatcher"]
     # M8.1: the composition root hands the dispatcher both trace ports.
     from scr.integrations.raven_job_trace_loader import SqlAlchemyJobTraceLoader
     from scr.trace_langsmith import langsmith_trace_exporter_factory
 
+    from functools import partial
+    from scr.integrations.student_feedback_delivery import running_student_feedback_delivery
+    maintenance = ports[0]["feedback_maintenance"]
+    assert isinstance(maintenance, partial)
+    assert maintenance.func is running_student_feedback_delivery
+    assert maintenance.args == ()
+    assert maintenance.keywords == {"owner_reader": namespace["read_feedback_trace_owner"]}
     assert ports == [{
         "trace_loader_factory": SqlAlchemyJobTraceLoader,
         "trace_exporter_factory": langsmith_trace_exporter_factory,
+        "feedback_maintenance": maintenance,
     }]

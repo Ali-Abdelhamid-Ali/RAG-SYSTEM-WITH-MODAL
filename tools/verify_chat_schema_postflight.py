@@ -93,8 +93,6 @@ def main() -> None:
             if revision not in COMPATIBLE_REVISIONS:
                 raise RuntimeError("native assistant migration head is not current")
             print(f"revision={revision}")
-            if not inspector.has_table("tabUser"):
-                raise RuntimeError("required ERP tabUser metadata table is missing")
             for table in RETIRED_LEGACY_TABLES:
                 if inspector.has_table(table):
                     raise RuntimeError(f"retired legacy projection {table} is still present")

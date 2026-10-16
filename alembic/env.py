@@ -38,6 +38,9 @@ from scr.DB.models import (
     Base, Chat, Message, MessageFeedback, RagChatJob,
     RetrievalResult, UserMemoryFact,
 )
+# Register the new auth tables without making the platform model facade import a business slice.
+import scr.DB.models.browser_session  # noqa: F401
+import scr.DB.models.student_feedback_event  # noqa: F401
 from scr.DB.migration import (
     active_metadata, include_name, include_object, suppress_external_erp_foreign_keys,
 )

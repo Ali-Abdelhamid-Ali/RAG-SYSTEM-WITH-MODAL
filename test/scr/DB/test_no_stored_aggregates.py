@@ -6,6 +6,8 @@ How the allowlist was built (2026-10-06, P11)
    of ``OWNED_NATIVE_TABLES_IN_DELETE_ORDER``; 9 since M8.2, 2026-10-12, which
    dropped ``model_runs``, ``chat_events``, ``training_examples`` and
    ``rag_library_audit`` with their reviews).
+   Browser authentication adds six operational tables; immutable feedback delivery
+   adds two owned tables (2026-10-16), bringing the reviewed schema to 17.
 2. Each column was read in its model file and given exactly one category
    below.  No column was given ``aggregate``: none stores a value summarised
    over more than one event (a rate, a mean, a per-window count, a rank of a
@@ -53,6 +55,37 @@ CATEGORIES = frozenset({
 })
 
 _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
+    # Browser rows are opaque authentication lifecycle/control facts, not analytics.
+    "rag_browser_auth_transactions": {
+        "digest": ("state_hash", "scope_hash"), "content": ("sealed_verifier",),
+        "time": ("created", "expires"), "state": ("status",),
+    },
+    "rag_browser_auth_identities": {
+        "digest": ("identity_hash", "owner_binding_hash"),
+        "locator": ("issuer", "subject", "owner_user_id"),
+    },
+    "rag_browser_auth_families": {
+        "key": ("id",), "locator": ("issuer", "subject", "owner_user_id"),
+        "digest": ("scope_hash",), "time": ("created", "expires"), "state": ("revoked",),
+    },
+    "rag_browser_auth_refresh": {
+        "digest": ("token_hash",), "locator": ("family_id",), "state": ("status",),
+    },
+    "rag_browser_auth_access": {
+        "digest": ("token_hash",), "locator": ("family_id",), "time": ("expires",),
+    },
+    "rag_browser_auth_gate": {
+        "key": ("id",), "time": ("window_start",), "operational_control": ("count",),
+    },
+    # Each immutable feedback row is one revision plus its fenced delivery intent.
+    "rag_student_feedback_events": {
+        "key": ("id",), "locator": ("job_id", "supersedes"),
+        "measurement": ("revision",), "state": ("rating", "event_state", "status", "failure_code"),
+        "time": ("accepted_at", "created_at", "available_at", "delivered_at"),
+        "correlation": ("traceparent",), "digest": ("destination_scope",),
+        "operational_control": ("lease_expires_at", "fence", "attempts"),
+    },
+    "rag_student_feedback_gate": {"key": ("id",)},
     "rag_chat_jobs": {
         "key": ("id", "job_key"),
         "locator": ("owner_user_id", "site", "channel_id", "question_message_id", "chat_id", "reply_message_id",
@@ -168,6 +201,8 @@ AGGREGATE_NAME = re.compile(
 )
 
 REVIEWED_AGGREGATE_LOOKING_COLUMNS: dict[tuple[str, str], str] = {
+    ("rag_browser_auth_gate", "count"): "bounded login-start admission counter in one rate window; operational security control, never student analytics",
+    ("rag_student_feedback_events", "attempts"): "lease claim attempts for this immutable feedback revision delivery, never business statistics",
     ("rag_chat_jobs", "attempts"): "per-row lease-claim counter the fenced claim protocol reads; operational, never a business statistic",
     ("rag_chat_jobs", "pre_dispatch_retry_count"): "per-row pre-dispatch retry budget enforced by the claim protocol; operational",
     ("rag_library_jobs", "attempts"): "per-row lease-claim counter of one ingestion job; operational",
@@ -250,14 +285,15 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 9 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 17 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 
 def test_the_reviewed_tables_are_exactly_the_owned_native_tables() -> None:
-    from test.conftest import OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+    from scr.DB.migration import ACTIVE_OWNED_TABLES
 
-    assert set(_REVIEWED) == set(OWNED_NATIVE_TABLES_IN_DELETE_ORDER)
+    # Cleanup omits migration-seeded gate rows intentionally; inventory must not.
+    assert set(_REVIEWED) == set(ACTIVE_OWNED_TABLES)
 
 
 def test_no_category_is_aggregate_and_every_review_has_a_reason() -> None:
@@ -322,13 +358,13 @@ def test_the_migrated_mariadb_head_stores_no_unreviewed_or_aggregate_column(migr
 
     from sqlalchemy import inspect
 
-    from test.conftest import OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+    from scr.DB.migration import ACTIVE_OWNED_TABLES
 
     with migrated_native_schema.connect() as connection:
         inspector = inspect(connection)
         columns = {
             table: {column["name"] for column in inspector.get_columns(table)}
-            for table in OWNED_NATIVE_TABLES_IN_DELETE_ORDER
+            for table in ACTIVE_OWNED_TABLES
         }
         rollups = [name for name in inspector.get_table_names() if TABLE_ROLLUP_NAME.search(name)]
         views = inspector.get_view_names()

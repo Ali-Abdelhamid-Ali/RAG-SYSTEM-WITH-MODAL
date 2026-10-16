@@ -43,7 +43,7 @@ _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
-    "raven-native-library-answer-v6", "raven-native-library-answer-v7",
+    "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
     "raven-native-image-observation-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
@@ -54,7 +54,7 @@ _PROMPT_VERSIONS = frozenset({
 # before each excerpt) and how the citation rule is worded; every v5 rule
 # holds.  v5 and v6 stay here so rows stored before v7 keep validating.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
-    "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7",
+    "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
 })
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
 _OUTSIDE_SOURCES_SOURCED_CITATION_STATUSES = frozenset({"missing", "unknown_stripped", "unknown_stripped_overflow"})
@@ -147,7 +147,7 @@ def outside_sources_declared(content: str) -> bool:
 CITED_SOURCES_SEPARATOR = "\n\n"
 CITED_SOURCES_HEADER = "📚 المصادر:"
 _CITED_SOURCES_OPENING = CITED_SOURCES_SEPARATOR + CITED_SOURCES_HEADER + "\n"
-_CITED_SOURCE_LINE = re.compile(r"\[S[1-9][0-9]?\] \S[^\n]*")
+_CITED_SOURCE_LINE = re.compile(r"(?:\[S[1-9][0-9]?\] \S|[📕📑📝] \S)[^\n]*")
 
 
 def strip_cited_sources_block(text: str) -> str:
@@ -258,12 +258,14 @@ class NativeLibraryCourseSelection:
     chapter_refs: tuple[str, ...] = ()
     private_resource_ids: tuple[str, ...] = ()
     public_resource_ids: tuple[str, ...] = ()
+    lesson_refs: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "course_ref", _course_ref(self.course_ref))
         object.__setattr__(self, "chapter_refs", _chapter_aliases(self.chapter_refs, name="chapter_refs"))
         object.__setattr__(self, "private_resource_ids", _resource_ids(self.private_resource_ids, name="private_resource_ids"))
         object.__setattr__(self, "public_resource_ids", _resource_ids(self.public_resource_ids, name="public_resource_ids"))
+        object.__setattr__(self, "lesson_refs", _chapter_aliases(self.lesson_refs, name="lesson_refs"))
         if set(self.private_resource_ids) & set(self.public_resource_ids):
             raise ValueError("a library resource cannot be both private and public")
 
@@ -272,18 +274,20 @@ class NativeLibraryCourseSelection:
         cls, *, course_ref: str, chapter_refs: tuple[str, ...] | list[str] = (),
         private_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
         public_resource_ids: tuple[str | UUID, ...] | list[str | UUID] = (),
+        lesson_refs: tuple[str, ...] | list[str] = (),
     ) -> "NativeLibraryCourseSelection":
         return cls(
             course_ref, _chapter_aliases(chapter_refs, name="chapter_refs"),
             _resource_ids(private_resource_ids, name="private_resource_ids"),
             _resource_ids(public_resource_ids, name="public_resource_ids"),
+            _chapter_aliases(lesson_refs, name="lesson_refs"),
         )
 
     @property
     def item_count(self) -> int:
         """Source entries this course contributes to the fifty-item bound."""
 
-        return len(self.chapter_refs) + len(self.private_resource_ids) + len(self.public_resource_ids)
+        return len(self.chapter_refs) + len(self.private_resource_ids) + len(self.public_resource_ids) + len(self.lesson_refs)
 
     @property
     def canonical_payload(self) -> dict[str, object]:
@@ -294,6 +298,8 @@ class NativeLibraryCourseSelection:
         }
         if self.public_resource_ids:
             payload["public_resource_ids"] = list(self.public_resource_ids)
+        if self.lesson_refs:
+            payload["lesson_refs"] = list(self.lesson_refs)
         return payload
 
 

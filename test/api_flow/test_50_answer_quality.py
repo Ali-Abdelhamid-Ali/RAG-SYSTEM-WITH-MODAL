@@ -87,13 +87,12 @@ def test_a_grounded_answer_cites_only_retrieved_authorized_sources(db, start_api
     prompt = json.dumps(sent["messages"], ensure_ascii=False)
     sent_labels = set(_fakes.source_labels(sent["messages"]))
     assert sent_labels, "no labelled source reached the prompt"
-    cited = set(re.findall(r"\[(S[1-9][0-9]*)\]", delivered["reply"]))
-    assert cited and cited <= sent_labels, (cited, sent_labels)
+    assert not re.search(r"\[S[1-9][0-9]*\]", delivered["reply"])
     assert "BRAVO-SEVEN" not in prompt and "BRAVO-SEVEN" not in delivered["reply"]
     citations = j.ok(j.jobs(ctx, "/v1/raven/jobs/citations", j.status_body(h.STUDENT_A, j.CHANNEL_A, message_id),
                             owner=h.STUDENT_A, channel=j.CHANNEL_A))
     labels = {item["label"] for item in citations["citations"]}
-    assert labels == cited, "the displayed citations must be exactly the labels the answer cites"
+    assert labels and all(item["title"] in delivered["reply"] for item in citations["citations"])
     assert labels <= sent_labels, "a citation names a source that was never sent to the model"
     assert {item["title"] for item in citations["citations"]} <= {"My cardiology notes", "Heart failure guideline"}
 
@@ -119,8 +118,8 @@ def test_a_model_citing_a_source_it_was_never_sent_is_refused_not_delivered(db, 
 
 
 @pytest.mark.parametrize("structured", [False, True], ids=["free-text", "structured"])
-def test_no_supporting_evidence_is_answered_from_general_knowledge_under_the_declaration(db, start_api, structured):
-    """M5.3 (ق-ت): no matching excerpt means one general-knowledge answer call, declared, with no source."""
+def test_no_supporting_evidence_is_deterministic_without_a_model_call(db, start_api, structured):
+    """No matching excerpt yields deterministic clarification, without a paid answer call."""
 
     ctx = _library(start_api, structured=structured)
     empty = j.ok(j.moderator(ctx, "POST", "/v1/admin/academic-resources/chapters",
@@ -130,16 +129,13 @@ def test_no_supporting_evidence_is_answered_from_general_knowledge_under_the_dec
                                private=False)
     assert outcome["status"]["status"] == "delivered", outcome
     assert outcome["status"]["terminal"] == {
-        "outcome": "outside_sources", "finish_reason": "stop", "fallback_status": "no_context",
+        "outcome": "no_context", "finish_reason": None, "fallback_status": "no_context",
     }
     answer_calls = [r for r in ctx.gateway.chat_requests[before:] if _is_answer_prompt(r)]
-    assert len(answer_calls) == 1, "exactly one answer call, from general knowledge"
-    prompt = json.dumps(answer_calls[0]["messages"], ensure_ascii=False)
-    assert "source_data_json" not in prompt and _fakes.source_labels(answer_calls[0]["messages"]) == []
-    assert "general medical knowledge" in prompt
-    assert bool(answer_calls[0].get("response_format")) is structured
+    assert answer_calls == [], "no-context must not call the model"
+    assert all(not _fakes.source_labels(r.get("messages") or []) for r in ctx.gateway.chat_requests[before:])
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert _declared(delivered["reply"]), delivered["reply"][:160]
+    assert delivered["reply"] == "I could not find this in the selected sources. Please choose a course, chapter, or relevant source."
     assert "[S" not in delivered["reply"]
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     assert by_question["citations"] == [] and by_reply["citations"] == [] and relevance["sources"] == []
@@ -284,12 +280,13 @@ def test_only_the_sources_the_answer_cites_are_shown(db, start_api, structured):
     assert len(sent) >= 2, f"the precondition needs at least two sources sent, saw {sent}"
     last = sent[-1]
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert set(re.findall(r"\[(S[1-9][0-9]*)\]", delivered["reply"])) == {last}
+    assert not re.search(r"\[S[1-9][0-9]*\]", delivered["reply"])
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     for result in (by_question, by_reply):
         assert result["state"] == "available"
         assert [(item["label"], item["rank"]) for item in result["citations"]] == [(last, int(last[1:]))]
+        j.assert_fixture_human_references(delivered["reply"], result["citations"])
     assert relevance["state"] == "available"
     assert [source["label"] for source in relevance["sources"]] == [last]
     # Every source sent is still recorded; only the cited one is flagged.
@@ -368,13 +365,14 @@ def test_displayed_sources_equal_the_markers_in_the_delivered_reply(db, start_ap
     sent = prompts[0]
     assert {"S1", "S2"} <= set(sent), f"the precondition needs S1 and S2 sent, saw {sent}"
     delivered = next(d for d in ctx.bridge.deliveries if d["question_message_id"] == message_id)
-    assert set(re.findall(r"\[(S[1-9][0-9]*)\]", delivered["reply"])) == set(expected), delivered["reply"]
+    assert not re.search(r"\[S[1-9][0-9]*\]", delivered["reply"])
     assert _declared(delivered["reply"]) is (expected == ())
 
     by_question, by_reply, relevance = _displayed(ctx, message_id)
     for result in (by_question, by_reply):
         assert result["state"] == "available"
         assert [item["label"] for item in result["citations"]] == list(expected)
+        j.assert_fixture_human_references(delivered["reply"], result["citations"])
     assert [source["label"] for source in relevance["sources"]] == list(expected)
     assert _stored_cited_flags(ctx, message_id) == (len(sent), len(expected))
 

@@ -653,8 +653,10 @@ async def _post_with_cold_start_retry(
             )
             UPSTREAM_REQUESTS.labels(service, "network_error").inc()
             raise _error(502, "Modal model service is unreachable") from None
+        # Count every received response, including 503s followed by a retry.
+        # Client-side timeouts can otherwise leave real upstream attempts invisible.
+        UPSTREAM_REQUESTS.labels(service, str(upstream.status_code)).inc()
         if upstream.status_code != 503 or not retry_upstream_503:
-            UPSTREAM_REQUESTS.labels(service, str(upstream.status_code)).inc()
             # A streamed send returns at response headers; a normal send has
             # consumed the full upstream body. Keep those timings distinct.
             _gateway_stage(
@@ -677,7 +679,6 @@ async def _post_with_cold_start_retry(
             return upstream
         remaining = deadline - _cold_start_monotonic()
         if attempt >= settings.cold_start_retry_max_attempts or remaining <= 0:
-            UPSTREAM_REQUESTS.labels(service, "503").inc()
             return upstream
         await upstream.aclose()
         # Committed before the retry it pays for, and only once: this is the

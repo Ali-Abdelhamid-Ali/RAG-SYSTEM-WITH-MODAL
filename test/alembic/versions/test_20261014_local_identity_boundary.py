@@ -49,6 +49,39 @@ LIBRARY_REPLACEMENT_INDEXES = {
 }
 
 
+# Current head retains six library relationships, two opaque auth family
+# relationships and one immutable feedback delivery relationship. No ERP target.
+EXPECTED_OWNED_FOREIGN_KEYS = {
+    ("rag_library_nodes", "parent_id", "rag_library_nodes", "id", "RESTRICT"),
+    ("rag_library_versions", "resource_id", "rag_library_resources", "id", "CASCADE"),
+    ("rag_library_jobs", "resource_id", "rag_library_resources", "id", "CASCADE"),
+    ("rag_library_jobs", "version_id", "rag_library_versions", "id", "CASCADE"),
+    ("rag_library_search_leases", "resource_id", "rag_library_resources", "id", "CASCADE"),
+    ("rag_library_search_leases", "version_id", "rag_library_versions", "id", "CASCADE"),
+    ("rag_browser_auth_refresh", "family_id", "rag_browser_auth_families", "id", "CASCADE"),
+    ("rag_browser_auth_access", "family_id", "rag_browser_auth_families", "id", "CASCADE"),
+    ("rag_student_feedback_events", "job_id", "rag_chat_jobs", "id", "CASCADE"),
+}
+
+def _owned_foreign_keys(connection):
+    # MariaDB's inspector can omit the default RESTRICT action. Read the
+    # authoritative rule, without treating missing reflection as authorization.
+    rows = connection.execute(text(
+        "SELECT kcu.TABLE_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_NAME, "
+        "kcu.REFERENCED_COLUMN_NAME, rc.DELETE_RULE, kcu.REFERENCED_TABLE_SCHEMA "
+        "FROM information_schema.KEY_COLUMN_USAGE kcu "
+        "JOIN information_schema.REFERENTIAL_CONSTRAINTS rc "
+        "ON rc.CONSTRAINT_SCHEMA = kcu.CONSTRAINT_SCHEMA "
+        "AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME "
+        "AND rc.TABLE_NAME = kcu.TABLE_NAME "
+        "WHERE kcu.CONSTRAINT_SCHEMA = DATABASE() "
+        "AND kcu.REFERENCED_TABLE_NAME IS NOT NULL"
+    )).all()
+    schema = connection.execute(text("SELECT DATABASE()")).scalar_one()
+    assert all(row[5] == schema for row in rows), "foreign schema reference survived"
+    return [tuple(row[:5]) for row in rows]
+
+
 def _assignment(name: str):
     tree = ast.parse(SOURCE, filename=str(REVISION))
     for item in tree.body:
@@ -191,6 +224,7 @@ def test_no_owned_table_keeps_a_foreign_key_into_the_erp_after_the_cutover(
         ).all()
         # ``training_examples`` and ``rag_library_audit`` (two of the three
         # replacement-index tables) were dropped by ``20261016`` (M8.2).
+        owned_keys = _owned_foreign_keys(connection)
         present = set(inspect(connection).get_table_names())
         indexes = {
             table: {index["name"] for index in inspect(connection).get_indexes(table)}
@@ -200,14 +234,8 @@ def test_no_owned_table_keeps_a_foreign_key_into_the_erp_after_the_cutover(
 
     external = [row for row in keys if str(row[3]).startswith("tab")]
     assert external == [], f"foreign keys into the ERP survived the cutover: {external}"
-    # The keys *between our own tables* are the point of owning the database
-    # -- they must all still be there and still be enforced.  There were
-    # twelve; ``20261016_drop_trace_tables`` (M8.2) dropped the six that
-    # belonged to or pointed at the trace tables, leaving the library's six.
-    assert len(keys) == 6
-    assert {row[3] for row in keys} <= {
-        "rag_library_nodes", "rag_library_resources", "rag_library_versions",
-    }
+    assert len(keys) == len(owned_keys) == 9
+    assert set(owned_keys) == EXPECTED_OWNED_FOREIGN_KEYS
 
     for table, index_name in REPLACEMENT_INDEXES.items():
         if table not in indexes:
@@ -272,6 +300,7 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
                         "WHERE CONSTRAINT_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL"
                     )
                 ).scalars().all()
+                owned_keys = _owned_foreign_keys(connection)
                 triggers = connection.execute(
                     text(
                         "SELECT COUNT(*) FROM information_schema.TRIGGERS "
@@ -285,11 +314,12 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
             connection.execute(text(f"DROP DATABASE IF EXISTS `{schema}`"))
 
     # ``head`` is now the next revision; this one is its down_revision.
-    assert revision == "20261019_library_lms_sync_job"
+    assert revision == "20261020_student_feedback_events"
     assert not any(name.startswith("tab") for name in tables), sorted(tables)
     assert {name for name in tables if name.startswith("tab")} == set()
     assert not any(str(name).startswith("tab") for name in keys)
-    assert len(keys) == 6
+    assert len(keys) == len(owned_keys) == 9
+    assert set(owned_keys) == EXPECTED_OWNED_FOREIGN_KEYS
     # The retired projections must stay retired on a fresh database too, and
     # so must the trace tables ``20261016_drop_trace_tables`` dropped (M8.2).
     assert {"chats", "messages"}.isdisjoint(tables)
@@ -298,6 +328,10 @@ def test_the_whole_schema_migrates_from_base_into_a_database_with_no_erp_object(
         "retrieval_results", "rag_library_nodes", "rag_library_resources",
         "rag_library_versions", "rag_library_jobs",
         "rag_library_search_leases", "rag_alembic_version",
+    "rag_browser_auth_transactions", "rag_browser_auth_identities",
+    "rag_browser_auth_families", "rag_browser_auth_refresh", "rag_browser_auth_access",
+    "rag_browser_auth_gate", "rag_student_feedback_events", "rag_student_feedback_gate",
+
     } == tables
     # The provenance and owner triggers are the application-level enforcement
     # that survives; losing them here would mean the standalone path is weaker

@@ -1,0 +1,58 @@
+# Separate synthetic project only. No external volumes, network, or existing containers.
+name: rag-fastapi-modal-20261016
+services:
+  mariadb:
+    image: ${LOCAL_MARIADB_IMAGE:?set exact local immutable image}
+    pull_policy: never
+    platform: linux/amd64
+    env_file: ["${LOCAL_FIXTURE_DIR:?set private generated directory}/mariadb.env"]
+    ports: ["127.0.0.1:18406:3306"]
+    volumes:
+      - mariadb-data:/var/lib/mysql
+      - ${LOCAL_FIXTURE_DIR}/mariadb-init.sql:/docker-entrypoint-initdb.d/10-owned-databases.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+    networks: [local]
+  qdrant:
+    image: ${LOCAL_QDRANT_IMAGE:?set exact local immutable image}
+    pull_policy: never
+    platform: linux/amd64
+    ports: ["127.0.0.1:18333:6333"]
+    volumes: ["qdrant-data:/qdrant/storage"]
+    networks: [local]
+  redis:
+    image: ${LOCAL_REDIS_IMAGE:?set exact local immutable image}
+    pull_policy: never
+    platform: linux/amd64
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:18379:6379"]
+    volumes: ["redis-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [local]
+  auth-replay:
+    image: ${LOCAL_REDIS_IMAGE:?set exact local immutable image}
+    pull_policy: never
+    platform: linux/amd64
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes: ["auth-replay-data:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    networks: [local]
+networks:
+  local:
+    internal: false
+volumes:
+  mariadb-data: {}
+  qdrant-data: {}
+  redis-data: {}
+  auth-replay-data: {}

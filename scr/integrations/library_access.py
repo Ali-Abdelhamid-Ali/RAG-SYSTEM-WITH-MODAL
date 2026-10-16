@@ -284,11 +284,15 @@ class RavenLibraryIdentityClient:
         cached = self._cache.get(owner_user_id)
         if cached is not None:
             return cached
-        evidence = _evidence(self._post({"owner_user_id": owner_user_id}), owner=owner_user_id)
+        evidence = self.fetch_fresh(owner_user_id)
         # Only a positive, well-shaped response is cached.  Nothing reaches
         # here on denial or failure, so neither can be served from cache.
         self._cache.put(owner_user_id, evidence)
         return evidence
+
+    def fetch_fresh(self, owner_user_id: str) -> LibraryIdentityEvidence:
+        """One live signed read; never consult a prior positive TTL entry."""
+        return _evidence(self._post({"owner_user_id": owner_user_id}), owner=owner_user_id)
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         url = self._settings.identity_url
@@ -421,8 +425,17 @@ class RavenLibraryIdentityResolver:
         )
 
     def resolve(self, *, owner_user_id: str) -> LibraryActor:
+        return self._resolve(owner_user_id=owner_user_id, fetch=self._identity_client.fetch)
+
+    def resolve_fresh(self, *, owner_user_id: str) -> LibraryActor:
+        fetch = getattr(self._identity_client, "fetch_fresh", None)
+        if not callable(fetch):
+            raise LibraryIdentityUnavailable("fresh library identity is unavailable")
+        return self._resolve(owner_user_id=owner_user_id, fetch=fetch)
+
+    def _resolve(self, *, owner_user_id: str, fetch) -> LibraryActor:
         owner = _owner(owner_user_id)
-        evidence = self._identity_client.fetch(owner)
+        evidence = fetch(owner)
         if not isinstance(evidence, LibraryIdentityEvidence):
             raise LibraryIdentityUnavailable("library identity source is invalid")
         if evidence.owner_user_id != owner or not evidence.enabled:

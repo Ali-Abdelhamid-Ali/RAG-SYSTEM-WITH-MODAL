@@ -362,10 +362,15 @@ def _span_id(job_id: UUID, *parts: object) -> str:
 def _trace_id(record: JobTraceRecord) -> str:
     """The job's own W3C trace id when it has one, so OTel and traces join."""
 
-    linked = trace_id_from_traceparent(record.traceparent)
-    if linked is not None:
-        return linked
-    return hashlib.sha256(f"p11-trace-v1\x1f{record.job_id}".encode("utf-8")).hexdigest()[:32]
+    return job_root_span_identity(record.job_id, record.traceparent)[0]
+
+
+def job_root_span_identity(job_id: UUID, traceparent: str | None) -> tuple[str, str]:
+    """The exact existing durable root identity; independent of lost text facts."""
+    linked = trace_id_from_traceparent(traceparent)
+    trace_id = linked if linked is not None else hashlib.sha256(
+        f"p11-trace-v1\x1f{job_id}".encode("utf-8")).hexdigest()[:32]
+    return trace_id, _span_id(job_id, "job")
 
 
 def build_job_trace(record: JobTraceRecord) -> RawTrace:

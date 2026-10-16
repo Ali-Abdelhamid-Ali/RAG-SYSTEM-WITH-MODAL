@@ -33,7 +33,29 @@ def _split_cited_sources(content: str) -> tuple[str, tuple[str, ...]]:
     block = content[len(body):]
     if block:
         assert block.startswith("\n\n" + CITED_SOURCES_HEADER + "\n"), block
-    return body, tuple(re.findall(r"^\[(S\d+)\] ", block, re.MULTILINE))
+    return body, tuple(block.split("\n")[3:]) if block else ()
+
+
+
+def _expected_human_split(expected, *, page_overrides=None):
+    """Known synthetic fixture metadata: source1 page2, source2 page3.
+
+    Keep legacy citation/provenance expectations explicit, but compare actual
+    delivery against human source text. No production renderer is called here.
+    """
+    import re
+    body, labels = expected
+    names = {label: f"📕 مصدر — ص {(page_overrides or {}).get(label, int(label[1:])+1)}" for label in labels}
+    def marker(match):
+        group = match.group()[1:-1]
+        parts = [p.strip() for p in re.split(r"[,،]", group)]
+        if parts and all(part in names for part in parts):
+            return "".join("("+names[part]+")" for part in parts)
+        if re.fullmatch(r"\s*S[0-9]+(?:\s*[,،;؛]\s*S[0-9]+)*\s*", group):
+            return ""
+        return match.group()
+    body = re.sub(r"\[[^\]\n]+\]", marker, body)
+    return body, tuple(names[label] for label in labels)
 
 
 def _prompt_order(labels) -> tuple[str, ...]:
@@ -1950,6 +1972,7 @@ def _run_m53_library_answer(
     question: str = "What is the retina?",
     mode: str = "sourced",
     structured: bool = False,
+    source_text: str = "Retina fact.",
 ):
     """Drive one native answer for M5.3 without a database.
 
@@ -2001,7 +2024,7 @@ def _run_m53_library_answer(
     library_source = LibrarySource(
         label="S1", resource_id=uuid4(), version_id=uuid4(), course_ref=course_ref,
         chapter_ref=None, scope="public", owner_user_id=None, point_id=uuid4(),
-        collection_name="university_materials", chunk_index=0, page=1, score=0.9, text="Retina fact.",
+        collection_name="university_materials", chunk_index=0, page=1, score=0.9, text=source_text,
     )
     language = "ar" if any("؀" <= character <= "ۿ" for character in question) else "en"
     empty = RetrievalDecision(LibrarySelection(course_ref), (), "not_configured", True)
@@ -2154,7 +2177,7 @@ def test_library_answer_with_no_displayed_citation_is_outside_sources_with_the_d
         "outside_sources", "missing", 0, 1,
     )
     assert (decision.fallback_status, decision.finish_reason, decision.prompt_version) == (
-        "none", "stop", "raven-native-library-answer-v7",
+        "none", "stop", "raven-native-library-answer-v8",
     )
     # Sentences are counted on the model's own text, not on the declaration.
     assert (decision.cited_sentence_count, decision.answer_sentence_count) == (0, 1)
@@ -2173,7 +2196,7 @@ def test_library_answer_citing_a_sent_source_has_no_declaration(monkeypatch) -> 
     run = _run_m53_library_answer(monkeypatch, raw="The retina converts light [S1].")
 
     [(_method, payload)] = run.persisted
-    assert _split_cited_sources(payload["content"]) == ("The retina converts light [S1].", ("S1",))
+    assert _split_cited_sources(payload["content"]) == _expected_human_split(("The retina converts light [S1].", ("S1",)))
     assert (payload["answer_decision"].outcome, payload["answer_decision"].citation_status) == ("model", "valid")
     finished = [kwargs for event, kwargs in run.previews if event == "generation_finished"]
     assert (finished[0]["answer_outcome"], finished[0]["text"]) == ("model", payload["content"])
@@ -2233,7 +2256,7 @@ def test_native_library_no_context_answers_once_from_general_knowledge_under_the
     assert run.context_calls and run.context_calls[0]["prior_messages"] == ()
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-library-answer-v7"
+    assert generation["invocation"].prompt_version == "raven-native-library-answer-v8"
     contents = "\n".join(message.content for message in generation["messages"])
     assert "source_data_json" not in contents
     assert "general medical knowledge" in generation["messages"][0].content
@@ -2536,7 +2559,7 @@ def test_a_model_copied_declaration_before_a_cited_answer_is_removed(monkeypatch
     run = _run_m53_library_answer(monkeypatch, raw=raw, structured=structured)
 
     [(_method, payload)] = run.persisted
-    assert _split_cited_sources(payload["content"]) == (cited, ("S1",))
+    assert _split_cited_sources(payload["content"]) == _expected_human_split((cited, ("S1",)))
     decision = payload["answer_decision"]
     assert (decision.outcome, decision.citation_status, decision.valid_citation_count) == ("model", "valid", 1)
     assert run.recorded[0]["cited_labels"] == ("S1",)
@@ -3058,7 +3081,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
         generated_invocations[0].input_attachment.name,
         generated_invocations[0].input_attachment.byte_count,
     ) == ("image/png", "verified-native-image", 3)
-    assert _split_cited_sources(persisted[0]["content"]) == ("The retina detects light [S1] ", ("S1",))
+    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("The retina detects light [S1] ", ("S1",)), page_overrides={"S1": 3})
     assert persisted[0]["answer_reason"] == "model"
     decision = persisted[0]["answer_decision"]
     assert (
@@ -3076,7 +3099,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     ) == (
         "model", "unknown", "unknown_stripped", 1, 1, 1,
         "not_configured", "vector_baseline", "deterministic_baseline",
-            "none", "raven-native-library-answer-v7",
+            "none", "raven-native-library-answer-v8",
     )
     assert recorded[0]["sources"] == (library_source,)
     # Only the label the delivered answer still cites is marked cited; the
@@ -3170,7 +3193,7 @@ def test_structured_answer_records_exactly_its_declared_citations_as_cited(monke
 
     asyncio.run(handler._generate_answer(job))
 
-    assert _split_cited_sources(persisted[0]["content"]) == ("The retina detects light [S2]", ("S2",))
+    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("The retina detects light [S2]", ("S2",)))
     assert recorded[0]["sources"] == library_sources
     assert recorded[0]["cited_labels"] == ("S2",)
 
@@ -3307,10 +3330,10 @@ def test_free_text_answer_records_exactly_the_labels_it_shows_as_cited(monkeypat
     # M5.3: an answer that displays no citation carries the declaration.
     # M13 T20: a cited answer carries one «📚 المصادر» line per displayed
     # cited label, in prompt order; an answer outside the sources carries none.
-    assert _split_cited_sources(persisted[0]["content"]) == (
+    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split((
         delivered if cited else OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + delivered,
         _prompt_order(cited),
-    )
+    ))
     assert recorded[0]["sources"] == library_sources
     assert recorded[0]["cited_labels"] == cited
     decision = persisted[0]["answer_decision"]
@@ -3333,7 +3356,7 @@ def test_structured_answer_displays_only_declared_labels_its_text_marks(monkeypa
         monkeypatch, raw='{"kind":"answer","text":"Light [S1].","citations":["S1","S2"]}', structured=True,
     )
 
-    assert _split_cited_sources(persisted[0]["content"]) == ("Light [S1].", ("S1",))
+    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("Light [S1].", ("S1",)))
     assert recorded[0]["cited_labels"] == ("S1",)
     # The durable decision counts the same displayed set, not the declared one.
     decision = persisted[0]["answer_decision"]
@@ -3392,7 +3415,7 @@ def test_structured_answer_reads_grouped_markers_without_rewriting_the_text(monk
         monkeypatch, raw='{"kind":"answer","text":"Light [S2, S1].","citations":["S1","S2"]}', structured=True,
     )
 
-    assert _split_cited_sources(persisted[0]["content"]) == ("Light [S2, S1].", ("S1", "S2"))
+    assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("Light [S2, S1].", ("S1", "S2")))
     # Declared order is kept; both are marked inline through the grouped form.
     assert recorded[0]["cited_labels"] == ("S1", "S2")
     assert persisted[0]["answer_decision"].valid_citation_count == 2
@@ -3524,8 +3547,9 @@ def test_structured_answer_profile_fails_invalid_output_once_without_repair(monk
         generated.append(kwargs)
         raw = '{"kind":"answer","text":"Retina \\u0639\\u0631\\u0628\\u064a","citations":["S99"]}'
         raw = raw_override or raw
-        for chunk in (raw[:24], raw[24:38], raw[38:]):
-            await kwargs["on_delta"](chunk)
+        if kwargs["on_delta"] is not None:
+            for chunk in (raw[:24], raw[24:38], raw[38:]):
+                await kwargs["on_delta"](chunk)
         return ModelAnswer(text=raw)
     async def on_delta(_job, text):
         visible.append(text)
@@ -3562,11 +3586,9 @@ def test_structured_answer_profile_fails_invalid_output_once_without_repair(monk
     assert len(generated) == 1
     assert generated[0]["response_format"]["type"] == "json_schema"
     assert "Return exactly one JSON object" in Context.calls[0]["additional_system_instruction"]
-    expected_visible = "" if raw_override and "ud800" in raw_override else (
-        "A circle is visible." if raw_override and "visual_observation" in raw_override
-        else "Retina [S99]" if raw_override else "Retina عربي"
-    )
-    assert "".join(visible) == expected_visible
+    # Source-cited text is terminally validated before any visible delta.
+    assert generated[0]["on_delta"] is None
+    assert visible == []
     assert all("{" not in item and "S99" not in item and "kind" not in item for item in visible)
     assert calls == [
         ("mark_generation_started", {"job_id": job.id, "lease_fence": 1}),
@@ -5447,6 +5469,9 @@ def _cold_upstream_world(
         async def acquire(self, **_kwargs): return Lease()
 
     class Context:
+        def preflight(self, **_kwargs):
+            return True
+
         # One ``prepare`` is one query embedding, then one rerank: the paid
         # retrieval calls.
         embeddings = 0
@@ -6037,3 +6062,22 @@ def test_every_structured_contract_asks_for_the_inline_marker_it_displays() -> N
     assert rule not in visual_only
     assert re.search(r"\[S[0-9]", visual_only) is None
     assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())
+
+
+def test_structured_range_is_human_only_in_native_delivered_reply(monkeypatch):
+    persisted,recorded,sources=_run_two_source_answer(monkeypatch,
+        raw='{"kind":"answer","text":"Evidence [S1-S2].","citations":["S1","S2"]}',structured=True)
+    content=persisted[0]['content']
+    assert '[S1' not in content and '[S2' not in content
+    assert 'ص 2' in content and 'ص 3' in content
+    assert recorded[0]['sources']==sources
+    assert recorded[0]['cited_labels']==('S1','S2')
+
+
+def test_mixed_unknown_group_cannot_escape_next_to_valid_native_citation(monkeypatch):
+    persisted,recorded,_=_run_two_source_answer(monkeypatch,
+        raw='Evidence [S1,S999] then [S1].',structured=False)
+    content=persisted[0]['content']
+    assert 'S999' not in content and '[S1]' not in content
+    assert 'ص 2' in content
+    assert recorded[0]['cited_labels']==('S1',)

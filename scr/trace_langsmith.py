@@ -55,13 +55,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
 import json
+import logging
 import os
 from pathlib import PurePath
 import stat
 from typing import Any
 from uuid import UUID, uuid4
 
-from scr.trace_redaction import (RedactedSpan, RedactedTrace, TraceConfigurationRefused, TraceExportSettings,
+from scr.trace_export import job_root_span_identity
+from scr.trace_redaction import (TraceRedactor,RedactedSpan, RedactedTrace, TraceConfigurationRefused, TraceExportSettings,
                                  text_expectation, verification_expectation_payload)
 
 ENV_API_KEY = "LANGSMITH_API_KEY"
@@ -203,6 +205,24 @@ def _run_uuid(trace_id: str, span_id: str, start: datetime) -> UUID:
     raw[6] = 0x70 | (raw[6] & 0x0F)
     raw[8] = 0x80 | (raw[8] & 0x3F)
     return UUID(bytes=bytes(raw))
+
+
+def job_root_run_id(job_id: UUID, traceparent: str | None, accepted_at: datetime) -> UUID:
+    """Reuse the root's exact existing trace/span/start formula, never re-export."""
+    trace_id, span_id = job_root_span_identity(job_id, traceparent)
+    return _run_uuid(trace_id, span_id, accepted_at.replace(tzinfo=UTC) if accepted_at.tzinfo is None else accepted_at)
+
+
+class _StudentFeedbackSDKLogFilter(logging.Filter):
+    def filter(self, record):
+        if record.funcName == 'create_feedback':
+            record.msg='student feedback SDK transport unconfirmed';record.args=()
+            record.exc_info=None;record.exc_text=None;record.stack_info=None
+        return True
+
+
+class StudentFeedbackRemoteConflict(ValueError):
+    """Fixed metadata binding did not match; no answer trace is written."""
 
 
 def _dotted_segment(start: datetime, run_id: UUID) -> str:
@@ -709,11 +729,57 @@ class LangSmithTraceExporter:
         receipt_directory: str | None = None,
     ) -> None:
         self._settings = settings
+        sdk_logger=logging.getLogger('langsmith.client')
+        if not any(isinstance(f,_StudentFeedbackSDKLogFilter) for f in sdk_logger.filters):
+            sdk_logger.addFilter(_StudentFeedbackSDKLogFilter())
         self._receipt_directory = receipt_directory
         self._client = (client_factory or _default_client)(settings)
 
     def __repr__(self) -> str:
         return f"LangSmithTraceExporter(project={self._settings.project!r})"
+
+    def student_feedback_scope(self, trace_settings) -> str:
+        # Sticky private digest only; never logs a key or exports this digest.
+        raw = json.dumps([self._settings.endpoint, self._settings.project,
+            hashlib.sha256(self._settings.api_key.encode()).hexdigest(),
+            hashlib.sha256(trace_settings.pseudonym_key).hexdigest()],separators=(',',':')).encode()
+        return hashlib.sha256(raw).hexdigest()
+
+    def deliver_student_feedback(self, event: Mapping[str, Any], trace_settings, *, owner_user_id: str) -> None:
+        """Immutable revision event on an existing root. No score, text or run write."""
+        from langsmith.utils import LangSmithNotFoundError
+        job_id=UUID(event['job_id']);root_id=job_root_run_id(job_id,event['traceparent'],event['accepted_at'])
+        project=self._client.read_project(project_name=self._settings.project)
+        def get(obj,name):return obj.get(name) if isinstance(obj,dict) else getattr(obj,name,None)
+        project_id=get(project,'id')
+        if project_id is None:raise StudentFeedbackRemoteConflict('feedback_project_missing')
+        root=self._client.read_run(root_id,project_id=project_id)
+        metadata=(get(root,'extra')or{}).get('metadata',{})
+        expected=TraceRedactor.from_settings(trace_settings).redact_attributes({'job_id':job_id})
+        expected_student=TraceRedactor.from_settings(trace_settings).student_pseudonym(owner_user_id)
+        if (expected_student is None or metadata.get('student_pseudonym')!=expected_student
+            or str(get(root,'id'))!=str(root_id) or get(root,'parent_run_id') is not None
+            or str(get(root,'session_id'))!=str(project_id) or metadata.get('job_id')!=expected.get('job_id')):
+            raise StudentFeedbackRemoteConflict('feedback_root_binding_conflict')
+        if metadata.get('job_state')!='delivered':raise RuntimeError('feedback_root_not_delivered')
+        state=event['event_state'];rating=event['rating'];revision=event['revision']
+        if state not in ('set','cleared') or type(revision)is not int or revision<1 \
+            or (state=='set' and rating not in('like','dislike')) or (state=='cleared'and rating is not None):
+            raise StudentFeedbackRemoteConflict('feedback_event_invalid')
+        value={'revision':revision,'state':state,'rating':rating,'supersedes':event['supersedes']}
+        event_id=UUID(event['id']);key='raven_student_feedback_event'
+        try:feedback=self._client.read_feedback(event_id)
+        except LangSmithNotFoundError:
+            # The same UUID survives every retry; any outcome is read back.
+            try:self._client.create_feedback(run_id=root_id,key=key,value=value,feedback_id=event_id,session_id=str(project_id),
+                stop_after_attempt=1)
+            except Exception:pass
+            feedback=self._client.read_feedback(event_id)
+        remote_value=get(feedback,'value')
+        if (type(remote_value)is not dict or type(remote_value.get('revision'))is not int
+            or str(get(feedback,'id'))!=str(event_id) or str(get(feedback,'run_id'))!=str(root_id)
+            or get(feedback,'key')!=key or get(feedback,'value')!=value or get(feedback,'score') is not None):
+            raise StudentFeedbackRemoteConflict('feedback_remote_event_conflict')
 
     def export_sync(self, trace: RedactedTrace) -> None:
         if not isinstance(trace, RedactedTrace):

@@ -10,6 +10,29 @@ from dataclasses import dataclass
 import json
 import re
 from typing import Any, Literal, Mapping, Sequence
+from types import MappingProxyType
+
+
+CITED_LITERAL_REFUSALS: Mapping[str, str] = MappingProxyType({
+    "ar": "النصوص المتاحة لا تثبت القيم المطلوبة. اختر المستند أو المقطع الذي يحتوي عليها، ثم أعد السؤال.",
+    "en": "The available excerpts do not establish the requested values. Select the document or passage that contains them, then ask again.",
+})
+
+
+def is_canonical_cited_literal_refusal(content: str, *, prompt_version: str, outcome: str, source_count: int,
+    valid_citation_count: int, cited_sentence_count: int) -> bool:
+    """A fixed v8 source-refusal is not a general-medical answer declaration.
+
+    The same canonical decision still records the actual source count. This
+    exception never licenses arbitrary unprefixed model prose or a legacy
+    version. All lease, owner, digest and idempotency checks remain downstream.
+    """
+    return bool(
+        prompt_version == "raven-native-library-answer-v8"
+        and outcome == "outside_sources" and source_count > 0
+        and valid_citation_count == 0 and cited_sentence_count == 0
+        and type(content) is str and content in CITED_LITERAL_REFUSALS.values()
+    )
 
 
 AnswerKind = Literal["answer", "clarification", "insufficient_sources", "visual_observation"]
@@ -408,3 +431,19 @@ def _decode_single_json_object(raw: object) -> Mapping[str, Any]:
     if not isinstance(decoded, dict):
         raise AnswerContractError("structured answer must be an object")
     return decoded
+
+
+def canonicalize_validated_citation_markers(text: str, *, cited_labels: Sequence[str]) -> str:
+    """Presentation copy of already validated structured text, not raw model text.
+
+    Reuse the structured grammar including bounded ranges. Callers must retain
+    the raw text and citation decisions before invoking this display adapter.
+    """
+    if not isinstance(text, str) or isinstance(cited_labels, str):
+        raise AnswerContractError("structured display citations are invalid")
+    declared = tuple(cited_labels)
+    if any(not isinstance(label, str) or not _LABEL.fullmatch(label) for label in declared):
+        raise AnswerContractError("structured display citations are invalid")
+    return _GROUPED_INLINE_MARKER.sub(lambda match: "".join(
+        "[" + label + "]" for label in _grouped_inline_labels(match.group(1), declared=declared)
+    ), text)

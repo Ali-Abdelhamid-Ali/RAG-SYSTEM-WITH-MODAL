@@ -35,7 +35,7 @@ PREVIOUS = "20261015_retrieval_cited"
 HEAD = "20261016_drop_trace_tables"
 # ``20261017_library_lms_content`` and ``20261018_course_selection`` (M13)
 # follow it; the migrated fixture is at the latter.
-SCHEMA_HEAD = "20261019_library_lms_sync_job"
+SCHEMA_HEAD = "20261020_student_feedback_events"
 TRACE_TABLES = {"model_runs", "chat_events", "training_examples", "rag_library_audit"}
 
 

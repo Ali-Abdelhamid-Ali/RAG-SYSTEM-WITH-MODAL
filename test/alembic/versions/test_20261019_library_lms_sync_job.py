@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parents[3]
 REVISION = ROOT / "alembic" / "versions" / "20261019_library_lms_sync_job.py"
 PREVIOUS = "20261018_course_selection"
 HEAD = "20261019_library_lms_sync_job"
+SCHEMA_HEAD = "20261020_student_feedback_events"
 
 
 def _module():
@@ -140,7 +141,7 @@ def test_offline_the_upgrade_renders_and_the_downgrade_refuses(monkeypatch) -> N
 def test_the_head_lets_only_an_lms_sync_job_have_no_version(migrated_native_schema) -> None:
     engine = migrated_native_schema
     state = _state(engine)
-    assert state["version"] == HEAD
+    assert state["version"] == SCHEMA_HEAD
     assert state["columns"]["resource_id"][1] is True and state["columns"]["version_id"][1] is True
     assert state["columns"]["lms_sync_targets"] == ("TEXT", True)
     assert "ck_rag_library_jobs_lms_sync_target" in state["checks"]
@@ -203,6 +204,8 @@ def test_the_downgrade_refuses_while_an_lms_sync_job_exists_and_changes_nothing(
     from alembic import command
 
     engine = migrated_native_schema
+    # Isolate this historical downgrade from the later browser-auth revision.
+    command.downgrade(_config(), HEAD)
     _insert_job(engine, kind="lms_sync", resource_id=None, version_id=None)
     at_head = _state(engine)
     with pytest.raises(RuntimeError, match="LMS sync job exists"):

@@ -142,11 +142,11 @@ def _block(reply: str) -> list[str]:
 def _expected_line(label: str, *, title: str, pages: list[int]) -> str:
     numbers = sorted(page + 1 for page in pages)
     if not numbers:
-        return f"[{label}] 📕 {title}"
+        return f"📝 {title}"
     if len(numbers) == 1:
-        return f"[{label}] 📕 {title} — ص {numbers[0]}"
+        return f"📕 {title} — ص {numbers[0]}"
     assert numbers == list(range(numbers[0], numbers[-1] + 1)), numbers
-    return f"[{label}] 📕 {title} — ص {numbers[0]}–{numbers[-1]}"
+    return f"📕 {title} — ص {numbers[0]}–{numbers[-1]}"
 
 
 TITLES = {"atlas": "Heart failure atlas", "arrhythmia": "Arrhythmia handbook", "valve": "Valve disease primer",
@@ -191,7 +191,12 @@ def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_t
     assert cited and len(lines) == len(cited)
     for line, label in zip(lines, cited, strict=True):
         item = ranked[label]
-        assert line == _expected_line(label, title=title_of[item["resource"]], pages=item["pages"]), line
+        assert title_of[item["resource"]] in line, line
+        assert not re.search(r"\[S[1-9][0-9]*\]", line), line
+        if item["pages"]:
+            assert line.endswith(_expected_line(label, title=title_of[item["resource"]], pages=item["pages"]).split(" — ", 1)[1]), line
+        else:
+            assert "ص " not in line, "unpaginated text must not invent a page"
     # The two-page atlas: the printed page numbers are its real pages 1 and 2.
     atlas_pages = {
         int(number) for line in lines if "Heart failure atlas" in line
@@ -200,7 +205,7 @@ def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_t
     assert atlas_pages == {1, 2}, lines
     assert all("Valve disease primer" not in line or "ص" not in line for line in lines), "a text file has no pages"
     # The model's own text is untouched above the block.
-    assert asked["reply"].startswith("Synthetic answer about:")
+    assert not re.search(r"\[S[1-9][0-9]*\]", asked["reply"])
 
     # A follow-up: the earlier answer is history, its source line is not.
     ctx.gateway.script = ChatScript()
@@ -208,10 +213,24 @@ def test_two_chosen_books_are_searched_alone_and_their_pages_are_printed_under_t
     follow = _send(ctx, "And which drug reduces mortality?")
     follow_prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
     assert "How are congestion and syncope treated?" in follow_prompt
-    # The earlier answer's body is in the prompt -- so the check below proves
-    # the block was stripped, not that the whole reply was left out.
-    assert "Synthetic answer about:" in follow_prompt
-    assert CITED_SOURCES_HEADER not in follow_prompt and "📕" not in follow_prompt, "the source line was fed back"
+    # v8 carries history as escaped conversation data, not top-level assistant
+    # messages. Inspect that exact section: current source text cannot satisfy
+    # this assertion even when it shares the same book title.
+    previous_body = asked["reply"].split("\n\n" + CITED_SOURCES_HEADER + "\n", 1)[0]
+    assert previous_body.strip()
+    history_turns = []
+    for request in ctx.gateway.chat_requests[before[0]:]:
+        for message in request.get("messages") or []:
+            content = message.get("content")
+            if not isinstance(content, str):
+                continue
+            for encoded in re.findall(
+                r"<conversation_history_json>\n(.*?)\n</conversation_history_json>", content, re.S,
+            ):
+                history_turns.extend(json.loads(encoded))
+    assistant_history = [turn["content"] for turn in history_turns if turn["role"] == "assistant"]
+    assert previous_body in assistant_history, "the exact previous assistant body was lost from history"
+    assert all(CITED_SOURCES_HEADER not in body for body in assistant_history), "source block leaked into history"
     assert _block(follow["reply"]), "a cited follow-up has its own source line"
 
 

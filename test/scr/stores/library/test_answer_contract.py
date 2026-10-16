@@ -260,3 +260,12 @@ def test_declared_grouped_markers_are_accepted_and_read_without_rewriting(text, 
     assert result.text == text
     assert result.citation_labels == tuple(declared)
     assert result.inline_citation_labels == inline
+
+
+def test_display_canonicalization_reuses_validated_structured_range_without_mutating_raw():
+    from scr.stores.library.answer_contract import canonicalize_validated_citation_markers
+    raw='Evidence [S1-S3] and [ S2، S1 ].'
+    assert canonicalize_validated_citation_markers(raw,cited_labels=('S1','S2','S3'))=='Evidence [S1][S2][S3] and [S2][S1].'
+    assert raw=='Evidence [S1-S3] and [ S2، S1 ].'
+    for text in ('[S1-S999]', '[S1,S999]', '[S3-S1]'):
+        with pytest.raises(AnswerContractError):canonicalize_validated_citation_markers(text,cited_labels=('S1','S2','S3'))

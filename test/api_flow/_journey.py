@@ -841,6 +841,34 @@ BRIDGE_CITATION_KEY_SETS = (
 )
 
 
+def assert_fixture_human_references(reply: str, citations: list[dict]) -> None:
+    """Exact text-file fixture metadata, independently of DTO title presentation.
+
+    core._index_context deliberately omits private resource_title from Qdrant;
+    the renderer uses its uploaded filename. Public metadata keeps its title.
+    Both fixtures belong to Cardiology; only the public one has a chapter.
+    Neither text file has a page, so no page number may be fabricated.
+    """
+    names = {
+        "My cardiology notes": "Cardiology — cardiology-notes.txt",
+        "Heart failure guideline": "Cardiology — Heart failure guideline — Heart failure",
+    }
+    opening = "\n\n📚 المصادر:\n"
+    body, separator, block = reply.partition(opening)
+    assert not _cited_markers(reply), "internal citation label leaked to the student"
+    assert bool(separator) is bool(citations)
+    lines = block.splitlines() if separator else []
+    assert len(lines) == len(citations)
+    for line, citation in zip(lines, citations, strict=True):
+        expected = names[citation["title"]]
+        # Native renderer chooses icon from source component/format; names and
+        # hierarchy are exact and page absence is independent of that icon.
+        assert line[0] in {"📕", "📝"} and line[1:] == " " + expected, line
+        assert "(" + line + ")" in body, "inline human reference is missing"
+        assert citation.get("page_number_zero_based") is None
+        assert not citation.get("page_numbers_zero_based")
+
+
 def _authorized_titles(ctx: JourneyContext) -> set[str]:
     return {"My cardiology notes", "Heart failure guideline"}
 
@@ -893,7 +921,8 @@ def _check_citations(ctx: JourneyContext, result: dict) -> None:
     # repeated, grouped, ranges, declared-but-unmarked -- are pinned in
     # ``test_50_answer_quality.py``, not by this step.
     sent = set(ctx.ids["sent_labels_a"])
-    assert set(labels) == _cited_markers(ctx.ids["reply_text_a"]), (labels, ctx.ids["reply_text_a"])
+    assert not _cited_markers(ctx.ids["reply_text_a"]), "internal labels leaked to final answer"
+    assert all(item["title"] in ctx.ids["reply_text_a"] for item in citations)
     assert set(labels) <= sent, (labels, sent)
     if len(sent) >= 2:
         assert len(citations) < len(sent), "a retrieved source the answer did not cite was displayed"
@@ -935,7 +964,13 @@ def reply_relevance(ctx: JourneyContext) -> None:
         return
     assert result["state"] == "available" and result["sources"]
     # Relevance follows the displayed citations: only the cited sources.
-    assert {source["label"] for source in result["sources"]} == _cited_markers(ctx.ids["reply_text_a"])
+    displayed = ok(jobs(ctx, "/v1/raven/jobs/citations/reply",
+                        reply_body(h.STUDENT_A, CHANNEL_A, ctx.ids["reply_a"]),
+                        owner=h.STUDENT_A, channel=CHANNEL_A))
+    _check_citations(ctx, displayed)
+    assert {source["label"] for source in result["sources"]} == {
+        item["label"] for item in displayed["citations"]
+    }
     for source in result["sources"]:
         exact_keys(source, {"label"}, optional={"reranker_score", "reranker_relevance", "reranker_relevance_transform"})
         if "reranker_relevance" in source:

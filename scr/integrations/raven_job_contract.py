@@ -27,12 +27,13 @@ class RavenLibrarySelectionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    course_ref: StrictStr | None = Field(default=None, pattern=r"^course/[0-9a-f]{64}$")
+    course_ref: StrictStr | None = Field(default=None, pattern=r"^(?:course|lms-course)/[0-9a-f]{64}$")
     chapter_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
+    lesson_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
     private_resource_ids: list[UUID] = Field(default_factory=list, max_length=50)
     courses: list["RavenLibraryCourseSelectionRequest"] = Field(default_factory=list, max_length=8)
 
-    @field_validator("chapter_refs")
+    @field_validator("chapter_refs", "lesson_refs")
     @classmethod
     def _chapter_refs_are_bounded_catalog_aliases(cls, values: list[str]) -> list[str]:
         for value in values:
@@ -43,7 +44,7 @@ class RavenLibrarySelectionRequest(BaseModel):
     @model_validator(mode="after")
     def _exactly_one_selection_shape(self) -> "RavenLibrarySelectionRequest":
         if self.courses:
-            if self.course_ref is not None or self.chapter_refs or self.private_resource_ids:
+            if self.course_ref is not None or self.chapter_refs or self.lesson_refs or self.private_resource_ids:
                 raise ValueError("courses requires exclusive course entries")
         elif self.course_ref is None:
             raise ValueError("course_ref is required")
@@ -52,11 +53,12 @@ class RavenLibrarySelectionRequest(BaseModel):
 
 class RavenLibraryCourseSelectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    course_ref: StrictStr = Field(pattern=r"^course/[0-9a-f]{64}$")
+    course_ref: StrictStr = Field(pattern=r"^(?:course|lms-course)/[0-9a-f]{64}$")
     chapter_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
+    lesson_refs: list[StrictStr] = Field(default_factory=list, max_length=50)
     private_resource_ids: list[UUID] = Field(default_factory=list, max_length=50)
 
-    @field_validator("chapter_refs")
+    @field_validator("chapter_refs", "lesson_refs")
     @classmethod
     def _chapter_refs_are_bounded_catalog_aliases(cls, values: list[str]) -> list[str]:
         return RavenLibrarySelectionRequest._chapter_refs_are_bounded_catalog_aliases(values)

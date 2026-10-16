@@ -37,6 +37,8 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/gpu_modal/gateway/": "gateway_http",
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
+    "scr/integrations/browser_auth/": "raven_browser_auth",
+    "scr/stores/browser_sessions/": "raven_browser_auth",
     "scr/integrations/api_contracts.py": "api_contract",
     "scr/integrations/model_telemetry.py": "model_telemetry",
     # Ledger-free ``GET /readyz`` client: cold-start wait and wake-on-open.
@@ -83,6 +85,9 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/gpu_modal/account_names.py": "operational_tooling",
     "scr/helper/__init__.py": "environment_settings",
     "scr/integrations/__init__.py": "package_marker",
+    "scr/integrations/student_feedback_delivery.py": "chat_activity_runtime",
+    "scr/DB/crud/student_feedback_events.py": "chat_activity_runtime",
+    "scr/DB/models/student_feedback_event.py": "chat_activity_runtime",
     "scr/shared/__init__.py": "package_marker",
     "scr/shared/env_flags.py": "environment_settings",
     "scr/stores/Orchestration/memory_store.py": "chat_memory_runtime",
@@ -113,6 +118,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/integrations/api_documentation.py": "api_documentation",
     "scr/integrations/library_access.py": "library_access_adapter",
     "scr/integrations/library_api.py": "library_api",
+    "scr/integrations/library_browser.py": "library_api",
     "scr/integrations/vision_context_policy.py": "vision_context_policy",
     # The `LibraryError` taxonomy, relocated out of
     # `scr/stores/library/contracts.py` so that `scr/prompt_budget.py` --
@@ -139,6 +145,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/stores/library/academic_import.py": "library_catalogue",
     "scr/stores/library/academic_snapshot.py": "library_catalogue",
     "scr/stores/library/answer_contract.py": "answer_contract",
+    "scr/stores/library/literal_grounding.py": "answer_contract",
     "scr/stores/library/chunk_provenance.py": "library_provenance",
     "scr/stores/library/contracts.py": "library_contract",
     "scr/stores/library/core.py": "library_core",
@@ -2538,6 +2545,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # supervisor/worker/evaluation run-mode entry points, which exist only to
     # construct and wire collaborators.
     "scr/main.py": COMPOSITION_ROOT_MODULE,
+    "scr/integrations/browser_auth/composition.py": COMPOSITION_ROOT_MODULE,
     "scr/routes/__init__.py": COMPOSITION_ROOT_MODULE,
     "scr/routes/base.py": COMPOSITION_ROOT_MODULE,
     "scr/integrations/api_documentation.py": COMPOSITION_ROOT_MODULE,
@@ -2701,6 +2709,7 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # --- library: ingestion, extraction, chunking, indexing, catalogue --
     "scr/integrations/library_access.py": "library",
     "scr/integrations/library_api.py": "library",
+    "scr/integrations/library_browser.py": "library",
     "scr/routes/schemes/library.py": "library",
     "scr/routes/uploads.py": "library",
     "scr/DB/models/rag_library.py": "library",
@@ -2770,6 +2779,9 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # ``schemas/native_analytics.py``.  The feedback writer reaches
     # ``answering`` only through its own ``DeliveredAnswerVerifier`` port.
     "scr/DB/crud/conversation_activity.py": "conversation",
+    "scr/DB/crud/student_feedback_events.py": "conversation",
+    "scr/DB/models/student_feedback_event.py": "conversation",
+    "scr/integrations/student_feedback_delivery.py": "conversation",
     "scr/DB/schemas/conversation_activity.py": "conversation",
     # M13 T15: the courses a conversation chose by chat command, stored on its
     # ``conversation_state`` row (``rag_library_course_selection``).
@@ -2794,10 +2806,14 @@ MODULE_BY_PREFIX: dict[str, str] = {
     # and terminal read side those routes serve.  Their app wiring moved to
     # the composition root.  The physical move into an ``answering`` package
     # is P5's, like the rest of this map.
+    "scr/integrations/browser_auth/": "raven",
+    "scr/stores/browser_sessions/": "raven",
+    "scr/DB/models/browser_session.py": "raven",
     "scr/integrations/raven_chat_service.py": "answering",
     "scr/integrations/raven_metadata_service.py": "answering",
     "scr/integrations/streaming/": "answering",
     "scr/stores/library/answer_contract.py": "answering",
+    "scr/stores/library/literal_grounding.py": "answering",
     "scr/stores/library/evaluation.py": "answering",
     # Reclassified from `composition_root` on review: see the note in the
     # composition-root block above. Its cross-slice imports are measured.
