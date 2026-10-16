@@ -6,8 +6,9 @@ fenced transactions.  Model and Qdrant I/O never run while a database lock is
 held.  A stale fence cannot activate, delete, or complete a version.
 
 M13 T12: a worker handed an ``LmsSyncService`` also claims ``lms_sync`` jobs
-(one at a time, under the same lease and fence) and, when idle, queues a full
-LMS reconciliation every ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``.  The sync only
+(one at a time, under the same lease and fence) and queues a full
+LMS reconciliation every ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``, checking before
+claim even while index/cleanup work remains available.  The sync only
 stages versions and queues their ``index`` jobs; this same loop then indexes
 them exactly like an upload.  A worker without the service never claims an
 ``lms_sync`` job.
@@ -468,8 +469,8 @@ class LibraryWorker:
         self._lms_sync_interval_seconds = lms_sync_interval_seconds
         self._lms_sync_started: datetime | None = None
         self._lms_sync_report: LmsSyncReport | None = None
-        # The periodic check is two small queries; an idle worker polls every
-        # second, so it is asked at most once per ``_LMS_SYNC_CHECK_SECONDS``.
+        # Check cadence is independent of whether the worker claims business work;
+        # the repository is asked at most once per ``_LMS_SYNC_CHECK_SECONDS``.
         self._next_lms_sync_check: float | None = None
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
@@ -502,8 +503,22 @@ class LibraryWorker:
         except Exception:
             pass
 
+    def _ensure_periodic_lms_sync_due(self) -> None:
+        # A restricted worker, including an empty allowlist, must never queue
+        # global work. Repository interval/busy guards remain authoritative.
+        if self._allowed_job_ids is not None or self._lms_sync is None or self._lms_sync_interval_seconds is None:
+            return
+        now = monotonic()
+        if self._next_lms_sync_check is not None and now < self._next_lms_sync_check:
+            return
+        self._next_lms_sync_check = now + _LMS_SYNC_CHECK_SECONDS
+        self._transaction(lambda repository: repository.ensure_periodic_lms_sync(
+            interval_seconds=self._lms_sync_interval_seconds,
+        ))
+
     def run_once(self) -> LibraryWorkerResult:
         try:
+            self._ensure_periodic_lms_sync_due()
             claimed = self._claim()
         except Exception as error:
             SafeStageTimer.begin("sql_transaction").fail(error)
@@ -515,14 +530,6 @@ class LibraryWorker:
                 self._transaction(
                     lambda repository: repository.reconcile_pending_resource_deletions(limit=8)
                 )
-                if self._lms_sync is not None and self._lms_sync_interval_seconds is not None and (
-                    self._next_lms_sync_check is None or monotonic() >= self._next_lms_sync_check
-                ):
-                    self._next_lms_sync_check = monotonic() + _LMS_SYNC_CHECK_SECONDS
-                    interval = self._lms_sync_interval_seconds
-                    self._transaction(
-                        lambda repository: repository.ensure_periodic_lms_sync(interval_seconds=interval)
-                    )
             except Exception as error:
                 SafeStageTimer.begin("sql_transaction").fail(error)
                 return LibraryWorkerResult(job_id=None, outcome="failed")

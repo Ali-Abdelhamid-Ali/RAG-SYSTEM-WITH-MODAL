@@ -650,9 +650,11 @@ def test_a_transient_bridge_outage_retries_the_sync(env) -> None:
 
 
 def test_an_idle_worker_queues_the_periodic_full_reconciliation_once(env) -> None:
-    assert env.worker.run_once().outcome == "idle"
+    # Pre-claim reconciliation may claim and complete its own newly queued sync
+    # in this first poll; it no longer requires an extra idle iteration.
+    assert env.worker.run_once().outcome == "completed"
     (job,) = _sync_jobs(env)
-    assert job.state == "pending" and job.lms_sync_targets is None
+    assert job.state == "completed" and job.lms_sync_targets is None
     _drain(env)
     assert len(_sync_jobs(env)) == 1  # the last full sync is recent: nothing more is queued
     assert env.plain_worker.run_once().outcome == "idle" and len(_sync_jobs(env)) == 1
@@ -1405,3 +1407,110 @@ def test_the_retry_rule_on_its_own() -> None:
     assert due(state(latest_extraction_retry_spent=True)) is False
     assert due(state(latest_extraction_retry_spent=True, latest_extraction_retry_requested=True)) is True
     assert due(state(latest_job_failure_code="embedding_unavailable")) is False
+
+
+@pytest.fixture
+def periodic_repository_factory(migrated_native_schema):
+    """Actual owned MariaDB repository; no reader, index pipeline or model ports."""
+    return sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+
+
+def _periodic_job_rows(factory):
+    with factory.begin() as session:
+        return {row['id']: dict(row) for row in session.execute(
+            select(RagLibraryJob.__table__).where(RagLibraryJob.kind == 'lms_sync')
+        ).mappings()}
+
+
+def test_due_periodic_full_widens_targeted_pending_without_resetting_debounce(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        pending = LibraryRepository(session).request_lms_sync(
+            targets=LmsSyncTargets(lessons=frozenset({'known-lesson'})), delay_seconds=30,
+        )
+        pending_id = pending.id
+    before = _periodic_job_rows(factory)[pending_id]
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is True
+    after = _periodic_job_rows(factory)
+    assert set(after) == {pending_id}
+    assert after[pending_id]['lms_sync_targets'] is None
+    assert {k: v for k, v in after[pending_id].items() if k != 'lms_sync_targets'} == {
+        k: v for k, v in before.items() if k != 'lms_sync_targets'
+    }
+
+
+def test_due_periodic_full_waits_behind_running_targeted_without_mutating_lease(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known'})), delay_seconds=0)
+        claim = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert claim is not None and claim.id == targeted.id
+    running_before = _periodic_job_rows(factory)[claim.id]
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is True
+    rows = _periodic_job_rows(factory)
+    assert rows[claim.id] == running_before
+    waiting = [row for row in rows.values() if row['state'] == 'pending']
+    assert len(rows) == 2 and len(waiting) == 1 and waiting[0]['lms_sync_targets'] is None
+    waiting_id = waiting[0]['id']
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is False
+        # Known callbacks cannot narrow the already queued full fallback.
+        assert repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'new-known'})), delay_seconds=0).id == waiting_id
+        assert repository.claim_next_job(lease_seconds=120, include_lms_sync=True) is None
+    assert _periodic_job_rows(factory)[claim.id] == running_before
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.complete_job(job_id=claim.id, lease_fence=claim.lease_fence)
+        full = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert full is not None and full.id == waiting_id and full.lms_sync_targets is None
+
+
+def test_recent_full_does_not_widen_pending_targeted_scope(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.request_lms_sync(targets=None, delay_seconds=0)
+        full = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert full is not None
+        repository.complete_job(job_id=full.id, lease_fence=full.lease_fence)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known'})), delay_seconds=30)
+        targeted_id = targeted.id
+    before = _periodic_job_rows(factory)
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is False
+    assert _periodic_job_rows(factory) == before
+    assert LmsSyncTargets.from_json(before[targeted_id]['lms_sync_targets']).lessons == frozenset({'known'})
+
+
+@pytest.mark.parametrize('running', [False, True])
+def test_pending_or_running_full_prevents_periodic_duplicate(periodic_repository_factory, running):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.request_lms_sync(targets=None, delay_seconds=0)
+        if running:
+            assert repository.claim_next_job(lease_seconds=120, include_lms_sync=True) is not None
+    before = _periodic_job_rows(factory)
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is False
+    assert _periodic_job_rows(factory) == before and len(before) == 1
+
+
+def test_known_notices_cannot_narrow_periodic_full_pending(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known-0'})), delay_seconds=30)
+        pending_id = targeted.id
+        assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is True
+    for lesson in ('known-1', 'known-2', 'known-3'):
+        with factory.begin() as session:
+            repository = LibraryRepository(session)
+            assert repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({lesson})), delay_seconds=0).id == pending_id
+            assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is False
+    rows = _periodic_job_rows(factory)
+    assert len(rows) == 1 and rows[pending_id]['lms_sync_targets'] is None

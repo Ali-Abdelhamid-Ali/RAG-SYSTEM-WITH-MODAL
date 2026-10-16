@@ -970,3 +970,76 @@ def test_qdrant_provision_creates_only_absent_indexes_and_never_deletes():
     store.provision()
     assert client.created_indexes == first, "a second run must create nothing"
     assert client.created_collections == []
+
+
+def _periodic_worker(monkeypatch, *, busy=True, kind="index"):
+    context = (_index_context() if kind == "index" else
+               ClaimedCleanupContext(uuid4(), 1, uuid4(), uuid4(), "private", "course/hash", 1, "d" * 64, None))
+    job = ClaimedLibraryJob(context.job_id, context.resource_id, context.version_id, kind, 1, 1) if busy else None
+    worker, repo, pipeline, originals, sessions = _worker(monkeypatch, job=job, context=context)
+    worker._lms_sync = SimpleNamespace(run=lambda *args, **kwargs: None)
+    worker._lms_sync_interval_seconds = 3600
+    def periodic(**kwargs):
+        assert kwargs == {'interval_seconds': 3600}
+        repo.calls.append('periodic')
+        return False  # Existing repository dedupe remains authoritative.
+    repo.ensure_periodic_lms_sync = periodic
+    return worker, repo, pipeline, originals, sessions
+
+
+@pytest.mark.parametrize("kind", ["index", "cleanup"])
+def test_periodic_runs_before_busy_claims_and_preserves_cadence(monkeypatch, kind):
+    worker, repo, _, _, sessions = _periodic_worker(monkeypatch, kind=kind)
+    clock = [100.0]
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: clock[0])
+    for at in (100.0, 101.0, 159.999, 160.0, 161.0):
+        clock[0] = at
+        before = len(repo.calls)
+        assert worker.run_once().outcome == 'completed'
+        calls = repo.calls[before:]
+        if at in (100.0, 160.0):
+            assert calls[:2] == ['periodic', 'claim']
+        else:
+            assert calls[0] == 'claim' and 'periodic' not in calls
+    assert repo.calls.count('periodic') == 2 and repo.calls.count('claim') == 5
+    assert all(s.closed and s.commits == 1 and s.rollbacks == 0 for s in sessions)
+    assert 'reconcile' not in repo.calls  # Resource deletion remains idle-only.
+
+
+@pytest.mark.parametrize('restricted', [frozenset(), frozenset({uuid4()})])
+def test_periodic_restricted_workers_never_queue_global_work(monkeypatch, restricted):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    worker._allowed_job_ids = restricted
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: pytest.fail('restricted worker must not check clock'))
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['claim']
+
+
+@pytest.mark.parametrize('disabled', ['service', 'interval'])
+def test_periodic_disabled_or_no_interval_never_schedules(monkeypatch, disabled):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    if disabled == 'service': worker._lms_sync = None
+    else: worker._lms_sync_interval_seconds = None
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: pytest.fail('disabled periodic must not check clock'))
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['claim', 'reconcile']
+
+
+def test_periodic_failure_rolls_back_before_any_claim_and_throttles(monkeypatch):
+    worker, repo, _, _, sessions = _periodic_worker(monkeypatch)
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: 100.0)
+    def fail(**kwargs):
+        repo.calls.append('periodic_failed')
+        raise OperationalError('periodic', {}, RuntimeError('synthetic unavailable'))
+    repo.ensure_periodic_lms_sync = fail
+    assert worker.run_once().outcome == 'failed'
+    assert repo.calls == ['periodic_failed']
+    assert len(sessions) == 1 and sessions[0].closed and sessions[0].rollbacks == 1 and sessions[0].commits == 0
+    assert worker._next_lms_sync_check == 160.0
+
+
+def test_idle_poll_checks_periodic_once_and_keeps_deletion_reconciliation(monkeypatch):
+    worker, repo, *_ = _periodic_worker(monkeypatch, busy=False)
+    monkeypatch.setattr(worker_module, 'monotonic', lambda: 100.0)
+    assert worker.run_once().outcome == 'idle'
+    assert repo.calls == ['periodic', 'claim', 'reconcile']

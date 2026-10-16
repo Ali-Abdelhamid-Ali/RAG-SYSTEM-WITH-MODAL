@@ -974,17 +974,20 @@ class LibraryRepository:
 
         Reordering lessons or deleting a chapter in the LMS writes no document
         event (R1), so a periodic full sync is what eventually catches it.
-        Nothing is queued while any sync is pending or running.  Also prunes
-        finished sync rows older than ``_LMS_SYNC_HISTORY_DAYS``.  Returns
-        whether a sync was queued.
+        An existing full pending/running sync suppresses a duplicate. When
+        due, targeted pending work is widened through request_lms_sync; a
+        running targeted job is left untouched and one full waits behind it.
+        Also prunes finished sync rows older than ``_LMS_SYNC_HISTORY_DAYS``.
+        Returns whether a full sync was queued or pending scope widened.
         """
         if isinstance(interval_seconds, bool) or not isinstance(interval_seconds, int) or not 60 <= interval_seconds <= 7 * 86_400:
             raise LibraryConflict("LMS sync interval is invalid")
         now = utc_now()
-        busy = self._session.scalar(select(RagLibraryJob.id).where(
+        full_busy = self._session.scalar(select(RagLibraryJob.id).where(
             RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.state.in_(("pending", "processing")),
+            RagLibraryJob.lms_sync_targets.is_(None),
         ).limit(1))
-        if busy is not None:
+        if full_busy is not None:
             return False
         last_full = self._session.scalar(select(func.max(RagLibraryJob.created_at)).where(
             RagLibraryJob.kind == LMS_SYNC_JOB_KIND, RagLibraryJob.lms_sync_targets.is_(None),

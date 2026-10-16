@@ -32,7 +32,7 @@ from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryResource
 from scr.integrations.library_api import MANUAL_UPLOAD_STATE
 from scr.integrations.lms_sync_app import build_lms_sync
-from scr.stores.library.contracts import LMS_SYNC_APPROVER, canonical_lms_course_ref
+from scr.stores.library.contracts import LMS_SYNC_APPROVER, LmsSyncTargets, canonical_lms_course_ref
 from scr.stores.library.pipeline import LibraryIndexPipeline
 from scr.stores.library.worker import LibraryWorker
 from test.scr.stores.library.test_lms_sync import (
@@ -134,9 +134,10 @@ def test_the_lms_sync_runs_while_manual_uploads_are_closed(db, start_api, monkey
     factory = api.app.state.raven_chat_session_factory
     with factory() as session:
         queued = session.execute(text(
-            "SELECT COUNT(*) FROM rag_library_jobs WHERE kind = 'lms_sync' AND state = 'pending'"
-        )).scalar_one()
-    assert queued == 1
+            "SELECT state, lms_sync_targets FROM rag_library_jobs WHERE kind = 'lms_sync' AND state = 'pending'"
+        )).mappings().all()
+    assert len(queued) == 1 and queued[0]['state'] == 'pending'
+    assert LmsSyncTargets.from_json(queued[0]['lms_sync_targets']) == LmsSyncTargets(lessons=frozenset({'l1'}))
     # The requester debounces a notice; play the debounce window passing.
     with factory.begin() as session:
         session.execute(text("UPDATE rag_library_jobs SET available_at = :now WHERE kind = 'lms_sync'"),
@@ -178,17 +179,16 @@ def test_the_lms_sync_runs_while_manual_uploads_are_closed(db, start_api, monkey
     with factory() as session:
         synced = session.scalars(select(RagLibraryResource).where(RagLibraryResource.lms_source_key.is_not(None))).all()
         jobs = session.execute(text(
-            "SELECT state FROM rag_library_jobs WHERE kind = 'lms_sync'"
-        )).scalars().all()
-    # The notice named lesson l1, so the sync it queued read that lesson and
-    # its attachment (lesson l2 waits for its own notice or the periodic run).
-    assert {row.lms_source_key for row in synced} == {"Course Lesson:l1:body", "File:F-1"}
+            "SELECT state, lms_sync_targets FROM rag_library_jobs WHERE kind = 'lms_sync'"
+        )).mappings().all()
+    # The first due periodic check widens the targeted notice's pending job
+    # before claim, so this one full sync includes both lessons and the file.
+    assert {row.lms_source_key for row in synced} == {"Course Lesson:l1:body", "Course Lesson:l2:body", "File:F-1"}
     for row in synced:
         assert row.scope == "public" and row.publication_state == "published"
         assert row.course_ref == canonical_lms_course_ref(COURSE)
         assert row.created_by_user_id == LMS_SYNC_APPROVER and row.active_version_id is not None
-    # The notice's job completed; an idle worker then queues its own periodic
-    # full reconciliation (no full sync has run yet, RUNBOOK.md §11.3).
-    assert jobs.count("completed") == 1 and set(jobs) <= {"completed", "pending"}
+    # Exactly one completed full reconciliation; no pending or duplicate job.
+    assert [dict(job) for job in jobs] == [{'state': 'completed', 'lms_sync_targets': None}]
     # The fallback is still closed after the sync filled the library.
     j.admin_submit_resource(ctx)
