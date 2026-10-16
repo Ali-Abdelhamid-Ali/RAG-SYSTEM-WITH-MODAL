@@ -6,7 +6,9 @@ workflow, the Makefile or ``.github/scripts/check_workflows.py`` opens them by
 path, so a clean clone without them fails ``make check-workflows`` and two
 tests (plan item M3.2).  ``.gitignore`` re-includes exactly those files.
 
-This module pins that list in both directions:
+The three explicitly published integration contracts are separately enumerated
+in ``PUBLISHED_CONTRACT_DOCS``; they do not pretend to be machine inputs.
+This module pins machine inputs in both directions and all exceptions exactly:
 
 * every repo-root ``docs`` reference the scanner below resolves is in
   ``TRACKED_DOC_INPUTS`` -- a new reader of an ignored doc fails here, not on a
@@ -86,13 +88,22 @@ ROOT = Path(__file__).resolve().parents[2]
 THIS_FILE = Path(__file__).resolve()
 
 #: The docs files the code reads by path, and therefore the only docs files
-#: that are tracked.  Change it only together with ``.gitignore``.
+#: that are machine-read inputs. Change it only together with ``.gitignore``.
 TRACKED_DOC_INPUTS = frozenset({
     "docs/implementation/local-rag-acceptance.manifest.json",  # Makefile, test_run_rag_acceptance.py
     "docs/implementation/unified-rag-plan.md",                 # test_prepare2.py (price source)
     "docs/modal-warm-floor-tradeoff.md",                       # test_prepare2.py (price source)
     "docs/process/branch-protection.md",                       # check_workflows.py (required checks)
 })
+
+# Explicitly published source contracts, distinct from machine-read inputs.
+# Keep exact filenames; this does not permit other docs/integration notes.
+PUBLISHED_CONTRACT_DOCS = frozenset({
+    "docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md",
+    "docs/integration/NATIVE_DEPLOYMENT_PREREQUISITES_20261016.ar.md",
+    "docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md",
+})
+TRACKED_DOC_FILES = TRACKED_DOC_INPUTS | PUBLISHED_CONTRACT_DOCS
 
 #: The personal medical image: its own .gitignore line must keep it out.
 ATTACHMENT = "docs/attachments/whatsapp-image-2026-09-21-15-10-21.jpeg"
@@ -494,7 +505,7 @@ def test_the_docs_paths_the_code_names_are_exactly_the_tracked_inputs() -> None:
     }
 
 
-@pytest.mark.parametrize("path", sorted(TRACKED_DOC_INPUTS))
+@pytest.mark.parametrize("path", sorted(TRACKED_DOC_FILES))
 def test_each_tracked_docs_input_exists_and_is_not_ignored(oracle: Path, path: str) -> None:
     assert (ROOT / path).is_file(), f"{path} is missing: a clean clone would fail its readers"
     assert _check_ignore(oracle, path) is None, f"{path} is gitignored: a clean clone would not have it"
@@ -503,6 +514,9 @@ def test_each_tracked_docs_input_exists_and_is_not_ignored(oracle: Path, path: s
 @pytest.mark.parametrize("path", [
     "docs/env-contract.md",
     "docs/new-note.md",
+    "docs/integration/new-note.md",
+    "docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md.bak",
+    "docs/integration/OTHER_CONTRACT.ar.md",
     "docs/adr/0001-anything.md",
     "docs/implementation/verification-status.md",
     "docs/implementation/sub/nested.md",
@@ -516,8 +530,8 @@ def test_the_rest_of_docs_stays_ignored(oracle: Path, path: str) -> None:
 
 def _expected_docs_negations() -> set[str]:
     """``!/`` + every input, and ``!/<dir>/`` for every directory between docs/ and an input."""
-    expected = {f"!/{path}" for path in TRACKED_DOC_INPUTS}
-    for path in TRACKED_DOC_INPUTS:
+    expected = {f"!/{path}" for path in TRACKED_DOC_FILES}
+    for path in TRACKED_DOC_FILES:
         parts = path.split("/")
         for depth in range(2, len(parts)):
             expected.add("!/" + "/".join(parts[:depth]) + "/")
@@ -573,7 +587,7 @@ def test_every_other_docs_file_on_this_machine_stays_ignored(oracle: Path) -> No
         for directory, _dirs, names in os.walk(docs) for name in names
     ) if docs.is_dir() else []
     not_ignored = [rel for rel in on_disk
-                   if rel not in TRACKED_DOC_INPUTS and _check_ignore(oracle, rel) is None]
+                   if rel not in TRACKED_DOC_FILES and _check_ignore(oracle, rel) is None]
     assert not_ignored == [], f"docs/ files a `git add docs/` would commit: {not_ignored}"
 
 

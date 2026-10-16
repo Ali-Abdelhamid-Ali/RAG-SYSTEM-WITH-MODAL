@@ -66,6 +66,9 @@ class RagChatJob(Base):
     reply_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
     answer_message_id: Mapped[UUID | None] = mapped_column(nullable=True)
     raven_reply_message_id: Mapped[str | None] = mapped_column(RAVEN_IDENTIFIER, nullable=True)
+    # Native reaction source cursor survives clear/removal of message_feedback.
+    native_feedback_source_revision: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+    native_feedback_source_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Native-only jobs cannot rely on a projected assistant Message for durable
     # callback retries. The content is written once under the job lease fence.
     answer_content: Mapped[str | None] = mapped_column(Text(), nullable=True)

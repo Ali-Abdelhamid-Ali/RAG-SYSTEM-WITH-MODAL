@@ -26,7 +26,7 @@ REVISION = ROOT / "alembic" / "versions" / "20261018_conversation_course_selecti
 PREVIOUS = "20261017_library_lms_content"
 HEAD = "20261018_course_selection"
 # ``20261019_library_lms_sync_job`` (M13 T12) follows it; the migrated fixture is there.
-SCHEMA_HEAD = "20261020_student_feedback_events"
+SCHEMA_HEAD = "20261021_native_feedback_cursor"
 COLUMN = "rag_library_course_selection"
 
 

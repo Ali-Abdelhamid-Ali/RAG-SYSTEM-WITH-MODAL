@@ -26,7 +26,7 @@ def no_processes(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", forbidden)
 
 
-def rendered(root, university):
+def rendered(root, university, semantic_tokenizer):
     """Synthetic normalized config; this is not an actual Compose validation."""
     value = yaml.safe_load(COMPOSE.read_text())
     for spec in value["services"].values():
@@ -38,6 +38,11 @@ def rendered(root, university):
             spec["environment"]["RAVEN_LMS_SYNC_ENABLED"] = "false"
         mounts = []
         for entry in spec.get("volumes", []):
+            if isinstance(entry, dict):
+                mount = deepcopy(entry)
+                mount["source"] = semantic_tokenizer
+                mounts.append(mount)
+                continue
             if entry.endswith(":ro"):
                 entry, readonly = entry[:-3], True
             else:
@@ -63,9 +68,10 @@ def setup(tmp_path):
     root = tmp_path.resolve()
     contract = mode.make_contract(COMPOSE, str(root / "fixture"), str(root / "university"),
                                   str(root / "university/compose.merged.yml"),
-                                  str(root / "fixture/releases" / ("a" * 40) / "infrastructure/production/release.env"))
-    fixture = rendered(root / "fixture", False)
-    university = rendered(root / "university", True)
+                                  str(root / "fixture/releases" / ("a" * 40) / "infrastructure/production/release.env"),
+                                  semantic_tokenizer=str(root / "public/tokenizer.json"))
+    fixture = rendered(root / "fixture", False, contract["semantic_tokenizer"])
+    university = rendered(root / "university", True, contract["semantic_tokenizer"])
     return contract, university, fixture
 
 
@@ -370,7 +376,8 @@ def test_prepare_is_deterministic_new_only_and_does_not_touch_secret_paths(setup
     argv = ["--compose", str(COMPOSE), "prepare", "--fixture-root", contract["fixture_root"],
             "--university-root", contract["university_root"], "--output-dir", str(out),
             "--merged-compose", contract["backup_variables"]["RAG_COMPOSE_FILE"],
-            "--release-env", contract["backup_variables"]["RAG_RELEASE_ENV"]]
+            "--release-env", contract["backup_variables"]["RAG_RELEASE_ENV"],
+            "--semantic-tokenizer", contract["semantic_tokenizer"]]
     assert mode.main(argv) == 0
     assert not Path(contract["university_root"]).exists()
     assert stat.S_IMODE(out.stat().st_mode) == 0o700
@@ -432,3 +439,35 @@ def test_cli_rejection_never_echoes_materialized_secrets(setup, tmp_path, capsys
     captured = capsys.readouterr()
     assert captured.err == "unexpected_environment_keys\n"
     assert CANARY not in captured.out + captured.err
+
+
+@pytest.mark.parametrize("change", [{"source": "/wrong.json"}, {"read_only": False}, {"target": "/wrong"}, {"bind": {"create_host_path": True}}])
+def test_tokenizer_actual_mount_must_match_explicit_contract(setup, change):
+    mount = setup[1]["services"]["library-worker"]["volumes"][0]
+    mount.update(change)
+    with pytest.raises(mode.ModeError, match="mount_(?:source|target)_mismatch"):
+        validate(setup)
+
+
+def test_semantic_contract_requires_explicit_canonical_path_and_preserves_legacy(tmp_path):
+    root = tmp_path.resolve()
+    args = (COMPOSE, str(root/"fixture"), str(root/"university"), str(root/"university/merged.yml"), str(root/"releases"/("a"*40)/"infrastructure/production/release.env"))
+    with pytest.raises(mode.ModeError, match="semantic_tokenizer_required"):
+        mode.make_contract(*args)
+    with pytest.raises(mode.ModeError, match="path_not_canonical"):
+        mode.make_contract(*args, semantic_tokenizer="relative.json")
+    data = yaml.safe_load(COMPOSE.read_text())
+    data["services"]["library-worker"]["volumes"] = [m for m in data["services"]["library-worker"]["volumes"] if isinstance(m,str)]
+    old = root/"legacy.yml"; old.write_text(yaml.safe_dump(data))
+    legacy = mode.make_contract(old, *args[1:])
+    assert "semantic_tokenizer" not in legacy
+
+
+@pytest.mark.parametrize("key,value", [("read_only",False),("bind",{"create_host_path":True}),("source","/unapproved.json"),("target","/unapproved")])
+def test_source_long_form_only_reviewed_tokenizer_is_allowed(tmp_path,key,value):
+    data=yaml.safe_load(COMPOSE.read_text())
+    data["services"]["library-worker"]["volumes"][0][key]=value
+    source=tmp_path/"changed.yml";source.write_text(yaml.safe_dump(data))
+    root=tmp_path.resolve()
+    with pytest.raises(mode.ModeError,match="source_long_mount_not_approved"):
+        mode.make_contract(source,str(root/"fixture"),str(root/"university"),str(root/"university/merged.yml"),str(root/"releases"/("a"*40)/"infrastructure/production/release.env"),semantic_tokenizer=str(root/"public.json"))

@@ -38,12 +38,14 @@ LAYOUT: dict[str, tuple[str, ...]] = {
     "bridge-outbound.json": ("jobs", "chat-metadata"),
     "bridge-library.json": ("library", "library-admin"),
     "bridge-admin.json": ("admin",),
+    "bridge-native-feedback.json": ("native-feedback",),
     "bridge-result.json": ("result-write",),
     "bridge-read.json": ("native-read",),
     "bridge-stream.json": ("stream-relay",),
     "api-inbound.json": ("jobs", "chat-metadata"),
     "api-library.json": ("library", "library-admin"),
     "api-admin.json": ("admin",),
+    "api-native-feedback.json": ("native-feedback",),
     "api-result.json": ("result-write",),
     "api-read.json": ("native-read",),
     "api-stream.json": ("stream-relay",),
@@ -52,7 +54,7 @@ LAYOUT: dict[str, tuple[str, ...]] = {
 }
 API_INPUTS = (
     "api-inbound.json", "api-library.json", "api-admin.json", "api-result.json", "api-read.json", "api-stream.json",
-    "api-gateway.json",
+    "api-gateway.json", "api-native-feedback.json",
 )
 
 
@@ -210,9 +212,31 @@ def _ensure_cursor_secret() -> None:
     os.chmod(AUTH_ENV, 0o600)
 
 
+def _ensure_native_feedback_binding() -> None:
+    bridge = _read_records(TARGET / 'bridge-native-feedback.json', expected_purposes=('native-feedback',))
+    api = _read_records(TARGET / 'api-native-feedback.json', expected_purposes=('native-feedback',))
+    if bridge != api or len(bridge) != 1 or bridge[0]['status'] != 'active':
+        raise SystemExit('isolated native feedback key binding is invalid; refusing')
+    key_id = bridge[0].get('key_id')
+    if not isinstance(key_id, str) or not key_id or len(key_id) > 128 or not key_id.isascii() or any(not(c.isalnum()or c in '-_.')for c in key_id):
+        raise SystemExit('isolated native feedback key binding is invalid; refusing')
+    name = 'RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID'
+    lines = AUTH_ENV.read_text(encoding='utf-8').splitlines()
+    retained = [line for line in lines if line.partition('=')[0].strip() != name]
+    value = '\n'.join([*retained, name + '=' + key_id]) + '\n'
+    descriptor, temporary = tempfile.mkstemp(prefix='.native-feedback-', dir=AUTH_ENV.parent)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+            handle.write(value); handle.flush(); os.fsync(handle.fileno())
+        os.replace(temporary, AUTH_ENV)
+    finally:
+        if os.path.exists(temporary): os.unlink(temporary)
+
+
 def main() -> int:
     _ensure_keyrings()
     _ensure_cursor_secret()
+    _ensure_native_feedback_binding()
     # Deliberately no filenames, environment values, or key material in stdout.
     return 0
 

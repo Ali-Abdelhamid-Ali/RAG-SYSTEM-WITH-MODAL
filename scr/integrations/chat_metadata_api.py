@@ -24,6 +24,8 @@ kept by the process-local ``NativeConversationEventLedger`` that
 from __future__ import annotations
 
 import asyncio
+import os
+from scr.shared.service_auth import ServicePurpose
 from typing import Any, Callable
 from uuid import UUID
 
@@ -44,6 +46,7 @@ from scr.integrations.api_contracts import (
     ApiErrorResponse,
     ChatEventPayload,
     MessageFeedbackPayload,
+    NativeSourceFeedbackReceipt,
 )
 from scr.integrations.chat_access import resolve_chat_access
 from scr.integrations.chat_api import document_chat_access_headers
@@ -208,7 +211,7 @@ def _notify_conversation_opened(request: Request, reference: RavenConversationRe
 
 @router.patch(
     "/v1/chats/{chat_id}/messages/{message_id}/feedback",
-    response_model=AnalyticsReceipt,
+    response_model=NativeSourceFeedbackReceipt | AnalyticsReceipt,
     tags=["chat-feedback"],
     operation_id="set_chat_message_feedback",
     summary="Set or clear owner-scoped assistant feedback",
@@ -222,6 +225,14 @@ async def set_chat_message_feedback(
     payload: MessageFeedbackPayload,
     request: Request,
 ) -> dict[str, str]:
+    principal=getattr(request.state,'raven_service_auth_principal',None)
+    native=payload.native_source_revision is not None
+    if native:
+        key_id=os.getenv('RAVEN_NATIVE_FEEDBACK_KEY_ID','')
+        if not key_id or getattr(principal,'purpose',None)is not ServicePurpose.NATIVE_FEEDBACK or getattr(principal,'key_id',None)!=key_id:
+            raise HTTPException(status_code=403,detail='native_feedback_authority_required')
+    elif getattr(principal,'purpose',None)is ServicePurpose.NATIVE_FEEDBACK:
+        raise HTTPException(status_code=422,detail='native_feedback_revision_required')
     access = await resolve_chat_access(request, chat_id, state_changing=True)
     timer = SafeStageTimer.begin("metadata_feedback", trace_id=getattr(request.state, "request_id", None))
     try:
@@ -231,7 +242,7 @@ async def set_chat_message_feedback(
         timer.fail(exc)
         raise HTTPException(status_code=503, detail="native_read_not_configured") from exc
 
-    def write() -> None:
+    def write() -> dict | None:
         if access.owner_kind != "raven" or not isinstance(access.owner, StudentAccessContext) or not access.channel_id:
             raise PermissionError("native Raven feedback requires bridge access")
         source = native.resolve_message(
@@ -242,14 +253,14 @@ async def set_chat_message_feedback(
         )
         with access.session_factory() as session:
             with session.begin():
-                NativeConversationActivityRepository(session).set_feedback(
+                return NativeConversationActivityRepository(session).set_feedback(
                     source=source,
                     payload=NativeMessageFeedbackUpsert(**payload.model_dump()),
                     delivered_answers=delivered_answers(session),
                 )
 
     try:
-        await anyio.to_thread.run_sync(write)
+        result=await anyio.to_thread.run_sync(write)
     except asyncio.CancelledError:
         timer.end(outcome="cancelled")
         raise
@@ -273,7 +284,7 @@ async def set_chat_message_feedback(
             raise HTTPException(status_code=422, detail="invalid_feedback") from exc
         raise
     timer.end()
-    return {"status": "updated"}
+    return result if payload.native_source_revision is not None else {"status":"updated"}
 
 
 def install_chat_metadata_routes(

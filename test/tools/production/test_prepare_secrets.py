@@ -623,6 +623,12 @@ def test_final_refuses_an_example_value_left_in_place(run: Run, tmp_path: Path) 
 
 @needs_openssl
 def test_final_passes_when_everything_is_supplied_and_compose_has_every_value(run: Run, tmp_path: Path) -> None:
+    # The public tokenizer is supplied by the operator after initial generation;
+    # --final validates values, while install/startup validate artifact bytes.
+    assert run() == tool.EXIT_OK
+    text = run.env_path.read_text(encoding="utf-8")
+    assert "RAG_BGE_TOKENIZER_FILE=\n" in text
+    run.env_path.write_text(text.replace("RAG_BGE_TOKENIZER_FILE=\n", "RAG_BGE_TOKENIZER_FILE=/srv/rag/public/tokenizer-5617.json\n"), encoding="utf-8")
     code = run(
         "--final", "--bench-url", "https://lms.university.test", "--bind-ip", "10.1.2.3",
         "--release-tag", "2026.10.13-abc1234", "--import-env", str(_modal_file(tmp_path)),
@@ -1072,3 +1078,25 @@ def test_final_refusal_preserves_a_complete_existing_output_tree(run: Run, key: 
     before = _full_tree_state(run.base)
     assert run("--final") == tool.EXIT_REFUSED
     assert _full_tree_state(run.base) == before
+
+@needs_openssl
+def test_native_feedback_is_dedicated_and_active_id_matches_both_configs(run: Run) -> None:
+    assert run() == tool.EXIT_OK
+    first = _env(run.env_path)['RAG_NATIVE_FEEDBACK_KEY_ID']
+    site = json.loads((run.out / 'bench/site-config.json').read_text())
+    assert site['raven_chat_bridge_native_feedback_key_id'] == first == 'prod-native-feedback-v1'
+    assert site['raven_service_auth_native_feedback_keyring_file'].endswith('/bridge-native-feedback.json')
+    native = _settings(run.out / 'bench/bridge-native-feedback.json')
+    assert {key.purpose for key in native.keys} == {ServicePurpose.NATIVE_FEEDBACK}
+    outbound = _settings(run.out / 'bench/bridge-outbound.json')
+    assert ServicePurpose.NATIVE_FEEDBACK not in {key.purpose for key in outbound.keys}
+    assert run('--rotate', 'service-auth') == tool.EXIT_OK
+    second = _env(run.env_path)['RAG_NATIVE_FEEDBACK_KEY_ID']
+    site = json.loads((run.out / 'bench/site-config.json').read_text())
+    assert second == site['raven_chat_bridge_native_feedback_key_id'] == 'prod-native-feedback-v2'
+    verifier = _settings(run.out / 'files/api-runtime.json')
+    assert verifier.key(first,purpose=ServicePurpose.NATIVE_FEEDBACK,site=SITE).status == 'retiring'
+    assert verifier.key(second,purpose=ServicePurpose.NATIVE_FEEDBACK,site=SITE).status == 'active'
+    # Cryptographic overlap is not endpoint exact-key-ID authorization.
+    assert first != second
+    run.assert_no_secret_in_output()

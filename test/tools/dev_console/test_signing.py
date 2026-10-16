@@ -81,11 +81,12 @@ def test_the_console_holds_exactly_the_bridge_signing_keyrings() -> None:
 def test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes(tmp_path) -> None:
     full = ConsoleSigner.from_keyring_dir(write_bridge_keyrings(tmp_path / "full"), api_authority="rag-chat-api:8080")
     assert full.purposes == frozenset(ServicePurpose) - {
-        ServicePurpose.NATIVE_READ, ServicePurpose.RESULT_WRITE, ServicePurpose.STREAM_RELAY, ServicePurpose.GATEWAY,
+        ServicePurpose.NATIVE_READ, ServicePurpose.RESULT_WRITE, ServicePurpose.STREAM_RELAY, ServicePurpose.GATEWAY, ServicePurpose.NATIVE_FEEDBACK,
     }
     partial = ConsoleSigner.from_keyring_dir(
         write_bridge_keyrings(tmp_path / "partial", skip=("bridge-admin.json",)), api_authority="rag-chat-api:8080"
     )
+    assert ServicePurpose.NATIVE_FEEDBACK not in full.purposes
     assert ServicePurpose.ADMIN not in partial.purposes
 
 
@@ -162,3 +163,10 @@ def test_the_set_equality_detects_a_gate_that_drops_a_family(monkeypatch) -> Non
     assert purpose_for_path("/v1/chats/x") is None
     with pytest.raises(AssertionError):
         test_every_rendered_operation_has_the_purpose_the_api_documents_for_it()
+
+
+def test_generic_console_cannot_sign_native_source_revision(tmp_path):
+    signer=ConsoleSigner.from_keyring_dir(write_bridge_keyrings(tmp_path/'keys'),api_authority='rag-chat-api:8080')
+    with pytest.raises(SigningUnavailable,match='no keyring holds'):
+        signer.sign(purpose=ServicePurpose.NATIVE_FEEDBACK,method='PATCH',url=None,
+                    body=b'{"feedback":"like","native_source_revision":1}',claims=None,content_type='application/json')

@@ -531,6 +531,9 @@ def test_no_key_material_reaches_output_an_error_message_or_a_tracked_file(
     assert all(secret not in source for secret in secrets_seen)
     assert cursor_secret not in source
     for literal in re.findall(r"""["']([A-Za-z0-9+/=_-]{32,})["']""", source):
+        # This exact public environment variable name is metadata, not a key value.
+        if literal == "RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID":
+            continue
         raise AssertionError(f"the provisioner carries a key-shaped literal of {len(literal)} chars")
 
     # (e) and what it writes can never be committed.  Both the real output

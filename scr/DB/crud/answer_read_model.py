@@ -104,3 +104,34 @@ class AnswerReadModel:
             question=job.question,
             job_id=job.id, accepted_at=job.accepted_at, traceparent=job.traceparent,
         )
+
+    def advance_native_feedback_cursor(self, *, binding, revision, digest):
+        job=self._session.scalar(select(RagChatJob).where(
+            RagChatJob.id==binding.job_id,RagChatJob.kind=='answer',
+            RagChatJob.chat_id.is_(None),RagChatJob.state=='delivered',
+        ).with_for_update())
+        if job is None:raise DeliveredAnswerNotFound('delivered feedback cursor unavailable')
+        status,current=native_feedback_cursor_decision(job.native_feedback_source_revision,job.native_feedback_source_digest,revision,digest)
+        if status=='applied':
+            job.native_feedback_source_revision=revision;job.native_feedback_source_digest=digest
+        return {'status':status,'current_revision':current}
+
+
+class NativeFeedbackCursorConflict(ValueError):
+    """Legacy/source revision conflict; never change delivered feedback ordering."""
+
+
+def native_feedback_cursor_decision(stored_revision, stored_digest, revision, digest):
+    if revision is None:
+        if stored_revision is not None:raise NativeFeedbackCursorConflict('native_cursor_requires_revision')
+        return 'legacy',None
+    if type(revision)is not int or not 1<=revision<=2147483647 or not isinstance(digest,str)or len(digest)!=64 or any(c not in '0123456789abcdef'for c in digest):raise ValueError('invalid_native_feedback_cursor')
+    if stored_revision is None:
+        if stored_digest is not None:raise NativeFeedbackCursorConflict('stored_cursor_invalid')
+        return 'applied',revision
+    if type(stored_revision)is not int or not 1<=stored_revision<=2147483647 or not isinstance(stored_digest,str)or len(stored_digest)!=64 or any(c not in '0123456789abcdef'for c in stored_digest):raise NativeFeedbackCursorConflict('stored_cursor_invalid')
+    if revision<stored_revision:return 'stale',stored_revision
+    if revision==stored_revision:
+        if digest!=stored_digest:raise NativeFeedbackCursorConflict('native_cursor_payload_conflict')
+        return 'duplicate',stored_revision
+    return 'applied',revision

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from scr.DB.validation import (
     VALID_CHAT_EVENT_TYPES,
@@ -46,6 +46,7 @@ class NativeChatEventCreate(_StrictModel):
 
 
 class NativeMessageFeedbackUpsert(_StrictModel):
+    native_source_revision: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     feedback: str | None = None
     reason_code: str | None = None
     detail: str | None = None

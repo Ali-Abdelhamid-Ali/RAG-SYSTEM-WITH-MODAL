@@ -126,6 +126,7 @@ class MemoryFactDeletedResponse(BaseModel):
 
 
 class MessageFeedbackPayload(BaseModel):
+    native_source_revision: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     model_config = ConfigDict(extra="forbid")
 
     feedback: MessageFeedbackValue | None = None
@@ -234,3 +235,11 @@ class ChatTitlePatch(BaseModel):
         """Normalize exactly as the repository does, before it is stored."""
 
         return validate_chat_title(value)
+
+
+class NativeSourceFeedbackReceipt(BaseModel):
+    model_config = ConfigDict(extra='forbid',strict=True)
+    status: Literal['updated']
+    native_source_revision: int = Field(ge=1,le=2147483647)
+    current_revision: int = Field(ge=1,le=2147483647)
+    native_source_status: Literal['applied','duplicate','stale']

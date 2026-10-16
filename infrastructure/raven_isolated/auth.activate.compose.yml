@@ -32,6 +32,7 @@ services:
 
   raven-isolated-api:
     environment:
+      RAVEN_NATIVE_FEEDBACK_KEY_ID: ${RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID:?run the isolated keyring generator first}
       RAVEN_SERVICE_AUTH_MODE: signed
       RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
       RAVEN_SERVICE_AUTH_AUTHORITY: rag-chat-api:8080

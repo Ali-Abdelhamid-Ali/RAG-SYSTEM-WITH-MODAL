@@ -64,7 +64,7 @@ def source(compose: Path) -> dict[str, Any]:
 
 
 def make_contract(compose: Path, fixture_root: str, university_root: str,
-                  merged_compose: str, release_env: str) -> dict[str, Any]:
+                  merged_compose: str, release_env: str, semantic_tokenizer: str | None = None) -> dict[str, Any]:
     base = source(compose)
     fixture, university = _path(fixture_root), _path(university_root)
     _require(_apart(fixture, university), "mode_roots_overlap")
@@ -78,11 +78,20 @@ def make_contract(compose: Path, fixture_root: str, university_root: str,
     for root in (fixture, university):
         for name in ("config", "secrets", "backups", "evaluation", "receipts"):
             _path(str(root / name))
+    tokenizer_mounts = [item for spec in base["services"].values()
+                        for item in spec.get("volumes", []) if isinstance(item, dict)]
+    for item in tokenizer_mounts:
+        _tokenizer_mount(item)
+    _require(not tokenizer_mounts or isinstance(semantic_tokenizer, str) and bool(semantic_tokenizer),
+             "semantic_tokenizer_required")
+    if semantic_tokenizer is not None:
+        _path(semantic_tokenizer)
     volumes = {k: k.replace("rag-", "rag-university-local-", 1)
                for k in sorted(base["volumes"])}
     return {
         "schema": "rag-local-mode/1", "mode": "university", "project": base["name"],
         "source_sha256": hashlib.sha256(compose.read_bytes()).hexdigest(),
+        **({"semantic_tokenizer": semantic_tokenizer} if semantic_tokenizer is not None else {}),
         "fixture_root": str(fixture), "university_root": str(university),
         "volumes": volumes, "sync_enabled": False,
         "host_paths": {name: str(university / name) for name in
@@ -101,7 +110,7 @@ def make_contract(compose: Path, fixture_root: str, university_root: str,
 def _contract(compose: Path, contract: dict[str, Any]) -> dict[str, Any]:
     expected = make_contract(compose, contract["fixture_root"], contract["university_root"],
                              contract["backup_variables"]["RAG_COMPOSE_FILE"],
-                             contract["backup_variables"]["RAG_RELEASE_ENV"])
+                             contract["backup_variables"]["RAG_RELEASE_ENV"], contract.get("semantic_tokenizer"))
     _require(contract == expected, "contract_mismatch")
     return source(compose)
 
@@ -172,9 +181,27 @@ def detect(compose: Path, effective: dict[str, Any]) -> str:
     return "mixed_or_unknown"
 
 
-def _mounts(spec: dict[str, Any], secret_root: str) -> dict[str, tuple[str, str, bool]]:
+def _tokenizer_mount(item: dict[str, Any]) -> None:
+    _require(item == {
+        "type": "bind",
+        "source": "${RAG_BGE_TOKENIZER_FILE:?absolute versioned public tokenizer file required}",
+        "target": "/run/rag-public/bge-m3-tokenizer.json",
+        "read_only": True,
+        "bind": {"create_host_path": False},
+    }, "source_long_mount_not_approved")
+
+
+def _mounts(spec: dict[str, Any], secret_root: str,
+            semantic_tokenizer: str | None = None) -> dict[str, tuple[str, str, bool]]:
     expected = {}
     for item in spec.get("volumes", []):
+        if isinstance(item, dict):
+            _tokenizer_mount(item)
+            _require(isinstance(semantic_tokenizer, str) and bool(semantic_tokenizer),
+                     "semantic_tokenizer_required")
+            _path(semantic_tokenizer)
+            expected[item["target"]] = ("bind", semantic_tokenizer, True)
+            continue
         parts = item.rsplit(":", 2)
         if parts[-1] in {"ro", "rw"}:
             raw, target, mode = parts
@@ -239,7 +266,7 @@ def _check_static(compose: Path, contract: dict[str, Any], effective: dict[str, 
         _require(_normalized_env_files(current.get("env_file", [])) == wanted_env, "env_file_reference_mismatch")
         _require(_normalized_env_files(old.get("env_file", [])) == _env_files(spec, contract["fixture_root"] + "/secrets"),
                  "fixture_env_file_reference_mismatch")
-        expected = _mounts(spec, contract["host_paths"]["secrets"])
+        expected = _mounts(spec, contract["host_paths"]["secrets"], contract.get("semantic_tokenizer"))
         mounts = current.get("volumes", [])
         _require(len(mounts) == len(expected), "mount_count_mismatch")
         seen = set()
@@ -248,6 +275,8 @@ def _check_static(compose: Path, contract: dict[str, Any], effective: dict[str, 
             _require(target in expected and target not in seen, "mount_target_mismatch")
             seen.add(target)
             kind, origin, readonly = expected[target]
+            if target == "/run/rag-public/bge-m3-tokenizer.json":
+                _require(mount.get("bind") == {"create_host_path": False}, "mount_source_mismatch")
             _require((mount.get("type"), mount.get("source"), mount.get("read_only", False)) ==
                      (kind, origin, readonly), "mount_source_mismatch")
     _require(set(effective.get("secrets", {})) == set(base["secrets"]), "secret_reference_set_changed")
@@ -283,7 +312,7 @@ def _runtime_mounts(base: dict[str, Any], contract: dict[str, Any], container: d
     university = bool(names & university_names)
     root = contract["university_root"] if university else contract["fixture_root"]
     mapping = contract["volumes"] if university else {k: v["name"] for k, v in base["volumes"].items()}
-    expected = _mounts(base["services"][service], root + "/secrets")
+    expected = _mounts(base["services"][service], root + "/secrets", contract.get("semantic_tokenizer"))
     if university:
         _require(container["labels"].get("com.docker.compose.project.config_files") ==
                  contract["backup_variables"]["RAG_COMPOSE_FILE"], "runtime_compose_pointer_mismatch")
@@ -404,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
     prepare.add_argument("--university-root", required=True)
     prepare.add_argument("--merged-compose", required=True)
     prepare.add_argument("--release-env", required=True)
+    prepare.add_argument("--semantic-tokenizer", help="Explicit canonical absolute public tokenizer path; required by semantic Compose")
     prepare.add_argument("--output-dir", required=True, type=Path)
     detection = sub.add_parser("detect")
     detection.add_argument("--effective-json", required=True)
@@ -415,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.action == "prepare":
             contract = make_contract(args.compose, args.fixture_root, args.university_root,
-                                     args.merged_compose, args.release_env)
+                                     args.merged_compose, args.release_env, args.semantic_tokenizer)
             overlay = override_text(args.compose, contract)
             args.output_dir.mkdir(mode=0o700, parents=False, exist_ok=False)
             _new_file(args.output_dir / "mode.json", json.dumps(contract, indent=2, sort_keys=True) + "\n")

@@ -17,7 +17,7 @@ from pathlib import Path
 from stat import S_IMODE
 
 
-EXPECTED_REVISION = "20261020_student_feedback_events"
+EXPECTED_REVISION = "20261021_native_feedback_cursor"
 RUNTIME_FILES = (
     ".runtime.env",
     ".api.runtime.env",

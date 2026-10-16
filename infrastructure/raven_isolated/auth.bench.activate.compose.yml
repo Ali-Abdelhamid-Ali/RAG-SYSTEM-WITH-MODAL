@@ -13,6 +13,7 @@ services:
       - ./.service-auth/bridge-result.json:/source/bridge-result.json:ro
       - ./.service-auth/bridge-read.json:/source/bridge-read.json:ro
       - ./.service-auth/bridge-stream.json:/source/bridge-stream.json:ro
+      - ./.service-auth/bridge-native-feedback.json:/source/bridge-native-feedback.json:ro
       # The ADMIN key is the narrowest the bridge holds: it signs exactly one
       # request, the identity-retirement confirmation.  It is handled apart
       # from the loop above and guarded by a file test, because a deployment
@@ -25,7 +26,7 @@ services:
       # refuses to sign an ADMIN request when that key is unconfigured rather
       # than falling back to the jobs keyring.
       - ./.service-auth/bridge-admin.json:/source/bridge-admin.json:ro
-    command: ["/bin/sh", "-ec", "install -d -m 0700 -o 1000 -g 1000 /keys; for name in bridge-outbound bridge-library bridge-result bridge-read bridge-stream; do cp /source/$$name.json /keys/$$name.json; chown 1000:1000 /keys/$$name.json; chmod 0600 /keys/$$name.json; done; if [ -f /source/bridge-admin.json ]; then cp /source/bridge-admin.json /keys/bridge-admin.json; chown 1000:1000 /keys/bridge-admin.json; chmod 0600 /keys/bridge-admin.json; else rm -f /keys/bridge-admin.json; fi"]
+    command: ["/bin/sh", "-ec", "install -d -m 0700 -o 1000 -g 1000 /keys; for name in bridge-outbound bridge-library bridge-result bridge-read bridge-stream bridge-native-feedback; do cp /source/$$name.json /keys/$$name.json; chown 1000:1000 /keys/$$name.json; chmod 0600 /keys/$$name.json; done; if [ -f /source/bridge-admin.json ]; then cp /source/bridge-admin.json /keys/bridge-admin.json; chown 1000:1000 /keys/bridge-admin.json; chmod 0600 /keys/bridge-admin.json; else rm -f /keys/bridge-admin.json; fi"]
     networks: [raven-isolated]
 
   bench:

@@ -34,6 +34,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from qdrant_client.http.exceptions import ApiException, ResponseHandlingException
 
 from scr.DB.config import DatabaseSettings
+from scr.stores.library.ingestion_construction import build_configured_library_ingestion_graph
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
@@ -881,16 +882,11 @@ def run_library_worker_from_environment(
             hybrid_embedder = _PacedEmbedder(
                 hybrid_embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds
             )
-        from .semantic_ingestion import (
-            LibrarySemanticIngestionSettings,
-            build_library_ingestion_graph,
-        )
         # This process reads the chunking environment exactly once, here at its
         # entry point, and hands the frozen object down.  The ingestion module
         # below no longer reaches for os.getenv while building a graph.
-        ingestion_graph = build_library_ingestion_graph(
+        ingestion_graph = build_configured_library_ingestion_graph(
             hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
-            settings=LibrarySemanticIngestionSettings.from_environment(),
         )
         session_factory = create_session_factory(DatabaseSettings.from_environment())
         lms_sync = None if lms_sync_factory is None else lms_sync_factory(

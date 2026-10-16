@@ -35,6 +35,9 @@ transcript fields and never derives local Chat/Message UUIDs.
 
 from __future__ import annotations
 
+import json
+from hashlib import sha256
+
 from .student_feedback_events import enqueue_feedback
 
 from collections import OrderedDict
@@ -95,6 +98,9 @@ class DeliveredAnswerVerifier(Protocol):
     """
 
     def require_delivered_answer(self, *, answer: RavenMessageRef, content: str) -> object:
+        ...
+
+    def advance_native_feedback_cursor(self, *, binding: object, revision: int | None, digest: str) -> dict:
         ...
 
 
@@ -238,6 +244,14 @@ class NativeConversationActivityRepository:
         """
         reference = self._assistant_reference(source)
         binding = delivered_answers.require_delivered_answer(answer=reference, content=source.content)
+        revision=payload.native_source_revision
+        if revision is not None and any(value is not None for value in (payload.reason_code,payload.detail,payload.suggested_answer)):
+            raise ValueError('native feedback permits enum rating only')
+        digest=sha256(json.dumps([reference.owner_user_id,reference.site,reference.channel_id,reference.message_id,payload.feedback],ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+        try:cursor=delivered_answers.advance_native_feedback_cursor(binding=binding,revision=revision,digest=digest)
+        except ValueError as exc:raise ConversationActivityConflict('native feedback source cursor conflicts')from exc
+        acknowledgement=None if revision is None else {'status':'updated','native_source_revision':revision,'current_revision':cursor['current_revision'],'native_source_status':cursor['status']}
+        if cursor['status']in ('stale','duplicate'):return acknowledgement
         # Enqueue in this same transaction even when API trace export is off.
         enqueue_feedback(self._session, binding=binding, rating=payload.feedback)
         key = canonical_raven_provenance_key(
@@ -254,7 +268,7 @@ class NativeConversationActivityRepository:
             if existing is not None:
                 self._assert_same_feedback(existing, reference=reference)
                 self._session.delete(existing)
-            return None
+            return acknowledgement if acknowledgement is not None else None
         if existing is None:
             candidate = MessageFeedback(
                 chat_id=None,
@@ -283,7 +297,7 @@ class NativeConversationActivityRepository:
         existing.reason_code = payload.reason_code
         existing.detail = payload.detail
         existing.suggested_answer = payload.suggested_answer
-        return existing
+        return acknowledgement if acknowledgement is not None else existing
 
     def _lock_native_conversation_bucket(
         self, *, reference: RavenConversationRef, bucket

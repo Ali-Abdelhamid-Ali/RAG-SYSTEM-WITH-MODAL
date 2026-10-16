@@ -57,3 +57,24 @@ def test_keyring_provisioning_refuses_existing_purpose_conflict(tmp_path: Path) 
         assert "conflict" in str(error) or "invalid" in str(error)
     else:  # pragma: no cover - this would rotate a purpose key silently
         raise AssertionError("conflicting purpose key was accepted")
+
+
+def test_dedicated_native_feedback_binding_preserves_cursor_and_other_purposes(tmp_path):
+    module = _module(tmp_path);module.main()
+    before = module.AUTH_ENV.read_bytes()
+    bridge = json.loads((module.TARGET/'bridge-native-feedback.json').read_text())
+    api = json.loads((module.TARGET/'api-native-feedback.json').read_text())
+    assert len(bridge)==1 and bridge==api and bridge[0]['purpose']=='native-feedback'
+    assert b'RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID=isolated-native-feedback-v1\n' in before
+    assert {x['purpose']for x in json.loads((module.TARGET/'bridge-outbound.json').read_text())}=={'jobs','chat-metadata'}
+    module.main();assert module.AUTH_ENV.read_bytes()==before
+    records=json.loads((module.TARGET/'api-runtime.json').read_text())
+    assert len([x for x in records if x['purpose']=='native-feedback'])==1
+
+
+def test_native_feedback_binding_rejects_mismatched_existing_key_id(tmp_path):
+    import pytest
+    module=_module(tmp_path);module.main();before=module.AUTH_ENV.read_bytes()
+    path=module.TARGET/'api-native-feedback.json';records=json.loads(path.read_text());records[0]['key_id']='foreign-native-key';path.write_text(json.dumps(records));path.chmod(0o600)
+    with pytest.raises(SystemExit):module._ensure_native_feedback_binding()
+    assert module.AUTH_ENV.read_bytes()==before

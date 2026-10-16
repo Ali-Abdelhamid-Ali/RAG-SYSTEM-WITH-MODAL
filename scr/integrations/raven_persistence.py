@@ -64,6 +64,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
         "id", "job_key", "kind", "owner_user_id", "site", "channel_id",
         "question_message_id", "state", "lease_fence", "generation_started_at",
         "summary_coalesce_version", "raven_reply_message_id", "answer_content", "answer_content_digest",
+        "native_feedback_source_revision", "native_feedback_source_digest",
         "source_revision", "request_id", "trace_id", "traceparent", "answer_decision_json",
     },
     "message_feedback": {
@@ -102,7 +103,7 @@ _REQUIRED_NATIVE_SCHEMA: dict[str, set[str]] = {
 # ``rag_library_jobs.lms_sync_targets`` (the LMS sync job's scope), so
 # ``20261018`` would fail the first library job query.
 # Browser sessions and durable feedback extend the owned schema; exact head is required.
-_REQUIRED_NATIVE_SCHEMA_REVISION = "20261020_student_feedback_events"
+_REQUIRED_NATIVE_SCHEMA_REVISION = "20261021_native_feedback_cursor"
 _COMPATIBLE_NATIVE_SCHEMA_REVISIONS = frozenset({
     _REQUIRED_NATIVE_SCHEMA_REVISION,
 })

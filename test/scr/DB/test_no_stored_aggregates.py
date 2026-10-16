@@ -97,9 +97,9 @@ _REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
         "state": ("kind", "state", "answer_reason", "failure_kind"),
         "configuration": ("rag_library_selection_version",),
         "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json"),
-        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest"),
+        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest"),
         "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
-                                "lease_expires_at"),
+                                "lease_expires_at", "native_feedback_source_revision"),
     },
     "retrieval_results": {
         "key": ("id", "raven_provenance_key", "retrieval_request_id"),

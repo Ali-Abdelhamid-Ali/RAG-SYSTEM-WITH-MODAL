@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install (and optionally activate) one release on the production server (M13 P2).
 #
-#   install_release.sh <bundle-dir> --expect-sums-sha256 <hex> [--root /opt/rag-assistant] [--activate]
-#   install_release.sh <root>/releases/<commit> --activate      # rollback, RUNBOOK.md §6
+#   install_release.sh <bundle-dir> --expect-sums-sha256 <hex> [--root /opt/rag-assistant] [--activate --semantic-tokenizer <absolute-public-file>]
+#   install_release.sh <root>/releases/<commit> --activate --semantic-tokenizer <absolute-public-file>
 #
 # <bundle-dir> is a release-<commit>/ directory made by build_release.sh and
 # copied to the server.  <hex> is the sha256(SHA256SUMS) that build_release.sh
@@ -55,6 +55,7 @@ root=/opt/rag-assistant
 activate=0
 source_dir=
 expect_sums=
+semantic_tokenizer=
 
 log() { printf 'install_release: %s\n' "$*" >&2; }
 die() { printf 'install_release: refused: %s\n' "$*" >&2; exit 1; }
@@ -67,6 +68,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --root) [ $# -ge 2 ] || die "--root needs a directory"; root=$2; shift 2 ;;
     --activate) activate=1; shift ;;
+    --semantic-tokenizer) [ $# -ge 2 ] || die "--semantic-tokenizer needs the configured public artifact path"; semantic_tokenizer=$2; shift 2 ;;
     --expect-sums-sha256)
       [ $# -ge 2 ] || die "--expect-sums-sha256 needs the digest build_release.sh printed"
       expect_sums=$2; shift 2 ;;
@@ -400,6 +402,19 @@ if [ "$activate" -ne 1 ]; then
   printf '%s\n' "$release"
   exit 0
 fi
+
+# Public tokenizer verification runs without DB credentials or networking, before activation.
+[ -n "$semantic_tokenizer" ] && [[ "$semantic_tokenizer" = /* ]] && [ -f "$semantic_tokenizer" ] && [ ! -L "$semantic_tokenizer" ] || die "activation requires --semantic-tokenizer with the configured absolute public file"
+# Bind CLI artifact to the release's effective Compose mount, not a different valid file.
+# Full resolved config travels through stdin only; no env/config JSON reaches logs.
+"$DOCKER" compose --env-file "$root/config/.env.production" \
+  --env-file "$release/infrastructure/production/release.env" \
+  -f "$release/infrastructure/production/compose.yml" config --format json 2>/dev/null | \
+  "$DOCKER" run --rm -i --network none --read-only --entrypoint python "$app_ref" \
+  -m tools.production.semantic_preflight --binding-only --artifact "$semantic_tokenizer" 2>/dev/null || die "effective Compose tokenizer binding failed"
+"$DOCKER" run --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=64m \
+  --mount "type=bind,src=$semantic_tokenizer,dst=/run/rag-public/bge-m3-tokenizer.json,readonly" \
+  --entrypoint python "$app_ref" -m tools.production.semantic_preflight --check-only || die "semantic artifact/graph gate failed"
 
 # --- preflight -------------------------------------------------------------
 library_gate_ready() {

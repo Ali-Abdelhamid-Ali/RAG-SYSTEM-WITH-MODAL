@@ -187,7 +187,7 @@ if [ "${RAVEN_ISOLATED_ENABLE_SIGNED_AUTH:-0}" = "1" ]; then
   raven_stream_auth_ttl_seconds=60
   bridge_auth_dir="$bench_root/sites/$site/private/service-auth"
   install -d -m 0700 "$bridge_auth_dir"
-  for keyring in bridge-outbound bridge-library bridge-result bridge-read bridge-stream; do
+  for keyring in bridge-outbound bridge-library bridge-result bridge-read bridge-stream bridge-native-feedback; do
     if [ ! -r "/workspace/service-auth/$keyring.json" ]; then
       echo "raven-isolated: signed bridge keyring is unavailable" >&2
       exit 76
@@ -205,6 +205,18 @@ if [ "${RAVEN_ISOLATED_ENABLE_SIGNED_AUTH:-0}" = "1" ]; then
   bench --site "$site" set-config raven_service_auth_result_keyring_file "$bridge_auth_dir/bridge-result.json"
   bench --site "$site" set-config raven_service_auth_read_keyring_file "$bridge_auth_dir/bridge-read.json"
   bench --site "$site" set-config raven_service_auth_stream_keyring_file "$bridge_auth_dir/bridge-stream.json"
+  bench --site "$site" set-config raven_service_auth_native_feedback_keyring_file "$bridge_auth_dir/bridge-native-feedback.json"
+  feedback_key_id="$(./env/bin/python - "$bridge_auth_dir/bridge-native-feedback.json" <<'PYCODE'
+import json, re, sys
+from pathlib import Path
+records = json.loads(Path(sys.argv[1]).read_text())
+assert len(records) == 1 and records[0]['purpose'] == 'native-feedback' and records[0]['status'] == 'active'
+key_id = records[0]['key_id']
+assert isinstance(key_id, str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', key_id)
+print(key_id)
+PYCODE
+)"
+  bench --site "$site" set-config raven_chat_bridge_native_feedback_key_id "$feedback_key_id"
 
   # The identity-retirement audit path is a SECOND, separate opt-in on top of
   # signed auth, because the endpoint it posts to deletes rows.  Two things

@@ -93,6 +93,7 @@ x-app-environment: &app-environment
   RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/rag-secrets/api-runtime.json
   RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
   RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "false"
+  RAVEN_NATIVE_FEEDBACK_KEY_ID: ${RAG_NATIVE_FEEDBACK_KEY_ID:?set the dedicated native-feedback active key id}
   RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:?set the gateway-purpose key id of the production keyring}
   # The gateway serves TLS with a certificate from the internal CA; the
   # bundle is the system CAs plus that CA (built by keys-init), so the bench
@@ -281,9 +282,18 @@ services:
     # the same worker unless RAVEN_LMS_SYNC_ENABLED is "true" (x-app-environment
     # above, from RAG_LMS_SYNC_ENABLED; the API reads the same value for the
     # notify route).  RUNBOOK.md §11 turns it on and off.
-    command: ["python", "-m", "scr.integrations.lms_sync_app"]
+    command: ["python", "-m", "tools.production.semantic_preflight", "--exec-worker"]
     environment:
       <<: *app-environment
+      RAVEN_LIBRARY_CHUNKING_MODE: semantic
+      RAVEN_LIBRARY_SEMANTIC_TOKENIZER_REVISION: 5617a9f61b028005a4858fdac845db406aefb181
+      RAVEN_LIBRARY_SEMANTIC_TOKENIZER_SHA256: 21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08
+      RAVEN_LIBRARY_SEMANTIC_TOKENIZER_PATH: /run/rag-public/bge-m3-tokenizer.json
+      RAVEN_LIBRARY_SEMANTIC_MAX_TOKENS: "256"
+      RAVEN_LIBRARY_SEMANTIC_MIN_TOKENS: "64"
+      RAVEN_LIBRARY_SEMANTIC_BREAKPOINT_TYPE: percentile
+      RAVEN_LIBRARY_SEMANTIC_BREAKPOINT_AMOUNT: "95"
+      RAVEN_LIBRARY_SEMANTIC_BUFFER_SIZE: "1"
       RAG_RUN_MODE: library-worker
       RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
       RAVEN_LIBRARY_JOB_POLL_SECONDS: "1"
@@ -295,6 +305,12 @@ services:
       RAVEN_LMS_SYNC_REPORT_DIR: /var/lib/raven-lms-sync
     env_file: *app-env-files
     volumes:
+      - type: bind
+        source: ${RAG_BGE_TOKENIZER_FILE:?absolute versioned public tokenizer file required}
+        target: /run/rag-public/bge-m3-tokenizer.json
+        read_only: true
+        bind:
+          create_host_path: false
       - rag-app-secrets:/run/rag-secrets:ro
       - rag-library-originals:/var/lib/raven-library/originals
       - rag-lms-sync-reports:/var/lib/raven-lms-sync

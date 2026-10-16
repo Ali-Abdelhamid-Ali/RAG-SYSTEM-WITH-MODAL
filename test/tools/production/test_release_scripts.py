@@ -84,7 +84,16 @@ def _calls(fake: dict[str, object]) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
 
 
-def _run(script: Path, args: list[str], fake: dict[str, object], state: Path, **extra: str):
+def _run(script: Path, args: list[str], fake: dict[str, object], state: Path, *, semantic_artifact: bool = True, **extra: str):
+    # Existing activation tests satisfy the new required public-file contract.
+    # Tests of a missing artifact can explicitly opt out; no real image/graph
+    # execution is claimed by the fake Docker transport.
+    if script == _INSTALL and "--activate" in args and semantic_artifact and "--semantic-tokenizer" not in args:
+        artifact = Path(fake["bin"]).parent / "public-tokenizer-fixture.json"
+        if not artifact.exists():
+            artifact.write_text("public fixture; artifact bytes tested separately", encoding="utf-8")
+        args = [*args, "--semantic-tokenizer", str(artifact)]
+        extra.setdefault("FAKE_DOCKER_SEMANTIC_ARTIFACT", str(artifact))
     environment = _scrubbed_environment(
         PATH=f"{fake['bin']}{os.pathsep}{os.environ.get('PATH', '')}",
         DOCKER=str(fake["docker"]),
@@ -118,6 +127,8 @@ _REPO_FILES = (
     "tools/production/build_release.sh",
     "tools/production/install_release.sh",
     "tools/production/prepare_secrets.py",
+    "tools/production/semantic_preflight.py",
+    "scr/stores/library/ingestion_construction.py",
     "tools/production/backup.sh",
     "tools/production/backup-lib.sh",
     "tools/production/restore.sh",

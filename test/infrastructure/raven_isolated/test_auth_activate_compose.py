@@ -38,4 +38,5 @@ def test_bridge_activation_stages_the_admin_key_without_granting_it() -> None:
     # Staging is not granting: the overlay ships the opt-in off, and the five
     # required keyrings' loop is untouched.
     assert 'RAVEN_ISOLATED_ENABLE_IDENTITY_RETIREMENT: "0"' in bridge
-    assert "for name in bridge-outbound bridge-library bridge-result bridge-read bridge-stream; do" in bridge
+    assert "./.service-auth/bridge-native-feedback.json:/source/bridge-native-feedback.json:ro" in bridge
+    assert "for name in bridge-outbound bridge-library bridge-result bridge-read bridge-stream bridge-native-feedback; do" in bridge

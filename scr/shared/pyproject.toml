@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "raven-service-auth"
-version = "0.1.1"
+version = "0.1.2"
 description = "Shared RFC 9421 service-authentication protocol for Raven"
 # Floor only, with no `<3.13` upper bound on purpose. This distribution is
 # pip-installed into the Frappe bench virtualenv by

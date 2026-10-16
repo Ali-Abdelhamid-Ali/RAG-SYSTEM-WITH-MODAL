@@ -28,6 +28,7 @@ import json
 import os
 import sys
 import tarfile
+from pathlib import Path
 
 
 def _sha(text: str) -> str:
@@ -186,6 +187,13 @@ def main(argv: list[str]) -> int:
         _save(state)
         return 0
 
+    if command == "compose":
+        if argv[-3:] != ["config", "--format", "json"]:
+            return 64
+        artifact = os.environ.get("FAKE_DOCKER_SEMANTIC_BINDING_SOURCE", os.environ.get("FAKE_DOCKER_SEMANTIC_ARTIFACT", ""))
+        print(json.dumps({"services": {"library-worker": {"volumes": [{"type": "bind", "source": artifact, "target": "/run/rag-public/bge-m3-tokenizer.json", "read_only": True}]}}}))
+        return 0
+
     if command == "run":
         image_index = argv.index("--entrypoint") + 2
         entrypoint, image = argv[image_index - 1], argv[image_index]
@@ -199,6 +207,34 @@ def main(argv: list[str]) -> int:
             print(f"{os.environ.get('FAKE_DOCKER_HEAD', '20261019_head')} (head)")
             return 0
         if entrypoint == "python":
+            if rest[:2] == ["-m", "tools.production.semantic_preflight"]:
+                if "--binding-only" in rest:
+                    import importlib.util
+                    source_root = Path(__file__).resolve().parents[3]
+                    source = source_root / "tools/production/semantic_preflight.py"
+                    # Model the image's /app module root explicitly. A standalone
+                    # fake Docker process otherwise sees only test/tools/production.
+                    # No inherited PYTHONPATH or pytest process imports are needed.
+                    original_path = list(sys.path)
+                    try:
+                        sys.path.insert(0, str(source_root))
+                        spec = importlib.util.spec_from_file_location("release_fixture_semantic_gate", source)
+                        gate = importlib.util.module_from_spec(spec)
+                        spec.loader.exec_module(gate)
+                    finally:
+                        sys.path[:] = original_path
+                    try:
+                        config = json.load(sys.stdin)
+                        report = gate.check_binding(config, rest[rest.index("--artifact") + 1])
+                    except Exception:
+                        return 2
+                    print(json.dumps(report))
+                    return 0
+                if "--check-only" in rest:
+                    # Fixture image gate only. Real tokenizer/graph coverage
+                    # lives in test_semantic_preflight with the pinned artifact.
+                    return 0 if os.environ.get("FAKE_DOCKER_SEMANTIC_READY", "1") == "1" else 2
+                return 64
             program = rest[-1]
             print("offline_import_smoke_ok" if "scr.main" in program else "gateway_import_smoke_ok")
             return 0

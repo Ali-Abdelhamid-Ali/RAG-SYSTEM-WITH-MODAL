@@ -1352,3 +1352,43 @@ dc exec dispatcher python -m tools.chat_jobs resolve-uncertain <job_id> --yes
 - لو الـjob ليه إجابة متسجلة سليمة (الـdigest مطابق)، الإجابة نفسها بتتسلّم (`answered`) بدل الفشل، من غير توليد.
 - exit 3: قاعدة البيانات فشلت قبل الـcommit، فما اتغيرش حاجة. exit 4: الـcommit نفسه فشل، فالنتيجة مش معروفة:
   ما تعيدش الأمر على طول، وشغّل `list-uncertain` تشوف الـjob لسه موجود ولا لأ.
+
+
+## native feedback — هوية مخصصة وcutover منسق
+
+candidate feedback يولد `bridge-native-feedback.json` و`api-native-feedback.json` حصريين لـpurpose `native-feedback`،ويضم verifier aggregate نسخة API. لا يضاف purpose إلى bridge-outbound أوdev-console. `compose.env:RAG_NATIVE_FEEDBACK_KEY_ID` مشتق من active dedicated key نفسه الذي يصدره bench/site-config تحت `raven_chat_bridge_native_feedback_key_id`،مع `raven_service_auth_native_feedback_keyring_file`. Compose يمرره صراحةً باسم `RAVEN_NATIVE_FEEDBACK_KEY_ID` في app environment؛لا يوضع public key ID في secret app.env.
+
+تدوير service-auth يحفظ old retiring key للتحقق cryptographically حتى expiry،لكن endpoint revision يتطلب exact configured key ID واحداً. لذلك لا يعني crypto overlap أن old producer يبقى مخولاً بعد cutover. يلزم Root إيقاف producer/drain،وتحميل keyring وkey ID المطابق على الطرفين،ثم التحقق وإعادة التشغيل المراجعة. لا allow-any أوfallback إلى chat-metadata،ولا reset للـcursor أوpending intent. هذه متطلبات source packaging فقط؛لا إذن University DDL أوimage/runtime activation.
+
+## متطلبات نشر التقسيم الدلالي — تحضير مصدر فقط
+
+يجب أن تستعمل النسخ الجديدة semantic/max256/min64 advisory/buffer1/percentile95 صراحةً.
+لا تتغير defaults العامة legacy أو manifests المحفوظة، ولا يعيد هذا الإعداد فهرسة النسخ القديمة.
+قبل بدء library-worker، وفّر tokenizer العام BAAI/bge-m3 عند revision
+`5617a9f61b028005a4858fdac845db406aefb181`، بحجم 17098108 بايت وبصمة SHA256
+`21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08`.
+
+اضبط `RAG_BGE_TOKENIZER_FILE` في `.env.production` على مسار مطلق لملف عادي محفوظ
+بنسخة مستقلة، وقابل للقراءة بواسطة UID10001. لا تنزيل عند startup، ولا أوزان نماذج أو
+mount لمجلد cache عام. يركب worker هذا الملف وحده RO مع create_host_path=false.
+تحفظ prepare_secrets هذا الإعداد غير السري؛ لا تولد tokenizer ولا تنزله.
+
+التفعيل يتطلب المسار نفسه الذي يركبه Compose:
+
+```sh
+install_release.sh <release> --activate --semantic-tokenizer <same-configured-path>
+```
+
+يربط installer أولاً مسار CLI بالـmount الفعلي RO للـlibrary-worker من effective Compose
+باستعمال config/release env files. ثم يتحقق من SHA/size ويبني graph المقصود offline قبل
+التفعيل، دون DB/GPU أو credentials. يعيد wrapper الجديد فحص actual environment قبل
+الدخول إلى worker المعتاد؛ غياب artifact أو اختلاف pins أو policy يوقف startup قبل claims.
+نجاح check-only ليس قبول job أو index.
+
+تستعمل releases القديمة installer الخاص بها للرجوع. استعادة config/image لا تستعيد البيانات
+المفهرسة أو Originals الأكاديمية التي حذفت بعد التحقق. احفظ artifact والمؤشرات القديمة،
+ولا تستبدلها أو تحذفها ضمن هذه الخطوة.
+
+هذه candidate مصدرية غير مروجة وغير مفعلة، وحظر الصور باقٍ. يراجع Root أدلة native
+indexing والمصدر والاختبارات وpackaging والأثر التشغيلي قبل promotion. لا يمنح هذا القسم
+إذن تشغيل أو كتابة في الجامعة.

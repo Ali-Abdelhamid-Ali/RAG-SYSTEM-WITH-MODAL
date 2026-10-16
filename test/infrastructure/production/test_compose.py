@@ -706,7 +706,16 @@ def test_the_library_worker_runs_the_lms_capable_mode_and_its_healthcheck_follow
     """M13 T12: ``scr.integrations.lms_sync_app`` is the worker plus the opt-in LMS sync."""
 
     definition = _SERVICES["library-worker"]
-    assert definition["command"] == ["python", "-m", "scr.integrations.lms_sync_app"]
+    assert definition["command"] == ["python", "-m", "tools.production.semantic_preflight", "--exec-worker"]
+    gate = ast.parse((_ROOT / "tools/production/semantic_preflight.py").read_text())
+    main = next(node for node in gate.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+    calls = [node for node in ast.walk(main) if isinstance(node, ast.Call)]
+    exec_call = next(node for node in calls if isinstance(node.func, ast.Attribute) and node.func.attr == "execv")
+    # The gate execs the same LMS-capable worker after validation, preserving
+    # the original process name and healthcheck rather than accepting any command.
+    assert ast.unparse(exec_call.args[1]) == "[sys.executable, '-m', 'scr.integrations.lms_sync_app']"
+    check_call = next(node for node in calls if isinstance(node.func, ast.Name) and node.func.id == "check")
+    assert check_call.lineno < exec_call.lineno
     probe = definition["healthcheck"]["test"][-1]
     assert "b'scr.integrations.lms_sync_app'" in probe and "scr.stores.library.worker" not in probe
 

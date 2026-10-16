@@ -89,9 +89,11 @@ async def _resolve_raven_access(
         raise HTTPException(status_code=503, detail="chat_not_configured")
     # Signed service claims are canonical ASCII on the wire and decoded only
     # by the shared verifier. Never treat browser-provided headers as identity.
+    verified=getattr(request.state,'raven_service_auth_principal',None)
+    native_feedback=bool(request.method=='PATCH'and request.url.path.endswith('/feedback')and getattr(verified,'purpose',None)is ServicePurpose.NATIVE_FEEDBACK)
     principal = await require_service_request(
         request,
-        purpose=ServicePurpose.CHAT_METADATA,
+        purpose=ServicePurpose.NATIVE_FEEDBACK if native_feedback else ServicePurpose.CHAT_METADATA,
         expected_site=site,
         legacy_token=expected if isinstance(expected, str) else None,
         require_owner_channel=True,

@@ -37,7 +37,7 @@ def test_library_index_profile_is_nonnull_dense_default_at_current_head(migrated
         revision = connection.execute(text("SELECT version_num FROM rag_alembic_version")).scalar_one()
     assert column["nullable"] is False
     assert str(column["type"]).upper().startswith("VARCHAR(16)")
-    assert revision == "20261020_student_feedback_events"
+    assert revision == "20261021_native_feedback_cursor"
 
 
 def test_library_index_profile_downgrade_refuses_hybrid_rows(monkeypatch) -> None:
@@ -256,6 +256,6 @@ def test_library_index_profile_repeated_round_trips_no_longer_exhaust_the_row_si
     with engine.connect() as connection:
         assert connection.execute(
             text("SELECT version_num FROM rag_alembic_version")
-        ).scalar_one() == "20261020_student_feedback_events"
+        ).scalar_one() == "20261021_native_feedback_cursor"
     assert scratch not in columns()
     assert {"index_profile"} <= columns()

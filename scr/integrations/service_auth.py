@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import os
+import re
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -375,6 +376,7 @@ class SignedServiceAuthMiddleware:
             # decided before ``receive`` is first awaited, so a caller with no
             # credential never gets its body read (or the read deadline spent).
             settings = _settings(app)
+            if route.purpose is ServicePurpose.NATIVE_FEEDBACK and settings.mode!='signed':raise ServiceAuthError('native feedback requires signed authentication')
             expected_site, legacy_token = _route_site_and_legacy_token(app, route.purpose)
             _require_credential_headers(scope, settings)
         except Exception as exc:
@@ -515,6 +517,10 @@ def _route_policy(scope) -> _RoutePolicy | None:
     # Unconditional, like every family above.  The canonical chat routers have
     # exactly one authority, the signed bridge, so a request that presents no
     # credential is refused here instead of having its body decoded first.
+    # The route family is fixed by path. Its existing signed purpose header
+    # selects only the separately keyed native-feedback arm on this one PATCH.
+    if scope.get('method')=='PATCH' and re.fullmatch(r'/v1/chats/[0-9a-f-]{36}/messages/[^/]{1,255}/feedback',path) and _header_from_scope(scope,PURPOSE_HEADER)==ServicePurpose.NATIVE_FEEDBACK.value:
+        return _RoutePolicy(ServicePurpose.NATIVE_FEEDBACK,True,maximum_bytes=4096)
     if path == "/v1/chats" or path.startswith("/v1/chats/"):
         return _RoutePolicy(ServicePurpose.CHAT_METADATA, True)
     return None

@@ -74,12 +74,14 @@ LAYOUT: dict[str, tuple[str, ...]] = {
     "bridge-outbound.json": ("jobs", "chat-metadata"),
     "bridge-library.json": ("library", "library-admin"),
     "bridge-admin.json": ("admin",),
+    "bridge-native-feedback.json": ("native-feedback",),
     "bridge-result.json": ("result-write",),
     "bridge-read.json": ("native-read",),
     "bridge-stream.json": ("stream-relay",),
     "api-inbound.json": ("jobs", "chat-metadata"),
     "api-library.json": ("library", "library-admin"),
     "api-admin.json": ("admin",),
+    "api-native-feedback.json": ("native-feedback",),
     "api-result.json": ("result-write",),
     "api-read.json": ("native-read",),
     "api-stream.json": ("stream-relay",),
@@ -88,7 +90,7 @@ LAYOUT: dict[str, tuple[str, ...]] = {
 }
 API_INPUTS = (
     "api-inbound.json", "api-library.json", "api-admin.json", "api-result.json", "api-read.json", "api-stream.json",
-    "api-gateway.json",
+    "api-gateway.json", "api-native-feedback.json",
 )
 BENCH_KEYRINGS = tuple(name for name in LAYOUT if name.startswith("bridge-"))
 SERVER_KEYRINGS = tuple(name for name in LAYOUT if not name.startswith("bridge-"))
@@ -97,6 +99,7 @@ SERVER_KEYRINGS = tuple(name for name in LAYOUT if not name.startswith("bridge-"
 BENCH_KEYRING_CONFIG = {
     "bridge-outbound.json": "raven_service_auth_outbound_keyring_file",
     "bridge-library.json": "raven_service_auth_library_keyring_file",
+    "bridge-native-feedback.json": "raven_service_auth_native_feedback_keyring_file",
     "bridge-result.json": "raven_service_auth_result_keyring_file",
     "bridge-read.json": "raven_service_auth_read_keyring_file",
     "bridge-stream.json": "raven_service_auth_stream_keyring_file",
@@ -119,7 +122,7 @@ QDRANT_ENV_NAMES = ("QDRANT__SERVICE__API_KEY",)
 
 # .env.production: values this tool owns (derived from its arguments and the
 # keyrings) and values only the operator can supply (empty until supplied).
-OPERATOR_KEYS = ("RAG_APP_IMAGE", "RAG_GATEWAY_IMAGE", "RAG_API_BIND_IP", "RAG_BENCH_BASE_URL")
+OPERATOR_KEYS = ("RAG_BGE_TOKENIZER_FILE", "RAG_APP_IMAGE", "RAG_GATEWAY_IMAGE", "RAG_API_BIND_IP", "RAG_BENCH_BASE_URL")
 
 ROTATABLE = (
     "service-auth",
@@ -484,8 +487,8 @@ def _rotated(records: list[dict[str, object]], *, prefix: str, purpose: str, sit
 def ensure_keyrings(
     out_dir: Path, *, site: str, prefix: str, rotate: bool, grace: int, stage: Staging, report: Report,
     write_bench: bool = True,
-) -> str:
-    """Create, verify or rotate the keyrings; return the active gateway key id."""
+) -> tuple[str, str]:
+    """Return active gateway and dedicated native feedback key IDs."""
 
     keyrings = out_dir / "keyrings"
     _ensure_dir(keyrings)
@@ -538,7 +541,9 @@ def ensure_keyrings(
         record for record in by_purpose["gateway"]
         if record["status"] == "active" and (record["not_after"] is None or int(record["not_after"]) > now)
     ]
-    return str(gateway_key["key_id"])
+    (native_key,) = [record for record in by_purpose["native-feedback"]
+                     if record["status"] == "active" and (record["not_after"] is None or int(record["not_after"]) > now)]
+    return str(gateway_key["key_id"]), str(native_key["key_id"])
 
 
 # ---------------------------------------------------------------------------
@@ -1059,7 +1064,7 @@ def _authority(host: str, port: int) -> str:
 
 def ensure_compose_env(
     env_path: Path, example: Path, *, out_dir: Path, site: str, authority: str, port: int,
-    gateway_key_id: str, operator: dict[str, str], stage: Staging, report: Report,
+    gateway_key_id: str, native_feedback_key_id: str, operator: dict[str, str], stage: Staging, report: Report,
 ) -> EnvFile:
     if env_path.is_symlink():
         raise Refusal(f"{env_path.name}: a symlink; refusing")
@@ -1082,6 +1087,7 @@ def ensure_compose_env(
         "RAG_API_PORT": str(port),
         "RAG_API_AUTHORITY": authority,
         "RAG_GATEWAY_KEY_ID": gateway_key_id,
+        "RAG_NATIVE_FEEDBACK_KEY_ID": native_feedback_key_id,
     }
     for name, value in owned.items():
         if env.get(name) != value:
@@ -1323,7 +1329,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_dir, api_host=args.api_host, rotate=rotate, api_cert=args.api_cert, api_key=args.api_key,
             openssl=args.openssl, state=state, stage=stage, report=report,
         )
-        gateway_key_id = ensure_keyrings(
+        gateway_key_id, native_feedback_key_id = ensure_keyrings(
             out_dir, site=args.site, prefix=args.key_prefix, rotate="service-auth" in rotate,
             grace=args.retire_after_hours * 3600, stage=stage, report=report, write_bench=not args.no_bench,
         )
@@ -1345,7 +1351,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             operator["RAG_DB_NAME"] = args.db_name
         env = ensure_compose_env(
             env_path, args.env_example, out_dir=out_dir, site=args.site, authority=authority, port=args.api_port,
-            gateway_key_id=gateway_key_id, operator=operator, stage=stage, report=report,
+            gateway_key_id=gateway_key_id, native_feedback_key_id=native_feedback_key_id, operator=operator, stage=stage, report=report,
         )
 
         keyring_dir = args.bench_keyring_dir or args.bench_root / "sites" / args.site / "private" / "service-auth"
@@ -1353,6 +1359,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "raven_chat_service_url": f"https://{authority}",
             "raven_chat_service_token": tokens["RAVEN_CHAT_SERVICE_TOKEN"],
             "raven_chat_callback_token": tokens["RAVEN_BRIDGE_CALLBACK_TOKEN"],
+            "raven_chat_bridge_native_feedback_key_id": native_feedback_key_id,
             "raven_service_auth_mode": "signed",
             "raven_service_auth_environment": "production",
             "raven_service_auth_api_authority": authority,

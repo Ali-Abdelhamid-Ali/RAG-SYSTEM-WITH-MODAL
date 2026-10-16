@@ -60,7 +60,7 @@ _RESERVED_UI_CASES = frozenset({"oph-v1-013", "oph-v1-040"})
 # ``20261019_library_lms_sync_job`` (M13 T12) adds the LMS sync job scope
 # column the ORM now loads with every library job row.
 # The owned browser-session migration is the current complete schema head.
-_EVALUATION_SCHEMA_HEAD = "20261020_student_feedback_events"
+_EVALUATION_SCHEMA_HEAD = "20261021_native_feedback_cursor"
 _EVALUATION_SCHEMA_HEADS = frozenset({_EVALUATION_SCHEMA_HEAD})
 _EVALUATION_REQUIRED_SCOPE_COLUMN = "rag_library_selection_scope_digest"
 _EVALUATION_POLICY_PATH_ENV = "RAVEN_EVALUATION_POLICY_PATH"

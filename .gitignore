@@ -253,9 +253,9 @@ for test.txt
 # test/tools/test_run_rag_acceptance.py and test/scr/gpu_modal/test_prepare2.py
 # (plan item M3.2). Git cannot re-include a file whose parent directory is
 # excluded, so each parent directory is re-included and its other entries are
-# excluded again. Add a line here only together with the code that reads the
-# file; test/boundaries/test_tracked_inputs.py pins this list to the docs paths
-# the code names, in both directions.
+# excluded again. Machine inputs and explicitly published integration contracts
+# are separately pinned by test/boundaries/test_tracked_inputs.py; no other
+# local notes are re-included.
 /docs/*
 !/docs/modal-warm-floor-tradeoff.md
 !/docs/implementation/
@@ -265,6 +265,13 @@ for test.txt
 !/docs/process/
 /docs/process/*
 !/docs/process/branch-protection.md
+
+# Explicitly published integration contracts; other integration notes stay local.
+!/docs/integration/
+/docs/integration/*
+!/docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md
+!/docs/integration/NATIVE_DEPLOYMENT_PREREQUISITES_20261016.ar.md
+!/docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md
 
 # Personal medical image (patient name and ID visible). Not source; whether
 # it is ever committed is the owner's decision, so it stays out by default,
