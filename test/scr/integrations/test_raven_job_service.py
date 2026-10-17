@@ -2380,7 +2380,7 @@ def test_educational_image_requires_structured_and_persists_honest_evidence(monk
         return
     assert len(run.generated) == 1
     generation = run.generated[0]
-    version = "raven-native-image-educational-v1" if mode == "image" else "raven-native-image-educational-mixed-v1"
+    version = "raven-native-image-educational-v2" if mode == "image" else "raven-native-image-educational-mixed-v1"
     assert generation["invocation"].prompt_version == version
     assert generation["response_format"]["json_schema"]["name"] == "raven_library_answer_v1"
     assert generation["messages"][-1].image is not None
@@ -6104,7 +6104,7 @@ def test_unusable_educational_image_can_request_clarification_without_diagnosis(
     import json
     text = 'The image is too blurred to interpret; please provide a clearer image.'
     run = _run_m53_library_answer(monkeypatch, mode='image', structured=True,
-        raw=json.dumps({'kind':'clarification','text':text,'citations':[]}))
+        raw=json.dumps({'kind':'insufficient_sources','text':text,'citations':[]}))
     assert len(run.generated) == 1
     assert run.persisted[0][1]['content'].endswith(text)
     assert run.persisted[0][1]['answer_decision'].observation_kind is None
@@ -6113,7 +6113,7 @@ def test_unusable_educational_image_can_request_clarification_without_diagnosis(
 def test_educational_versions_and_historical_observation_survive_trace_redaction():
     # This list is closed; new policy names need the same trace contract as history.
     from scr import trace_redaction
-    for version in ('raven-native-image-observation-v1', 'raven-native-image-educational-v1',
+    for version in ('raven-native-image-observation-v1', 'raven-native-image-educational-v1', 'raven-native-image-educational-v2',
                     'raven-native-image-educational-mixed-v1'):
         assert version in trace_redaction._PROMPT_VERSIONS
         for mode in (trace_redaction.IDENTIFIERS_ONLY, trace_redaction.FULL):
@@ -6139,3 +6139,32 @@ def test_new_image_policy_preserves_the_historical_text_only_memory_allowance():
     assert jobs._native_memory_policy_byte_budget(None) == expected
     assert jobs._native_memory_policy_byte_budget('{"format":"courses-v1","courses":[]}') == expected
     assert jobs._native_memory_policy_byte_budget('{"images":[{}]}') < expected
+
+
+@pytest.mark.parametrize('mode', ['image','sourced_image'])
+def test_actual_no_citation_answer_raw_fails_once_without_reinterpretation(monkeypatch,mode):
+    raw = '{"kind":"answer","text":"The visible shape is a circle and the color is red. The material selected is not relevant to the image observations.","citations":[]}'
+    run = _run_m53_library_answer(monkeypatch,raw=raw,mode=mode,structured=True)
+    assert len(run.generated) == 1 and not run.persisted and not run.recorded
+    assert run.calls[-1][0] == 'fail_generation_terminal'
+    assert run.calls[-1][1]['failure_kind'] == 'invalid_structured_answer_output'
+
+
+@pytest.mark.parametrize('mode', ['image','sourced_image'])
+def test_native_image_grammar_tracks_actual_prompt_none_not_no_context_marker(monkeypatch,mode):
+    import json
+    run = _run_m53_library_answer(monkeypatch,
+        raw=json.dumps({'kind':'insufficient_sources','text':'A red circle is visible; meaning is uncertain.','citations':[]}),
+        mode=mode,structured=True)
+    [request] = run.generated
+    schema = request['response_format']['json_schema']
+    assert schema['name'] == 'raven_library_answer_v1'
+    assert schema['schema']['properties']['kind']['enum'] == (
+        ['insufficient_sources'] if mode == 'image' else ['answer','clarification','insufficient_sources'])
+    assert schema['schema']['properties']['citations']['maxItems'] == (0 if mode == 'image' else 20)
+    if mode == 'image':
+        assert request['invocation'].prompt_version == 'raven-native-image-educational-v2'
+        assert 'Never use kind answer or clarification' in request['messages'][0].content
+    else:
+        assert request['invocation'].prompt_version == 'raven-native-image-educational-mixed-v1'
+    assert len(run.persisted) == 1

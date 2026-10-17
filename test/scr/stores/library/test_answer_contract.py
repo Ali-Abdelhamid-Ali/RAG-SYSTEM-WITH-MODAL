@@ -269,3 +269,31 @@ def test_display_canonicalization_reuses_validated_structured_range_without_muta
     assert raw=='Evidence [S1-S3] and [ S2، S1 ].'
     for text in ('[S1-S999]', '[S1,S999]', '[S3-S1]'):
         with pytest.raises(AnswerContractError):canonicalize_validated_citation_markers(text,cited_labels=('S1','S2','S3'))
+
+
+def test_image_only_v1_schema_is_singleton_without_any_wire_shape_change():
+    image = structured_answer_json_schema(image_only=True)
+    base = structured_answer_json_schema()
+    assert image['required'] == base['required'] == ['kind','text','citations']
+    assert image['properties']['kind']['enum'] == ['insufficient_sources']
+    assert image['properties']['citations']['maxItems'] == 0
+    assert base['properties']['kind']['enum'] == ['answer','clarification','insufficient_sources']
+    assert base['properties']['citations']['maxItems'] == 20
+    with pytest.raises(ValueError):
+        structured_answer_json_schema(image_only=True,allow_visual_observation=True)
+
+
+def test_actual_correct_red_circle_but_illegal_answer_kind_stays_terminally_invalid():
+    raw = '{"kind":"answer","text":"The visible shape is a circle and the color is red. The material selected is not relevant to the image observations.","citations":[]}'
+    for kwargs in ({}, {'image_only':True}):
+        with pytest.raises(AnswerContractError):
+            parse_structured_answer(raw,sent_source_labels=(),**kwargs)
+    # No historical reinterpretation; the raw object has not been repaired.
+    assert json.loads(raw)['kind'] == 'answer'
+    legal = '{"kind":"insufficient_sources","text":"A red circle is visible; its meaning is uncertain.","citations":[]}'
+    parsed = parse_structured_answer(legal,sent_source_labels=(),image_only=True)
+    assert parsed.text == json.loads(legal)['text']
+    assert parsed.kind == 'insufficient_sources' and parsed.citation_labels == ()
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer('{"kind":"clarification","text":"Please provide a clearer image.","citations":[]}',
+            sent_source_labels=(),image_only=True)

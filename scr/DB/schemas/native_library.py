@@ -44,7 +44,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-mixed-v1",
+    "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
 # instructions tell the model to answer from general knowledge without [S#].

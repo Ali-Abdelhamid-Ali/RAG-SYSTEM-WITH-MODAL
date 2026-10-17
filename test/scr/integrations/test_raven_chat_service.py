@@ -1644,3 +1644,39 @@ def test_a_mismatched_category_is_refused_before_admission_and_reservation(tmp_p
     finally:
         asyncio.run(client.close())
     assert _categories(envelope) == {"answer": 0, "auxiliary": 0, "embedding": 0, "rerank": 0}
+
+
+def test_image_only_singleton_schema_reaches_real_transport_builder_without_rewriting_raw():
+    from copy import deepcopy
+    from scr.integrations.raven_job_service import _structured_answer_response_format
+    from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
+    from scr.stores.library.answer_contract import parse_structured_answer
+    raw = '{"kind":"insufficient_sources","text":"A red circle is visible; its meaning is uncertain.","citations":[]}'
+    client, _ = _stream_client([
+        _event({'choices':[{'index':0,'delta':{'content':raw},'finish_reason':'stop'}]}),
+        b'data: [DONE]\n\n',
+    ])
+    schema = _structured_answer_response_format(image_only=True)
+    captured = []
+    def request(*,payload,invocation):
+        captured.append(payload)
+        return 'http://gateway.invalid:8000/v1/chat/completions', {}, b'{}'
+    client._gateway_request = request
+    async def delta(text): pass
+    async def scenario():
+        try:
+            return await client._generate(messages=[ChatMessage(role='user',content='Describe the image.')],
+                invocation=None,response_format=schema,on_delta=delta)
+        finally:
+            await client.close()
+    answer = asyncio.run(scenario())
+    assert len(captured) == 1 and captured[0]['response_format'] == schema
+    assert schema['json_schema']['name'] == 'raven_library_answer_v1'
+    assert answer.text == raw
+    assert parse_structured_answer(answer.text,sent_source_labels=(),image_only=True).kind == 'insufficient_sources'
+    mutant = deepcopy(schema)
+    mutant['json_schema']['schema']['properties']['citations']['maxItems'] = 1
+    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant)
+    mutant = deepcopy(schema)
+    mutant['json_schema']['schema']['properties']['kind']['enum'].append('answer')
+    with pytest.raises(ValueError): _validated_structured_answer_response_format(mutant)

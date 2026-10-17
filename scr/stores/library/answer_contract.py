@@ -272,7 +272,7 @@ class StructuredAnswerTextStreamDecoder:
         emitted.append(value)
 
 
-def structured_answer_json_schema(*, allow_visual_observation: bool = False) -> dict[str, object]:
+def structured_answer_json_schema(*, allow_visual_observation: bool = False, image_only: bool = False) -> dict[str, object]:
     """Return the generated-output schema for a compatible provider.
 
     This schema intentionally has no token, timing, model, run, retrieval, or
@@ -281,6 +281,8 @@ def structured_answer_json_schema(*, allow_visual_observation: bool = False) -> 
     support is transport-specific.
     """
 
+    if image_only and allow_visual_observation:
+        raise ValueError("educational image-only schema cannot enable legacy observations")
     return {
         "type": "object",
         "additionalProperties": False,
@@ -288,7 +290,7 @@ def structured_answer_json_schema(*, allow_visual_observation: bool = False) -> 
         "properties": {
             "kind": {
                 "type": "string",
-                "enum": sorted(
+                "enum": ["insufficient_sources"] if image_only else sorted(
                     _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
                 ),
             },
@@ -297,7 +299,7 @@ def structured_answer_json_schema(*, allow_visual_observation: bool = False) -> 
                 "type": "array",
                 "items": {"type": "string", "pattern": r"^S[1-9][0-9]*$"},
                 "uniqueItems": True,
-                "maxItems": _MAX_CITATIONS,
+                "maxItems": 0 if image_only else _MAX_CITATIONS,
             },
         },
     }
@@ -308,6 +310,7 @@ def parse_structured_answer(
     *,
     sent_source_labels: Sequence[object],
     allow_visual_observation: bool = False,
+    image_only: bool = False,
 ) -> StructuredAnswer:
     """Parse exactly one complete JSON output against the sent-source set.
 
@@ -321,7 +324,9 @@ def parse_structured_answer(
     if frozenset(value) != _REQUIRED_FIELDS:
         raise AnswerContractError("structured answer fields are invalid")
     kind = value.get("kind")
-    allowed_kinds = _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
+    if image_only and allow_visual_observation:
+        raise AnswerContractError("educational image-only answer cannot enable legacy observations")
+    allowed_kinds = {"insufficient_sources"} if image_only else _BASE_KINDS | ({_VISUAL_OBSERVATION_KIND} if allow_visual_observation else set())
     if not isinstance(kind, str) or kind not in allowed_kinds:
         raise AnswerContractError("structured answer kind is invalid")
     text = value.get("text")

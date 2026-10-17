@@ -272,6 +272,8 @@ for test.txt
 !/docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md
 !/docs/integration/NATIVE_DEPLOYMENT_PREREQUISITES_20261016.ar.md
 !/docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md
+!/docs/integration/RC2_IMAGE_POLICY.ar.md
+!/docs/integration/RC2_PRESS_EXECUTION.ar.md
 
 # Personal medical image (patient name and ID visible). Not source; whether
 # it is ever committed is the owner's decision, so it stays out by default,

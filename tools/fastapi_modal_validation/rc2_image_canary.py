@@ -306,18 +306,19 @@ def record_actual_dispatch(arguments, manifest_path, evidence_dir):
     run = str(invocation.run_id)
     UUID(run)
     expected_version = ('raven-native-image-educational-mixed-v1' if item['selected_irrelevant_pdf'] else
-                        'raven-native-image-educational-v1')
+                        jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION)
     # Retrieval can exclude irrelevant PDF: preserve NO_CONTEXT rather than forge mixed evidence.
-    require(invocation.prompt_version in (expected_version, 'raven-native-image-educational-v1'))
+    require(invocation.prompt_version in (expected_version, jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
     schema = arguments.get('response_format')
-    require(schema is not None and schema['json_schema']['name'] == 'raven_library_answer_v1')
+    require(schema == jobs._structured_answer_response_format(
+        image_only=invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
     evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = dict(case=item['case'], run_id=run, logical_request_id=invocation.logical_request_id,
         prompt_version=invocation.prompt_version, actual_image_sha256=digest(image.content),
         wire_data_uri_sha256=digest(image.data_uri.encode()),
         reference=reference(item), prompt=[dict(role=m.role, content=m.content) for m in messages],
         response_format=schema, schema_sha256=digest(json.dumps(schema,sort_keys=True).encode()),
-        source_context='NO_CONTEXT' if invocation.prompt_version == 'raven-native-image-educational-v1' else 'MATERIAL_SENT',
+        source_context='NO_CONTEXT' if invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION else 'MATERIAL_SENT',
         native_bridge_verified=True, boundary='before_real_generate_with_telemetry', synthetic=True)
     record['prompt_sha256'] = digest(json.dumps(record['prompt'],ensure_ascii=False,sort_keys=True).encode())
     save(evidence_dir / (item['case']+'.dispatch.json'), record)

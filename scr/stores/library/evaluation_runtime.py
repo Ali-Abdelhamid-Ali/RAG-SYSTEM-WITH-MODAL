@@ -389,6 +389,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
             _structured_answer_profile_enabled, _structured_answer_response_format,
             _structured_answer_instruction, _native_library_additional_instruction,
             _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION, _validate_native_image_prompt_budget,
+            NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION,
         )
         structured_enabled = _structured_answer_profile_enabled()
         additional_instruction = _native_library_additional_instruction(
@@ -441,12 +442,12 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 ChatMessage(
                     role="system",
                     content=_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + (
-                        "\n\n" + _structured_answer_instruction(has_image=True) if structured_enabled else ""
+                        "\n\n" + _structured_answer_instruction(has_image=True, image_only=True) if structured_enabled else ""
                     ),
                 ),
                 ChatMessage(role="user", content=case.prompt, image=selected_image),
             ]
-            generation_prompt_version = "raven-native-image-educational-v1"
+            generation_prompt_version = NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION
         else:
             messages = [ChatMessage(role=role, content=content) for role, content in prepared.prompt.messages]
             generation_prompt_version = self._prompt_version
@@ -468,7 +469,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
         answer_limit = self._chat._settings.max_new_tokens
         if structured_enabled:
             generation_arguments["response_format"] = _structured_answer_response_format(
-                allow_visual_observation=False)
+                allow_visual_observation=False,
+                image_only=(selected_image is not None and prepared.prompt is None))
         if selected_image is not None:
             _validate_native_image_prompt_budget(messages, serving_context_tokens=context_limit,
                 answer_tokens=answer_limit, token_counter=counter)
@@ -492,7 +494,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
             try:
                 parsed = parse_structured_answer(answer.text,
                     sent_source_labels=tuple(source.label for source in (() if prepared.prompt is None else prepared.prompt.sources)),
-                    allow_visual_observation=False)
+                    allow_visual_observation=False,
+                    image_only=(selected_image is not None and prepared.prompt is None))
                 if selected_image is not None:
                     material = educational_image_material_section(parsed,
                         language="ar" if re.search(r"[\u0600-\u06ff]", case.prompt) else "en",

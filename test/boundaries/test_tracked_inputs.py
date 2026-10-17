@@ -6,7 +6,7 @@ workflow, the Makefile or ``.github/scripts/check_workflows.py`` opens them by
 path, so a clean clone without them fails ``make check-workflows`` and two
 tests (plan item M3.2).  ``.gitignore`` re-includes exactly those files.
 
-The three explicitly published integration contracts are separately enumerated
+The five explicitly published integration contracts are separately enumerated
 in ``PUBLISHED_CONTRACT_DOCS``; they do not pretend to be machine inputs.
 This module pins machine inputs in both directions and all exceptions exactly:
 
@@ -102,6 +102,8 @@ PUBLISHED_CONTRACT_DOCS = frozenset({
     "docs/integration/BACKEND_FASTAPI_CONTRACTS_20261016.ar.md",
     "docs/integration/NATIVE_DEPLOYMENT_PREREQUISITES_20261016.ar.md",
     "docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md",
+    "docs/integration/RC2_IMAGE_POLICY.ar.md",
+    "docs/integration/RC2_PRESS_EXECUTION.ar.md",
 })
 TRACKED_DOC_FILES = TRACKED_DOC_INPUTS | PUBLISHED_CONTRACT_DOCS
 

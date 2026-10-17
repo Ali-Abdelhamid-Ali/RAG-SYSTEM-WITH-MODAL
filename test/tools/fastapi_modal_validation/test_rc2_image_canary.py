@@ -61,10 +61,10 @@ def arguments(path,data,index=0,version=None):
     item = data['cases'][index]
     ref = NativeImageAttachmentReference(**canary.reference(item))
     image = VerifiedNativeImageAttachment(reference=ref,content=(path.parent/item['file']).read_bytes())
-    version = version or ('raven-native-image-educational-mixed-v1' if item['selected_irrelevant_pdf'] else 'raven-native-image-educational-v1')
+    version = version or ('raven-native-image-educational-mixed-v1' if item['selected_irrelevant_pdf'] else 'raven-native-image-educational-v2')
     return dict(messages=[ChatMessage(role='system',content='Actual system'),ChatMessage(role='user',content=item['question'],image=image)],
         invocation=SimpleNamespace(run_id=uuid4(),logical_request_id=str(uuid4()),prompt_version=version),
-        response_format=_structured_answer_response_format())
+        response_format=_structured_answer_response_format(image_only=version == 'raven-native-image-educational-v2'))
 
 
 def test_boundary_records_real_verified_bytes_prompt_and_schema_hash_once(tmp_path):
@@ -83,7 +83,7 @@ def test_boundary_records_real_verified_bytes_prompt_and_schema_hash_once(tmp_pa
 
 def test_excluded_irrelevant_pdf_records_no_context_not_mixed_proof(tmp_path):
     path,data = prepared(tmp_path)
-    kwargs = arguments(path,data,3,version='raven-native-image-educational-v1')
+    kwargs = arguments(path,data,3,version='raven-native-image-educational-v2')
     canary.record_actual_dispatch(kwargs,path,path.parent/'evidence')
     item = data['cases'][3]
     record = json.loads((path.parent/'evidence'/(item['case']+'.dispatch.json')).read_bytes())

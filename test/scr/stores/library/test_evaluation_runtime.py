@@ -521,9 +521,9 @@ def test_structured_visual_only_keeps_parsed_kind_and_no_citations(monkeypatch, 
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1
-    assert _structured_answer_instruction(has_image=True) in calls[0]['messages'][0].content
-    assert calls[0]['response_format'] == _structured_answer_response_format()
-    if kind == 'visual_observation':
+    assert _structured_answer_instruction(has_image=True, image_only=True) in calls[0]['messages'][0].content
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=True)
+    if kind in ('visual_observation', 'clarification'):
         assert result.status == 'failed' and result.failure_code == 'invalid_structured_answer_output'
         return
     assert result.status == 'completed' and result.hits == ()
@@ -859,3 +859,38 @@ def test_educational_evaluation_checks_material_literals_but_not_image_numbers(m
     assert result.generation.prompt_version == 'raven-native-image-educational-mixed-v1'
     assert result.status == ('failed' if unsupported_material else 'completed')
     assert result.failure_code == ('unsupported_cited_literal' if unsupported_material else None)
+
+
+@pytest.mark.parametrize('no_context',[False,True])
+def test_evaluation_image_schema_uses_actual_prepared_prompt_boundary(monkeypatch,no_context):
+    from scr.integrations.raven_job_service import _structured_answer_response_format
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED','true')
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED','true')
+    runtime, _assembler, chat = _runtime(prepared=_prepared(no_context=no_context))
+    runtime._images = _Images()
+    calls = []
+    async def generate(**kwargs):
+        calls.append(kwargs)
+        return ModelAnswer(text='{"kind":"insufficient_sources","text":"A red circle is visible; meaning is uncertain.","citations":[]}')
+    chat.generate = generate
+    result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
+    assert len(calls) == 1 and result.status == 'completed'
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=no_context)
+    assert result.generation.prompt_version == ('raven-native-image-educational-v2' if no_context else 'raven-native-image-educational-mixed-v1')
+
+
+def test_actual_illegal_answer_kind_remains_failed_in_no_context_image_evaluation(monkeypatch):
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED','true')
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED','true')
+    runtime, _assembler, chat = _runtime(prepared=_prepared(no_context=True))
+    runtime._images = _Images()
+    raw = '{"kind":"answer","text":"The visible shape is a circle and the color is red. The material selected is not relevant to the image observations.","citations":[]}'
+    calls = []
+    async def generate(**kwargs):
+        calls.append(kwargs)
+        return ModelAnswer(text=raw)
+    chat.generate = generate
+    result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
+    assert len(calls) == 1 and result.status == 'failed'
+    assert result.failure_code == 'invalid_structured_answer_output'
+    assert result.generation.answer == raw

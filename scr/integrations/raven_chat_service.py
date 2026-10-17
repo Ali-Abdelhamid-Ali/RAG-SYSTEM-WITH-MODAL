@@ -1868,7 +1868,7 @@ async def _generate_with_telemetry(
 
 
 def _validated_structured_answer_response_format(value: object) -> dict[str, Any]:
-    """Allow only the one reviewed provider JSON-schema envelope.
+    """Allow only the closed set of reviewed provider JSON-schema envelopes.
 
     The environment capability gate chooses whether this is sent; this
     validation is not evidence that the serving SGLang build honors it.
@@ -1892,7 +1892,15 @@ def _validated_structured_answer_response_format(value: object) -> dict[str, Any
             "schema": structured_answer_json_schema(allow_visual_observation=True),
         },
     }
-    if value not in (expected, visual_only_expected):
+    image_only_expected = {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "raven_library_answer_v1",
+            "strict": True,
+            "schema": structured_answer_json_schema(image_only=True),
+        },
+    }
+    if value not in (expected, visual_only_expected, image_only_expected):
         raise ValueError("structured answer response format is invalid")
     return value
 
