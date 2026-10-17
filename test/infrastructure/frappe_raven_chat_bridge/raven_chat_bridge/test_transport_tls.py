@@ -209,4 +209,8 @@ def test_both_actual_wheels_contain_transport_module(tmp_path):
         with zipfile.ZipFile(wheels[0]) as wheel:
             assert wheel.read('raven_chat_bridge/transport_tls.py') == (BRIDGE / 'raven_chat_bridge/transport_tls.py').read_bytes()
             runtime = [name for name in wheel.namelist() if name.startswith('raven_chat_bridge/') and name.endswith('.py')]
-            assert len(runtime) == 22
+            expected_runtime = {"raven_chat_bridge/" + path.relative_to(BRIDGE / "raven_chat_bridge").as_posix()
+                                for path in (BRIDGE / "raven_chat_bridge").rglob("*.py") if "__pycache__" not in path.parts}
+            assert set(runtime) == expected_runtime
+            assert "raven_chat_bridge/native_feedback.py" in expected_runtime
+            assert "raven_chat_bridge/browser_submit.py" in expected_runtime

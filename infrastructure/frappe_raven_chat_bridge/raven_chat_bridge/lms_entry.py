@@ -24,6 +24,9 @@ import json
 
 import frappe
 
+from . import pilot_scope
+from .browser_auth import assistant_auth_path
+
 from .events import RavenChatServiceRejected, _canonical_chat_json
 from .lms_read import _is_name as _is_lms_name
 from .lms_read import enrolled_live_lms_courses
@@ -59,8 +62,16 @@ def open_assistant(course: str | None = None) -> dict[str, str]:
     the API is reachable.  The DM opens whatever the outcome.
     """
 
+    if pilot_scope.enabled():
+        pilot_scope.require_identity(frappe.session.user, bootstrap=True)
+        if course != pilot_scope.scope()["course"]:
+            raise frappe.PermissionError("Raven pilot scope is not authorized")
+    auth_path = assistant_auth_path()
     lms_course = _requested_lms_course(course)
     result = ensure_assistant()
+    if pilot_scope.enabled() and pilot_scope.scope()["phase"] == "bootstrap":
+        result["library_selection"] = "pilot_bootstrap"
+        return result
     user, channel = frappe.session.user, result["parent_channel_id"]
     if lms_course is None:
         outcome = "cleared" if course is None or course == "" else "invalid"
@@ -69,6 +80,8 @@ def open_assistant(course: str | None = None) -> dict[str, str]:
     if outcome != "selected" and outcome != "unreachable":
         _clear_lms_course(user, channel)
     result["library_selection"] = "unavailable" if outcome == "unreachable" else outcome
+    if auth_path is not None:
+        result["assistant_auth_path"] = auth_path
     return result
 
 
@@ -154,7 +167,7 @@ def _log_error(title: str) -> None:
 # On a course page (``<lms>/courses/<course>[/...]``) the click also sends that
 # course's name, read from the address the student is on *when they click*
 # (the LMS is a single-page app, so the served path can be an earlier page).
-_BUTTON = """<button id="raven-student-assistant" type="button" aria-label="Open my study assistant">My study assistant</button>
+_BUTTON = r"""<button id="raven-student-assistant" type="button" aria-label="Open my study assistant">My study assistant</button>
 <span id="raven-student-assistant-status" role="status" aria-live="polite"></span>
 <script>
 (() => {
@@ -192,8 +205,11 @@ _BUTTON = """<button id="raven-student-assistant" type="button" aria-label="Open
         body: form,
       });
       const payload = await response.json();
-      const path = payload && payload.message && payload.message.raven_path;
-      if (!response.ok || typeof path !== "string" || !path.startsWith("/raven/dm-channel/")) throw new Error("assistant unavailable");
+      const message = payload && payload.message;
+      const hasAuth = message && Object.prototype.hasOwnProperty.call(message, "assistant_auth_path");
+      const path = message && (hasAuth ? message.assistant_auth_path : message.raven_path);
+      const valid = typeof path === "string" && (hasAuth ? /^\/[a-z0-9][a-z0-9-]{0,47}\/auth\/start$/.test(path) : path.startsWith("/raven/dm-channel/"));
+      if (!response.ok || !valid) throw new Error("assistant unavailable");
       window.location.assign(path);
     } catch (_) {
       button.disabled = false;
@@ -231,6 +247,10 @@ def _eligible_lms_request(request, response) -> bool:
     path = getattr(request, "path", "")
     lms_path = _lms_path()
     user = getattr(getattr(frappe, "session", None), "user", None)
+    try:
+        pilot_scope.require_identity(user, bootstrap=True)
+    except frappe.PermissionError:
+        return False
     return bool(
         isinstance(path, str)
         and (path == lms_path or path.startswith(f"{lms_path}/"))

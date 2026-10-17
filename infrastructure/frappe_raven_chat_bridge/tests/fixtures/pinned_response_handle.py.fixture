@@ -1,0 +1,18 @@
+# Frappe Technologies contributors; MIT. Source frappe/handler.py at c1f1e8ec3708750d7254f7f99d869ffb9886f19f.
+def handle():
+	"""handle request"""
+
+	cmd = frappe.local.form_dict.cmd
+	data = None
+
+	if cmd != "login":
+		data = execute_cmd(cmd)
+
+	# data can be an empty string or list which are valid responses
+	if data is not None:
+		if isinstance(data, Response):
+			# method returns a response object, pass it on
+			return data
+
+		# add the response to `message` label
+		frappe.response["message"] = data

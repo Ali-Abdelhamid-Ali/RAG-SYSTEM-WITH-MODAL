@@ -8,6 +8,8 @@ never exposes an API key or forwards a browser URL as source material.
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 import json
 import secrets
 from hashlib import sha256
@@ -112,6 +114,7 @@ def delete_private_library_file(channel_id: str, resource_id: str) -> dict[str, 
 
 
 def _owner(channel_id: str) -> str:
+    pilot_scope.deny_optional_feature()
     _text(channel_id, "Raven channel", _MAX_IDENTIFIER)
     return library_session_owner(channel_id)
 
@@ -179,6 +182,7 @@ def _api_json(
     body: bytes | None = None,
     content_type: str | None = None,
 ) -> dict[str, Any]:
+    pilot_scope.deny_optional_feature()
     if method not in {"GET", "POST", "DELETE"} or not suffix.startswith("/v1/"):
         raise frappe.ValidationError("library request is invalid")
     url = f"{_service_url()}{suffix}"

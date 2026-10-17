@@ -1,0 +1,17 @@
+{
+  "fixture_sha256": "f2bc44754ac54dbf55cc13f0e7fd8ad820263cbd90474979d56b8e502477c5ce",
+  "functions": [
+    "get_doc_permissions",
+    "has_controller_permissions",
+    "has_permission",
+    "print_has_permission_check_logs"
+  ],
+  "license": "MIT",
+  "license_file": "LICENSE.frappe.txt",
+  "license_sha256": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
+  "license_source_url": "https://raw.githubusercontent.com/frappe/frappe/c1f1e8ec3708750d7254f7f99d869ffb9886f19f/LICENSE",
+  "revision": "c1f1e8ec3708750d7254f7f99d869ffb9886f19f",
+  "revision_prefix": "c1f1e8e",
+  "source": "frappe/permissions.py",
+  "source_sha256": "2daa7a281c3976218a96d1a56796bebd68717aa2364d92d9c53d7b5130e0d415"
+}

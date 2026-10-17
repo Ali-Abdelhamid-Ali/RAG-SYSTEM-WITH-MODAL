@@ -1,0 +1,99 @@
+{
+  "delta_id": "file-update-notice-20261015",
+  "files": [
+    {
+      "after_sha256": "4925f0511d6b658c561a4db7709e14bb91a6e612865eedfd0dc4141768fab3f6",
+      "before_sha256": "1472b63ff8e8fff1042dcba825b4080584b47a729181054cbd81ad5b3bfeb05c",
+      "bytes": 6324,
+      "path": "raven_chat_bridge/hooks.py",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/hooks.py"
+    },
+    {
+      "after_sha256": "e74297a42d74721bff18931794fccc258de5bcfee8ca47ab871f532b439b33c9",
+      "before_sha256": "04ba00d80f708733d1e7ef95b4b9cb08d97e7497da0105a6167b8fa55785656b",
+      "bytes": 14953,
+      "path": "raven_chat_bridge/lms_sync_notify.py",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_sync_notify.py"
+    },
+    {
+      "after_sha256": "c93af778d9e637823820b769f5ed01f9ecf51a89d7381054410670b30dab218f",
+      "before_sha256": "53260a7dfa6c576ffaeed2a3b7a8fcc72504397b0329deaf2631109f261f5bd1",
+      "bytes": 19617,
+      "path": "ARCHITECTURE.md",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/ARCHITECTURE.md"
+    },
+    {
+      "after_sha256": "6d023fccaf1a7be0fd4cf75a09ac3be8cb5fa07d0acd6a8e2e51c8f346180828",
+      "before_sha256": "1cc63e936895b831519f62bb12fc17a288eb32e552be53d0fc2cb4d2242c7726",
+      "bytes": 8960,
+      "path": "IMPLEMENTATION_PLAN.ar.md",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/IMPLEMENTATION_PLAN.ar.md"
+    },
+    {
+      "adaptations": [
+        "standalone relative root",
+        "module docstring corrects portable scope",
+        "omit only backend API join function; two parametrized cases"
+      ],
+      "after_sha256": "39161b9a35864d3e65539f2a63ec21ffb450911fd2cd88ba3df3d29f32d91631",
+      "before_sha256": null,
+      "bytes": 25400,
+      "omitted_function": "test_the_bridge_signed_notice_is_accepted_by_the_real_api_route",
+      "omitted_parametrized_cases": 2,
+      "path": "tests/test_lms_sync_notify.py",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_lms_sync_notify.py",
+      "source_sha256": "ded1c1921718a8dc05821c4ea5e18da2f037c08ce9ebec37a359e42129d7adf2"
+    },
+    {
+      "after_sha256": "9ca3b682c49aca7ceb4c7fd7c5045e5eebb7f1589a3ca12bd3138616fc7b4528",
+      "before_sha256": "063a01001767dbd992554660e5ed8973b5684aec77730390980809102ea5d9ba",
+      "bytes": 21161,
+      "change": "append delta history; preserve original plan, baseline freeze and publication transforms",
+      "path": "REHEARSAL_PROVENANCE.json"
+    }
+  ],
+  "metadata_vendor_licenses_javascript": "unchanged from parent",
+  "not_proven": [
+    "all-PDF ingestion",
+    "live LMS/Raven",
+    "Press runtime/build",
+    "new source/release window"
+  ],
+  "parent_commit": "70057f023e2200d40b6caef6588cecc108fcfc80",
+  "publication_clone_modified": false,
+  "runtime_files_changed": [
+    "raven_chat_bridge/hooks.py",
+    "raven_chat_bridge/lms_sync_notify.py"
+  ],
+  "scope": "File.on_update hook and acceptance of File update notice only; pilot notifications remain disabled",
+  "source_validation": {
+    "focused_passed": 38,
+    "full_bridge_passed": 799,
+    "opt_in_skipped": 1,
+    "root_seconds": 3.99
+  },
+  "standalone_validation": {
+    "python312": {
+      "exit_code": 0,
+      "failed": 0,
+      "frappe_runtime": false,
+      "monorepo_api_join_cases_omitted": 2,
+      "passed": 160,
+      "python": "3.12.14",
+      "python_socket_egress": "denied before imports",
+      "skipped": 0
+    },
+    "python314": {
+      "exit_code": 0,
+      "failed": 0,
+      "frappe_runtime": false,
+      "monorepo_api_join_cases_omitted": 2,
+      "passed": 160,
+      "python": "3.14.7",
+      "python_socket_egress": "denied before imports",
+      "skipped": 0
+    },
+    "scope": "synthetic Frappe and native fixtures only; not Press/Frappe runtime"
+  },
+  "upstream_delta_manifest_sha256": "87916047167d876a8602c9c1e7160eda105d33f941554f10115bfd9b6b5f61e9"
+}

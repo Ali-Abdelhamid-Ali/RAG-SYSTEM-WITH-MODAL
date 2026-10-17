@@ -1,0 +1,55 @@
+{
+  "frozen_runtime_modified": false,
+  "transforms": [
+    {
+      "after_sha256": "82a9f9b05cd23a9c535bf01a8a2aa8679c483bc50eafbd6508ddb8e81b7b9c67",
+      "before_sha256": "d5c6f24fe6c103cb7e73a6a1aad27f6e95bb11250d2fe7ba09a7de331a898a76",
+      "change": "add only typing_extensions>=4.16,<5; http-message-signatures2.0.1 imports SupportsIndex without declaring dependency",
+      "path": "pyproject.toml"
+    },
+    {
+      "after_sha256": "ed0e3bd35344b479941a04647082ec6c70d5cbdde81c304e4e307e00d5882710",
+      "before_sha256": "9b4127d9b1103a0e2750fe39d73f0c1e258fbbdc36de76605a95f60638fba19f",
+      "change": "add only typing_extensions>=4.16,<5; http-message-signatures2.0.1 imports SupportsIndex without declaring dependency",
+      "path": "setup.py"
+    },
+    {
+      "after_sha256": "b7b63cc8259f1574ce6766b73994fdea3ca4fdc10c1c12e56caec9bc38c212aa",
+      "ast_identical": true,
+      "before_sha256": "02519f4926f93491f94f0e9db8c3c4313872786c93839aeabdc8aa725a4c60ad",
+      "change": "license comment only",
+      "path": "tests/fixtures/pinned_send_batch.py.fixture"
+    },
+    {
+      "after_sha256": "e76ed7e129ca9f6f588ea54ccb40b4677f0978254320c5203666c4c60a24c580",
+      "before_sha256": "4c7dc505bdae87573115a961a93726d17b6fd57127e9ceccc4307a1c4d8d1bd3",
+      "change": "publication license provenance and corrected fixture hash",
+      "path": "tests/fixtures/pinned_send_batch.manifest.json"
+    },
+    {
+      "after_sha256": "b3dd997aea274d46bc2be3e2c333c12b106b54630f6349254a524f99edee5071",
+      "ast_identical": true,
+      "before_sha256": "dba99feddd7b7d04a681c2feaff6429343cc653c52315437790dfca8efe454b5",
+      "change": "license comment only",
+      "path": "tests/fixtures/pinned_visibility.py.fixture"
+    },
+    {
+      "after_sha256": "8abd472c88a49d7f850857fcd24a4545d133fedc294fbc43b45705eba5a506db",
+      "before_sha256": "56b22f1f47156f39f0584b4720e59505a48630adf5f04844e9b57b0baa28c22b",
+      "change": "publication license provenance and corrected fixture hash",
+      "path": "tests/fixtures/pinned_visibility.manifest.json"
+    },
+    {
+      "after_sha256": "6db0c588a98ca171f5320352b9f5a3bd4082f82b55aa2e24679e2afa7ff6783b",
+      "before_sha256": "69510ced4a9f0339cb6a40d4d5e275399139d880d15852cdf287f172ac012d73",
+      "change": "publication license provenance and corrected fixture hash",
+      "path": "tests/fixtures/pinned_permissions.manifest.json"
+    },
+    {
+      "after_sha256": "4058d06ff930a7b4843712ba1dc5f45daae081d3aa015f32f83ae57c682c9a9a",
+      "before_sha256": "964f89fa9669b551e3003f68fb58dc566c38e0a02d75c3c3dd111c1a4f3506d8",
+      "change": "document actual124PASS Python3.14.7; Linux3.14.8 Frappe/Press runtime remains unverified",
+      "path": "README.md"
+    }
+  ]
+}

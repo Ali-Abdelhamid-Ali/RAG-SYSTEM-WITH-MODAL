@@ -4,7 +4,7 @@ What it does
 ------------
 ``doc_events`` on ``LMS Course``, ``Course Chapter`` and ``Course Lesson``
 (``after_insert``/``on_update``/``on_trash``) and on ``File``
-(``after_insert``/``on_trash``, only for a file attached to a
+(``after_insert``/``on_update``/``on_trash``, only for a file attached to a
 ``Course Lesson``) queue one background job per change.  The job posts one
 ``LmsSyncNotice`` (``scr/integrations/lms_contract.py``):
 ``{"doctype", "name", "event", "modified"}`` -- names only, never a body,
@@ -83,6 +83,8 @@ parameters (``_ENQUEUE_PARAMETERS`` lists them; a test pins the set).
 
 from __future__ import annotations
 
+from . import pilot_scope, notice_scope
+
 import functools
 import hashlib
 import json
@@ -130,7 +132,7 @@ def enqueue_lms_content_notice(doc, method=None) -> None:
 
 
 def enqueue_lms_file_notice(doc, method=None) -> None:
-    """``after_insert``/``on_trash`` on ``File``; only a file on a ``Course Lesson``."""
+    """``after_insert``/``on_update``/``on_trash`` on lesson-attached ``File``."""
 
     _hook(doc, method, file=True)
 
@@ -157,23 +159,29 @@ def _hook(doc, method, *, file: bool) -> None:
         notice = build_notice(doctype=doctype, name=_field(doc, "name"), event=event, modified=_field(doc, "modified"))
         # The commit barrier: Frappe clears ``after_commit`` on rollback, so a
         # rolled-back save or delete queues nothing.  In memory; no I/O here.
-        frappe.db.after_commit.add(functools.partial(_enqueue_notice, notice))
+        # Resolve only approved metadata before trash; never take a stamp from doc.
+        stamp = notice_scope.capture(doc, notice)
+        frappe.db.after_commit.add(functools.partial(_enqueue_notice, notice, scope_stamp=stamp))
     except Exception:
         # Rule 1: the university's save completes regardless.
         _record(doctype=doctype, event=event, outcome="not_queued")
 
 
-def _enqueue_notice(notice: dict[str, str]) -> None:
+def _enqueue_notice(notice: dict[str, str], *, scope_stamp=None) -> None:
     """Runs inside ``frappe.db.commit()``, after the data is committed; never raises."""
 
     try:
+        notice_scope.check(notice, scope_stamp)
+        kwargs = {_JOB_KWARG: dict(notice)}
+        if scope_stamp is not None:
+            kwargs["scope_stamp"] = scope_stamp
         frappe.enqueue(
             _JOB_METHOD,
             queue=_QUEUE,
             timeout=_JOB_TIMEOUT_SECONDS,
             job_id=notice_job_id(notice),
             deduplicate=True,
-            **{_JOB_KWARG: dict(notice)},
+            **kwargs,
         )
     except Exception:
         # Rule 1 again: an exception here would escape from ``commit()`` after
@@ -184,7 +192,7 @@ def _enqueue_notice(notice: dict[str, str]) -> None:
 # --- the background job ------------------------------------------------------
 
 
-def post_lms_sync_notice(*, notice: dict) -> None:
+def post_lms_sync_notice(*, notice: dict, scope_stamp=None) -> None:
     """Post one ``library-admin``-signed notice; log the outcome and never raise."""
 
     doctype = event = None
@@ -194,6 +202,7 @@ def post_lms_sync_notice(*, notice: dict) -> None:
         if not isinstance(notice, dict) or set(notice) != {"doctype", "name", "event", "modified"}:
             raise frappe.ValidationError("Raven LMS notice is invalid")
         doctype, name, event, modified = notice["doctype"], notice["name"], notice["event"], notice["modified"]
+        current = notice_scope.check(notice, scope_stamp, recheck_metadata=True)
         principal = frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)
         body = json_bytes(_checked_notice(doctype=doctype, name=name, event=event, modified=modified))
         url = f"{_service_url()}{LMS_SYNC_NOTIFY_PATH}"
@@ -231,6 +240,11 @@ def post_lms_sync_notice(*, notice: dict) -> None:
         _record(doctype=doctype, event=event, outcome="unreachable")
         return
     try:
+        notice_scope.check_receipt(response, notice, current)
+    except Exception:
+        _record(doctype=doctype, event=event, outcome="invalid_receipt")
+        return
+    try:
         _record(doctype=doctype, event=event, outcome=f"http_{int(response.status_code)}")
     except Exception:
         return
@@ -243,6 +257,8 @@ def lms_sync_notify_enabled() -> bool:
     """True only for an explicitly enabled bridge with a valid principal and API URL."""
 
     try:
+        if pilot_scope.enabled():
+            notice_scope.snapshot()
         if frappe.conf.get("raven_chat_bridge_enabled") is not True:
             return False
         if not _is_principal(frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)):
@@ -278,7 +294,7 @@ def notice_job_id(notice: dict[str, str]) -> str:
 def _checked_notice(*, doctype, name, event, modified) -> dict[str, str]:
     if doctype not in LMS_CONTENT_DOCTYPES | {"File"}:
         raise frappe.ValidationError("Raven LMS notice doctype is invalid")
-    if event not in set(_EVENTS.values()) or (doctype == "File" and event == "update"):
+    if event not in set(_EVENTS.values()):
         raise frappe.ValidationError("Raven LMS notice event is invalid")
     if not _is_name(name):
         # The value never reaches the message.

@@ -1392,3 +1392,10 @@ install_release.sh <release> --activate --semantic-tokenizer <same-configured-pa
 هذه candidate مصدرية غير مروجة وغير مفعلة، وحظر الصور باقٍ. يراجع Root أدلة native
 indexing والمصدر والاختبارات وpackaging والأثر التشغيلي قبل promotion. لا يمنح هذا القسم
 إذن تشغيل أو كتابة في الجامعة.
+
+
+### Embedded bridge release parity (source-only release gate)
+
+`infrastructure/frappe_raven_chat_bridge/SOURCE_PARITY.json` pins the complete external bridge source at `c21c10cc068f20045a89b3d062f694b4b4997525`. This directory is an exact release mirror, not a supported older implementation. Root package links, nested package, public JS/CSS, source tests and SDK 0.1.2 must pass parity/packaging tests before source upload. The generic app version `0.1.0` alone is insufficient to identify these bytes. Runtime source overlays may contain fewer distribution files and do not replace this release gate.
+
+A refresh changes source only. It does not authorize Press installation, migration, configuration, image build or activation. Existing University apps/permissions remain outside this source change. The staged WSGI guard exclusion in isolated bootstrap is preserved deliberately; parity does not enable a new ingress path.

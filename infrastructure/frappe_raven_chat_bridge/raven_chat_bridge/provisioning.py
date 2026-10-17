@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from . import pilot_scope
+from .browser_handoff import browser_dispatch_enabled
+
 from contextlib import contextmanager
 from hashlib import sha256
 from urllib.parse import quote
@@ -416,18 +419,26 @@ def ensure_assistant() -> dict[str, str]:
     parent_channel_id = bot.create_direct_message_channel(user)
     if not isinstance(parent_channel_id, str) or not parent_channel_id:
         raise frappe.ValidationError("Could not create the student Raven direct message")
-    return {
+    if pilot_scope.enabled() and pilot_scope.scope()["phase"] == "bound":
+        pilot_scope.require_channel(user, parent_channel_id)
+    _sync_student_bot_display(bot, user)
+    result = {
         "bot_name": bot.name,
         "raven_user": bot.raven_user,
         "parent_channel_id": parent_channel_id,
         "raven_path": f"/raven/dm-channel/{quote(parent_channel_id, safe='')}",
     }
+    if pilot_scope.enabled():
+        current = pilot_scope.scope()
+        result["pilot_bootstrap_receipt"] = {"site": current["site"], "user": user, "parent_channel_id": parent_channel_id, "phase": current["phase"]}
+    return result
 
 
 def _authenticated_student_user() -> str:
     user = getattr(frappe.session, "user", None)
     if not isinstance(user, str) or not user or user in {"Guest", "Administrator"}:
         raise frappe.PermissionError("An authenticated student session is required")
+    pilot_scope.require_identity(user, bootstrap=True)
     if not has_configured_student_role(user):
         raise frappe.PermissionError("Only students may provision this Raven bot")
     if frappe.db.get_value("User", user, "enabled") != 1:
@@ -750,6 +761,30 @@ def _create_student_bot(user: str):
             raise
     return bot
 
+def _sync_student_bot_display(bot, user):
+    """Display-only migration during explicit ensure; stable identifiers never change."""
+    if getattr(frappe.session, "user", None) != user:
+        raise frappe.PermissionError("Raven bot display is not this student's")
+    pilot_scope.require_identity(user, bootstrap=True)
+    _assert_student_bot(bot, user)
+    full_name = frappe.db.get_value("User", user, "full_name")
+    if not isinstance(full_name, str) or not full_name.strip():
+        full_name = user
+    readable = " ".join("".join(char for char in full_name if ord(char) >= 32 and ord(char) != 127).split())
+    display = readable[:130].rstrip() + " Assistant"
+    if frappe.db.get_value("Raven User", bot.raven_user, "full_name") != display:
+        frappe.db.set_value("Raven User", bot.raven_user, {"full_name": display, "first_name": display}, update_modified=False)
+    # Match RavenUser.on_update cache semantics after the display write commits.
+    # Also repair a stale cache when the stored display already matches.
+    frappe.db.after_commit.add(lambda target=bot.raven_user: _invalidate_student_bot_display_cache(target))
+
+
+def _invalidate_student_bot_display_cache(raven_user):
+    from raven.api.raven_users import get_users
+    frappe.clear_document_cache("Raven User", raven_user)
+    get_users.clear_cache()
+
+
 def _student_bot_name(user: str) -> str:
     """Keep normal student-id names readable and long ERP IDs collision-safe."""
 
@@ -779,8 +814,8 @@ def patch_features_enabled() -> bool:
     """True only for the JSON boolean ``raven_chat_bridge_patch_features: true``.
 
     Decision ق-O: the MVP installs no Raven patch, so the default is off.  The
-    five library-selection Custom Fields and the three ``Raven Message
-    Action`` records serve only UI that Raven patches 0001/0003/0007 add.
+    three ``Raven Message Action`` records serve only UI that Raven
+    patches 0001/0003/0007 add. Selection fields also serve browser dispatch.
     Without patch 0001, Raven 3.0.0 shows *every* enabled message action on
     every message to every user (T3 §4.4), so installing them would put
     "RAG Chat: ..." actions into all of the university's Raven chats.  The
@@ -790,14 +825,33 @@ def patch_features_enabled() -> bool:
     return frappe.conf.get(PATCH_FEATURES_CONFIG) is True
 
 
+_FEEDBACK_FIELDS=(
+    {'fieldname':'rag_feedback_desired','label':'Managed feedback desired','fieldtype':'Select','options':'\nlike\ndislike\ncleared'},
+    {'fieldname':'rag_feedback_revision','label':'Managed feedback revision','fieldtype':'Int','default':'0'},
+    {'fieldname':'rag_feedback_ack_revision','label':'Managed feedback acknowledged revision','fieldtype':'Int','default':'0'},
+    {'fieldname':'rag_feedback_attempts','label':'Managed feedback attempts','fieldtype':'Int','default':'0'},
+    {'fieldname':'rag_feedback_next_attempt_at','label':'Managed feedback next attempt','fieldtype':'Datetime'},
+    {'fieldname':'rag_feedback_failure_code','label':'Managed feedback failure code','fieldtype':'Data'},
+)
+
+def ensure_native_feedback_custom_fields():
+    for spec in _FEEDBACK_FIELDS:
+        existing=frappe.db.get_value('Custom Field',{'dt':'Raven Message','fieldname':spec['fieldname']},['fieldtype','options','read_only','hidden','default','no_copy'],as_dict=True)
+        if existing:
+            if existing.get('fieldtype')!=spec['fieldtype']or(existing.get('options')or'')!=spec.get('options','')or not existing.get('read_only')or not existing.get('hidden')or not existing.get('no_copy')or str(existing.get('default')or'')!=spec.get('default',''):
+                raise frappe.ValidationError('managed native feedback field conflicts')
+        else:frappe.get_doc({'doctype':'Custom Field','dt':'Raven Message',**spec,'hidden':1,'read_only':1,'no_copy':1}).insert(ignore_permissions=True)
+    frappe.db.add_index('Raven Message',['is_bot_message','rag_feedback_next_attempt_at','name'],'rag_native_feedback_due')
+
+
 def provision_lifecycle_schema() -> None:
     """Install or verify everything the bridge needs; raise on any problem.
 
     Always: the eight core fields (``Raven Bot.student_user`` and the seven
     handoff fields on ``Raven Message``) and the reconcile index -- the
-    patch-free student path cannot run without them.  Only with
-    :func:`patch_features_enabled`: the five selection fields and the three
-    message actions.  With the switch off, bridge-owned message actions left
+    patch-free student path cannot run without them. Validated browser dispatch
+    or patch mode also needs the five selection fields. Only patch mode installs
+    message actions. With the patch switch off, bridge-owned message actions left
     by an earlier install are removed so they stop showing to every Raven
     user; selection fields that already exist are left alone (their columns
     may hold data, and hidden read-only fields show nowhere).
@@ -808,10 +862,15 @@ def provision_lifecycle_schema() -> None:
 
     global _handoff_schema_verified
     _handoff_schema_verified = False
+    # Validate dispatch/auth configuration before any lifecycle mutation.
+    browser_mode = browser_dispatch_enabled()
+    patch_mode = patch_features_enabled()
     ensure_student_bot_custom_field()
     ensure_message_handoff_custom_fields()
-    if patch_features_enabled():
+    ensure_native_feedback_custom_fields()
+    if browser_mode or patch_mode:
         ensure_library_selection_custom_fields()
+    if patch_mode:
         ensure_bridge_message_actions()
     else:
         remove_bridge_message_actions()
@@ -1023,6 +1082,8 @@ def before_uninstall() -> None:
         or context.params.get("dry_run") is not False
     ):
         return
+    if frappe.get_meta('Raven Message').has_field('rag_feedback_revision')and frappe.db.exists('Raven Message',{'rag_feedback_revision':['>',0]}):
+        raise frappe.ValidationError('native feedback state requires reviewed archive before uninstall')
     steps = [
         remove_bridge_message_actions,
         remove_library_selection_custom_fields,

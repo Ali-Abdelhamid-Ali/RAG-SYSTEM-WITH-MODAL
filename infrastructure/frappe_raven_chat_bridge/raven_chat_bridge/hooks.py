@@ -12,7 +12,7 @@ app_license = "MIT"
 after_install = "raven_chat_bridge.provisioning.after_install"
 after_migrate = "raven_chat_bridge.provisioning.after_migrate"
 before_uninstall = "raven_chat_bridge.provisioning.before_uninstall"
-after_request = ["raven_chat_bridge.lms_entry.inject_lms_assistant_button"]
+after_request = ["raven_chat_bridge.lms_entry.inject_lms_assistant_button", "raven_chat_bridge.browser_auth.include_raven_browser_adapter"]
 
 # The event handler returns unless all feature gates and ownership checks pass.
 # It does not alter Raven globally and does not replace every Raven AI bot.
@@ -33,13 +33,21 @@ doc_events = {
         "after_delete": "raven_chat_bridge.identity_retirement.confirm_user_retirement",
     },
     "Raven Channel": {
+        "before_validate": "raven_chat_bridge.managed_visibility.validate_private_assistant_channel",
+        "validate": "raven_chat_bridge.managed_visibility.validate_private_assistant_channel",
         "before_save": "raven_chat_bridge.library_selection.prevent_library_selection_channel_state_mutation",
     },
     "Raven Message": {
-        "before_insert": "raven_chat_bridge.library_selection.reject_untrusted_library_selection_snapshot",
-        "before_save": "raven_chat_bridge.library_selection.prevent_library_selection_snapshot_mutation",
+        "before_insert": ["raven_chat_bridge.library_selection.reject_untrusted_library_selection_snapshot", "raven_chat_bridge.native_feedback.guard_fields"],
+        "before_save": ["raven_chat_bridge.library_selection.prevent_library_selection_snapshot_mutation", "raven_chat_bridge.native_feedback.guard_fields"],
         "after_insert": "raven_chat_bridge.events.enqueue_student_message",
         "on_update": "raven_chat_bridge.events.enqueue_edited_student_message",
+    },
+    "Raven Message Reaction": {
+        "before_save": "raven_chat_bridge.native_feedback.guard_reaction_update",
+        "before_rename": "raven_chat_bridge.native_feedback.guard_reaction_rename",
+        "after_insert": "raven_chat_bridge.native_feedback.reaction_changed",
+        "after_delete": "raven_chat_bridge.native_feedback.reaction_doc_deleted",
     },
     # M13 T13: tell the API that LMS content changed.  Each handler only
     # queues a job after commit and never raises, so it cannot fail the
@@ -64,6 +72,7 @@ doc_events = {
     # returns for every other file before doing anything else.
     "File": {
         "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_file_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_file_notice",
         "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_file_notice",
     },
 }
@@ -83,5 +92,30 @@ raven_message_action_filters = ["raven_chat_bridge.ui_actions.filter_message_act
 scheduler_events = {
     "cron": {
         "*/5 * * * *": ["raven_chat_bridge.events.reconcile_pending_handoffs"],
+        "* * * * *": ["raven_chat_bridge.native_feedback.reconcile_due"],
     }
 }
+
+# Privacy stays active for existing assistant messages even with dispatch off.
+override_whitelisted_methods = {
+    "raven.api.raven_message.send_message_with_attachments": "raven_chat_bridge.raven_message_guard.send_message_with_attachments",
+    "raven.api.raven_users.get_list": "raven_chat_bridge.managed_visibility.get_user_list",
+    "raven.api.raven_channel.get_all_channels": "raven_chat_bridge.managed_visibility.get_all_channels",
+    "raven.api.raven_channel.get_channels": "raven_chat_bridge.managed_visibility.get_channels",
+    "raven.api.raven_channel.create_direct_message_channel": "raven_chat_bridge.managed_visibility.create_direct_message_channel",
+}
+
+# Additive veto: G2 must prove this is the first effective controller hook.
+has_permission = {
+    "Raven User": "raven_chat_bridge.managed_visibility.managed_document_permission",
+    "Raven Bot": "raven_chat_bridge.managed_visibility.managed_document_permission",
+    "Raven Channel": "raven_chat_bridge.managed_visibility.managed_document_permission",
+}
+permission_query_conditions = {
+    "Raven User": "raven_chat_bridge.managed_visibility.user_query_conditions",
+    "Raven Bot": "raven_chat_bridge.managed_visibility.bot_query_conditions",
+    "Raven Channel": "raven_chat_bridge.managed_visibility.channel_query_conditions",
+}
+
+# Raven raw reaction deletion explicitly invokes this existing native hook.
+raven_message_reaction_after_delete = ["raven_chat_bridge.native_feedback.reaction_deleted"]

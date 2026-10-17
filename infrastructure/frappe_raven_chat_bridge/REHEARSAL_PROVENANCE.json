@@ -1,0 +1,354 @@
+{
+  "files": {
+    "ARCHITECTURE.md": {
+      "sha256": "c93af778d9e637823820b769f5ed01f9ecf51a89d7381054410670b30dab218f",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/ARCHITECTURE.md",
+      "source_sha256": "c93af778d9e637823820b769f5ed01f9ecf51a89d7381054410670b30dab218f"
+    },
+    "ENDPOINTS.ar.md": {
+      "sha256": "5ae86831f3dbf31610bf9e5382300831d8f85979d449b63080a453107cd2e212",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/ENDPOINTS.ar.md",
+      "source_sha256": "5ae86831f3dbf31610bf9e5382300831d8f85979d449b63080a453107cd2e212"
+    },
+    "IMPLEMENTATION_PLAN.ar.md": {
+      "sha256": "6d023fccaf1a7be0fd4cf75a09ac3be8cb5fa07d0acd6a8e2e51c8f346180828",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/IMPLEMENTATION_PLAN.ar.md",
+      "source_sha256": "6d023fccaf1a7be0fd4cf75a09ac3be8cb5fa07d0acd6a8e2e51c8f346180828"
+    },
+    "PRESS_INSTALL.md": {
+      "sha256": "c219daa5b9a326005d8eb311c48bfd97dcf611489106d8ec1a8b5bfbd0d8103a",
+      "source": "rehearsal-template/PRESS_INSTALL.standalone.ar.md",
+      "source_sha256": "c219daa5b9a326005d8eb311c48bfd97dcf611489106d8ec1a8b5bfbd0d8103a"
+    },
+    "README.md": {
+      "sha256": "4058d06ff930a7b4843712ba1dc5f45daae081d3aa015f32f83ae57c682c9a9a",
+      "source": "rehearsal-template/README.standalone.ar.md",
+      "source_sha256": "4058d06ff930a7b4843712ba1dc5f45daae081d3aa015f32f83ae57c682c9a9a"
+    },
+    "THIRD_PARTY_NOTICES.md": {
+      "sha256": "6e6008e16f182eedbb2143f563f005d98e3d7bc117e6f724ebc4016ce17378a6",
+      "source": "rehearsal-template/THIRD_PARTY_NOTICES.ar.md",
+      "source_sha256": "6e6008e16f182eedbb2143f563f005d98e3d7bc117e6f724ebc4016ce17378a6"
+    },
+    "deploy/ai_chat_worker.conf": {
+      "sha256": "2c72065b282c5101258104e0de4007db378020997f569f6cfc3ee6160c2736c6",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/deploy/ai_chat_worker.conf",
+      "source_sha256": "2c72065b282c5101258104e0de4007db378020997f569f6cfc3ee6160c2736c6"
+    },
+    "endpoint_contracts.json": {
+      "sha256": "e00df85c7ae56149ccbade7bb357676072ee377f21d951c51c30e7cb343347b2",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/endpoint_contracts.json",
+      "source_sha256": "e00df85c7ae56149ccbade7bb357676072ee377f21d951c51c30e7cb343347b2"
+    },
+    "module_boundaries.json": {
+      "sha256": "1118c717ba3957b7b3ed30328b62796328230522c577b52c876b1d7b7e64e165",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/module_boundaries.json",
+      "source_sha256": "1118c717ba3957b7b3ed30328b62796328230522c577b52c876b1d7b7e64e165"
+    },
+    "pyproject.toml": {
+      "sha256": "82a9f9b05cd23a9c535bf01a8a2aa8679c483bc50eafbd6508ddb8e81b7b9c67",
+      "source": "publication-metadata/pyproject.toml",
+      "source_sha256": "d5c6f24fe6c103cb7e73a6a1aad27f6e95bb11250d2fe7ba09a7de331a898a76"
+    },
+    "raven_chat_bridge/__init__.py": {
+      "sha256": "58d7a5236ec437938a376b4557af4624708532346cbe7e369b0cf34b0c2c357e",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/__init__.py",
+      "source_sha256": "58d7a5236ec437938a376b4557af4624708532346cbe7e369b0cf34b0c2c357e"
+    },
+    "raven_chat_bridge/browser_auth.py": {
+      "sha256": "a50069dfb669295214657a920bf00d12958ec69096a858e7a6169cffe5365e68",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/browser_auth.py",
+      "source_sha256": "a50069dfb669295214657a920bf00d12958ec69096a858e7a6169cffe5365e68"
+    },
+    "raven_chat_bridge/events.py": {
+      "sha256": "b2cd9ac83f3dea9d10573496ec61f3d981b02f07d60f17569fdbdb8eb41af949",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/events.py",
+      "source_sha256": "b2cd9ac83f3dea9d10573496ec61f3d981b02f07d60f17569fdbdb8eb41af949"
+    },
+    "raven_chat_bridge/hooks.py": {
+      "sha256": "4925f0511d6b658c561a4db7709e14bb91a6e612865eedfd0dc4141768fab3f6",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/hooks.py",
+      "source_sha256": "4925f0511d6b658c561a4db7709e14bb91a6e612865eedfd0dc4141768fab3f6"
+    },
+    "raven_chat_bridge/identity_retirement.py": {
+      "sha256": "3871f5ad7dea9d44974ef38e46900c89eb6e4203ebfe5d3d2d4924908acf63d8",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/identity_retirement.py",
+      "source_sha256": "3871f5ad7dea9d44974ef38e46900c89eb6e4203ebfe5d3d2d4924908acf63d8"
+    },
+    "raven_chat_bridge/library_actions.py": {
+      "sha256": "cb6aa6ce08ddf10a7238d2c2197e46e7375159c8df9bb52fc407a4f29f208a9f",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/library_actions.py",
+      "source_sha256": "cb6aa6ce08ddf10a7238d2c2197e46e7375159c8df9bb52fc407a4f29f208a9f"
+    },
+    "raven_chat_bridge/library_fixture.py": {
+      "sha256": "1924024495215f0325f091f90b6a1fce6a44542847fb4a0176ff5c4ca2b07bc7",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/library_fixture.py",
+      "source_sha256": "1924024495215f0325f091f90b6a1fce6a44542847fb4a0176ff5c4ca2b07bc7"
+    },
+    "raven_chat_bridge/library_selection.py": {
+      "sha256": "fc8b42369ac722927f5a953db4e105dd8ad36e44ab65c22878a5bbe517892978",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/library_selection.py",
+      "source_sha256": "fc8b42369ac722927f5a953db4e105dd8ad36e44ab65c22878a5bbe517892978"
+    },
+    "raven_chat_bridge/lms_entry.py": {
+      "sha256": "f7cbd5e23fbcaeb561c611fede236f61a530cbbb622bda3f058156d10465e60e",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_entry.py",
+      "source_sha256": "f7cbd5e23fbcaeb561c611fede236f61a530cbbb622bda3f058156d10465e60e"
+    },
+    "raven_chat_bridge/lms_fixture.py": {
+      "sha256": "b22b6fb7875aefa74528485d2d0cee27869643af429b02a925db795946bdcb5c",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_fixture.py",
+      "source_sha256": "b22b6fb7875aefa74528485d2d0cee27869643af429b02a925db795946bdcb5c"
+    },
+    "raven_chat_bridge/lms_read.py": {
+      "sha256": "b3cde141d7e52e5a0ba9166417cccce0803d4997922cf7b1753371a3854eed60",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_read.py",
+      "source_sha256": "b3cde141d7e52e5a0ba9166417cccce0803d4997922cf7b1753371a3854eed60"
+    },
+    "raven_chat_bridge/lms_sync_notify.py": {
+      "sha256": "e74297a42d74721bff18931794fccc258de5bcfee8ca47ab871f532b439b33c9",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_sync_notify.py",
+      "source_sha256": "e74297a42d74721bff18931794fccc258de5bcfee8ca47ab871f532b439b33c9"
+    },
+    "raven_chat_bridge/managed_visibility.py": {
+      "sha256": "c883326ac7bf98b7979f4f59f99946940c885a33608c38257ad0127399a9042a",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/managed_visibility.py",
+      "source_sha256": "c883326ac7bf98b7979f4f59f99946940c885a33608c38257ad0127399a9042a"
+    },
+    "raven_chat_bridge/modules.txt": {
+      "sha256": "a75769511a87624b2c74d570b2654dbf37c367c3242093c9fdee179ee3aeaf36",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/modules.txt",
+      "source_sha256": "a75769511a87624b2c74d570b2654dbf37c367c3242093c9fdee179ee3aeaf36"
+    },
+    "raven_chat_bridge/native_reader.py": {
+      "sha256": "464845034372715e50c845646d874eedbca4d4d6f7c395515ff81517312c1226",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_reader.py",
+      "source_sha256": "464845034372715e50c845646d874eedbca4d4d6f7c395515ff81517312c1226"
+    },
+    "raven_chat_bridge/overrides.py": {
+      "sha256": "9ab4ba7bf3bdfa8df6098d9ee9d063b6f7c5ba2767f48e56d7a1e7b3fd67e070",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/overrides.py",
+      "source_sha256": "9ab4ba7bf3bdfa8df6098d9ee9d063b6f7c5ba2767f48e56d7a1e7b3fd67e070"
+    },
+    "raven_chat_bridge/patches.txt": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/patches.txt",
+      "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "raven_chat_bridge/pilot_scope.py": {
+      "sha256": "0a3220ed6455fc42a6423914f2c094ad12bf3347d985a162170d5e503d831e34",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/pilot_scope.py",
+      "source_sha256": "0a3220ed6455fc42a6423914f2c094ad12bf3347d985a162170d5e503d831e34"
+    },
+    "raven_chat_bridge/provisioning.py": {
+      "sha256": "0a5f40f5cfdfbd36ab584482e2a5c62e350d9eb29ec5569850bf6f27e951c40e",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/provisioning.py",
+      "source_sha256": "0a5f40f5cfdfbd36ab584482e2a5c62e350d9eb29ec5569850bf6f27e951c40e"
+    },
+    "raven_chat_bridge/public/js/browser_auth.js": {
+      "sha256": "de6b53135fb58fcf284df17517fe86b927c62306b91d4f5db67cd34eeee6b7ae",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/public/js/browser_auth.js",
+      "source_sha256": "de6b53135fb58fcf284df17517fe86b927c62306b91d4f5db67cd34eeee6b7ae"
+    },
+    "raven_chat_bridge/raven_chat_bridge/__init__.py": {
+      "sha256": "3c1b08d4c1d252e2924f5ba57008358877d7458de2f3b022c6b949b57f8a5bed",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/raven_chat_bridge/__init__.py",
+      "source_sha256": "3c1b08d4c1d252e2924f5ba57008358877d7458de2f3b022c6b949b57f8a5bed"
+    },
+    "raven_chat_bridge/raven_message_guard.py": {
+      "sha256": "e68ba0a61a1fab206e8db501684f5df6ffe78408dbe647a1951d6d19c9c815bb",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/raven_message_guard.py",
+      "source_sha256": "e68ba0a61a1fab206e8db501684f5df6ffe78408dbe647a1951d6d19c9c815bb"
+    },
+    "raven_chat_bridge/service_auth.py": {
+      "sha256": "7540225268fdcbcad1e77045fd69615ff5970fc0bde9ad63edb72366472ba00c",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/service_auth.py",
+      "source_sha256": "7540225268fdcbcad1e77045fd69615ff5970fc0bde9ad63edb72366472ba00c"
+    },
+    "raven_chat_bridge/stream_adapter.py": {
+      "sha256": "4e106831a37689a2a919706ff416891319a96602f2f3aaa47ce080aba6f5cabb",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_adapter.py",
+      "source_sha256": "4e106831a37689a2a919706ff416891319a96602f2f3aaa47ce080aba6f5cabb"
+    },
+    "raven_chat_bridge/stream_relay.py": {
+      "sha256": "8739492643badf0b2edb87272f59369925b032d1cf4737a636a88da1a743a2f0",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/stream_relay.py",
+      "source_sha256": "8739492643badf0b2edb87272f59369925b032d1cf4737a636a88da1a743a2f0"
+    },
+    "raven_chat_bridge/timing.py": {
+      "sha256": "588d755f744494700c9e9288f2554e294f39a6ca2a31800dabaff697c95da11b",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/timing.py",
+      "source_sha256": "588d755f744494700c9e9288f2554e294f39a6ca2a31800dabaff697c95da11b"
+    },
+    "raven_chat_bridge/transport_tls.py": {
+      "sha256": "beaff9f69516caa8131fe89892793b21cccdfabd8bf85487a801c754f690f4f7",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/transport_tls.py",
+      "source_sha256": "beaff9f69516caa8131fe89892793b21cccdfabd8bf85487a801c754f690f4f7"
+    },
+    "raven_chat_bridge/ui_actions.py": {
+      "sha256": "248d8b34853c6d8112446a93758e4576f339a6c028c4674812981993b026975e",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/ui_actions.py",
+      "source_sha256": "248d8b34853c6d8112446a93758e4576f339a6c028c4674812981993b026975e"
+    },
+    "raven_chat_bridge/wsgi_s2s_guard.py": {
+      "sha256": "65c7838289cb62e36d2af9aa9ebc7c0c6813a7a2042fd3d0592a3e66e9356522",
+      "source": "modular-source/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/wsgi_s2s_guard.py",
+      "source_sha256": "65c7838289cb62e36d2af9aa9ebc7c0c6813a7a2042fd3d0592a3e66e9356522"
+    },
+    "setup.py": {
+      "sha256": "ed0e3bd35344b479941a04647082ec6c70d5cbdde81c304e4e307e00d5882710",
+      "source": "publication-metadata/setup.py",
+      "source_sha256": "9b4127d9b1103a0e2750fe39d73f0c1e258fbbdc36de76605a95f60638fba19f"
+    },
+    "tests/fixtures/LICENSE.frappe.txt": {
+      "sha256": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
+      "source": "rehearsal-template/LICENSE.frappe.txt",
+      "source_sha256": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7"
+    },
+    "tests/fixtures/LICENSE.raven.txt": {
+      "sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/LICENSE.raven.txt",
+      "source_sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b"
+    },
+    "tests/fixtures/pinned_permissions.manifest.json": {
+      "sha256": "6db0c588a98ca171f5320352b9f5a3bd4082f82b55aa2e24679e2afa7ff6783b",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_permissions.manifest.json",
+      "source_sha256": "69510ced4a9f0339cb6a40d4d5e275399139d880d15852cdf287f172ac012d73"
+    },
+    "tests/fixtures/pinned_permissions.py.fixture": {
+      "sha256": "f2bc44754ac54dbf55cc13f0e7fd8ad820263cbd90474979d56b8e502477c5ce",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_permissions.py.fixture",
+      "source_sha256": "f2bc44754ac54dbf55cc13f0e7fd8ad820263cbd90474979d56b8e502477c5ce"
+    },
+    "tests/fixtures/pinned_send_batch.manifest.json": {
+      "sha256": "e76ed7e129ca9f6f588ea54ccb40b4677f0978254320c5203666c4c60a24c580",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_send_batch.manifest.json",
+      "source_sha256": "4c7dc505bdae87573115a961a93726d17b6fd57127e9ceccc4307a1c4d8d1bd3"
+    },
+    "tests/fixtures/pinned_send_batch.py.fixture": {
+      "sha256": "b7b63cc8259f1574ce6766b73994fdea3ca4fdc10c1c12e56caec9bc38c212aa",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_send_batch.py.fixture",
+      "source_sha256": "02519f4926f93491f94f0e9db8c3c4313872786c93839aeabdc8aa725a4c60ad"
+    },
+    "tests/fixtures/pinned_visibility.manifest.json": {
+      "sha256": "8abd472c88a49d7f850857fcd24a4545d133fedc294fbc43b45705eba5a506db",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_visibility.manifest.json",
+      "source_sha256": "56b22f1f47156f39f0584b4720e59505a48630adf5f04844e9b57b0baa28c22b"
+    },
+    "tests/fixtures/pinned_visibility.py.fixture": {
+      "sha256": "b3dd997aea274d46bc2be3e2c333c12b106b54630f6349254a524f99edee5071",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/fixtures/pinned_visibility.py.fixture",
+      "source_sha256": "dba99feddd7b7d04a681c2feaff6429343cc653c52315437790dfca8efe454b5"
+    },
+    "tests/test_browser_auth.cjs": {
+      "sha256": "bedeb9ae9dbb93874e906c5206b376c182b5769fbf6aa107fd7d95e7c973a6ef",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_browser_auth.cjs",
+      "source_sha256": "bedeb9ae9dbb93874e906c5206b376c182b5769fbf6aa107fd7d95e7c973a6ef"
+    },
+    "tests/test_browser_auth.py": {
+      "sha256": "c074ac48b0da5d6183fd065d817784c79f3354cb31d91c407d0ef9475e4dfdd8",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_browser_auth.py",
+      "source_sha256": "ba8c5c584d2a4ced7239775b5ed539dea6e2c741c72cb800dca88fd81763d9ce"
+    },
+    "tests/test_hooks.py": {
+      "sha256": "5d883805fd3ba1591ef47193f462f07bd7e2a8ee19303f97266312376ae750e8",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_hooks.py",
+      "source_sha256": "5436dc39e7d9a7722ef9b7e500d592793e7fc8ba34110a3eb43c51899a693f84"
+    },
+    "tests/test_lms_sync_notify.py": {
+      "sha256": "39161b9a35864d3e65539f2a63ec21ffb450911fd2cd88ba3df3d29f32d91631",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_lms_sync_notify.py",
+      "source_sha256": "ded1c1921718a8dc05821c4ea5e18da2f037c08ce9ebec37a359e42129d7adf2"
+    },
+    "tests/test_managed_visibility.py": {
+      "sha256": "6513f12d700bd8aba9247c8d48ec4291d8cb6c0f122980dbfa773c55afb9e48c",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_managed_visibility.py",
+      "source_sha256": "0820e18be9c3f9f82a6ea61a53747c67fef4a37628fd2f9189fed31cfce33418"
+    },
+    "tests/test_module_boundaries.py": {
+      "sha256": "5d655cbe1ade1133daa68fe474d5fc1ed819d2b23a016a6aa175a7e71583e4af",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_module_boundaries.py",
+      "source_sha256": "2f559c4d15a8285808cb4196cb11d6ef5e5850a8e78993977b7fe44db222b094"
+    },
+    "tests/test_pilot_scope.py": {
+      "sha256": "3d41677047dc2dd9370358c01e136ed49b2a8e8e5428d6bd4475e72ec6dcc0ab",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_pilot_scope.py",
+      "source_sha256": "cf596475a6c9a0d0bba31880417d33ab5da8ec675de7e3f14f1491588a913aca"
+    },
+    "tests/test_student_isolation.py": {
+      "sha256": "6573b87a7d7011ae7059c572c6b19442e2d2fcff9ac03822436fe0c86cf87422",
+      "source": "modular-source/test/infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/test_student_isolation.py",
+      "source_sha256": "c9a5e6c26dd10f0187e2aa710b9e94565e3cea4add3b7305827c450f942e7b73"
+    },
+    "vendor/raven_service_auth-0.1.1-py3-none-any.whl": {
+      "sha256": "751ac4591b86cc883394c0ced96d7070d23fb82c2bf9a88308cfb941f801b64b",
+      "source": "publication-metadata/vendor/raven_service_auth-0.1.1-py3-none-any.whl",
+      "source_sha256": "751ac4591b86cc883394c0ced96d7070d23fb82c2bf9a88308cfb941f801b64b"
+    }
+  },
+  "plan": {
+    "docs": [
+      "ARCHITECTURE.md",
+      "IMPLEMENTATION_PLAN.ar.md",
+      "ENDPOINTS.ar.md",
+      "PRESS_INSTALL.md",
+      "module_boundaries.json",
+      "endpoint_contracts.json"
+    ],
+    "expected_endpoint_count": 43,
+    "extract_performed": true,
+    "metadata_python": ">=3.12",
+    "metadata_source": "bridge-github-publication-20261015",
+    "observed_endpoint_count": 43,
+    "portable_tests": [
+      "test_module_boundaries.py",
+      "test_student_isolation.py",
+      "test_managed_visibility.py",
+      "test_browser_auth.py",
+      "test_browser_auth.cjs",
+      "test_pilot_scope.py",
+      "test_hooks.py",
+      "test_lms_sync_notify.py"
+    ],
+    "source": "bridge-modular-ready-20261015",
+    "vendor_sha256": "751ac4591b86cc883394c0ced96d7070d23fb82c2bf9a88308cfb941f801b64b"
+  },
+  "publication_history": [
+    {
+      "baseline_provenance_sha256": "063a01001767dbd992554660e5ed8973b5684aec77730390980809102ea5d9ba",
+      "baseline_source_freeze_sha256": "2b62f7ef21b01cf5b9ed7400086c8ae9c99fc55734bbc73b8bff48e0d4e342da",
+      "delta_id": "file-update-notice-20261015",
+      "parent_commit": "70057f023e2200d40b6caef6588cecc108fcfc80",
+      "upstream_delta_manifest_sha256": "87916047167d876a8602c9c1e7160eda105d33f941554f10115bfd9b6b5f61e9"
+    }
+  ],
+  "test_path_adaptations": {
+    "test_browser_auth.cjs": {},
+    "test_browser_auth.py": {
+      "Path(__file__).resolve().parents[4]": 1,
+      "ROOT / \"infrastructure/frappe_raven_chat_bridge\"": 1
+    },
+    "test_hooks.py": {
+      "\"infrastructure/frappe_raven_chat_bridge/": 1,
+      "Path(__file__).resolve().parents[4]": 1
+    },
+    "test_lms_sync_notify.py": [
+      "standalone relative root",
+      "module docstring corrects portable scope",
+      "omit only backend API join function; two parametrized cases"
+    ],
+    "test_managed_visibility.py": {
+      "from test.infrastructure.frappe_raven_chat_bridge.raven_chat_bridge.test_student_isolation import": 1
+    },
+    "test_module_boundaries.py": {
+      "Path(__file__).resolve().parents[4] / \"infrastructure/frappe_raven_chat_bridge\"": 1
+    },
+    "test_pilot_scope.py": {
+      "Path(__file__).resolve().parents[4] / \"infrastructure/frappe_raven_chat_bridge\"": 1
+    },
+    "test_student_isolation.py": {
+      "Path(__file__).resolve().parents[4]": 1,
+      "ROOT / \"infrastructure/frappe_raven_chat_bridge\"": 1
+    }
+  }
+}

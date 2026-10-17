@@ -1,49 +1,20 @@
-# تغليف المشروع الأصلي للنشر عبر Press
+# تغليف raven_chat_bridge المستقل لـPress
 
-المصدر هو مستودع `bdcbiz/RAG-SYSTEM-MVP-UNI`. يجب أن يبني Press نسخة محددة
-ومراجعة من المستودع؛ وجود فرع متحرك لا يعني اعتماد كل تحديث فيه للنشر.
-هذه الوثيقة تصف التغليف، ولا تمنح إذن تثبيت أو مهاجرة أو نشر أو إعادة تشغيل موقع الجامعة.
+الهدف `Ali-Abdelhamid-Ali/raven_chat_bridge` يحمل الحزمة الحقيقية في الجذر، دون روابط إلى monorepo. يجب أن تتطابق project.name وtool.bench.app_name وhooks.app_name مع raven_chat_bridge. المسار المقصود `/home/frappe/frappe-bench/apps/raven_chat_bridge`، ومتطلب Python>=3.12 في pyproject وsetup معًا. يسجل `REHEARSAL_PROVENANCE.json` أصل الملفات وبصماتها؛ هذه الوثيقة لا تمنح إذن نشر.
 
-مسار النسخة المدعوم هو `/home/frappe/frappe-bench/apps/raven_chat_bridge`.
-يستخدم `pyproject.toml` الجذري الاسم `raven_chat_bridge` لأن Bench 5.31 يقرأ
-`project.name` لتسمية مجلد التطبيق. الدليل الجذري `raven_chat_bridge` دليل Git حقيقي،
-وكل ملف أو دليل مباشر داخله رابط نسبي إلى الحزمة الأصلية القائمة داخل
-`infrastructure/frappe_raven_chat_bridge/raven_chat_bridge`. يكتشف Press بذلك
-`hooks.py` و`patches.txt` في GitHub tree؛ وتعيد GitHub Contents محتوى هدف رابط
-`hooks.py` عندما يكون ملفًا داخل المستودع. أما رابط دليل الجذر وحده فلا يكفي
-لخوارزمية اكتشاف Press. يرى Bench الحزمة كاملة دون نسخ كود التشغيل إلى حزمة
-ثانية. يظل setuptools يحزم المجلد الداخلي الأصلي.
+توجد wheel الرسمية `vendor/raven_service_auth-0.1.2-py3-none-any.whl` بالبصمة SHA256 `0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9`. يستخدم root metadata رابط file في مسار Bench أعلاه عمدًا؛ resolver install من مسار آخر غير مدعوم حاليًا. اختبار `--no-deps` يفحص packing فقط، ولا يثبت تثبيت Press. لا fallback إلى PyPI ولا تغيير لإصدارات Frappe القائمة.
 
-عند إضافة entry مباشر للحزمة الأصلية، أضف رابطه الجذري كذلك وشغّل فحص التغليف.
-لا تجعل دليل الجذر مجرد metadata؛ يجب أن يظل عرضًا كاملًا لنفس الحزمة كي لا
-يختلف import من جذر المستودع عن الحزمة المثبتة.
+يشمل root package ملفات hooks.py وmodules.txt وpatches.txt وraven_chat_bridge/__init__.py وpublic/js/browser_auth.js كملفات مادية. يشحن sdist أيضًا vendor والوثائق والعقود. يجب أن يحمل wheel وحده modules وpatches وJS؛ يفحص محتواه بعد البناء، لا شجرة Git فقط. ملف `deploy/ai_chat_worker.conf` نموذج خاص بالطابور ai_chat والمسار المقصود؛ وجوده لا يفعل worker تلقائيًا في Press.
 
-تعتمد الحزمة الجذرية على wheel مستقل باسم `raven-service-auth` داخل `vendor/`،
-برابط مباشر يبدأ بـ
-`file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/`
-ومثبت ببصمة SHA-256. يتطلب هذا الاعتماد مسار Press المحدد أعلاه عمدًا؛
-تشغيل `pip install .` من جذر المشروع في مسار آخر ليس طريقة تثبيت مدعومة.
-الـwheel توزيع مستقل، وليس وحدات Python منسوخة داخل حزمة البريدج.
+يلزم rehearsal فعلي لـPress وDocker باستخدام إصدارات Bench وFrappe وRaven وLMS وPython المراجعة، وcheckout صحيح قبل pip، ثم dependency graph قبل وبعد وpip check. تثبيت التطبيق وmigrate يحتاجان نافذة G2 وrollback؛ لا ينفذان من portable tests. قبول صورة المحاكي الخارجية لا يثبت صورة Bench.
 
-يبقى bootstrap المحلي المعزول كما هو: يثبت `scr/shared` وتوزيع البريدج الداخلي
-كلًّا على حدة. لا يغير تغليف Press بيانات الحزمة الداخلية، وتحتفظ صور API
-بطريقة تثبيت اعتمادياتها الحالية.
+العقود والتقسيم في ARCHITECTURE.md وmodule_boundaries.json وendpoint_contracts.json وENDPOINTS.ar.md. يحافظ التشغيل على feature gates وحدود pilot ومنع قراءة محادثات الآخرين. browser auth خدمة خارجية منفصلة؛ JS البريدج لا يصدر tokens. يحتاج proxy وOAuthClient وTLS والكوكيز ومنافذ الجامعة إلى review مستقل قبل الربط.
 
-نقل المصدر المدعوم يكون عبر Git checkout أو Git archive يحفظ روابط الملفات والأدلة
-النسبية ووجهاتها داخل المستودع. يحتوي wheel المبني على `modules.txt` و`patches.txt`.
-لا نعتمد هنا أن أي sdist يحفظ هذا العرض الجذري أو يدعم تثبيت Bench.
-فحوص بناء wheel واكتشاف Bench الصناعية لا تثبت نجاح بناء Press أو حل اعتمادياته،
-ولا مصادقة الجامعة أو تشغيل الطابور أو تسليم رد المحادثة.
-
-قبل النشر الفعلي، تُراجع نتيجة بناء Press مع الحفاظ على إصدارات التطبيقات القائمة،
-ويُتحقق من إصدار البريدج والاعتماد المثبت، ثم تُتبع خطة النشر والرجوع المعتمدة
-على حدة. لا يُستبدل التغليف الدائم في Press بتثبيت يدوي مؤقت داخل بيئة التشغيل.
-
-سلوك GitHub Contents للروابط موثق رسميًا: https://docs.github.com/en/rest/repos/contents#get-repository-content .
+قد تصف IMPLEMENTATION_PLAN.ar.md مسارات monorepo لأغراض التطوير وprovenance؛ ليست runtime imports. اختبارات standalone subset منقولة بتبديلات مسارات موثقة، وليست suite الـ760+ الكاملة. لا يثبت fake ORM أوAST تشغيل Frappe. تثبت مراجعة مصدر LMS أسماء الحقول فقط؛ لا تثبت بيانات الجامعة أو صلاحيات runtime. مصفوفة القبول وخطة النقل ودليل LMS توجد في وثائق rehearsal المرافقة قبل إصدار release.
 
 
-### ثقة CA خاصة بالبريدج
+## تحديث محدد: إشعار trigger تجريبي
 
-عند استخدام API بشهادة CA داخلية، اضبط إعداد تطبيقنا `raven_chat_bridge_ca_bundle` على مسار absolute لملف PEM صالح ومقروء داخل bench. يُستخدم فقط في طلبات HTTP الخاصة بالبريدج؛ لا تضبط `REQUESTS_CA_BUNDLE` للـbench أو تغيّر trust settings لتطبيق آخر. عند غياب الإعداد أو `None` تبقى TLS verification الافتراضية مفعلة. إعداد غير صالح أو فشل TLS يرفض الطلب، ولا يوجد fallback إلى `verify=False`. الطلبات الموقعة لا تتبع redirects.
+أضيفت capability metadata-only محددة بـmanifest من المشغل، وافتراضيها off. يلتقط البريدج parent tuple قبلالحذف، وينتظرcommit ثم يعيد scope/principal/hash checks قبلالإرسال؛ المحاكي يعيدreceipt وdedup فقط، دون استيعاب PDF أوفهرسة أوجواب تعليمي. لا تتغير صلاحيات قراءةالطالب أوالمحادثة، ولا تُقبل إشعارات عامة. راجع [CONTENT_TRIGGER.ar.md](CONTENT_TRIGGER.ar.md) و[notice-contract.json](notice-contract.json) والمثال الصناعي [notice-manifest.example.json](notice-manifest.example.json).
 
-Streaming يبقى disabled؛ هذا الإعداد لا يغيّر WebSocket trust. Replay Redis يستخدم إعداد تطبيقنا الموجود `raven_service_auth_replay_redis_url` مع `rediss://` وCA path خاص به وcertificate/hostname verification؛ CA الخاصة بـHTTP لا تضبط Redis.
+هذا لا يثبت التقاط كل محتوى جديد تلقائيًا: unknown autogenerated IDs وعمليات LMS التي تتجاوز doc_events وdetach/direct-disk writes لها gaps موثقة. الاختبار الحي يتطلب نافذة G2 منفصلة لمحتوى معتمد؛ read-only PDF لا يأذن بالتعديل. اختبارات الحزمة standalone لا تحتاج monorepo أوsimulator checkout، وتُفصل عن اختبارات HTTP/Redis والصورة وFrappe الفعلية. إعداداتmetadata/vendor/license والتحويلات السابقة محفوظة؛ لا تغير هذا تحديث التطبيق بدلاًمنها.

@@ -20,6 +20,14 @@ MAX_S2S_BODY_BYTES = 98_304
 S2S_METHODS = frozenset(
     {
         "raven_chat_bridge.events.deliver_job_result",
+        "raven_chat_bridge.api.native_browser_context",
+        "raven_chat_bridge.api.native_browser_submit_envelope",
+        "raven_chat_bridge.api.native_browser_pending_handoffs",
+        "raven_chat_bridge.api.acknowledge_browser_acceptance",
+        "raven_chat_bridge.api.save_browser_library_selection",
+        "raven_chat_bridge.api.native_browser_pdf_attachments",
+        "raven_chat_bridge.api.read_browser_private_pdf",
+        "raven_chat_bridge.api.native_browser_library_preference",
         "raven_chat_bridge.native_reader.resolve_native_source",
         "raven_chat_bridge.native_reader.native_history_window",
         "raven_chat_bridge.native_reader.native_conversation",

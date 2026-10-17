@@ -283,6 +283,93 @@ if [ ! -f .isolated-raven-assets-built ] || [ "$(cat .isolated-raven-asset-finge
   printf '%s\n' "$asset_fingerprint" > .isolated-raven-asset-fingerprint
 fi
 
+if [ ! -d apps/raven_chat_bridge ]; then
+  mkdir -p apps/raven_chat_bridge
+  tar --exclude="__pycache__" --exclude="*.pyc" --exclude="*.egg-info" \
+    --exclude="raven_chat_bridge/wsgi_s2s_guard.py" \
+    -C /workspace/raven-chat-bridge -cf - . | tar -C apps/raven_chat_bridge -xf -
+fi
+
+# Keep the runnable bridge aligned with the reviewed, read-only source on
+# every isolated restart.  The initial app copy above is intentionally
+# one-time, so it cannot on its own deliver a later hook fix.  This explicit
+# manifest owns bridge code, package metadata and pinned runtime assets; it never copies runtime config,
+# keyrings, site data, or any Raven source.  The staged WSGI body guard is
+# deliberately excluded both here and in the initial archive until a separate
+# ingress decision wires it in.  Every other Python file of the bridge
+# package is listed: native_reader.py and lms_entry.py import lms_read at
+# module level and hooks.py names lms_sync_notify and identity_retirement by
+# dotted path, so one missing file is an ImportError in a bench process
+# (test_bootstrap.py pins this list to the package by set equality).
+bridge_source_root=/workspace/raven-chat-bridge
+bridge_runtime_root=apps/raven_chat_bridge
+bridge_python_files=(
+  setup.py
+  raven_chat_bridge/__init__.py
+  raven_chat_bridge/api.py
+  raven_chat_bridge/browser_auth.py
+  raven_chat_bridge/browser_handoff.py
+  raven_chat_bridge/browser_library.py
+  raven_chat_bridge/browser_submit.py
+  raven_chat_bridge/events.py
+  raven_chat_bridge/hooks.py
+  raven_chat_bridge/identity_retirement.py
+  raven_chat_bridge/library_actions.py
+  raven_chat_bridge/library_fixture.py
+  raven_chat_bridge/library_selection.py
+  raven_chat_bridge/lms_entry.py
+  raven_chat_bridge/lms_fixture.py
+  raven_chat_bridge/lms_read.py
+  raven_chat_bridge/lms_sync_notify.py
+  raven_chat_bridge/managed_visibility.py
+  raven_chat_bridge/native_feedback.py
+  raven_chat_bridge/native_reader.py
+  raven_chat_bridge/notice_manifest.py
+  raven_chat_bridge/notice_scope.py
+  raven_chat_bridge/overrides.py
+  raven_chat_bridge/pilot_scope.py
+  raven_chat_bridge/provisioning.py
+  raven_chat_bridge/raven_chat_bridge/__init__.py
+  raven_chat_bridge/raven_message_guard.py
+  raven_chat_bridge/service_auth.py
+  raven_chat_bridge/stream_adapter.py
+  raven_chat_bridge/stream_relay.py
+  raven_chat_bridge/timing.py
+  raven_chat_bridge/transport_tls.py
+  raven_chat_bridge/ui_actions.py
+)
+bridge_runtime_assets=(
+  raven_chat_bridge/modules.txt
+  raven_chat_bridge/patches.txt
+  raven_chat_bridge/public/js/SOCKET_IO_LICENSE.txt
+  raven_chat_bridge/public/js/browser_auth.js
+  raven_chat_bridge/public/js/library_panel.css
+  raven_chat_bridge/public/js/library_panel.js
+  raven_chat_bridge/public/js/socket_client.js
+  pyproject.toml
+  MANIFEST.in
+  vendor/raven_service_auth-0.1.2-py3-none-any.whl
+)
+bridge_source_changed=0
+for bridge_file in "${bridge_python_files[@]}" "${bridge_runtime_assets[@]}"; do
+  source_file="$bridge_source_root/$bridge_file"
+  runtime_file="$bridge_runtime_root/$bridge_file"
+  if [ ! -r "$source_file" ]; then
+    echo "raven-isolated: reviewed bridge source is unavailable: $bridge_file" >&2
+    exit 77
+  fi
+  if [ ! -f "$runtime_file" ] || ! cmp -s "$source_file" "$runtime_file"; then
+    bridge_source_changed=1
+  fi
+  install -D -m 0644 "$source_file" "$runtime_file"
+done
+if [ "$bridge_source_changed" -eq 1 ]; then
+  # Frappe persists app-hook lookups beyond a container process.  Clear only
+  # this synthetic site's cache when the explicit bridge manifest changes.
+  bench --site "$site" clear-cache
+fi
+
+
 # Synthetic-only legacy bridge stage. Its installer creates Raven Custom Fields;
 # it must never be used as the immutable-native production migration path.
 if [ ! -f .isolated-raven-bridge-ready ]; then
@@ -298,12 +385,6 @@ if [ ! -f .isolated-raven-bridge-ready ]; then
   : "${RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN:?}"
   : "${RAVEN_ISOLATED_STREAM_TOKEN:?}"
 
-  if [ ! -d apps/raven_chat_bridge ]; then
-    mkdir -p apps/raven_chat_bridge
-    tar --exclude="__pycache__" --exclude="*.pyc" --exclude="*.egg-info" \
-      --exclude="raven_chat_bridge/wsgi_s2s_guard.py" \
-      -C /workspace/raven-chat-bridge -cf - . | tar -C apps/raven_chat_bridge -xf -
-  fi
   "$bench_root/env/bin/pip" install --editable apps/raven_chat_bridge
   if ! grep -qxF raven_chat_bridge sites/apps.txt; then
     printf 'raven_chat_bridge\n' >> sites/apps.txt
@@ -340,61 +421,28 @@ if [ ! -f .isolated-raven-bridge-ready ]; then
   touch .isolated-raven-bridge-ready
 fi
 
-# Keep the runnable bridge aligned with the reviewed, read-only source on
-# every isolated restart.  The initial app copy above is intentionally
-# one-time, so it cannot on its own deliver a later hook fix.  This explicit
-# manifest owns only bridge Python code; it never copies runtime config,
-# keyrings, site data, or any Raven source.  The staged WSGI body guard is
-# deliberately excluded both here and in the initial archive until a separate
-# ingress decision wires it in.  Every other Python file of the bridge
-# package is listed: native_reader.py and lms_entry.py import lms_read at
-# module level and hooks.py names lms_sync_notify and identity_retirement by
-# dotted path, so one missing file is an ImportError in a bench process
-# (test_bootstrap.py pins this list to the package by set equality).
-bridge_source_root=/workspace/raven-chat-bridge
-bridge_runtime_root=apps/raven_chat_bridge
-bridge_python_files=(
-  setup.py
-  raven_chat_bridge/__init__.py
-  raven_chat_bridge/events.py
-  raven_chat_bridge/hooks.py
-  raven_chat_bridge/identity_retirement.py
-  raven_chat_bridge/lms_entry.py
-  raven_chat_bridge/lms_fixture.py
-  raven_chat_bridge/lms_read.py
-  raven_chat_bridge/lms_sync_notify.py
-  raven_chat_bridge/library_actions.py
-  raven_chat_bridge/library_fixture.py
-  raven_chat_bridge/library_selection.py
-  raven_chat_bridge/native_reader.py
-  raven_chat_bridge/overrides.py
-  raven_chat_bridge/provisioning.py
-  raven_chat_bridge/service_auth.py
-  raven_chat_bridge/stream_adapter.py
-  raven_chat_bridge/stream_relay.py
-  raven_chat_bridge/timing.py
-  raven_chat_bridge/transport_tls.py
-  raven_chat_bridge/ui_actions.py
-  raven_chat_bridge/raven_chat_bridge/__init__.py
-)
-bridge_source_changed=0
-for bridge_file in "${bridge_python_files[@]}"; do
-  source_file="$bridge_source_root/$bridge_file"
-  runtime_file="$bridge_runtime_root/$bridge_file"
-  if [ ! -r "$source_file" ]; then
-    echo "raven-isolated: reviewed bridge source is unavailable: $bridge_file" >&2
-    exit 77
-  fi
-  if [ ! -f "$runtime_file" ] || ! cmp -s "$source_file" "$runtime_file"; then
-    bridge_source_changed=1
-  fi
-  install -D -m 0644 "$source_file" "$runtime_file"
-done
-if [ "$bridge_source_changed" -eq 1 ]; then
-  # Frappe persists app-hook lookups beyond a container process.  Clear only
-  # this synthetic site's cache when the explicit bridge manifest changes.
-  bench --site "$site" clear-cache
-fi
+# A source refresh is not proof that a marked bench has its new dependencies.
+# Do not install on every restart: fail closed before lifecycle if reconciliation
+# of a changed declared requirement has not been performed explicitly.
+"$bench_root/env/bin/python" - "$bridge_source_root/pyproject.toml" <<'PY_BRIDGE_DEPENDENCIES'
+import sys,tomllib
+from importlib.metadata import version,PackageNotFoundError
+from packaging.requirements import Requirement
+from pathlib import Path
+for text in tomllib.loads(Path(sys.argv[1]).read_text())["project"]["dependencies"]:
+    requirement=Requirement(text)
+    if requirement.marker is not None and not requirement.marker.evaluate():
+        continue
+    try:
+        installed=version(requirement.name)
+    except PackageNotFoundError:
+        raise SystemExit("isolated bridge dependency readiness failed: missing distribution")
+    if requirement.url:
+        if requirement.name != "raven-service-auth" or installed != "0.1.2":
+            raise SystemExit("isolated bridge dependency readiness failed: pinned SDK")
+    elif not requirement.specifier.contains(installed,prereleases=True):
+        raise SystemExit("isolated bridge dependency readiness failed: version constraint")
+PY_BRIDGE_DEPENDENCIES
 
 # The bridge source can gain a lifecycle-owned reconciliation marker after
 # the app was first installed.  Verify/repair that idempotent schema on every

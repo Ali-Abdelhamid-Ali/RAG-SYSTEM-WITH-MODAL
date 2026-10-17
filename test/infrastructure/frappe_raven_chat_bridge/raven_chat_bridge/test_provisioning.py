@@ -33,7 +33,11 @@ def _provisioning(monkeypatch: pytest.MonkeyPatch, *, roles: list[str], configur
     frappe.db = _RoleDB(roles)
     frappe.whitelist = lambda **_kwargs: lambda function: function
     monkeypatch.setitem(sys.modules, "frappe", frappe)
-    spec = importlib.util.spec_from_file_location("bridge_provisioning_for_test", _MODULE_PATH)
+    package_name = "legacy_bridge_provisioning_subject"
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(_MODULE_PATH.parent)]
+    monkeypatch.setitem(sys.modules, package_name, package)
+    spec = importlib.util.spec_from_file_location(package_name + ".provisioning", _MODULE_PATH)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -172,6 +176,7 @@ _SELECTION_KEYS = {
     ("Raven Channel", "rag_library_chat_selection_json"),
     ("Raven Channel", "rag_library_bound_course_ref"),
 }
+_FEEDBACK_KEYS = {('Raven Message',field) for field in ('rag_feedback_desired','rag_feedback_revision','rag_feedback_ack_revision','rag_feedback_attempts','rag_feedback_next_attempt_at','rag_feedback_failure_code')}
 _CORE_KEYS = {("Raven Bot", "student_user")} | {
     ("Raven Message", name)
     for name in (
@@ -196,6 +201,7 @@ class _Site:
         self.indexes: list[tuple[str, tuple[str, ...], str]] = []
         self.deleted: list[tuple[str, str]] = []
         self.fail_delete: set[str] = set()
+        self.native_feedback_exists = False
         # Uninstall access revocation: user -> {"user_type", "roles", "raven_enabled"}.
         self.users: dict[str, dict] = {}
         self.bot_owners: list[str | None] = []
@@ -205,6 +211,9 @@ class _Site:
 
     # frappe.db
     def exists(self, doctype: str, filters: dict) -> bool:
+        if doctype == "Raven Message":
+            assert filters == {"rag_feedback_revision":[">",0]}
+            return self.native_feedback_exists
         assert doctype == "Custom Field"
         return (filters["dt"], filters["fieldname"]) in self.custom_fields
 
@@ -291,6 +300,7 @@ def _lifecycle(monkeypatch: pytest.MonkeyPatch, *, conf: dict | None = None):
     frappe = module.frappe
     frappe.conf = dict(conf or {})
     frappe.db = site
+    frappe.get_meta = lambda doctype: types.SimpleNamespace(has_field=lambda field: (doctype,field) in site.custom_fields)
     frappe.get_doc = site.get_doc
     frappe.get_all = site.get_all
     frappe.delete_doc = site.delete_doc
@@ -394,10 +404,11 @@ def test_patch_free_install_creates_only_the_eight_core_fields_and_the_index(
 
     module.after_install()
 
-    assert set(site.custom_fields) == _CORE_KEYS
+    assert set(site.custom_fields) == _CORE_KEYS | _FEEDBACK_KEYS
     assert site.actions == {}
     assert site.indexes == [
-        ("Raven Message", ("rag_chat_handoff_state", "rag_chat_next_attempt_at", "creation"), "raven_chat_handoff_reconcile")
+        ("Raven Message", ("rag_chat_handoff_state", "rag_chat_next_attempt_at", "creation"), "raven_chat_handoff_reconcile"),
+        ("Raven Message", ("is_bot_message", "rag_feedback_next_attempt_at", "name"), "rag_native_feedback_due"),
     ]
     assert site.custom_fields[("Raven Bot", "student_user")]["unique"] == 1
 
@@ -409,7 +420,7 @@ def test_patched_install_also_creates_the_selection_fields_and_the_three_actions
 
     module.after_install()
 
-    assert set(site.custom_fields) == _CORE_KEYS | _SELECTION_KEYS
+    assert set(site.custom_fields) == _CORE_KEYS | _SELECTION_KEYS | _FEEDBACK_KEYS
     assert sorted(row["custom_function_path"] for row in site.actions.values()) == [
         "raven_chat_bridge.ui_actions.approve_memory_fact_from_action",
         "raven_chat_bridge.ui_actions.handoff_status_from_action",
@@ -435,7 +446,7 @@ def test_switching_patch_features_off_removes_only_the_bridge_owned_actions(
 
     assert list(site.actions) == ["university"]
     # Existing selection columns may hold data; migrate does not drop them.
-    assert set(site.custom_fields) == _CORE_KEYS | _SELECTION_KEYS
+    assert set(site.custom_fields) == _CORE_KEYS | _SELECTION_KEYS | _FEEDBACK_KEYS
     assert module.frappe.conf.get("raven_chat_bridge_enabled") is None
 
 
@@ -506,7 +517,7 @@ def test_before_uninstall_removes_actions_selection_fields_and_the_cron_but_keep
 
     _real_uninstall(module)
 
-    assert set(site.custom_fields) == _CORE_KEYS
+    assert set(site.custom_fields) == _CORE_KEYS | _FEEDBACK_KEYS
     assert list(site.actions) == ["university"]
     assert site.jobs == {"other": "lms.lms.api.sync"}
     assert not any(doctype == "Raven Bot" for doctype, _ in site.deleted)
@@ -523,7 +534,7 @@ def test_one_failing_uninstall_step_neither_blocks_the_others_nor_the_uninstall(
     _real_uninstall(module)
 
     assert len(site.actions) == 3
-    assert set(site.custom_fields) == _CORE_KEYS
+    assert set(site.custom_fields) == _CORE_KEYS | _FEEDBACK_KEYS
     assert site.jobs == {}
     assert any("remove_bridge_message_actions" in entry["title"] for entry in module.frappe.logged)
 
@@ -962,3 +973,13 @@ def test_a_plain_student_with_an_existing_raven_identity_is_served(monkeypatch: 
     module, _ = _existing_identity(monkeypatch, user_type="Website User", roles=["LMS Student", "Raven User"])
 
     assert module._current_student_raven_user("student@example.invalid") == "raven-user-1"
+
+
+def test_nonempty_native_feedback_refuses_uninstall_before_cleanup(monkeypatch):
+    module,site,_=_lifecycle(monkeypatch)
+    module.after_install()
+    site.native_feedback_exists=True
+    before=(dict(site.custom_fields),dict(site.actions),list(site.deleted))
+    with pytest.raises(module.frappe.ValidationError,match='native feedback state requires reviewed archive'):
+        _real_uninstall(module)
+    assert (site.custom_fields,site.actions,site.deleted)==before

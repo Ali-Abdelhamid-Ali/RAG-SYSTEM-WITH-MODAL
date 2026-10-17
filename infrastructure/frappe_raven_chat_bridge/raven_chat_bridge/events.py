@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 import hmac
 import json
 import re
@@ -66,8 +68,10 @@ def enqueue_student_message(doc, method=None) -> None:
     ):
         return
     bot = _authorized_thread_bot(user, channel_id)
+    if bot is None:
+        return
     question = _text(doc)
-    if bot is None or not question:
+    if not question:
         return
     # Consume a batch-bound selection before the handoff marker/job is created.
     # A second hook caller sees the persisted source snapshot and cannot consume
@@ -87,6 +91,10 @@ def enqueue_edited_student_message(doc, method=None) -> None:
     bridge text normalization are therefore the sole edit evidence.
     """
     if not _feature_enabled() or getattr(doc, "is_bot_message", False) or not _is_text_message(doc):
+        return
+    try:
+        pilot_scope.require_channel(getattr(doc, "owner", None), getattr(doc, HANDOFF_CHANNEL_FIELD, None))
+    except frappe.PermissionError:
         return
     before = _document_before_save(doc)
     if before is None:
@@ -118,7 +126,15 @@ def enqueue_verified_handoff(
     *, channel_id: str, user: str, question_id: str, question: str, source=None, source_revision: int = 0
 ) -> None:
     """Record native-source recovery state, then enqueue short API acceptance."""
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
+        return
     source_revision = _valid_source_revision(source_revision)
+    from .browser_handoff import browser_dispatch_enabled
+    if browser_dispatch_enabled():
+        from .browser_library import capture_source_preference
+        capture_source_preference(source=source, owner=user, channel=channel_id, question=question)
     _mark_handoff_pending(
         question_id, question, channel_id=channel_id, source=source, source_revision=source_revision,
     )
@@ -129,6 +145,14 @@ def enqueue_verified_handoff(
 
 def _enqueue_handoff(*, channel_id: str, user: str, question_id: str, question: str, source_revision: int) -> None:
     """Queue one already-claimed source revision after the current transaction commits."""
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
+        return
+    from .browser_handoff import browser_dispatch_enabled, announce_pending
+    if browser_dispatch_enabled():
+        announce_pending(user=user, channel_id=channel_id, question_id=question_id, source_revision=source_revision)
+        return
     timing = BridgeTiming.start(
         job_id=_job_identifier(channel_id, question_id, source_revision), source_id=question_id,
     )
@@ -151,6 +175,13 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
     never waits for MedMo, and a later delivery callback is the only path that
     writes the assistant's native Raven message.
     """
+    from .browser_handoff import browser_dispatch_enabled
+    if browser_dispatch_enabled():
+        return
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
+        return
     timing = BridgeTiming.start(
         job_id=_job_identifier(channel_id, question_id, source_revision), source_id=question_id,
     )
@@ -907,11 +938,22 @@ def reconcile_pending_handoffs() -> None:
     """
     if not _feature_enabled():
         return
+    from .browser_handoff import browser_dispatch_enabled
+    if browser_dispatch_enabled():
+        return
     require_message_handoff_custom_fields()
+    pilot_filters = {}
+    if pilot_scope.enabled():
+        current = pilot_scope.require_lms()
+        if current["phase"] != "bound":
+            return
+        pilot_filters = {"owner": current["user"], HANDOFF_CHANNEL_FIELD: ["in", frappe.conf.get("raven_chat_bridge_pilot_thread_channels", [])]}
     fields = ["name", "owner", "text", HANDOFF_CHANNEL_FIELD, HANDOFF_SOURCE_REVISION_FIELD]
+    if pilot_scope.enabled():
+        fields.remove("text")
     candidates = frappe.get_all(
         "Raven Message",
-        filters={HANDOFF_STATE_FIELD: "pending"},
+        filters={HANDOFF_STATE_FIELD: "pending", **pilot_filters},
         fields=fields,
         order_by="creation asc",
         limit_page_length=_RECONCILE_BATCH_SIZE,
@@ -919,6 +961,7 @@ def reconcile_pending_handoffs() -> None:
     candidates += frappe.get_all(
         "Raven Message",
         filters={
+            **pilot_filters,
             HANDOFF_STATE_FIELD: "retryable",
             HANDOFF_NEXT_ATTEMPT_FIELD: ["<=", frappe.utils.now_datetime()],
         },
@@ -930,6 +973,12 @@ def reconcile_pending_handoffs() -> None:
         name = candidate.get("name")
         channel_id = candidate.get(HANDOFF_CHANNEL_FIELD)
         user = candidate.get("owner")
+        try:
+            pilot_scope.require_channel(user, channel_id)
+        except frappe.PermissionError:
+            continue
+        if pilot_scope.enabled():
+            candidate["text"] = frappe.db.get_value("Raven Message", name, "text")
         question = _text(candidate)
         source_revision = candidate.get(HANDOFF_SOURCE_REVISION_FIELD)
         if not isinstance(name, str) or not name:
@@ -965,10 +1014,18 @@ def initial_dm_bot(message):
     """Return the student's bot only for its verified, non-bot parent DM message."""
     user = getattr(message, "owner", None)
     channel_id = getattr(message, "channel_id", None)
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
+        return None
     if (
         not isinstance(user, str) or not isinstance(channel_id, str)
         or getattr(message, "is_bot_message", False) or not _text(message)
     ):
+        return None
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
         return None
     pair = _student_and_bot(user)
     if pair is None:
@@ -990,6 +1047,10 @@ def _authorized_request(channel_id: str, user: str, question_id: str, question: 
 def _authorized_thread_bot(user: str, channel_id: str):
     """Accept only an AI thread rooted in this student's own parent DM."""
     if not _feature_enabled():
+        return None
+    try:
+        pilot_scope.require_channel(user, channel_id)
+    except frappe.PermissionError:
         return None
     pair = _student_and_bot(user)
     if pair is None:
@@ -1452,6 +1513,7 @@ def _require_callback_request(
     owner_user_id: str | None = None,
     channel_id: str | None = None,
     require_channel_claim: bool = True,
+    allow_pilot_discovery: bool = False,
 ) -> None:
     """Authenticate one signed API-to-bridge request before any Raven read.
 
@@ -1469,6 +1531,10 @@ def _require_callback_request(
     """
     if not _feature_enabled():
         raise frappe.PermissionError("Raven bridge is disabled")
+    # Cheap exact-owner rejection precedes authentication; all pilot data reads
+    # follow signature/replay verification below.
+    if pilot_scope.enabled() and owner_user_id != frappe.conf.get("raven_chat_bridge_lms_sync_principal") and owner_user_id != frappe.conf.get("raven_chat_bridge_pilot_user"):
+        raise frappe.PermissionError("Raven pilot scope is not authorized")
     request = getattr(frappe, "request", None)
     if request is not None and getattr(request, "method", "POST") != "POST":
         raise frappe.PermissionError("Raven callback requires POST")
@@ -1500,6 +1566,7 @@ def _require_callback_request(
             raise frappe.ValidationError("Raven callback authentication is temporarily unavailable") from None
         except BridgeServiceAuthError:
             raise frappe.PermissionError("Raven callback is unauthorized") from None
+        _require_pilot_callback_scope(owner_user_id, channel_id, allow_discovery=allow_pilot_discovery and not require_channel_claim and purpose == service_purpose("native-read"))
         return
     if mode != "development":
         raise frappe.PermissionError("Raven callback is unauthorized")
@@ -1509,10 +1576,21 @@ def _require_callback_request(
         raise frappe.PermissionError("Raven callback is unauthorized")
     if not hmac.compare_digest(supplied, expected):
         raise frappe.PermissionError("Raven callback is unauthorized")
+    _require_pilot_callback_scope(owner_user_id, channel_id, allow_discovery=False)
+
+
+def _require_pilot_callback_scope(owner, channel, *, allow_discovery=False):
+    if channel is not None:
+        pilot_scope.require_channel(owner, channel)
+    elif owner == frappe.conf.get("raven_chat_bridge_lms_sync_principal"):
+        pilot_scope.require_lms()
+    else:
+        pilot_scope.require_identity(owner, discovery=allow_discovery)
 
 
 def _outbound_headers(*, method: str, url: str, purpose, user: str | None, channel_id: str | None, body: bytes) -> dict[str, str]:
     """Issue only a purpose-bound bridge-to-API request envelope."""
+    pilot_scope.require_channel(user, channel_id)
     mode = frappe.conf.get("raven_service_auth_mode")
     if mode == "signed":
         try:

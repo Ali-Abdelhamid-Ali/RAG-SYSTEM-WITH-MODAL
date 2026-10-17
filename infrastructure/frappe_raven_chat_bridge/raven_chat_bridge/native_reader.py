@@ -7,6 +7,8 @@ student/bot/thread proof as the handoff path before returning plain text.
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 from datetime import UTC, datetime
 from base64 import b64encode
 from hashlib import sha256
@@ -208,6 +210,7 @@ def native_history_page(
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@pilot_scope.request_boundary
 def library_identity(*, owner_user_id: str) -> dict:
     """Return the university's own answer about one identity, and nothing else.
 
@@ -252,6 +255,7 @@ def library_identity(*, owner_user_id: str) -> dict:
         # No channel exists for identity resolution.  The owner claim is still
         # required and still compared; see ``verify_frappe_request``.
         require_channel_claim=False,
+        allow_pilot_discovery=True,
     )
     owner = _identity(owner_user_id)
     if not _user_is_enabled(owner):
@@ -271,6 +275,10 @@ def library_identity(*, owner_user_id: str) -> dict:
         label="role",
     )
     student = _student_record(owner)
+    if pilot_scope.enabled():
+        current = pilot_scope.scope(discovery=True)
+        courses = enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES)[0] if current["phase"] == "discovery" else [current["course"]]
+        return {"owner_user_id": owner, "enabled": True, "has_student_record": student is not None, "roles": roles, "program": None, "course_source_ids": [], "lms_course_ids": courses}
     enrollment = _submitted_enrollment(student) if student is not None else None
     program = None
     course_source_ids: list[str] = []

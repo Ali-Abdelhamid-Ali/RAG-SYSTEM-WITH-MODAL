@@ -1,0 +1,18 @@
+{
+  "fixture_sha256": "b3dd997aea274d46bc2be3e2c333c12b106b54630f6349254a524f99edee5071",
+  "functions": [
+    "get_list",
+    "get_all_channels",
+    "get_channels",
+    "create_direct_message_channel"
+  ],
+  "license": "GNU Affero General Public License version 3",
+  "license_file": "LICENSE.raven.txt",
+  "license_sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
+  "license_source_url": "https://raw.githubusercontent.com/The-Commit-Company/raven/fac2b927982cd2fb84c032715ebd6e4aafc9ea3f/LICENSE",
+  "revision": "fac2b927982cd2fb84c032715ebd6e4aafc9ea3f",
+  "source_sha256": {
+    "raven/api/raven_channel.py": "0020124ad24c17812fba3a78d272edee92175e43c19712f0e2359b33e2b43e25",
+    "raven/api/raven_users.py": "fa16a3b065f0df03aed73d6578bf75ae8645d6bd3e24105c80ed48a41c2b0188"
+  }
+}

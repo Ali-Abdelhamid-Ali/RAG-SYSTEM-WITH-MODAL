@@ -7,6 +7,8 @@ binding check, then sends a short local IPC command to the dedicated relay.
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 import json
 from dataclasses import dataclass
 from typing import Any
@@ -110,6 +112,7 @@ def configured_relay(*, connector) -> RavenStreamRelay:
     """Build the dedicated relay from server configuration; it is never a web request."""
     import frappe
 
+    pilot_scope.deny_optional_feature()
     signed_mode = frappe.conf.get("raven_service_auth_mode") == "signed"
     return RavenStreamRelay(
         stream_url=_stream_url(),
@@ -133,6 +136,7 @@ def subscribe_active_streams(channel_id: str) -> dict[str, object]:
     """
     import frappe
 
+    pilot_scope.deny_optional_feature()
     user = _session_student()
     _identifier(channel_id, "Raven channel")
     source_ids = _active_source_ids(user=user, channel_id=channel_id)

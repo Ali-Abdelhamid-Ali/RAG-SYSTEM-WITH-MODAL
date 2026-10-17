@@ -1,1 +1,7 @@
-include vendor/raven_service_auth-0.1.1-py3-none-any.whl
+include vendor/raven_service_auth-0.1.2-py3-none-any.whl
+recursive-include infrastructure/frappe_raven_chat_bridge/raven_chat_bridge *.txt *.json *.js
+include infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/public/js/library_panel.css
+include infrastructure/frappe_raven_chat_bridge/SOURCE_PARITY.json
+include infrastructure/frappe_raven_chat_bridge/THIRD_PARTY_NOTICES.md
+recursive-include infrastructure/frappe_raven_chat_bridge/tests *.py *.cjs *.fixture *.json *.txt
+include infrastructure/frappe_raven_chat_bridge/tests/fixtures/native_feedback_sources/ATTRIBUTION.ar.md

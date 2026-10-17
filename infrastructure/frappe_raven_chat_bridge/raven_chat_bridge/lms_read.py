@@ -69,6 +69,8 @@ already covers the transport (decision, B1 review).
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 import hashlib
 import hmac
 import json
@@ -149,6 +151,7 @@ _HTML_BODY = re.compile(r"^\s*<(?:p|div|h[1-6]|ul|ol|table|section|article|span|
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@pilot_scope.request_boundary
 def lms_catalog(*, owner_user_id: str, cursor: str | None = None, limit: int | None = None) -> dict:
     """Return one page of the published LMS tree (``LmsCatalogPage``).
 
@@ -183,6 +186,7 @@ def lms_catalog(*, owner_user_id: str, cursor: str | None = None, limit: int | N
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@pilot_scope.request_boundary
 def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
     """Return one lesson's student body and indexable attachments (``LmsLessonContent``)."""
 
@@ -207,6 +211,7 @@ def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
+@pilot_scope.request_boundary
 def lms_file(*, owner_user_id: str, file: str, offset: int, length: int) -> None:
     """Answer ``[offset, offset + length)`` of one listed attachment as raw bytes.
 
@@ -265,13 +270,16 @@ def enrolled_live_lms_courses(owner: str, *, limit: int) -> tuple[list[str], int
 
     if not _doctype_installed("LMS Enrollment"):
         return [], 0
-    rows = frappe.get_all(
-        "LMS Enrollment",
-        filters={"member": owner},
-        pluck="course",
-        order_by="course asc",
-        limit=limit + 1,
-    )
+    if pilot_scope.enabled():
+        pilot_scope.require_identity(owner, discovery=True)
+        found = frappe.get_all("LMS Enrollment", filters={"member": owner}, fields=["member", "course"], order_by="course asc", limit=limit + 1)
+        if not isinstance(found, list) or len(found) > limit:
+            raise LmsEnrollmentBoundExceeded("Raven library identity lms course count exceeds its bound")
+        rows = [row.get("course") for row in found if row.get("member") == owner]
+    else:
+        rows = frappe.get_all(
+            "LMS Enrollment", filters={"member": owner}, pluck="course", order_by="course asc", limit=limit + 1,
+        )
     if not isinstance(rows, list):
         raise frappe.ValidationError("Raven library identity lms course source is unavailable")
     if len(rows) > limit:
@@ -476,6 +484,8 @@ def _education_links(courses: list[str]) -> dict[str, tuple[str | None, list[str
     ``education_course`` (``None``); its programs are the union of both.
     """
 
+    if pilot_scope.enabled():
+        return {}
     if not courses or not _doctype_installed("Course"):
         return {}
     field = _present_field("Course", _EDUCATION_LINK_FIELDS)
@@ -541,14 +551,14 @@ def _catalog_page(items: list[dict], next_cursor: str | None) -> dict:
 def _scan(doctype: str, after: str | None) -> list:
     rows = frappe.get_all(
         doctype,
-        filters=[["name", ">", after]] if after is not None else [],
+        filters=([["name", ">", after]] if after is not None else []) + [[key, "=", value] for key, value in pilot_scope.course_filters(doctype).items()],
         fields=list(_SCAN_FIELDS[doctype]),
         order_by="name asc",
         limit=MAX_CATALOG_PAGE_ITEMS,
     )
     if not isinstance(rows, list):
         raise frappe.ValidationError("Raven LMS catalog source is unavailable")
-    return [_row(row) for row in rows]
+    return [_row(row) for row in rows if pilot_scope.course_allowed(row.get("name") if doctype == "LMS Course" else row.get("course"))]
 
 
 def _page_size(limit) -> int:
@@ -592,14 +602,20 @@ def _parse_cursor(cursor) -> tuple[int, str | None]:
 
 
 def _readable_lesson(lesson: str) -> tuple[dict, str, str]:
+    if pilot_scope.enabled():
+        metadata = frappe.get_all("Course Lesson", filters={"name": lesson, **pilot_scope.course_filters("Course Lesson")}, fields=["name", "course"], limit=2)
+        if len(metadata) != 1 or metadata[0].get("name") != lesson or not pilot_scope.course_allowed(metadata[0].get("course")):
+            _deny()
     rows = frappe.get_all(
-        "Course Lesson", filters={"name": lesson}, fields=list(_LESSON_CONTENT_FIELDS), limit=2
+        "Course Lesson", filters={"name": lesson, **pilot_scope.course_filters("Course Lesson")}, fields=list(_LESSON_CONTENT_FIELDS), limit=2
     )
     # The SQL match follows the site collation; the answer must be the exact
     # string asked about, so ``"x "`` never reads ``"x"``.
     if not isinstance(rows, list) or len(rows) != 1 or _row(rows[0]).get("name") != lesson:
         _deny()
     row = _row(rows[0])
+    if not pilot_scope.course_allowed(row.get("course")):
+        _deny()
     tree = _Tree()
     tree.prepare("lesson", [row])
     placed = tree.lesson_place(row)
@@ -1036,7 +1052,7 @@ def _linking_lessons(url: str) -> tuple[list[str], bool]:
     patterns = sorted({_like(variant) for variant in (url, _quoted(url), escape(url, quote=False))})
     or_filters = [[field, "like", pattern] for field in _STUDENT_ATTACHMENT_FIELDS for pattern in patterns]
     found = frappe.get_all(
-        "Course Lesson", or_filters=or_filters, pluck="name", order_by="name asc", limit=_MAX_LINKED_LESSONS + 1
+        "Course Lesson", filters=pilot_scope.course_filters("Course Lesson"), or_filters=or_filters, pluck="name", order_by="name asc", limit=_MAX_LINKED_LESSONS + 1
     )
     if not isinstance(found, list):
         raise frappe.ValidationError("Raven LMS source is unavailable")

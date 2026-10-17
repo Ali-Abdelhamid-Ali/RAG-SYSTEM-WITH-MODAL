@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "site": "synthetic.test",
+  "course": "synthetic-course",
+  "targets": [
+    {
+      "doctype": "LMS Course",
+      "name": "synthetic-course",
+      "parent_doctype": null,
+      "parent": null,
+      "events": [
+        "insert",
+        "update",
+        "delete"
+      ]
+    },
+    {
+      "doctype": "Course Chapter",
+      "name": "synthetic-chapter",
+      "parent_doctype": "LMS Course",
+      "parent": "synthetic-course",
+      "events": [
+        "insert",
+        "update",
+        "delete"
+      ]
+    },
+    {
+      "doctype": "Course Lesson",
+      "name": "synthetic-lesson",
+      "parent_doctype": "Course Chapter",
+      "parent": "synthetic-chapter",
+      "events": [
+        "insert",
+        "update",
+        "delete"
+      ]
+    },
+    {
+      "doctype": "File",
+      "name": "synthetic-file",
+      "parent_doctype": "Course Lesson",
+      "parent": "synthetic-lesson",
+      "events": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "field": "content",
+      "file_name": "synthetic.pdf",
+      "file_url": "/private/files/synthetic.pdf"
+    }
+  ]
+}

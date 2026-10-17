@@ -196,7 +196,7 @@ def test_the_lms_doctypes_and_lesson_files_are_hooked_to_the_notice() -> None:
 
     for doctype in ("LMS Course", "Course Chapter", "Course Lesson"):
         assert doc_events[doctype] == {"after_insert": _CONTENT_HOOK, "on_update": _CONTENT_HOOK, "on_trash": _CONTENT_HOOK}
-    assert doc_events["File"] == {"after_insert": _FILE_HOOK, "on_trash": _FILE_HOOK}
+    assert doc_events["File"] == {"after_insert": _FILE_HOOK, "on_update": _FILE_HOOK, "on_trash": _FILE_HOOK}
 
 
 # --- the hook ---------------------------------------------------------------------
@@ -307,12 +307,17 @@ def test_the_job_keyword_is_not_a_parameter_frappe_enqueue_keeps(monkeypatch, tm
             if keyword.arg not in _ENQUEUE_PARAMETERS_EXPECTED:
                 job_keywords.add(keyword.arg)
             continue
-        # A ``**`` spread is allowed only as a literal dict of named keys.
-        assert isinstance(keyword.value, ast.Dict), "frappe.enqueue spreads a mapping it cannot name"
-        for key in keyword.value.keys:
-            assert isinstance(key, ast.Name) and key.id == "_JOB_KWARG"
-            job_keywords.add(module._JOB_KWARG)
-    assert job_keywords == {"notice"}
+        # Current scoped notices assemble only the two reviewed job kwargs.
+        assert isinstance(keyword.value, ast.Name) and keyword.value.id == "kwargs"
+        enqueue_fn = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_enqueue_notice")
+        assignments = [node for node in ast.walk(enqueue_fn) if isinstance(node, ast.Assign)]
+        initial = [node for node in assignments if any(isinstance(t,ast.Name) and t.id=="kwargs" for t in node.targets)]
+        assert len(initial)==1 and isinstance(initial[0].value,ast.Dict)
+        assert len(initial[0].value.keys)==1 and isinstance(initial[0].value.keys[0],ast.Name) and initial[0].value.keys[0].id=="_JOB_KWARG"
+        updates=[target for node in assignments for target in node.targets if isinstance(target,ast.Subscript) and isinstance(target.value,ast.Name) and target.value.id=="kwargs"]
+        assert len(updates)==1 and isinstance(updates[0].slice,ast.Constant) and updates[0].slice.value=="scope_stamp"
+        job_keywords.update({module._JOB_KWARG,"scope_stamp"})
+    assert job_keywords == {"notice","scope_stamp"}
     assert not job_keywords & _ENQUEUE_PARAMETERS_EXPECTED
     assert module._ENQUEUE_PARAMETERS == _ENQUEUE_PARAMETERS_EXPECTED
     assert module._JOB_KWARG not in module._ENQUEUE_PARAMETERS
@@ -496,6 +501,9 @@ class _Response:
     def __init__(self, status: int = 202) -> None:
         self.status_code = status
 
+    def json(self):
+        return {"accepted": True}
+
 
 def _capture_post(monkeypatch, module, *, response=None, error: Exception | None = None) -> list[dict]:
     sent: list[dict] = []
@@ -566,7 +574,7 @@ def test_a_disabled_bridge_or_a_bad_job_argument_sends_nothing(monkeypatch, tmp_
     _keyring(tmp_path / "library.json", purpose="library-admin")
     sent = _capture_post(monkeypatch, module)
     for bad in ({"doctype": "User"}, {"event": "rename"}, {"name": "a\nb"}, {"modified": "2026-10-12 09:30"},
-                {"doctype": "File", "event": "update"}, {"extra": "x"}):
+                {"doctype": "File", "event": "rename"}, {"extra": "x"}):
         module.post_lms_sync_notice(notice={**_NOTICE, **bad})
     for not_a_notice in (None, "x", [], {"doctype": "Course Lesson"}):
         module.post_lms_sync_notice(notice=not_a_notice)
@@ -602,3 +610,23 @@ def test_the_bridge_signed_notice_is_accepted_by_the_real_api_route(monkeypatch,
     module.post_lms_sync_notice(notice=_NOTICE)
     status, _ = api._drive(api._app(requester=recorder), sent[1]["data"], sent[1]["headers"])
     assert status == 403
+
+
+def test_file_update_is_a_valid_expanded_notice(monkeypatch,tmp_path):
+    module=_module(monkeypatch,tmp_path)
+    _keyring(tmp_path / "library.json",purpose="library-admin")
+    sent=_capture_post(monkeypatch,module)
+    notice={**_NOTICE,"doctype":"File","event":"update"}
+    module.post_lms_sync_notice(notice=notice)
+    assert len(sent)==1 and json.loads(sent[0]["data"])==notice
+
+
+def test_invalid_acceptance_body_is_not_logged_as_success(monkeypatch,tmp_path):
+    module=_module(monkeypatch,tmp_path)
+    _keyring(tmp_path / "library.json",purpose="library-admin")
+    response=types.SimpleNamespace(status_code=202,json=lambda:{"accepted":False})
+    _capture_post(monkeypatch,module,response=response)
+    lines=_audit(monkeypatch,module)
+    module.post_lms_sync_notice(notice=_NOTICE)
+    assert any('"outcome":"invalid_receipt"'in line for line in lines)
+    assert not any('"outcome":"http_202"'in line for line in lines)

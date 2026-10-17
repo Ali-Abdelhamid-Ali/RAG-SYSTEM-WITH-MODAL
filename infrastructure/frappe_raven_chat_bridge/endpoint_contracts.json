@@ -1,0 +1,837 @@
+{
+  "source_base_commit": "6e8f61bc9bd1565882440f55733bd476b682c007",
+  "source_delta": "production-fastapi-contract-20261016 local candidate; not published",
+  "endpoint_count": 51,
+  "endpoints": [
+    {
+      "endpoint": "raven_chat_bridge.api.native_browser_context",
+      "authorization": "signed-only native-read owner-only،fresh replay verification قبلdata؛لاFrappe sessiontrust",
+      "pilot": "bound exact owner/private existingbinding/cap64",
+      "output_contract": "schema_version1/owner_user_id/parent_channel/thread_channels فقط",
+      "direct_return_keys": [],
+      "source": "raven_chat_bridge/api.py",
+      "line": 6,
+      "input_signature": "*, owner_user_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.answer_completion_for_reply",
+      "source": "raven_chat_bridge/events.py",
+      "line": 705,
+      "input_signature": "channel_id: str, reply_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "state",
+        "terminal"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: state، terminal",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.approve_memory_fact",
+      "source": "raven_chat_bridge/events.py",
+      "line": 407,
+      "input_signature": "channel_id: str, source_message_id: str, fact: str | None=None, kind: str='preference'",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict receipt memory approval من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.cancel_uncertain_handoff",
+      "source": "raven_chat_bridge/events.py",
+      "line": 892,
+      "input_signature": "channel_id: str, question_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict cancel/status receipt من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.deliver_job_result",
+      "source": "raven_chat_bridge/events.py",
+      "line": 250,
+      "input_signature": "*, job_id: str | None=None, owner_user_id: str | None=None, channel_id: str | None=None, question_message_id: str | None=None, source_revision: int=0, reply_message_id: str | None=None, reply: str | None=None, question_digest: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict[str, str]",
+      "direct_return_keys": [
+        "job_id",
+        "raven_reply_message_id",
+        "status"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: job_id، raven_reply_message_id، status",
+      "authorization": "signed result-write: exact owner/channel/job/revision/digest",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.forget_memory_fact",
+      "source": "raven_chat_bridge/events.py",
+      "line": 429,
+      "input_signature": "channel_id: str, fact_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict receipt forget من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.get_assistant_panel",
+      "source": "raven_chat_bridge/events.py",
+      "line": 761,
+      "input_signature": "channel_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "chat",
+        "facts",
+        "handoffs",
+        "initial_library_chat",
+        "library_course_ref",
+        "library_selection",
+        "managed"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: chat، facts، handoffs، initial_library_chat، library_course_ref، library_selection، managed",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.get_chat_history",
+      "source": "raven_chat_bridge/events.py",
+      "line": 307,
+      "input_signature": "channel_id: str, before: str | None=None, limit: int=30",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict الموثق من خدمة history عبر _canonical_chat_json؛ لا يضيف bridge schema جديدًا",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.handoff_status",
+      "source": "raven_chat_bridge/events.py",
+      "line": 439,
+      "input_signature": "channel_id: str, question_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, object]",
+      "direct_return_keys": [
+        "attempts",
+        "job_id",
+        "status"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: attempts، job_id، status",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.library_citation_capability",
+      "source": "raven_chat_bridge/events.py",
+      "line": 549,
+      "input_signature": "channel_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "managed"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: managed",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.library_citations",
+      "source": "raven_chat_bridge/events.py",
+      "line": 483,
+      "input_signature": "channel_id: str, question_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "citations"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: citations",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.library_citations_for_reply",
+      "source": "raven_chat_bridge/events.py",
+      "line": 565,
+      "input_signature": "channel_id: str, reply_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "citations",
+        "state"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: citations، state",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.library_relevance_for_reply",
+      "source": "raven_chat_bridge/events.py",
+      "line": 646,
+      "input_signature": "channel_id: str, reply_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "sources",
+        "state"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: sources، state",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.record_chat_event",
+      "source": "raven_chat_bridge/events.py",
+      "line": 389,
+      "input_signature": "channel_id: str, ui_session_id: str, event_id: str, event_type: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict receipt event من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.rename_chat",
+      "source": "raven_chat_bridge/events.py",
+      "line": 330,
+      "input_signature": "channel_id: str, title: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict تأكيد rename من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.events.set_message_feedback",
+      "source": "raven_chat_bridge/events.py",
+      "line": 342,
+      "input_signature": "channel_id: str, message_id: str, feedback: str | None=None, reason_code: str | None=None, detail: str | None=None, suggested_answer: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "dict receipt feedback من الخدمة الخارجية",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.delete_private_library_file",
+      "source": "raven_chat_bridge/library_actions.py",
+      "line": 108,
+      "input_signature": "channel_id: str, resource_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, Any]",
+      "direct_return_keys": [],
+      "output_contract": "dict deletion receipt من DELETE /v1/data/my-files/{resource_id}",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.library_job_status",
+      "source": "raven_chat_bridge/library_actions.py",
+      "line": 99,
+      "input_signature": "channel_id: str, job_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, Any]",
+      "direct_return_keys": [],
+      "output_contract": "dict process status من /v1/processes/{job_id}",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.library_private_files",
+      "source": "raven_chat_bridge/library_actions.py",
+      "line": 48,
+      "input_signature": "channel_id: str, course_ref: str, cursor: str | None=None, limit: int=50",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, Any]",
+      "direct_return_keys": [],
+      "output_contract": "dict page من /v1/data/my-files، cursor/limit يعاد التحقق منهما بالخدمة",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.library_tree",
+      "source": "raven_chat_bridge/library_actions.py",
+      "line": 39,
+      "input_signature": "channel_id: str, course_ref: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, Any]",
+      "direct_return_keys": [],
+      "output_contract": "dict tree من /v1/data/library/tree بعد owner authorization",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.stage_private_library_file",
+      "source": "raven_chat_bridge/library_actions.py",
+      "line": 66,
+      "input_signature": "channel_id: str, source_message_id: str, course_ref: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, Any]",
+      "direct_return_keys": [],
+      "output_contract": "dict staging/job receipt من POST /v1/data/documents؛ multipart server-derived file bytes",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_selection.prepare_library_selection",
+      "source": "raven_chat_bridge/library_selection.py",
+      "line": 42,
+      "input_signature": "channel_id: str, client_id: str, course_ref: str | None=None, chapter_refs: object=None, private_resource_ids: object=None, lesson_refs: object=None, courses: object=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, object]",
+      "direct_return_keys": [
+        "channel_id",
+        "client_id",
+        "selection",
+        "selection_token"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: channel_id، client_id، selection، selection_token",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_selection.save_library_selection",
+      "source": "raven_chat_bridge/library_selection.py",
+      "line": 78,
+      "input_signature": "channel_id: str, courses: object",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, object]",
+      "direct_return_keys": [
+        "selection"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: selection",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_entry.open_assistant",
+      "source": "raven_chat_bridge/lms_entry.py",
+      "line": 52,
+      "input_signature": "course: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, str]",
+      "direct_return_keys": [],
+      "output_contract": "ensure_assistant + library_selection؛ assistant_auth_path عند browser-auth opt-in بعد bootstrap فقط",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "discovery/bootstrap/bound بحسب gates؛ bootstrap بلا auth-start أو chat egress"
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_read.lms_catalog",
+      "source": "raven_chat_bridge/lms_read.py",
+      "line": 155,
+      "input_signature": "*, owner_user_id: str, cursor: str | None=None, limit: int | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "LmsCatalogPage: contract_version، items من LmsCatalogNode، next_cursor؛ lms-read-v1",
+      "authorization": "signed native-read: exact owner/channel claims؛ service principal للمقرر",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_read.lms_file",
+      "source": "raven_chat_bridge/lms_read.py",
+      "line": 215,
+      "input_signature": "*, owner_user_id: str, file: str, offset: int, length: int",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "None",
+      "direct_return_keys": [],
+      "output_contract": "binary download: filename=lms-file.bin، application/octet-stream، filecontent bytes؛ ليس JSON body",
+      "authorization": "signed native-read: exact owner/channel claims؛ service principal للمقرر",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_read.lms_lesson_content",
+      "source": "raven_chat_bridge/lms_read.py",
+      "line": 190,
+      "input_signature": "*, owner_user_id: str, lesson: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "attachments",
+        "body_digest",
+        "body_format",
+        "body_html",
+        "chapter",
+        "contract_version",
+        "course",
+        "lesson",
+        "modified"
+      ],
+      "output_contract": "LmsLessonContent: contract_version، lesson/course/chapter/modified، body_html/body_format/body_digest، attachments؛ lms-read-v1",
+      "authorization": "signed native-read: exact owner/channel claims؛ service principal للمقرر",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.managed_visibility.create_direct_message_channel",
+      "source": "raven_chat_bridge/managed_visibility.py",
+      "line": 201,
+      "input_signature": "user_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "direct_return_keys": [],
+      "output_contract": "str native channel ID؛ foreign managed target مرفوض قبل native lookup؛ bound returned ID مثبت",
+      "authorization": "Frappe session؛ actor من session؛ ownership metadata fresh مستقلة عن enabled؛ Administrator/System Manager privileged exception؛ native raven.api.raven_channel.create_direct_message_channel",
+      "pilot": "managed DM creation exact identity/live enrollment؛ bound requires returned channel binding؛ visibility لا تتعطل بـenabled=false"
+    },
+    {
+      "endpoint": "raven_chat_bridge.managed_visibility.get_all_channels",
+      "source": "raven_chat_bridge/managed_visibility.py",
+      "line": 178,
+      "input_signature": "hide_archived: bool | str=True",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "direct_return_keys": [],
+      "output_contract": "dict بالقائمتين channels وdm_channels؛ own managed conversations فقط، unmanaged unchanged",
+      "authorization": "Frappe session؛ actor من session؛ ownership metadata fresh مستقلة عن enabled؛ Administrator/System Manager privileged exception؛ native raven.api.raven_channel.get_all_channels",
+      "pilot": "managed DM creation exact identity/live enrollment؛ bound requires returned channel binding؛ visibility لا تتعطل بـenabled=false"
+    },
+    {
+      "endpoint": "raven_chat_bridge.managed_visibility.get_channels",
+      "source": "raven_chat_bridge/managed_visibility.py",
+      "line": 191,
+      "input_signature": "hide_archived: bool | str=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "direct_return_keys": [],
+      "output_contract": "list[dict] fresh rows بعد حجب foreign managed conversations",
+      "authorization": "Frappe session؛ actor من session؛ ownership metadata fresh مستقلة عن enabled؛ Administrator/System Manager privileged exception؛ native raven.api.raven_channel.get_channels",
+      "pilot": "managed DM creation exact identity/live enrollment؛ bound requires returned channel binding؛ visibility لا تتعطل بـenabled=false"
+    },
+    {
+      "endpoint": "raven_chat_bridge.managed_visibility.get_user_list",
+      "source": "raven_chat_bridge/managed_visibility.py",
+      "line": 147,
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "direct_return_keys": [],
+      "output_contract": "list[dict] جديدة؛ cached native list محفوظة؛ own managed bot فقط مع البشر وordinary bots",
+      "authorization": "Frappe session؛ actor من session؛ ownership metadata fresh مستقلة عن enabled؛ Administrator/System Manager privileged exception؛ native raven.api.raven_users.get_list",
+      "pilot": "managed DM creation exact identity/live enrollment؛ bound requires returned channel binding؛ visibility لا تتعطل بـenabled=false"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.library_identity",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 214,
+      "input_signature": "*, owner_user_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "course_source_ids",
+        "enabled",
+        "has_student_record",
+        "lms_course_ids",
+        "owner_user_id",
+        "program",
+        "roles"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: course_source_ids، enabled، has_student_record، lms_course_ids، owner_user_id، program، roles",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "discovery identity-only؛ bound يعود LMS course المحدد فقط"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.native_conversation",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 156,
+      "input_signature": "*, owner_user_id: str, channel_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "assigned_bot_id",
+        "conversation_channel_id",
+        "created_at",
+        "last_activity_at",
+        "last_activity_is_creation_fallback",
+        "owner_user_id",
+        "site"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: assigned_bot_id، conversation_channel_id، created_at، last_activity_at، last_activity_is_creation_fallback، owner_user_id، site",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.native_history_page",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 183,
+      "input_signature": "*, owner_user_id: str, channel_id: str, before_timestamp: str | None=None, before_message_id: str | None=None, limit: int=30",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "has_more",
+        "sources"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: has_more، sources",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.native_history_window",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 122,
+      "input_signature": "*, owner_user_id: str, channel_id: str, message_id: str, expected_final_role: str, limit: int",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "has_more_before",
+        "sources"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: has_more_before، sources",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.read_native_image",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 89,
+      "input_signature": "*, owner_user_id: str, channel_id: str, question_message_id: str, question_source_revision: int, attachment_id: str, server_handle: str, media_type: str, byte_size: int, sha256: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "attachment",
+        "content_base64"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: attachment، content_base64",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.resolve_native_image_reference",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 65,
+      "input_signature": "*, owner_user_id: str, channel_id: str, question_message_id: str, question_source_revision: int, attachment_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "attachment"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: attachment",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.native_reader.resolve_native_source",
+      "source": "raven_chat_bridge/native_reader.py",
+      "line": 47,
+      "input_signature": "*, owner_user_id: str, channel_id: str, message_id: str, expected_role: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "NativeSource payload من _payload؛ identity/site/channel/message/revision/role/text وتوقيت المصدر",
+      "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.provisioning.ensure_assistant",
+      "source": "raven_chat_bridge/provisioning.py",
+      "line": 406,
+      "input_signature": "",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, str]",
+      "direct_return_keys": [],
+      "output_contract": "bot_name، raven_user، parent_channel_id، raven_path؛ pilot_bootstrap_receipt في pilot فقط",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "discovery/bootstrap/bound بحسب gates؛ bootstrap بلا auth-start أو chat egress"
+    },
+    {
+      "endpoint": "raven_chat_bridge.raven_message_guard.send_message_with_attachments",
+      "source": "raven_chat_bridge/raven_message_guard.py",
+      "output_contract": "list من native Raven Message documents كمايعيدها composer؛ metadata guard قبلcontent ولآخرمرة قبلserialization؛ unmanaged behavior unchanged",
+      "authorization": "Frappe session/CSRF؛ managed actualbatch ownership + nativepermission/canonicalownbot، independent dispatchenabled",
+      "pilot": "managed assistant scope enforced؛ existing privacy guard يبقىعند enabled=false",
+      "line": 101,
+      "input_signature": "channel_id: str, content: str | None=None, files: list[dict] | str | None=None, client_id: str | None=None, is_reply: bool=False, linked_message: str | None=None, send_silently: bool=False, link_doctype: str | None=None, link_document: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "direct_return_keys": []
+    },
+    {
+      "endpoint": "raven_chat_bridge.stream_adapter.subscribe_active_streams",
+      "source": "raven_chat_bridge/stream_adapter.py",
+      "line": 130,
+      "input_signature": "channel_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict[str, object]",
+      "direct_return_keys": [
+        "job_ids",
+        "status"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: job_ids، status",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "مرفوض صراحة في pilot"
+    },
+    {
+      "endpoint": "raven_chat_bridge.ui_actions.approve_memory_fact_from_action",
+      "source": "raven_chat_bridge/ui_actions.py",
+      "line": 54,
+      "input_signature": "source_message_id: str, kind: str='preference'",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "نفس receipt events.approve_memory_fact بعد native source-owner resolution",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.ui_actions.handoff_status_from_action",
+      "source": "raven_chat_bridge/ui_actions.py",
+      "line": 71,
+      "input_signature": "source_message_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [
+        "message"
+      ],
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: message",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.ui_actions.set_message_feedback_from_action",
+      "source": "raven_chat_bridge/ui_actions.py",
+      "line": 61,
+      "input_signature": "source_message_id: str, feedback: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": "dict",
+      "direct_return_keys": [],
+      "output_contract": "نفس receipt events.set_message_feedback بعد native source-owner resolution",
+      "authorization": "Frappe session + CSRF للـPOST + live student/native ownership؛ owner من الخادم",
+      "pilot": "bound وexact native scope؛ LMS course server-side للمحتوى"
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.native_browser_submit_envelope",
+      "authorization": "signed-only native-read owner/channel bound",
+      "pilot": "existing exact channel gate",
+      "output_contract": "source-bound metadata/envelope only; no browser authority",
+      "source": "raven_chat_bridge/api.py",
+      "line": 11,
+      "input_signature": "*, owner_user_id, channel_id, question_message_id, source_revision",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.native_browser_pending_handoffs",
+      "authorization": "signed-only native-read owner/channel bound",
+      "pilot": "existing exact channel gate",
+      "output_contract": "source-bound metadata/envelope only; no browser authority",
+      "source": "raven_chat_bridge/api.py",
+      "line": 17,
+      "input_signature": "*, owner_user_id, channel_id, cursor=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.acknowledge_browser_acceptance",
+      "authorization": "signed-only result-write",
+      "pilot": "existing exact channel gate",
+      "output_contract": "source-bound metadata/envelope only; no browser authority",
+      "source": "raven_chat_bridge/api.py",
+      "line": 22,
+      "input_signature": "*, owner_user_id, channel_id, question_message_id, source_revision, job_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.save_browser_library_selection",
+      "authorization": "signed-only result-write owner/channel bound",
+      "pilot": "optional library feature disabled in pilot",
+      "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
+      "source": "raven_chat_bridge/api.py",
+      "line": 29,
+      "input_signature": "*, owner_user_id, channel_id, courses",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.native_browser_pdf_attachments",
+      "authorization": "signed-only native-read owner/channel bound",
+      "pilot": "optional library feature disabled in pilot",
+      "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
+      "source": "raven_chat_bridge/api.py",
+      "line": 34,
+      "input_signature": "*, owner_user_id, channel_id, cursor=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.read_browser_private_pdf",
+      "authorization": "signed-only native-read owner/channel bound",
+      "pilot": "optional library feature disabled in pilot",
+      "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
+      "source": "raven_chat_bridge/api.py",
+      "line": 39,
+      "input_signature": "*, owner_user_id, channel_id, source_message_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.api.native_browser_library_preference",
+      "authorization": "signed-only native-read owner/channel bound",
+      "pilot": "optional library feature disabled in pilot",
+      "output_contract": "current server-owned selection preference only",
+      "source": "raven_chat_bridge/api.py",
+      "line": 45,
+      "input_signature": "*, owner_user_id, channel_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": null
+    }
+  ]
+}

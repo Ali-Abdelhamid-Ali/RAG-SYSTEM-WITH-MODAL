@@ -45,6 +45,7 @@ class _BridgeAuthConfiguration:
     # enables it.  Making it required would stop every already-running bench
     # from passing ``verify_runtime_configuration`` at bootstrap.
     admin_keyring_file: str | None = None
+    native_feedback_keyring_file: str | None = None
 
 
 def signed_headers(
@@ -75,7 +76,11 @@ def signed_headers(
     ):
         raise BridgeServiceAuthError("configured API authority is invalid")
     library_purposes = {core.ServicePurpose.LIBRARY, core.ServicePurpose.LIBRARY_ADMIN}
-    if purpose is core.ServicePurpose.ADMIN:
+    native_feedback=purpose is core.ServicePurpose.NATIVE_FEEDBACK
+    if native_feedback:
+        if config.native_feedback_keyring_file is None:raise BridgeServiceAuthError('native feedback keyring is not configured')
+        keyring=config.native_feedback_keyring_file
+    elif purpose is core.ServicePurpose.ADMIN:
         if config.admin_keyring_file is None:
             raise BridgeServiceAuthError("Raven admin service authentication is not configured")
         keyring = config.admin_keyring_file
@@ -94,6 +99,7 @@ def signed_headers(
             body=body,
             owner_user_id=owner_user_id,
             channel_id=channel_id,
+            **({"key_id":_text_conf("raven_chat_bridge_native_feedback_key_id")}if native_feedback else{}),
         )
     except Exception as exc:
         raise BridgeServiceAuthError("Raven service authentication is unavailable") from exc
@@ -293,6 +299,7 @@ def _configuration() -> _BridgeAuthConfiguration:
         read_keyring_file=_path_conf("raven_service_auth_read_keyring_file"),
         stream_keyring_file=_path_conf("raven_service_auth_stream_keyring_file"),
         admin_keyring_file=_optional_path_conf("raven_service_auth_admin_keyring_file"),
+        native_feedback_keyring_file=_optional_path_conf("raven_service_auth_native_feedback_keyring_file"),
     )
 
 

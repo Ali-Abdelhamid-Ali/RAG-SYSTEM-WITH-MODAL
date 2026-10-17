@@ -10,6 +10,8 @@ source snapshot; they never consult a mutable UI preference.
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 from datetime import datetime, timedelta, timezone
 import json
 import re
@@ -33,7 +35,7 @@ _MAX_SELECTION_BYTES = 16 * 1024
 _MAX_SELECTION_ITEMS = 50
 _TOKEN_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 _CLIENT_ID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
-_COURSE_REF_RE = re.compile(r"^course/[0-9a-f]{64}$")
+_COURSE_REF_RE = re.compile(r"^(?:course|lms-course)/[0-9a-f]{64}$")
 
 
 @frappe.whitelist(methods=["POST"])
@@ -43,6 +45,7 @@ def prepare_library_selection(
     course_ref: str | None = None,
     chapter_refs: object = None,
     private_resource_ids: object = None,
+    lesson_refs: object = None,
     courses: object = None,
 ) -> dict[str, object]:
     """Prepare an exact-next-send selection using the authenticated Raven session.
@@ -59,11 +62,11 @@ def prepare_library_selection(
     # bot before allocating any server-side selection state.
     owner = library_session_owner(channel_id)
     if courses is not None:
-        if course_ref is not None or chapter_refs is not None or private_resource_ids is not None:
+        if course_ref is not None or chapter_refs is not None or lesson_refs is not None or private_resource_ids is not None:
             raise frappe.ValidationError("mixed library selection versions")
         selection = _validate_selection({"courses": _json_list(courses, "courses")})
     else:
-        selection = _selection_from_browser(course_ref, chapter_refs, private_resource_ids)
+        selection = _selection_from_browser(course_ref, chapter_refs, private_resource_ids, lesson_refs)
     bound_course = bound_library_course(channel_id)
     if "courses" not in selection and bound_course is not None and bound_course != selection["course_ref"]:
         raise frappe.ValidationError("this assistant chat is already bound to a different course")
@@ -94,6 +97,7 @@ def library_session_owner(channel_id: str) -> str:
     from .events import _has_current_channel_access, _is_owned_parent_dm, _session_owner_for_thread, _student_and_bot
 
     _bounded_channel_id(channel_id)
+    pilot_scope.require_channel(getattr(getattr(frappe, "session", None), "user", None), channel_id)
     try:
         return _session_owner_for_thread(channel_id)
     except frappe.PermissionError:
@@ -296,14 +300,17 @@ def _save_entries(channel_id: str, entries: dict[str, dict[str, object]]) -> Non
     frappe.db.set_value("Raven Channel", channel_id, LIBRARY_SELECTION_TOKENS_FIELD, encoded or None, update_modified=False)
 
 
-def _selection_from_browser(course_ref: str | None, chapter_refs: object, private_resource_ids: object) -> dict[str, object]:
+def _selection_from_browser(course_ref: str | None, chapter_refs: object, private_resource_ids: object, lesson_refs: object = None) -> dict[str, object]:
     if not isinstance(course_ref, str) or not _COURSE_REF_RE.fullmatch(course_ref):
         raise frappe.ValidationError("library course selection is invalid")
-    return _validate_selection({
+    selected = {
         "course_ref": course_ref,
         "chapter_refs": _json_list(chapter_refs, "chapter_refs"),
         "private_resource_ids": _json_list(private_resource_ids, "private_resource_ids"),
-    })
+    }
+    if lesson_refs is not None:
+        selected["lesson_refs"] = _json_list(lesson_refs, "lesson_refs")
+    return _validate_selection(selected)
 
 
 def _validate_selection(value: object) -> dict[str, object]:
@@ -319,7 +326,7 @@ def _validate_selection(value: object) -> dict[str, object]:
         selected = {"courses": sorted(entries, key=lambda item: item["course_ref"])}
         _encode_snapshot(selected)
         return selected
-    if not isinstance(value, dict) or set(value) != {"course_ref", "chapter_refs", "private_resource_ids"}:
+    if not isinstance(value, dict) or set(value) not in ({"course_ref", "chapter_refs", "private_resource_ids"}, {"course_ref", "chapter_refs", "lesson_refs", "private_resource_ids"}):
         raise frappe.ValidationError("library selection is invalid")
     course_ref = value.get("course_ref")
     chapters = value.get("chapter_refs")
@@ -348,6 +355,14 @@ def _validate_selection(value: object) -> dict[str, object]:
         "chapter_refs": sorted(normalized_chapters),
         "private_resource_ids": sorted(normalized_ids),
     }
+    lessons = value.get("lesson_refs", [])
+    if (not isinstance(lessons, list) or len(lessons) > _MAX_SELECTION_ITEMS
+            or any(not isinstance(v, str) or not v or len(v) > 255 or _unsafe_text(v) for v in lessons)
+            or len(set(lessons)) != len(lessons)
+            or len(chapters) + len(lessons) + len(private_ids) > _MAX_SELECTION_ITEMS):
+        raise frappe.ValidationError("library lesson selection is invalid")
+    if lessons:
+        selected["lesson_refs"] = sorted(lessons)
     _encode_snapshot(selected)
     return selected
 
@@ -376,7 +391,12 @@ def _decode_snapshot(value: str) -> dict[str, object]:
     if len(value.encode("utf-8")) > _MAX_SELECTION_BYTES:
         raise frappe.ValidationError("library selection is invalid")
     try:
-        return _validate_selection(json.loads(value))
+        decoded = json.loads(value)
+        if decoded == {"courses": []}:
+            # Read-only recognition of the signed browser clear marker. The
+            # legacy public prepare/save validators still reject empty input.
+            return {"courses": []}
+        return _validate_selection(decoded)
     except (TypeError, ValueError) as error:
         raise frappe.ValidationError("library selection is invalid") from error
 

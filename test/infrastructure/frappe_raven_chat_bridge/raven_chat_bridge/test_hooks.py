@@ -14,11 +14,13 @@ def test_raven_message_edits_dispatch_only_to_the_revision_aware_bridge_handler(
     hooks = runpy.run_path(str(HOOKS))
 
     assert hooks["doc_events"]["Raven Channel"] == {
+        "before_validate": "raven_chat_bridge.managed_visibility.validate_private_assistant_channel",
+        "validate": "raven_chat_bridge.managed_visibility.validate_private_assistant_channel",
         "before_save": "raven_chat_bridge.library_selection.prevent_library_selection_channel_state_mutation",
     }
     assert hooks["doc_events"]["Raven Message"] == {
-        "before_insert": "raven_chat_bridge.library_selection.reject_untrusted_library_selection_snapshot",
-        "before_save": "raven_chat_bridge.library_selection.prevent_library_selection_snapshot_mutation",
+        "before_insert": ["raven_chat_bridge.library_selection.reject_untrusted_library_selection_snapshot", "raven_chat_bridge.native_feedback.guard_fields"],
+        "before_save": ["raven_chat_bridge.library_selection.prevent_library_selection_snapshot_mutation", "raven_chat_bridge.native_feedback.guard_fields"],
         "after_insert": "raven_chat_bridge.events.enqueue_student_message",
         "on_update": "raven_chat_bridge.events.enqueue_edited_student_message",
     }
@@ -31,7 +33,7 @@ def test_lifecycle_hooks_cover_install_migrate_and_uninstall() -> None:
     assert hooks["after_migrate"] == "raven_chat_bridge.provisioning.after_migrate"
     assert hooks["before_uninstall"] == "raven_chat_bridge.provisioning.before_uninstall"
     assert hooks["scheduler_events"] == {
-        "cron": {"*/5 * * * *": ["raven_chat_bridge.events.reconcile_pending_handoffs"]},
+        "cron": {"*/5 * * * *": ["raven_chat_bridge.events.reconcile_pending_handoffs"], "* * * * *": ["raven_chat_bridge.native_feedback.reconcile_due"]},
     }
 
 
@@ -53,7 +55,9 @@ def test_every_hook_target_names_a_function_the_bridge_source_defines() -> None:
     targets: list[str] = [hooks["after_install"], hooks["after_migrate"], hooks["before_uninstall"]]
     targets += hooks["after_request"] + hooks["raven_message_action_filters"]
     for events in hooks["doc_events"].values():
-        targets += list(events.values())
+        for value in events.values():
+            assert isinstance(value, str) or (isinstance(value, list) and value and all(isinstance(item,str) for item in value))
+            targets.extend([value] if isinstance(value,str) else value)
     for jobs in hooks["scheduler_events"]["cron"].values():
         targets += jobs
     package = HOOKS.parent

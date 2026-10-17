@@ -46,6 +46,8 @@ background-job arguments the bridge already uses for the chat handoff.
 
 from __future__ import annotations
 
+from . import pilot_scope
+
 import json
 import logging
 import secrets
@@ -159,6 +161,8 @@ def post_retirement_confirmation(*, user_id: str, confirmation_reference: str) -
 
 
 def retirement_confirmation_enabled() -> bool:
+    if pilot_scope.enabled():
+        return False
     """Return true only for an explicit opt-in, never by absence."""
 
     return frappe.conf.get("raven_chat_bridge_identity_retirement_enabled") is True
