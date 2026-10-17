@@ -1,0 +1,54 @@
+name: rag-mvp-validation-20261017
+services:
+  rag-nonrag-mariadb:
+    image: mariadb@sha256:d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
+    environment:
+      MARIADB_ROOT_PASSWORD: synthetic-compose-only
+    command: [--character-set-server=utf8mb4, --collation-server=utf8mb4_unicode_ci]
+    volumes: [mariadb-data:/var/lib/mysql]
+    healthcheck:
+      test: [CMD-SHELL, 'mariadb-admin ping -h localhost -p"$$MARIADB_ROOT_PASSWORD" --silent']
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  redis:
+    image: redis:7-alpine
+    command: [redis-server, --appendonly, 'yes', --appendfsync, always, --maxmemory-policy, noeviction]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 3s
+      retries: 30
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    volumes: [qdrant-data:/qdrant/storage]
+  tests:
+    build:
+      context: ../..
+      dockerfile: infrastructure/mvp_validation/Dockerfile
+    image: rag-mvp-validation-tests:20261017
+    working_dir: /app
+    environment:
+      PYTHON_DOTENV_DISABLED: '1'
+      NON_RAG_MARIADB_CONFIG: /state/mariadb.json
+      NON_RAG_MARIADB_CONFIRM: synthetic-only
+      NON_RAG_MARIADB_REQUIRED: '1'
+      RAVEN_REQUIRE_NODE_TESTS: '1'
+      COVERAGE_FILE: /reports/.coverage
+    volumes:
+      - ../..:/app:ro
+      - test-state:/state
+      - ../../output/mvp-validation:/reports
+    depends_on:
+      rag-nonrag-mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      qdrant:
+        condition: service_started
+    command: [python, -m, pytest, test, -q, '-o', 'cache_dir=/state/pytest-cache', '--junitxml=/reports/full-suite.xml', '--cov=scr', '--cov=infrastructure', '--cov=tools', '--cov-branch', '--cov-report=json:/reports/coverage.json', '--cov-report=term:skip-covered']
+volumes:
+  mariadb-data:
+  redis-data:
+  qdrant-data:
+  test-state:

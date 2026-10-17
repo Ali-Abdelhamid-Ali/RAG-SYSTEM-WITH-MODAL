@@ -49,6 +49,9 @@ langgraph-checkpoint==4.2.0
 # directly, but it was undeclared here and only arrived transitively.
 langgraph-checkpoint-mysql[pymysql]==3.0.0
 langchain-core==1.6.6
+# Match requirements-api.txt and the strict LangSmith live-verification SDK guard.
+# Avoid testing a newer transitive SDK than the actual API image ships.
+langsmith==0.14.4
 langchain-community>=0.3,<1
 langchain-text-splitters>=0.3,<2
 langchain-experimental==0.4.2

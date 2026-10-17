@@ -90,6 +90,10 @@ def test_composed_actor_resolver_bypasses_identity_cache():
 
 @pytest.mark.parametrize('mixed',[False,True])
 def test_verified_image_only_and_mixed_keep_cold_path_after_metadata_binding(monkeypatch,mixed):
+    # The schema-capable fake upstream is declared explicitly; readiness must
+    # still defer image bytes and every generation until cold startup completes.
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED','true')
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED','true')
     from hashlib import sha256
     from scr.integrations.raven_multimodal import NativeImageAttachmentReference
     from scr.integrations.vision_context_policy import isolated_medmo_vision_context_policy

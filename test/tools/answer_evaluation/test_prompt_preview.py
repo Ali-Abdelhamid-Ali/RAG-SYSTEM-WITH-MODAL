@@ -49,7 +49,7 @@ def test_every_fixture_prompt_fits_the_serving_floor_and_shows_every_label() -> 
     code, output = _preview()
     assert code == EXIT_OK
     lines = output.splitlines()
-    assert lines[0].startswith("prompt_version=raven-native-library-answer-v8 contract_sha256=d390ef227a8bec73b782066c3fabd46b00425bf304ce7651066472bd9b8f6ac5")
+    assert lines[0].startswith("prompt_version=raven-native-library-answer-v8 contract_sha256=8bdd59a5fc3990781f331303fd41fd7a28d763466d59b0a75e0608bb9d18ae59")
     rows = [line for line in lines if line.startswith("f2-")]
     assert len(rows) == len(load_fixture(DEFAULT_FIXTURE).questions) == 6
     for row in rows:
@@ -77,7 +77,12 @@ def test_show_prints_the_messages_and_image_selects_the_image_instructions() -> 
     assert code == EXIT_OK
     assert "image=true" in output
     assert "----- system -----" in output and "----- user -----" in output
-    assert "describe only what the image shows" in output
+    assert "prompt_version=raven-native-image-educational-mixed-v1" in output
+    assert "preview_profile=rc2-image-educational-source-v1" in output
+    assert "Provide an educational image interpretation and possible diagnosis" in output
+    assert "Educational interpretation of the image" in output
+    assert "What the selected material supports" in output
+    assert "describe only what the image shows" not in output
     assert "How is diabetic retinopathy graded?" in output
 
 

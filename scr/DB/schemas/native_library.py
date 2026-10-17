@@ -44,7 +44,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
-    "raven-native-image-observation-v1",
+    "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-mixed-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
 # instructions tell the model to answer from general knowledge without [S#].
@@ -54,6 +54,7 @@ _PROMPT_VERSIONS = frozenset({
 # before each excerpt) and how the citation rule is worded; every v5 rule
 # holds.  v5 and v6 stay here so rows stored before v7 keep validating.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
+    "raven-native-image-educational-mixed-v1",
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
 })
 _OUTSIDE_SOURCES_FALLBACK_STATUSES = frozenset({"none", "reranker_fallback", "rewrite_fallback", "no_context"})
@@ -74,6 +75,10 @@ OUTSIDE_SOURCES_DECLARATIONS: Mapping[str, str] = MappingProxyType({
         "Note: This answer is not from the selected sources; it comes from general medical knowledge. "
         "Check it against your course references."
     ),
+})
+IMAGE_EDUCATIONAL_DECLARATIONS: Mapping[str, str] = MappingProxyType({
+    "ar": "هذا تفسير تعليمي للصورة بالاستعانة بالمعرفة الطبية العامة، وليس اقتباسًا من المادة المختارة.",
+    "en": "This is an educational interpretation of the image using general medical knowledge, not a quotation from the selected material.",
 })
 OUTSIDE_SOURCES_SEPARATOR = "\n\n"
 # Invisible format characters a copied declaration may carry in front of it:
@@ -106,7 +111,7 @@ def strip_outside_sources_declarations(text: str) -> str:
     remainder = text
     while True:
         candidate = _lstrip_blank(remainder)
-        for declaration in OUTSIDE_SOURCES_DECLARATIONS.values():
+        for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
             if candidate.startswith(declaration):
                 remainder = _lstrip_blank(candidate[len(declaration):])
                 break
@@ -123,7 +128,7 @@ def outside_sources_declared(content: str) -> bool:
 
     if not isinstance(content, str):
         return False
-    for declaration in OUTSIDE_SOURCES_DECLARATIONS.values():
+    for declaration in (*OUTSIDE_SOURCES_DECLARATIONS.values(), *IMAGE_EDUCATIONAL_DECLARATIONS.values()):
         prefix = declaration + OUTSIDE_SOURCES_SEPARATOR
         if content.startswith(prefix):
             body = content[len(prefix):]

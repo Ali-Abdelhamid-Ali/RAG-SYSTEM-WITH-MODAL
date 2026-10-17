@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Build one production release bundle from one commit (M13 P2).
 #
-#   tools/production/build_release.sh <commit> [--repo DIR] [--out DIR] [--platform linux/amd64]
+#   tools/production/build_release.sh <commit> [--repo DIR] [--out DIR] [--platform linux/amd64] [--release-version mvp-0.0.1-rc2] [--builder NAME]
 #
 # Runs on a build machine with Docker (>= 28, for `docker save --platform`),
-# buildx, git, make and python3 -- never on the university server.  It:
+# buildx, git, make and python3. The approved RC2 server build uses a dedicated
+# bounded docker-container builder passed explicitly with --builder. It:
 #
 #   1. exports <commit> with `git archive` into a fresh temporary directory, so
 #      nothing untracked or uncommitted can enter the release;
@@ -40,6 +41,8 @@ PYTHON=${PYTHON:-python3}
 MAKE=${MAKE:-make}
 
 platform=linux/amd64
+release_version=
+builder=
 repo=
 out_root=
 commit_arg=
@@ -56,6 +59,8 @@ while [ $# -gt 0 ]; do
     --repo) [ $# -ge 2 ] || die "--repo needs a directory"; repo=$2; shift 2 ;;
     --out) [ $# -ge 2 ] || die "--out needs a directory"; out_root=$2; shift 2 ;;
     --platform) [ $# -ge 2 ] || die "--platform needs a value"; platform=$2; shift 2 ;;
+    --release-version) [ $# -ge 2 ] || die "--release-version needs a value"; [ -n "$2" ] || die "--release-version cannot be empty"; release_version=$2; shift 2 ;;
+    --builder) [ $# -ge 2 ] || die "--builder needs a name"; [ -n "$2" ] || die "--builder cannot be empty"; builder=$2; shift 2 ;;
     -h | --help) usage; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$commit_arg" ] || die "exactly one commit"; commit_arg=$1; shift ;;
@@ -66,6 +71,13 @@ case "$platform" in
   linux/amd64 | linux/arm64) ;;
   *) die "unsupported platform $platform (linux/amd64 or linux/arm64)" ;;
 esac
+
+if [ -n "$release_version" ]; then
+  [[ "$release_version" =~ ^mvp-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?$ ]] || die "malformed --release-version"
+fi
+if [ -n "$builder" ]; then
+  [[ "$builder" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$ ]] || die "malformed --builder name"
+fi
 
 if [ -z "$repo" ]; then
   repo=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -136,18 +148,32 @@ stamp=$(TZ=UTC git -C "$repo" show -s --format=%cd --date=format-local:%Y.%m.%d 
 short=${commit:0:12}
 app_ref="rag-assistant-app:$stamp-$short"
 gateway_ref="rag-assistant-gateway:$stamp-$short"
+if [ -n "$release_version" ]; then
+  app_ref="rag-assistant-app:$release_version-$short-${platform#linux/}"
+  gateway_ref="rag-assistant-gateway:$release_version-$short-${platform#linux/}"
+  # Immutable release tags may never be overwritten, even on a repeat build.
+  for ref in "$app_ref" "$gateway_ref"; do
+    if "$DOCKER" image inspect "$ref" >/dev/null 2>&1; then
+      die "$ref already exists; a versioned image tag is never overwritten"
+    fi
+  done
+fi
+build_command=("$DOCKER" build)
+if [ -n "$builder" ]; then
+  build_command=("$DOCKER" buildx build --builder "$builder" --load)
+fi
 created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 # --- 2. our two images ------------------------------------------------------
 # The archive saves one platform. Omit attestation indices so local tags keep
 # that platform identity and pass the installer's strict no-retag check.
 log "building $app_ref for $platform"
-"$DOCKER" build --platform "$platform" --provenance=false --sbom=false \
+"${build_command[@]}" --platform "$platform" --provenance=false --sbom=false \
   --label "org.opencontainers.image.revision=$commit" \
   --file "$src/infrastructure/raven_isolated/api.Dockerfile" \
   --tag "$app_ref" "$src"
 log "building $gateway_ref for $platform"
-"$DOCKER" build --platform "$platform" --provenance=false --sbom=false \
+"${build_command[@]}" --platform "$platform" --provenance=false --sbom=false \
   --label "org.opencontainers.image.revision=$commit" \
   --file "$src/scr/gpu_modal/gateway/Dockerfile" \
   --tag "$gateway_ref" "$src"
@@ -439,6 +465,8 @@ manifest = {
     "images": images,
     "files": files,
 }
+if env.get("RELEASE_VERSION"):
+    manifest["release_version"] = env["RELEASE_VERSION"]
 with open(os.path.join(bundle, "release-manifest.json"), "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2, sort_keys=True)
     handle.write("\n")
@@ -448,7 +476,7 @@ with open(os.path.join(bundle, "SHA256SUMS"), "w", encoding="utf-8") as handle:
         handle.write(f"{sha256_file(os.path.join(bundle, path))}  {path}\n")
 PY
 RELEASE_BUNDLE="$partial" RELEASE_SOURCE="$src" RELEASE_DOCKER="$DOCKER" \
-  RELEASE_PLATFORM="$platform" RELEASE_VENDOR="$vendor" RELEASE_COMMIT="$commit" \
+  RELEASE_VERSION="$release_version" RELEASE_PLATFORM="$platform" RELEASE_VENDOR="$vendor" RELEASE_COMMIT="$commit" \
   RELEASE_STAMP="$stamp" RELEASE_CREATED_AT="$created_at" RELEASE_ALEMBIC_HEAD="$alembic_head" \
   RELEASE_APP_REF="$app_ref" RELEASE_APP_ID="$app_image_id" \
   RELEASE_GATEWAY_REF="$gateway_ref" RELEASE_GATEWAY_ID="$gateway_image_id" \

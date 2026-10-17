@@ -368,6 +368,45 @@ def parse_structured_answer(
     )
 
 
+IMAGE_EDUCATIONAL_HEADINGS = {
+    "ar": ("التفسير التعليمي للصورة", "ما تدعمه المادة المختارة"),
+    "en": ("Educational interpretation of the image", "What the selected material supports"),
+}
+
+
+def educational_image_material_section(answer: StructuredAnswer, *, language: str, has_sources: bool) -> str:
+    """Validate the image policy without repairing provider text.
+
+    Image interpretation has no PDF labels; only the material section can
+    carry sent, declared and actually used citations. Legacy v2 is unaffected.
+    """
+    headings = IMAGE_EDUCATIONAL_HEADINGS["ar" if language == "ar" else "en"]
+    all_headings = tuple(h for pair in IMAGE_EDUCATIONAL_HEADINGS.values() for h in pair)
+    if answer.kind != "answer":
+        if answer.citation_labels or answer.inline_citation_labels or re.search(r"\bS[0-9]+\b", answer.text):
+            raise AnswerContractError("educational image interpretation cannot cite material")
+        if any(h in answer.text for h in all_headings):
+            raise AnswerContractError("uncited educational image answer has invalid sections")
+        return ""
+    if not has_sources:
+        raise AnswerContractError("educational image answer has no material")
+    image_heading, material_heading = headings
+    # Exact standalone headings deliberately avoid permissive Markdown repair.
+    lines = answer.text.splitlines()
+    if not lines or lines[0] != image_heading or lines.count(image_heading) != 1 or lines.count(material_heading) != 1:
+        raise AnswerContractError("educational image sections are invalid")
+    if any(answer.text.count(h) != (1 if h in headings else 0) for h in all_headings):
+        raise AnswerContractError("educational image sections are duplicated or mixed-language")
+    boundary = lines.index(material_heading)
+    image_text = "\n".join(lines[1:boundary])
+    material_text = "\n".join(lines[boundary + 1:])
+    if not image_text.strip() or not material_text.strip() or re.search(r"\bS[0-9]+\b", image_text):
+        raise AnswerContractError("educational image section contains source labels or is empty")
+    if set(answer.citation_labels) != set(answer.inline_citation_labels):
+        raise AnswerContractError("educational material citation is unused")
+    return material_text
+
+
 def _grouped_inline_labels(body: str, *, declared: Sequence[str]) -> tuple[str, ...]:
     """Expand one grouped marker body, failing on any invalid or undeclared label.
 

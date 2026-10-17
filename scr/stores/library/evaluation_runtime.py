@@ -9,6 +9,7 @@ import asyncio
 from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from time import perf_counter
 from typing import Callable, Mapping, Protocol
@@ -43,7 +44,8 @@ from .retrieval_context import (
     build_source_grounded_prompt, ConservativeUtf8TokenCounter,
     MAX_PROMPT_TOTAL_TOKENS,
 )
-from .answer_contract import AnswerContractError, parse_structured_answer
+from .literal_grounding import validate_cited_literals
+from .answer_contract import AnswerContractError, parse_structured_answer, educational_image_material_section
 
 
 #: The sweep width every isolated evaluation query asks for.  Offline
@@ -386,7 +388,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
         from scr.integrations.raven_job_service import (
             _structured_answer_profile_enabled, _structured_answer_response_format,
             _structured_answer_instruction, _native_library_additional_instruction,
-            _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION, _validate_native_image_prompt_budget,
+            _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION, _validate_native_image_prompt_budget,
         )
         structured_enabled = _structured_answer_profile_enabled()
         additional_instruction = _native_library_additional_instruction(
@@ -434,23 +436,24 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 terminal_text=terminal_text,
             )
         if prepared.prompt is None:
-            # Keep the exact native worker policy: an image without selected
-            # text may generate visible observations only, never medical
-            # interpretation or textual citations.
+            # Match the new native educational policy without changing old artifacts.
             messages = [
                 ChatMessage(
                     role="system",
-                    content=_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION + (
-                        "\n\n" + _structured_answer_instruction(allow_visual_observation=True) if structured_enabled else ""
+                    content=_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + (
+                        "\n\n" + _structured_answer_instruction(has_image=True) if structured_enabled else ""
                     ),
                 ),
                 ChatMessage(role="user", content=case.prompt, image=selected_image),
             ]
-            generation_prompt_version = "raven-native-image-observation-v1"
+            generation_prompt_version = "raven-native-image-educational-v1"
         else:
             messages = [ChatMessage(role=role, content=content) for role, content in prepared.prompt.messages]
             generation_prompt_version = self._prompt_version
+        if selected_image is not None and not structured_enabled:
+            raise EvaluationContractError("educational image structured-output capability is unavailable")
         if selected_image is not None and prepared.prompt is not None:
+            generation_prompt_version = "raven-native-image-educational-mixed-v1"
             if not messages or messages[-1].role != "user":
                 raise EvaluationContractError("evaluation image prompt boundary is invalid")
             last = messages[-1]
@@ -465,7 +468,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
         answer_limit = self._chat._settings.max_new_tokens
         if structured_enabled:
             generation_arguments["response_format"] = _structured_answer_response_format(
-                allow_visual_observation=selected_image is not None and prepared.prompt is None)
+                allow_visual_observation=False)
         if selected_image is not None:
             _validate_native_image_prompt_budget(messages, serving_context_tokens=context_limit,
                 answer_tokens=answer_limit, token_counter=counter)
@@ -489,7 +492,17 @@ class IsolatedNativeLibraryEvaluationRuntime:
             try:
                 parsed = parse_structured_answer(answer.text,
                     sent_source_labels=tuple(source.label for source in (() if prepared.prompt is None else prepared.prompt.sources)),
-                    allow_visual_observation=selected_image is not None and prepared.prompt is None)
+                    allow_visual_observation=False)
+                if selected_image is not None:
+                    material = educational_image_material_section(parsed,
+                        language="ar" if re.search(r"[\u0600-\u06ff]", case.prompt) else "en",
+                        has_sources=prepared.prompt is not None)
+                    if material:
+                        grounding = validate_cited_literals(material, {
+                            source.label: source.text for source in prepared.prompt.sources
+                        })
+                        if not grounding.supported:
+                            failure_code = grounding.reason
                 structured_kind = parsed.kind
                 answer = replace(answer, text=parsed.text)
             except AnswerContractError:

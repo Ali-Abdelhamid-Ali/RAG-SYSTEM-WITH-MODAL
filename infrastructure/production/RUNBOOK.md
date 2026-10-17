@@ -1399,3 +1399,42 @@ indexing والمصدر والاختبارات وpackaging والأثر التش
 `infrastructure/frappe_raven_chat_bridge/SOURCE_PARITY.json` pins the complete external bridge source at `c21c10cc068f20045a89b3d062f694b4b4997525`. This directory is an exact release mirror, not a supported older implementation. Root package links, nested package, public JS/CSS, source tests and SDK 0.1.2 must pass parity/packaging tests before source upload. The generic app version `0.1.0` alone is insufficient to identify these bytes. Runtime source overlays may contain fewer distribution files and do not replace this release gate.
 
 A refresh changes source only. It does not authorize Press installation, migration, configuration, image build or activation. Existing University apps/permissions remain outside this source change. The staged WSGI guard exclusion in isolated bootstrap is preserved deliberately; parity does not enable a new ingress path.
+
+
+### إصدار `mvp-0.0.1-rc2` وبناء محدود الموارد
+
+مصدر backend هو Git commit المراجع من branch `mvp-0.0.1` (الأساس
+`8f782f5` مع إصلاحات الإصدار). مصدر Press app هو المستودع الشخصي
+`Ali-Abdelhamid-Ali/raven_chat_bridge`، branch `mvp-0.0.1`، مع pin إلى
+commit bridge الجديد المراجع (الأساس الحالي `ebf7743`). يجب أن يجلب Press
+هذا المستودع؛ النسخة المضمّنة في monorepo مرآة وليست مصدر نشر Press.
+
+ينفّذ root فقط بناء AMD64 على `72.60.94.29`. يُنشئ root builder مستقلًا
+من نوع `docker-container` مع حد أولي 2 CPU و4 GiB؛ لا يغيّر default builder.
+يُمرّر اسمه صراحةً:
+
+```bash
+tools/production/build_release.sh "$MVP_SHA" --platform linux/amd64 \
+  --release-version mvp-0.0.1-rc2 --builder rc2-bounded
+```
+
+البناء متسلسل app ثم gateway باستخدام `buildx build --load`، دون
+attestations ودون push إلى registry. أسماء الصور immutable هي
+`rag-assistant-app:mvp-0.0.1-rc2-<sha12>-amd64` وgateway بالمثل؛ يرفض
+builder إعادة استخدام tag موجود. تُسجّل manifest النسخة المنطقية وcommit
+الكامل وplatform وdigests؛ يظل installer متوافقًا مع manifest القديمة
+دون `release_version`. لا يُستبدل tag موجود بمحتوى مختلف عند التثبيت.
+
+يلزم `source-staging/<MVP-sha>/` منفصل يحوي Git bundle وobjects اللازمة
+لـ`git archive`؛ archive يأخذ المصدر الملتزم فقط. تبقى الإصدارات الفيزيائية
+في `releases/<fullsha>` مع `current`، وتبقى config وsecrets وbackups وops
+خارجها. لا تدخل secrets في bundle. عند الرجوع إلى إصدار c5 القديم تُستخدم
+أدوات ذلك الإصدار القديمة؛ G2 المثبّت على c5/6e8 لا يثبت صلاحية bridge الجديد.
+
+قبل migration إلى feedback head 21، خذ backup متسقًا من قاعدة بياناتنا
+وQdrant واختبر restore في العزل؛ لا automatic downgrade. اختبارات LMS
+المتغيرة تحتاج clone كاملًا من University داخل Press site معزول للمرشح،
+دون تعديل تطبيقات University الموجودة ودون تثبيت Insights. يُحظر أي SQL
+على University حتى SELECT أو ping، وأي قراءة لـsite_config أو
+common_site_config أو show-config. لا image prune؛ احتفظ بالإصدار العامل
+وإصدار rollback واحد على الأقل.

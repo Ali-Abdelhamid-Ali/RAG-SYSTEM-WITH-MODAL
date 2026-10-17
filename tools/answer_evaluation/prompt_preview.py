@@ -204,7 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-answer-tokens", type=int, default=DEFAULT_MAX_ANSWER_TOKENS)
     parser.add_argument(
         "--image", action="store_true",
-        help="render the verified-image source prompt (no image instruction or image tokens are reserved)",
+        help="render the RC2 educational-image source prompt (worker schema/header and image tokens are excluded)",
     )
     parser.add_argument("--show", metavar="ID", default=None, help="also print this question's rendered messages")
     return parser
@@ -218,7 +218,9 @@ def run(argv: Sequence[str] | None, out: TextIO) -> int:
         print(f"REFUSED {error if isinstance(error, FixtureRefused) else 'fixture_unreadable'}", file=out)
         return EXIT_REFUSED
     evidence = source_grounded_prompt_contract_evidence()
-    print(f"prompt_version={evidence['prompt_version']} contract_sha256={evidence['prompt_contract_sha256']}", file=out)
+    version = "raven-native-image-educational-mixed-v1" if args.image else evidence['prompt_version']
+    profile = "rc2-image-educational-source-v1" if args.image else "source-v8"
+    print(f"prompt_version={version} contract_sha256={evidence['prompt_contract_sha256']} preview_profile={profile}", file=out)
     print(f"fixture={fixture.id} questions={len(fixture.questions)} max_total_tokens={args.max_total_tokens}"
           f" max_answer_tokens={args.max_answer_tokens} image={str(args.image).lower()}"
           " scope=source_prompt_only headroom=upper_bound", file=out)

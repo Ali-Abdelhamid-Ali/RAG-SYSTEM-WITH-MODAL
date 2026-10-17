@@ -2893,27 +2893,23 @@ def _encode_untrusted(text: str) -> str:
 
 
 def _instructions(language: str, *, has_image: bool = False) -> str:
-    """Return v8 source-answer instructions with conservative document-value grounding.
+    """Keep text v8 unchanged; add a separate educational image policy.
 
-    v7 (M13 F2) puts the citation rule first and short, points at the label
-    line each source opens with, and shows one format-only example whose
-    content (X, Y, Z) cannot be copied as a medical fact.  A text question the
-    excerpts do not support is still answered briefly from general medical
-    knowledge (M5.3, decision ق-ت).  With a verified image attached, the same
-    condition allows only visible observations: an image with no supporting
-    excerpt must never be interpreted or diagnosed from general knowledge,
-    exactly like the image path with no excerpt at all
-    (``_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION`` in the worker).
+    Image instructions are budgeted by the same real prompt tokenizer as the
+    complete message envelope, without assuming they are shorter than text.
     """
     if has_image:
-        # No longer than the text-only sentence, so an image question keeps
-        # the same source budget at the 4 096-token serving floor.
         unsupported_ar = (
-            "إذا لم تدعم النصوص الإجابة، فصِف فقط ما يظهر في الصورة دون [S#] أو تنبيه عن المصادر أو تفسير طبي أو تشخيص."
+            "قدّم تفسيرًا تعليميًا للصورة وتشخيصًا محتملًا مع الأساس المرئي وعدم اليقين. "
+            "إذا لم تدعم المادة الإجابة فلا تستشهد بها. إذا تعذّر تفسير الصورة فاطلب صورة أوضح ولا تخترع تشخيصًا. "
+            "عند استخدام المادة اجعل القسمين بعنوانين منفصلين حرفيًا: التفسير التعليمي للصورة ثم ما تدعمه المادة المختارة. "
+            "لا تضع أي علامات مصادر في قسم الصورة؛ ضع الاستشهادات المستخدمة فقط في قسم المادة."
         )
         unsupported_en = (
-            "If excerpts do not support an answer, describe only what the image shows: no [S#], source notice, "
-            "interpretation or diagnosis."
+            "Provide an educational image interpretation and possible diagnosis with visible basis and uncertainty. "
+            "If material is unsupportive do not cite it. If the image is unusable ask for a clearer image; invent no diagnosis. "
+            "When using material use exactly two standalone headings: Educational interpretation of the image, "
+            "then What the selected material supports. No source labels in the image section; cite only used material."
         )
     else:
         unsupported_ar = (

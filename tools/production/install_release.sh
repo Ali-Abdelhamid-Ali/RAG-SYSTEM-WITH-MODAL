@@ -91,7 +91,9 @@ if [ -f "$source_dir/images.tar" ]; then
     *[!0-9a-f]*) die "--expect-sums-sha256 must be 64 lowercase hex digits" ;;
   esac
   [ ${#expect_sums} -eq 64 ] || die "--expect-sums-sha256 must be 64 lowercase hex digits"
-  [ -f "$source_dir/SHA256SUMS" ] && [ ! -L "$source_dir/SHA256SUMS" ] || die "$source_dir has no SHA256SUMS"
+  if ! { [ -f "$source_dir/SHA256SUMS" ] && [ ! -L "$source_dir/SHA256SUMS" ]; }; then
+    die "$source_dir has no SHA256SUMS"
+  fi
   actual_sums=$("$PYTHON" -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
     "$source_dir/SHA256SUMS") || die "could not read SHA256SUMS"
   [ "$actual_sums" = "$expect_sums" ] ||
@@ -158,6 +160,13 @@ if manifest.get("schema") != "rag-assistant-release/1":
 commit = manifest.get("commit", "")
 if not re.fullmatch(r"[0-9a-f]{40}", commit):
     fail("manifest commit is not a 40-hex commit id")
+platform = manifest.get("platform", "")
+if platform not in ("linux/amd64", "linux/arm64"):
+    fail("manifest platform is unsupported")
+version = manifest.get("release_version")
+if version is not None and (not isinstance(version, str) or not re.fullmatch(
+        r"mvp-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[1-9][0-9]*)?", version)):
+    fail("manifest release_version is malformed")
 expected_name = ("release-" if mode == "bundle" else "") + commit
 if os.path.basename(directory) != expected_name:
     fail(f"directory name is not {expected_name}")
@@ -185,8 +194,12 @@ for image in manifest["images"]:
     seen_ref.add(ref)
     role = image["role"]
     if role in ("app", "gateway"):
-        if not ref.startswith("rag-assistant-" + role + ":"):
-            fail(f"the {role} image is not a rag-assistant-{role} tag: {ref}")
+        if version is not None:
+            expected = f"rag-assistant-{role}:{version}-{commit[:12]}-{platform.split(chr(47))[1]}"
+            if ref != expected:
+                fail(f"the {role} image tag disagrees with version, commit or platform: {ref}")
+        elif not re.fullmatch(r"rag-assistant-" + role + r":[0-9]{4}\.[0-9]{2}\.[0-9]{2}-" + commit[:12], ref):
+            fail(f"the {role} image is not a legacy release tag: {ref}")
         continue
     # A third-party image is the local alias of the reviewed digest pin that
     # the compose.yml of this release carries as the default of its variable.
@@ -238,7 +251,9 @@ while IFS="$tab" read -r kind a b c d e; do
 done <<EOF
 $verified
 EOF
-[ -n "$commit" ] && [ -n "$alembic_head" ] && [ -n "$app_ref" ] || die "could not read the manifest"
+if ! { [ -n "$commit" ] && [ -n "$alembic_head" ] && [ -n "$app_ref" ]; }; then
+  die "could not read the manifest"
+fi
 
 release="$root/releases/$commit"
 
@@ -269,6 +284,8 @@ archive_tags_are_the_manifest() {
 import json, sys, tarfile
 
 archive, expected = sys.argv[1], {ref for ref in sys.argv[2].split("\n") if ref}
+with open(sys.argv[3], encoding="utf-8") as handle:
+    platform = json.load(handle)["platform"]
 def fail(message):
     sys.exit("install_release: refused: " + message)
 def normalise(tag):
@@ -296,7 +313,15 @@ except (OSError, tarfile.TarError, ValueError, AttributeError, TypeError) as err
 if tags != expected:
     fail("images.tar tags are not the manifest images; extra: %s; missing: %s"
          % (sorted(tags - expected), sorted(expected - tags)))
-' "$source_dir/images.tar" "$refs"
+try:
+    with tarfile.open(archive) as tar:
+        for entry in json.load(tar.extractfile("manifest.json")):
+            config = json.load(tar.extractfile(entry["Config"]))
+            if config.get("os", "") + "/" + config.get("architecture", "") != platform:
+                fail("images.tar contains an image for a different platform")
+except (OSError, tarfile.TarError, ValueError, KeyError, TypeError) as error:
+    fail(f"images.tar platform cannot be verified: {type(error).__name__}")
+' "$source_dir/images.tar" "$refs" "$source_dir/release-manifest.json"
 }
 
 no_tag_names_another_image() {
@@ -404,7 +429,9 @@ if [ "$activate" -ne 1 ]; then
 fi
 
 # Public tokenizer verification runs without DB credentials or networking, before activation.
-[ -n "$semantic_tokenizer" ] && [[ "$semantic_tokenizer" = /* ]] && [ -f "$semantic_tokenizer" ] && [ ! -L "$semantic_tokenizer" ] || die "activation requires --semantic-tokenizer with the configured absolute public file"
+if ! { [ -n "$semantic_tokenizer" ] && [[ "$semantic_tokenizer" = /* ]] && [ -f "$semantic_tokenizer" ] && [ ! -L "$semantic_tokenizer" ]; }; then
+  die "activation requires --semantic-tokenizer with the configured absolute public file"
+fi
 # Bind CLI artifact to the release's effective Compose mount, not a different valid file.
 # Full resolved config travels through stdin only; no env/config JSON reaches logs.
 "$DOCKER" compose --env-file "$root/config/.env.production" \

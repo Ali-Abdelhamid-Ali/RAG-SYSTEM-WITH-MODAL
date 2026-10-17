@@ -2365,87 +2365,42 @@ def test_native_answer_decision_for_outside_sources() -> None:
     assert no_context.query_status == "rewrite_fallback"
 
 
+@pytest.mark.parametrize("mode", ("image", "sourced_image"))
 @pytest.mark.parametrize("structured", (False, True))
-def test_no_context_with_a_verified_image_keeps_the_visual_observation_path(monkeypatch, structured) -> None:
-    """Image, no excerpt: the image-observation contract, never the general prompt or the declaration.
-
-    The context deliberately carries a general prompt too, so the branch order
-    in the worker (image first) is what is proved here.
-    """
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
-
-    observation = "A circular bright area is visible."
-    raw = (
-        '{"kind":"visual_observation","text":"' + observation + '","citations":[]}' if structured else observation
-    )
-    run = _run_m53_library_answer(monkeypatch, raw=raw, mode="image", structured=structured)
-
+def test_educational_image_requires_structured_and_persists_honest_evidence(monkeypatch, mode, structured):
+    from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
+    text = "The red circular region may be a marker; the visible red boundary is the basis, but diagnosis is uncertain."
+    import json
+    run = _run_m53_library_answer(monkeypatch,
+        raw=json.dumps({"kind": "insufficient_sources", "text": text, "citations": []}),
+        mode=mode, structured=structured)
+    if not structured:
+        assert not run.generated and not run.persisted
+        assert run.calls[-1][0] == "fail_pre_dispatch"
+        return
     assert len(run.generated) == 1
     generation = run.generated[0]
-    assert generation["invocation"].prompt_version == "raven-native-image-observation-v1"
-    system = generation["messages"][0].content
-    assert "general-knowledge" not in system and "general medical knowledge" not in system
+    version = "raven-native-image-educational-v1" if mode == "image" else "raven-native-image-educational-mixed-v1"
+    assert generation["invocation"].prompt_version == version
+    assert generation["response_format"]["json_schema"]["name"] == "raven_library_answer_v1"
     assert generation["messages"][-1].image is not None
-    [(method, payload)] = run.persisted
-    assert method == "persist_native_answer_if_fenced"
-    assert payload["content"] == observation
-    assert not any(declaration in payload["content"] for declaration in OUTSIDE_SOURCES_DECLARATIONS.values())
-    decision = payload["answer_decision"]
-    assert (decision.outcome, decision.source_count, decision.prompt_version) == (
-        "model", 0, "raven-native-image-observation-v1",
-    )
-    assert decision.observation_kind == ("visual_observation" if structured else None)
-    assert run.recorded == []
-
-
-@pytest.mark.parametrize("structured", (False, True))
-def test_an_image_with_sources_never_sends_the_general_knowledge_rule(monkeypatch, structured) -> None:
-    """Image plus sources that do not support an answer: visible observations only.
-
-    The same limit as an image with no source (``_NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION``):
-    the v5 general-knowledge rule must not reach the model next to a verified
-    image, in the prompt text or in the structured contract.  Mutation-checked:
-    building the structured header without ``has_image`` fails the structured
-    case, and building the prompt without the image flag fails both.
-    """
-    import json
-
-    from scr.stores.library.retrieval_context import OUTSIDE_SOURCES_DECLARATIONS
-
-    observation = "A bright round area is visible."
-    raw = (
-        '{"kind":"insufficient_sources","text":' + json.dumps(observation) + ',"citations":[]}'
-        if structured else observation
-    )
-    run = _run_m53_library_answer(monkeypatch, raw=raw, mode="sourced_image", structured=structured)
-
-    [generation] = run.generated
-    messages = generation["messages"]
-    system = messages[0].content
-    assert messages[0].role == "system"
-    assert "general-knowledge" not in system and "general medical knowledge" not in system
-    assert "describe only what the image shows" in system
-    if structured:
-        assert "describe only the visible image: no interpretation or diagnosis" in system
-    assert messages[-1].role == "user" and messages[-1].image is not None
-    assert sum(message.image is not None for message in messages) == 1
-    # The M5.3 rule itself is unchanged: no displayed citation is declared.
     [(_method, payload)] = run.persisted
-    assert payload["content"] == OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + observation
-    assert payload["answer_decision"].outcome == "outside_sources"
+    assert payload["content"] == IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\n" + text
+    decision = payload["answer_decision"]
+    assert decision.prompt_version == version and decision.observation_kind is None
+    assert decision.outcome == ("model" if mode == "image" else "outside_sources")
+    assert decision.valid_citation_count == 0
+    if mode == "sourced_image":
+        assert run.recorded[0]["cited_labels"] == ()
 
 
-def test_the_image_structured_contract_carries_no_general_knowledge_rule() -> None:
+def test_educational_image_contract_keeps_diagnosis_and_source_basis_separate():
     import scr.integrations.raven_job_service as jobs
-
-    with_image = jobs._native_library_additional_instruction(structured=True, has_image=True)
-    without_image = jobs._native_library_additional_instruction(structured=True, has_image=False)
-    assert "general-knowledge" not in with_image and "general knowledge" not in with_image
-    assert "no interpretation or diagnosis" in with_image
-    assert "general-knowledge answer" in without_image
-    # Never longer than the text rule, so the reviewed memory byte budget,
-    # sized by the largest header, does not shrink.
-    assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())
+    instruction = jobs._native_library_additional_instruction(structured=True, has_image=True)
+    assert "possible diagnosis" in instruction and "uncertainty" in instruction
+    assert "Only material section can cite" in instruction
+    # Actual rendered/tokenized budget checks replace the old byte-length assumption.
+    assert len(instruction.encode("utf-8")) < 4000
 
 
 def test_a_copied_declaration_behind_an_unknown_marker_fails_as_empty_citation_output(monkeypatch) -> None:
@@ -3021,7 +2976,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
         def prepare(self, **_kwargs):
             self.calls.append(_kwargs)
             from dataclasses import replace
-            budgeted_prompt = replace(prompt, messages=(("system", prompt.messages[0][1] + "\n" + _kwargs["additional_system_instruction"]), *prompt.messages[1:]))
+            budgeted_prompt = replace(prompt, messages=(("system", prompt.messages[0][1] + "\n" + (_kwargs["additional_system_instruction"] or "")), *prompt.messages[1:]))
             return PreparedNativeLibraryContext(
                 RetrievalDecision(LibrarySelection(library_source.course_ref), (library_source,), "not_configured", False),
                 budgeted_prompt, None, "retina",
@@ -3065,7 +3020,7 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     )
     verified_image = VerifiedNativeImageAttachment(reference=image_reference, content=b"png")
     selection=NativeLibrarySelection.from_values(
-        course_ref=library_source.course_ref, chapter_refs=["chapter:verified"], images=(image_reference,)
+        course_ref=library_source.course_ref, chapter_refs=["chapter:verified"]
     )
     job=SimpleNamespace(id=uuid4(), chat_id=None, kind="answer", question=source.content, question_digest=source.question_digest, question_message_id=source.message_id, owner_user_id=source.owner_user_id, site=source.site, channel_id=source.conversation_channel_id, source_revision=1, lease_fence=1, rag_library_selection_json=selection.canonical_json, rag_library_selection_digest=selection.digest, rag_library_selection_version=1)
 
@@ -3073,14 +3028,8 @@ def test_native_library_prompt_persists_only_valid_final_citations_and_records_s
     assert [(item.role, item.content) for item in generated_messages[1:]] == list(prompt.messages[1:])
     assert generated_messages[-1].content.count(source.content) == 1
     assert "response_format" not in generated_arguments[0]
-    assert generated_messages[-1].image is verified_image
-    assert "visible observations separate" in generated_messages[0].content
-    assert generated_invocations[0].input_attachment is not None
-    assert (
-        generated_invocations[0].input_attachment.content_type,
-        generated_invocations[0].input_attachment.name,
-        generated_invocations[0].input_attachment.byte_count,
-    ) == ("image/png", "verified-native-image", 3)
+    assert generated_messages[-1].image is None
+    assert generated_invocations[0].input_attachment is None
     assert _split_cited_sources(persisted[0]["content"]) == _expected_human_split(("The retina detects light [S1] ", ("S1",)), page_overrides={"S1": 3})
     assert persisted[0]["answer_reason"] == "model"
     decision = persisted[0]["answer_decision"]
@@ -3659,7 +3608,7 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
 
     async def fake_generate(_llm, **kwargs):
         generated.append(kwargs)
-        return ModelAnswer(text='{"kind":"visual_observation","text":"A circular bright area is visible.","citations":[]}')
+        return ModelAnswer(text='{"kind":"insufficient_sources","text":"A circular bright area is visible.","citations":[]}')
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
     native_memory = None
@@ -3726,19 +3675,20 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
         assert budgeted[0][-1].content == source.content
         return
     assert generated[0]["response_format"]["type"] == "json_schema"
-    assert generated[0]["response_format"]["json_schema"]["name"] == "raven_library_answer_v2"
-    assert "visual_observation" in generated[0]["response_format"]["json_schema"]["schema"]["properties"]["kind"]["enum"]
+    assert generated[0]["response_format"]["json_schema"]["name"] == "raven_library_answer_v1"
+    assert "visual_observation" not in generated[0]["response_format"]["json_schema"]["schema"]["properties"]["kind"]["enum"]
     assert "Return exactly one JSON object" in generated[0]["messages"][0].content
-    assert "visual_observation" in generated[0]["messages"][0].content
+    assert "possible diagnosis" in generated[0]["messages"][0].content
     assert generated[0]["messages"][-1].image is verified_image
     # M5.3: the general-knowledge rule belongs to the textual library
     # contract only; an image without sources stays a visual observation.
     assert "general-knowledge" not in generated[0]["messages"][0].content
     assert "general-knowledge" not in jobs._structured_answer_instruction(allow_visual_observation=True)
     assert "JSON object" in Context.calls[0]["additional_system_instruction"]
-    assert persisted[0]["content"] == "A circular bright area is visible."
+    from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
+    assert persisted[0]["content"] == IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\nA circular bright area is visible."
     assert persisted[0]["answer_decision"].valid_citation_count == 0
-    assert persisted[0]["answer_decision"].observation_kind == "visual_observation"
+    assert persisted[0]["answer_decision"].observation_kind is None
     assert persisted[0]["answer_decision"].citation_status == "not_applicable"
 
     messages = generated[0]["messages"]
@@ -6061,7 +6011,7 @@ def test_every_structured_contract_asks_for_the_inline_marker_it_displays() -> N
     visual_only = jobs._structured_answer_instruction(allow_visual_observation=True)
     assert rule not in visual_only
     assert re.search(r"\[S[0-9]", visual_only) is None
-    assert len(jobs._structured_answer_instruction(has_image=True)) <= len(jobs._structured_answer_instruction())
+    assert "Only material section can cite" in jobs._structured_answer_instruction(has_image=True)
 
 
 def test_structured_range_is_human_only_in_native_delivered_reply(monkeypatch):
@@ -6081,3 +6031,111 @@ def test_mixed_unknown_group_cannot_escape_next_to_valid_native_citation(monkeyp
     assert 'S999' not in content and '[S1]' not in content
     assert 'ص 2' in content
     assert recorded[0]['cited_labels']==('S1',)
+
+
+@pytest.mark.parametrize('language', ['en', 'ar'])
+def test_educational_mixed_image_grounding_checks_only_used_material(monkeypatch, language):
+    import json
+    from scr.stores.library.answer_contract import IMAGE_EDUCATIONAL_HEADINGS
+    from scr.DB.schemas.native_library import IMAGE_EDUCATIONAL_DECLARATIONS
+    image_h, material_h = IMAGE_EDUCATIONAL_HEADINGS[language]
+    # A number observed in an image is not a claimed PDF value.
+    image_text = 'A red circle contains 999; this may be a teaching marker, with uncertain meaning.'
+    material = 'The retina detects light [S1].'
+    text = image_h + '\n' + image_text + '\n\n' + material_h + '\n' + material
+    run = _run_m53_library_answer(monkeypatch, mode='sourced_image', structured=True,
+        question='فسّر الصورة' if language == 'ar' else 'Interpret the image',
+        source_text='The retina detects light.',
+        raw=json.dumps({'kind':'answer','text':text,'citations':['S1']}))
+    assert len(run.generated) == 1
+    [(_, payload)] = run.persisted
+    assert payload['content'].startswith(IMAGE_EDUCATIONAL_DECLARATIONS[language] + '\n\n' + text.split('[S1]')[0])
+    decision = payload['answer_decision']
+    assert (decision.outcome, decision.valid_citation_count, decision.source_count) == ('model', 1, 1)
+    assert decision.observation_kind is None
+    assert decision.prompt_version == 'raven-native-image-educational-mixed-v1'
+    assert run.recorded[0]['cited_labels'] == ('S1',)
+
+
+def test_educational_mixed_unsupported_pdf_value_keeps_image_and_removes_false_citation(monkeypatch):
+    import json
+    text = ('Educational interpretation of the image\nA red circle is visible; interpretation is uncertain.\n\n'
+            'What the selected material supports\nThe document prescribes 999 mg [S1].')
+    run = _run_m53_library_answer(monkeypatch, mode='sourced_image', structured=True,
+        source_text='The retina detects light.', raw=json.dumps({'kind':'answer','text':text,'citations':['S1']}))
+    assert len(run.generated) == 1
+    [(_, payload)] = run.persisted
+    assert 'A red circle is visible' in payload['content']
+    assert '999' not in payload['content'] and '[S1]' not in payload['content']
+    assert payload['answer_decision'].outcome == 'outside_sources'
+    assert payload['answer_decision'].valid_citation_count == 0
+    assert run.recorded[0]['cited_labels'] == ()
+
+
+@pytest.mark.parametrize('text,citations', [
+    ('A red circle is visible [S1].', ['S1']),
+    ('Educational interpretation of the image\nA circle [S1].\nWhat the selected material supports\nRetina detects light [S1].', ['S1']),
+    ('Educational interpretation of the image\nA circle.\nWhat the selected material supports\nRetina detects light.', ['S1']),
+    ('Educational interpretation of the image\nA circle.\nWhat the selected material supports\nRetina [S9].', ['S9']),
+    ('Educational interpretation of the image\nA circle.\nWhat the selected material supports\nRetina [S1].\nWhat the selected material supports', ['S1']),
+])
+def test_educational_mixed_bad_sections_and_false_labels_fail_terminally_once(monkeypatch, text, citations):
+    import json
+    run = _run_m53_library_answer(monkeypatch, mode='sourced_image', structured=True,
+        raw=json.dumps({'kind':'answer','text':text,'citations':citations}))
+    assert len(run.generated) == 1 and not run.persisted and not run.recorded
+    assert run.calls[-1][0] == 'fail_generation_terminal'
+    assert run.calls[-1][1]['failure_kind'] == 'invalid_structured_answer_output'
+
+
+@pytest.mark.parametrize('raw', [
+    '{"kind":"insufficient_sources","text":"A red circle is visible.","citations":[],"text":"Green"}',
+    '{"kind":"insufficient_sources","text":"A red circle [S1].","citations":[]}',
+    '{"kind":"insufficient_sources","text":"A red circle with S1.","citations":[]}',
+    'not JSON',
+])
+def test_educational_image_only_rejects_bad_json_and_pdf_labels_without_retry(monkeypatch, raw):
+    run = _run_m53_library_answer(monkeypatch, mode='image', structured=True, raw=raw)
+    assert len(run.generated) == 1 and not run.persisted
+    assert run.calls[-1][0] == 'fail_generation_terminal'
+
+
+def test_unusable_educational_image_can_request_clarification_without_diagnosis(monkeypatch):
+    import json
+    text = 'The image is too blurred to interpret; please provide a clearer image.'
+    run = _run_m53_library_answer(monkeypatch, mode='image', structured=True,
+        raw=json.dumps({'kind':'clarification','text':text,'citations':[]}))
+    assert len(run.generated) == 1
+    assert run.persisted[0][1]['content'].endswith(text)
+    assert run.persisted[0][1]['answer_decision'].observation_kind is None
+
+
+def test_educational_versions_and_historical_observation_survive_trace_redaction():
+    # This list is closed; new policy names need the same trace contract as history.
+    from scr import trace_redaction
+    for version in ('raven-native-image-observation-v1', 'raven-native-image-educational-v1',
+                    'raven-native-image-educational-mixed-v1'):
+        assert version in trace_redaction._PROMPT_VERSIONS
+        for mode in (trace_redaction.IDENTIFIERS_ONLY, trace_redaction.FULL):
+            redactor = trace_redaction.TraceRedactor(mode=mode, pseudonym_key=b'x' * 32)
+            assert redactor.redact_attributes({'prompt_version': version}) == {'prompt_version': version}
+
+
+
+def test_new_image_policy_preserves_the_historical_text_only_memory_allowance():
+    import scr.integrations.raven_job_service as jobs
+    # Freeze the historical rule's actual bytes, not a shorter-image assertion.
+    old_rule = (
+        "If the provided sources do not support an answer, use kind insufficient_sources with citations [] and "
+        "describe only the visible image: no interpretation or diagnosis. "
+    )
+    historical = jobs._structured_answer_instruction(has_image=True, legacy_image_reserve=True)
+    assert old_rule in historical
+    expected = 4000 - 2 - max(
+        len(jobs._structured_answer_instruction().encode('utf-8')),
+        len((historical + '\n\n' + jobs._NATIVE_IMAGE_INSTRUCTION).encode('utf-8')),
+        len(jobs._NATIVE_IMAGE_INSTRUCTION.encode('utf-8')),
+    )
+    assert jobs._native_memory_policy_byte_budget(None) == expected
+    assert jobs._native_memory_policy_byte_budget('{"format":"courses-v1","courses":[]}') == expected
+    assert jobs._native_memory_policy_byte_budget('{"images":[{}]}') < expected

@@ -213,17 +213,13 @@ def test_image_control_fails_before_medmo_without_a_verified_fixture_attachment(
     assert chat.calls == []
 
 
-def test_image_only_control_uses_native_observation_policy_instead_of_no_context_bypass() -> None:
+def test_image_only_control_requires_structured_capability_before_generation() -> None:
     runtime, _assembler, chat = _runtime(prepared=_prepared(no_context=True))
     runtime._images = _Images()  # test-only verified attachment port.
 
-    result = asyncio.run(runtime.evaluate_case(_case(media_asset_id="public-eye-diagram")))
-
-    assert result.status == "completed"
-    assert chat.calls[0][2][0].content.startswith("Describe only visible image observations")
-    assert chat.calls[0][2][-1].image is not None
-    assert result.generation is not None
-    assert result.generation.prompt_version == "raven-native-image-observation-v1"
+    with pytest.raises(EvaluationContractError, match="structured-output capability"):
+        asyncio.run(runtime.evaluate_case(_case(media_asset_id="public-eye-diagram")))
+    assert chat.calls == []
 
 
 def test_injection_control_must_be_in_actual_selected_retrieval_context() -> None:
@@ -505,7 +501,7 @@ def test_evaluator_image_reserve_always_blocks_oversized_prompt(monkeypatch, ena
     runtime, assembler, chat = _runtime(prepared=_prepared(no_context=True))
     runtime._images = _Images()
     assembler._serving_context_tokens = 1800  # reserve1664 + answer512 cannot fit
-    with pytest.raises(Exception, match='context budget'):
+    with pytest.raises(Exception, match='context budget' if enabled else 'structured-output capability'):
         asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert chat.calls == []
 
@@ -525,8 +521,11 @@ def test_structured_visual_only_keeps_parsed_kind_and_no_citations(monkeypatch, 
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1
-    assert _structured_answer_instruction(allow_visual_observation=True) in calls[0]['messages'][0].content
-    assert calls[0]['response_format'] == _structured_answer_response_format(allow_visual_observation=True)
+    assert _structured_answer_instruction(has_image=True) in calls[0]['messages'][0].content
+    assert calls[0]['response_format'] == _structured_answer_response_format()
+    if kind == 'visual_observation':
+        assert result.status == 'failed' and result.failure_code == 'invalid_structured_answer_output'
+        return
     assert result.status == 'completed' and result.hits == ()
     assert result.generation.structured_kind == kind
     assert result.generation.answer == 'Only an eye diagram is visible.'
@@ -546,9 +545,14 @@ def test_concrete_chat_generate_forwards_optional_schema_without_telemetry_or_re
     assert calls == [{'messages':[], 'invocation':None, 'response_format':schema}]
 
 
-def test_verified_image_is_bound_to_selection_before_retrieval():
-    runtime, assembler, _ = _runtime(prepared=_prepared(no_context=True))
+def test_verified_image_is_bound_to_selection_before_retrieval(monkeypatch):
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    runtime, assembler, chat = _runtime(prepared=_prepared(no_context=True))
     runtime._images = _Images()
+    async def generate(**kwargs):
+        return ModelAnswer(text='{"kind":"insufficient_sources","text":"Uncertain image interpretation.","citations":[]}')
+    chat.generate = generate
     case = _case(media_asset_id='public-eye-diagram')
     asyncio.run(runtime.evaluate_case(case))
     sent = NativeLibrarySelection.from_canonical_json(assembler.calls[0]['selection_json'])
@@ -834,3 +838,24 @@ def test_the_retained_control_carries_the_book_the_served_point_shows() -> None:
     assert "book" not in source_prompt_header(
         resolver.source_for_case(case=case, selection=selection, owner_user_id="student"), label="S1",
     )
+
+
+@pytest.mark.parametrize('unsupported_material', [False, True])
+def test_educational_evaluation_checks_material_literals_but_not_image_numbers(monkeypatch, unsupported_material):
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED', 'true')
+    runtime, _assembler, chat = _runtime(prepared=_prepared())
+    runtime._images = _Images()
+    calls = []
+    async def generate(**kwargs):
+        calls.append(kwargs)
+        material = 'The cornea is 999 mm [S1].' if unsupported_material else 'The cornea refracts incoming light [S1].'
+        return ModelAnswer(text=json.dumps({'kind':'answer',
+            'text':'التفسير التعليمي للصورة\nA red circle marked 999 is visible; meaning is uncertain.\n\nما تدعمه المادة المختارة\n' + material,
+            'citations':['S1']}))
+    chat.generate = generate
+    result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
+    assert len(calls) == 1
+    assert result.generation.prompt_version == 'raven-native-image-educational-mixed-v1'
+    assert result.status == ('failed' if unsupported_material else 'completed')
+    assert result.failure_code == ('unsupported_cited_literal' if unsupported_material else None)

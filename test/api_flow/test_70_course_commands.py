@@ -307,8 +307,21 @@ def _send_image(ctx: j.JourneyContext, images: dict, content: str, *, owner: str
             "attachment_id": attachment_id}
 
 
-def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(db, start_api) -> None:
+def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one(db, start_api, monkeypatch) -> None:
     ctx = _world(start_api)
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
+    monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
+    original_answer = ctx.gateway._answer_text
+    def educational_answer(payload):
+        has_image = any(isinstance(m.get("content"), list) and
+            any(p.get("type") == "image_url" for p in m["content"]) for m in payload.get("messages", []))
+        if has_image:
+            from scr.integrations.raven_job_service import _structured_answer_response_format
+            assert payload["response_format"] == _structured_answer_response_format()
+            return json.dumps({"kind":"insufficient_sources",
+                "text":"The visible red diagram needs clearer detail for a certain interpretation.","citations":[]})
+        return original_answer(payload)
+    monkeypatch.setattr(ctx.gateway, "_answer_text", educational_answer)
     images = _install_images(ctx)
 
     # No course chosen: not a 422, not silently dropped -- a fixed reply.
