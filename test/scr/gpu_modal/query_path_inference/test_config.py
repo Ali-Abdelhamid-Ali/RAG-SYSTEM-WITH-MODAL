@@ -170,3 +170,21 @@ def test_documentation_rows_cover_the_server_owned_configuration_families() -> N
     assert any("embedding_max_length" in name for name in names)
     assert any("max_queue_depth" in name for name in names)
     assert all(row.meaning and row.increase_when and row.decrease_when and row.relationship for row in QUERY_PARAMETER_DOCS)
+
+
+def test_vision_wire_diagnostic_defaults_off_and_explicit_uuid_roundtrips():
+    request_id = "9b339c21-52f7-4e18-a9f9-d4adb54e471b"
+    assert QueryPathSettings().vision_wire_diagnostic_request_id is None
+    key = "RAG_QUERY_VISION_WIRE_DIAGNOSTIC_REQUEST_ID"
+    assert key not in settings_environment(QueryPathSettings())
+    configured = QueryPathSettings.from_env({key: request_id})
+    assert configured.vision_wire_diagnostic_request_id == request_id
+    assert settings_environment(configured)[key] == request_id
+
+
+@pytest.mark.parametrize("value", ["", "not-a-uuid", "9B339C21-52F7-4E18-A9F9-D4ADB54E471B",
+    "9b339c2152f74e18a9f9d4adb54e471b", "{9b339c21-52f7-4e18-a9f9-d4adb54e471b}",
+    " 9b339c21-52f7-4e18-a9f9-d4adb54e471b", True, 1])
+def test_vision_wire_diagnostic_rejects_noncanonical_id(value):
+    with pytest.raises(ValidationError):
+        QueryPathSettings(vision_wire_diagnostic_request_id=value)

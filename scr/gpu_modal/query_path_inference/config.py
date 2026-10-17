@@ -13,6 +13,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -96,6 +97,9 @@ class QueryPathSettings(BaseModel):
 
     # Modal container policy.  The approved starting policy is a single warm L4.
     modal_gpu: Literal["L4"] = Field("L4", description="One GPU type per Modal container.")
+    vision_wire_diagnostic_request_id: str | None = Field(
+        None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
+    )
     verify_medmo_content: bool = False
     medmo_content_manifest_sha256: str | None = None
     min_containers: int = Field(1, ge=0, description="Warm-container floor; fixed at one pending measurements.")
@@ -229,6 +233,21 @@ class QueryPathSettings(BaseModel):
     qdrant_pool_size: int = Field(20, ge=1, description="Qdrant client connection-pool size.")
     safe_retry_count: int = Field(2, ge=0, description="Safe-to-retry Qdrant operation count.")
     safe_retry_backoff_seconds: float = Field(0.2, gt=0, description="Initial safe-retry backoff in seconds.")
+
+    @field_validator("vision_wire_diagnostic_request_id", mode="before")
+    @classmethod
+    def _canonical_vision_diagnostic_id(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("vision diagnostic request ID must be a canonical UUID")
+        try:
+            canonical = str(UUID(value))
+        except ValueError:
+            raise ValueError("vision diagnostic request ID must be a canonical UUID") from None
+        if value != canonical:
+            raise ValueError("vision diagnostic request ID must be a canonical UUID")
+        return value
 
     @field_validator("allow_scale_to_zero", mode="before")
     @classmethod

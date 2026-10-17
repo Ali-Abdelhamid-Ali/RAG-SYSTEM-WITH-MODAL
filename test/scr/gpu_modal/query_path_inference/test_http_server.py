@@ -43,6 +43,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     ModalBGEHybridEmbeddingProvider,
 )
 from scr.stores.library.answer_contract import structured_answer_json_schema
+from scr.gpu_modal.query_path_inference import vision_wire_diagnostic
 from scr.integrations.raven_job_service import _structured_answer_response_format
 from scr.integrations.raven_chat_service import (
     MedMoHttpChatClient,
@@ -1070,3 +1071,71 @@ def test_modal_http_forwards_image_only_probe_schema_byte_equivalent_without_ima
         assert json.loads(seen[0]["body"])["response_format"] == value
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize('stream', [False, True])
+def test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response(stream, caplog):
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    import hashlib
+
+    rid = '9b339c21-52f7-4e18-a9f9-d4adb54e471b'
+    image = BytesIO()
+    Image.new('RGB', (64, 64), (255, 0, 0)).save(image, format='PNG')
+    uri = 'data:image/png;base64,' + base64.b64encode(image.getvalue()).decode()
+    raw = '{"kind":"answer","text":"The circle is blue.","citations":[]}'
+    response_bytes = (('data: ' + json.dumps({'choices':[{'delta':{'content':raw},'finish_reason':'stop'}]}) + '\n\ndata: [DONE]\n\n').encode()
+                      if stream else raw.encode())
+    class ResponseStream(httpx.AsyncByteStream):
+        async def __aiter__(self): yield response_bytes
+    async def scenario():
+        all_bytes = []
+        all_responses = []
+        for configured in [None, '00000000-0000-0000-0000-000000000000', rid]:
+            seen = []
+            async def upstream(request):
+                seen.append(request.content)
+                return httpx.Response(200, stream=ResponseStream(), headers={'content-type':'text/event-stream' if stream else 'application/json'})
+            async with httpx.AsyncClient(transport=httpx.MockTransport(upstream), base_url='http://sglang.invalid') as sg:
+                app = create_app(runtime=_Runtime(), sglang_client=sg,
+                    settings=QueryPathSettings(vision_wire_diagnostic_request_id=configured))
+                body = {'request_id':rid, 'stream':stream, 'messages':[
+                    {'role':'system','content':'GLOBAL_SECRET'}, {'role':'system','content':'POLICY_SECRET'},
+                    {'role':'user','content':[{'type':'text','text':'QUESTION_SECRET'}, {'type':'image_url','image_url':{'url':uri}}]}],
+                    'response_format':_structured_answer_response_format(image_only=True)}
+                # Repeated matching requests can proceed; observation itself must occur once only.
+                for _ in range(2):
+                    response = await _request(app, 'POST', '/v1/chat/completions', json=body)
+                    assert response.status_code == 200
+                    all_responses.append(response.content)
+                all_bytes.extend(seen)
+        assert len(all_bytes) == 6 and len(set(all_bytes)) == 1
+        assert all(content == response_bytes for content in all_responses)
+        last = json.loads(all_bytes[0])
+        assert last['rid'] == rid and last['messages'][0]['content'] == 'GLOBAL_SECRET\n\nPOLICY_SECRET'
+        records = [json.loads(r.getMessage().removeprefix('vision_wire_diagnostic '))
+                   for r in caplog.records if r.name == vision_wire_diagnostic.__name__]
+        assert len(records) == 1
+        assert records[0]['payload_sha256'] == hashlib.sha256(all_bytes[0]).hexdigest()
+        assert records[0]['images'][0]['decoded_sha256'] == hashlib.sha256(image.getvalue()).hexdigest()
+        for secret in ['GLOBAL_SECRET','POLICY_SECRET','QUESTION_SECRET',uri,raw]:
+            assert secret not in caplog.text
+    asyncio.run(scenario())
+
+
+def test_wire_diagnostic_collection_failure_does_not_fail_model_request(monkeypatch, caplog):
+    rid = '9b339c21-52f7-4e18-a9f9-d4adb54e471b'
+    def broken(*args): raise RuntimeError('PRIVATE_DIAGNOSTIC_ERROR')
+    monkeypatch.setattr(vision_wire_diagnostic, '_metadata', broken)
+    async def scenario():
+        seen = []
+        async with _sglang_client(seen) as sg:
+            app = create_app(runtime=_Runtime(), sglang_client=sg,
+                settings=QueryPathSettings(vision_wire_diagnostic_request_id=rid))
+            response = await _request(app, 'POST', '/v1/chat/completions', json={
+                'request_id':rid, 'messages':[{'role':'user','content':'Describe the synthetic image.'}]})
+            assert response.status_code == 200 and len(seen) == 1
+            assert app.state.vision_wire_diagnostic.consumed is True
+    asyncio.run(scenario())
+    assert 'capture_failed' in caplog.text and 'PRIVATE_DIAGNOSTIC_ERROR' not in caplog.text

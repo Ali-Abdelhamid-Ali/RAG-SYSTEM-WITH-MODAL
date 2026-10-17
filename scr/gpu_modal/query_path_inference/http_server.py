@@ -51,6 +51,7 @@ from .serving_metrics import (
     wrapper_cuda_allocator_bytes,
 )
 from .startup_timeline import mark
+from .vision_wire_diagnostic import VisionWireDiagnostic
 
 DENSE_EMBEDDING_MODEL = "bge-m3"
 HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
@@ -306,6 +307,7 @@ def create_app(
     )
     app.state.runtime = runtime
     app.state.settings = settings or QueryPathSettings()
+    app.state.vision_wire_diagnostic = VisionWireDiagnostic(app.state.settings.vision_wire_diagnostic_request_id)
     app.state.hybrid_parity = _HybridParityCache()
     app.state.sglang_client = sglang_client
     app.state.owns_sglang_client = sglang_client is None
@@ -485,6 +487,8 @@ def create_app(
         if client is None:
             raise HTTPException(status_code=503, detail="local generation readiness is unavailable")
         payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        # Synchronous one-shot observation; sends the exact same immutable bytes below.
+        request.app.state.vision_wire_diagnostic.observe(body, payload)
         try:
             async with asyncio.timeout(request.app.state.settings.llm_timeout_seconds):
                 upstream = await client.send(
