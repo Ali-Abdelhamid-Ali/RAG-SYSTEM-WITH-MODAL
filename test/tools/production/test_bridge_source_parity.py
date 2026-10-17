@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 ROOT=Path(__file__).resolve().parents[3]
 BRIDGE=ROOT/'infrastructure/frappe_raven_chat_bridge'
-COMMIT='c21c10cc068f20045a89b3d062f694b4b4997525'
+COMMIT='ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9'
 def verify(root,manifest):
  assert manifest['state']=='EXACT_PUBLISHED_BRIDGE_SOURCE_MIRROR'
  assert manifest['commit']==COMMIT

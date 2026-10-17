@@ -11,7 +11,8 @@ from urllib.parse import unquote
 
 import frappe
 
-from . import pilot_scope
+from . import pilot_scope, events, lms_read
+from .service_auth import service_purpose
 from .browser_handoff import browser_dispatch_enabled
 from .provisioning import _authenticated_student_user
 from .events import _student_and_bot, _has_current_channel_access, _is_owned_parent_dm, _authorized_thread_bot
@@ -162,18 +163,15 @@ def _native_browser_context(owner_user_id):
     Pilot bound enrollment is checked by its exact configured course guard.
     No session impersonation, ensure_assistant, insert, save, or provisioning.
     """
-    from .events import _require_callback_request
-    from .service_auth import service_purpose
-    from .lms_read import enrolled_live_lms_courses
     if frappe.conf.get("raven_service_auth_mode") != "signed":
         raise frappe.PermissionError("Raven browser context requires signed service authentication")
-    _require_callback_request(purpose=service_purpose("native-read"), owner_user_id=owner_user_id,
+    events._require_callback_request(purpose=service_purpose("native-read"), owner_user_id=owner_user_id,
         channel_id=None, require_channel_claim=False)
     # Every User/Raven/LMS data read is after freshness/replay/owner verification.
     pair = _student_and_bot(owner_user_id)
     if pair is None:
         raise frappe.PermissionError("Private assistant binding is unavailable")
-    enrolled_live_lms_courses(owner_user_id, limit=512)
+    lms_read.enrolled_live_lms_courses(owner_user_id, limit=512)
     parent, _ = _native_browser_binding(owner_user_id, "/raven")
     student, bot = pair
     filters = {"is_thread": 1, "is_ai_thread": 1, "is_dm_thread": 1, "thread_bot": bot.name}

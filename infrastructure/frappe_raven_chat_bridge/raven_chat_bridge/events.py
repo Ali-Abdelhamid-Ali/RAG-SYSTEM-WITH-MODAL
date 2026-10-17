@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from . import pilot_scope
+from . import pilot_scope, library_selection
+from .browser_handoff import browser_dispatch_enabled, announce_pending
 
 import hmac
 import json
@@ -131,7 +132,6 @@ def enqueue_verified_handoff(
     except frappe.PermissionError:
         return
     source_revision = _valid_source_revision(source_revision)
-    from .browser_handoff import browser_dispatch_enabled
     if browser_dispatch_enabled():
         from .browser_library import capture_source_preference
         capture_source_preference(source=source, owner=user, channel=channel_id, question=question)
@@ -149,7 +149,6 @@ def _enqueue_handoff(*, channel_id: str, user: str, question_id: str, question: 
         pilot_scope.require_channel(user, channel_id)
     except frappe.PermissionError:
         return
-    from .browser_handoff import browser_dispatch_enabled, announce_pending
     if browser_dispatch_enabled():
         announce_pending(user=user, channel_id=channel_id, question_id=question_id, source_revision=source_revision)
         return
@@ -175,7 +174,6 @@ def call_chat_service(*, channel_id: str, user: str, question_id: str, question:
     never waits for MedMo, and a later delivery callback is the only path that
     writes the assistant's native Raven message.
     """
-    from .browser_handoff import browser_dispatch_enabled
     if browser_dispatch_enabled():
         return
     try:
@@ -777,9 +775,8 @@ def get_assistant_panel(channel_id: str) -> dict:
     except frappe.PermissionError:
         # A verified parent DM can prepare a token for its first Text source,
         # but it has no assistant-thread history or mutable chat controls yet.
-        from .library_selection import library_session_owner
         try:
-            user = library_session_owner(channel_id)
+            user = library_selection.library_session_owner(channel_id)
         except frappe.PermissionError:
             return {"managed": False}
         parent_dm = True
@@ -938,7 +935,6 @@ def reconcile_pending_handoffs() -> None:
     """
     if not _feature_enabled():
         return
-    from .browser_handoff import browser_dispatch_enabled
     if browser_dispatch_enabled():
         return
     require_message_handoff_custom_fields()

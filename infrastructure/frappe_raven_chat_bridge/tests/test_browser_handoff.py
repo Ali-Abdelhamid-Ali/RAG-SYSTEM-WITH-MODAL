@@ -1,6 +1,8 @@
 """Source/unit proof only, not live Frappe or authenticated Socket.IO acceptance."""
 import ast
 import importlib
+import os
+import subprocess
 from pathlib import Path
 import sys
 from types import ModuleType,SimpleNamespace as NS
@@ -45,7 +47,8 @@ def test_actual_worker_and_reconcile_do_not_read_or_send_in_browser_mode(policy)
     names={'call_chat_service','reconcile_pending_handoffs','_enqueue_handoff'}
     functions=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in names]
     ns={'__name__':'raven_chat_bridge.events','__package__':'raven_chat_bridge','_feature_enabled':lambda:True,
-        'pilot_scope':NS(require_channel=lambda *a:None),'frappe':frappe}
+        'pilot_scope':NS(require_channel=lambda *a:None),'frappe':frappe,
+        'browser_dispatch_enabled':module.browser_dispatch_enabled,'announce_pending':module.announce_pending}
     exec(compile(ast.Module(body=functions,type_ignores=[]),'<actual-events-entrypoints>','exec'),ns)
     ns['call_chat_service'](channel_id='own-thread',user='owner-a',question_id='source-a',question='never read')
     ns['reconcile_pending_handoffs']()
@@ -114,3 +117,30 @@ def test_current_thread_acl_revocation_denies_before_content_or_mutation(ports,o
         elif operation=='ack':module.acknowledge_acceptance(**kwargs,job_id='deterministic-job')
         else:module.submit_envelope(**kwargs)
     assert [c[0] for c in calls]==['signature']
+
+
+@pytest.mark.parametrize('order',[
+ ['api','events','browser_auth'],['events','api','browser_auth'],['browser_auth','api','events']])
+def test_native_port_import_orders_do_not_read_configuration_or_call_ports(order,tmp_path):
+ code=r'''
+import sys,types,socket,importlib
+sys.path.insert(0,sys.argv[1]);sys.path.insert(0,sys.argv[2])
+def denied(*args,**kwargs):raise AssertionError('import attempted external work')
+socket.socket.connect=denied;socket.socket.connect_ex=denied;socket.getaddrinfo=denied
+class NoRequestIO:
+ def __getattr__(self,name):raise AssertionError('import attempted request/config/DB access')
+ def get(self,*a,**k):raise AssertionError('import read configuration')
+f=types.ModuleType('frappe');f.conf=NoRequestIO();f.db=NoRequestIO();f.local=NoRequestIO();f.session=NoRequestIO()
+f.whitelist=lambda *a,**k:lambda fn:fn
+f.PermissionError=PermissionError;f.ValidationError=ValueError
+f.get_doc=denied;f.get_all=denied;f.get_meta=denied;f.enqueue=denied;f.publish_realtime=denied
+sys.modules['frappe']=f
+for name in sys.argv[3:]:
+ module=importlib.import_module('raven_chat_bridge.'+name)
+ assert module.__file__.startswith(sys.argv[1]+'/raven_chat_bridge/')
+print('PURE_NATIVE_PORT_IMPORTS')
+'''
+ env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1',PYTHON_DOTENV_DISABLED='1',PYTHONPYCACHEPREFIX=str(tmp_path/'fresh-pycache'))
+ result=subprocess.run([sys.executable,'-B','-c',code,str(BASE),str(BASE/'vendor/raven_service_auth-0.1.2-py3-none-any.whl'),*order],env=env,capture_output=True,text=True,timeout=30)
+ assert result.returncode==0,result.stderr
+ assert result.stdout.strip()=='PURE_NATIVE_PORT_IMPORTS'
