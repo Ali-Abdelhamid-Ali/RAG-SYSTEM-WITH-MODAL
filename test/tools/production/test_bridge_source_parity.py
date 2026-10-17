@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[3]
 BRIDGE=ROOT/'infrastructure/frappe_raven_chat_bridge'
 COMMIT='ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9'
 def verify(root,manifest):
- assert manifest['state']=='EXACT_PUBLISHED_BRIDGE_SOURCE_MIRROR'
+ assert manifest['state']=='EXACT_BRIDGE_SOURCE_MIRROR'
  assert manifest['commit']==COMMIT
  entries=manifest['entries'];assert len(entries)==116
  expected={e['path']for e in entries}|{'SOURCE_PARITY.json'}
@@ -81,3 +81,10 @@ def test_existing_marker_dependency_gate_accepts_current_and_refuses_missing_or_
  monkeypatch.setattr(importlib.metadata,'version',missing)
  with pytest.raises(SystemExit,match='missing distribution'):
   exec(compile(dependency_code(),'<actual-bootstrap-dependency-gate>','exec'),{})
+
+
+@pytest.mark.parametrize('state',['EXACT_PUBLISHED_BRIDGE_SOURCE_MIRROR','UNVERIFIED',''])
+def test_parity_rejects_wrong_state_before_file_verification(state):
+ manifest=json.loads((BRIDGE/'SOURCE_PARITY.json').read_text())
+ manifest['state']=state
+ with pytest.raises(AssertionError):verify(BRIDGE,manifest)
