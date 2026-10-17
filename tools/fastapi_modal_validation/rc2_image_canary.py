@@ -63,6 +63,11 @@ from scr.integrations.frappe_native_reader import build_native_raven_runtime_por
 from scr.stores.access import StudentAccessContext
 from .private_upload_probe import verify
 
+from sqlalchemy.orm import sessionmaker
+from scr.integrations.library_access import (
+    RavenLibraryIdentityClient, RavenLibraryIdentityResolver, RavenLibraryIdentitySettings,
+)
+
 SCHEMA = 'rc2-synthetic-image-canaries/1'
 SPECS = (('png-64', 'PNG', 64, False), ('png-512', 'PNG', 512, False),
          ('jpeg-256', 'JPEG', 256, False), ('jpeg-1024', 'JPEG', 1024, True),
@@ -353,6 +358,28 @@ def reserve_submission(manifest_path, data, case, receipt):
     save(Path(manifest_path).parent/(case+'.submit-lock.json'),
          dict(message_id=item['message_id'],receipt=str(receipt),state='NO_RESUBMIT'))
 
+
+def preflight_library_course(fixture):
+    """Fresh signed student identity plus the production canonical-course resolver.
+
+    Image ownership alone is insufficient on a fresh catalogue. This reads our
+    DB and the authoritative signed identity only: no accept/retrieve/grants.
+    """
+    import httpx
+    course = canonical_lms_course_ref(fixture['course'])
+    engine = engine_owned()
+    try:
+        with httpx.Client(follow_redirects=False,trust_env=False,timeout=15) as transport:
+            identity = RavenLibraryIdentityClient(RavenLibraryIdentitySettings.from_environment(),client=transport)
+            resolver = RavenLibraryIdentityResolver(sessionmaker(bind=engine),identity_client=identity)
+            actor = resolver.resolve_fresh(owner_user_id=fixture['owner_user_id'])
+            require(actor.owner_user_id == fixture['owner_user_id'] and actor.permits_course(course)
+                    and 'moderator' not in actor.roles)
+            return dict(fresh_signed_identity=True,canonical_course_permitted=True,course_ref=course,
+                        owner_user_id=actor.owner_user_id,model_calls=0,retrieval_calls=0)
+    finally:
+        engine.dispose()
+
 def live_step(action, manifest_path, case, receipt, approved, private_accepted=None, submitted=None):
     import httpx
     runtime_gate(approved)
@@ -362,6 +389,7 @@ def live_step(action, manifest_path, case, receipt, approved, private_accepted=N
     item = next(i for i in data['cases'] if i['case'] == case)
     fixture = fixture_read(os.environ['VALIDATION_FIXTURE_PATH'])
     current = case_source(fixture, item)
+    course_preflight = preflight_library_course(fixture) if action in ('inspect','submit') else None
     save(receipt, dict(state='STARTING_NO_RETRY', action=action, case=case, synthetic=True))
     with httpx.Client(timeout=20, follow_redirects=False, trust_env=False) as client:
         state = control_state(client)
@@ -377,7 +405,7 @@ def live_step(action, manifest_path, case, receipt, approved, private_accepted=N
             finally:
                 ports.close()
         if action == 'inspect':
-            result = dict(case=case, reference=reference(item), native_bridge_verified=True, model_calls=0)
+            result = dict(case=case, reference=reference(item), native_bridge_verified=True, model_calls=0,course_preflight=course_preflight)
         elif action == 'submit':
             require(not answer_exists(current, item['message_id']))
             selection = dict(course_ref=canonical_lms_course_ref(fixture['course']), chapter_refs=[], lesson_refs=[], private_resource_ids=[])
@@ -400,7 +428,7 @@ def live_step(action, manifest_path, case, receipt, approved, private_accepted=N
             require(response.status_code in (200, 202))
             accepted = RavenJobAccepted.model_validate(response.json()).model_dump(mode='json')
             require(accepted['job_id'] == str(deterministic_job_id(fixture['site'], fixture['channel'], item['message_id'])))
-            result = dict(accepted=accepted, payload=payload, gateway_before=before, no_resubmit=True)
+            result = dict(accepted=accepted, payload=payload, gateway_before=before, no_resubmit=True,course_preflight=course_preflight)
         else:
             require(submitted is not None)
             submission = json.loads(Path(submitted).read_bytes())

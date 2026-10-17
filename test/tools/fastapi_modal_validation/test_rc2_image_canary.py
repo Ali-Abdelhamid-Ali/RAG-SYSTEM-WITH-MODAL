@@ -248,3 +248,57 @@ def test_three_retrieval_routes_have_one_reservation_and_stop_on_failure(tmp_pat
     before=list(calls)
     with pytest.raises(FileExistsError): canary.retrieval_routes(tmp_path/'renamed.json',True,path)
     assert calls==before
+
+
+@pytest.mark.parametrize('action',['inspect','submit'])
+def test_missing_canonical_course_fails_before_any_receipt_or_submission_lock(tmp_path,monkeypatch,action):
+    from scr.integrations.library_access import LibraryIdentityDenied
+    path,data=prepared(tmp_path)
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED','true')
+    monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED','true')
+    monkeypatch.setenv('VALIDATION_FIXTURE_PATH','/fixture.json')
+    monkeypatch.setattr(canary,'runtime_gate',lambda approved:None)
+    fixture=dict(course='synthetic-course',owner_user_id='student',channel='thread')
+    monkeypatch.setattr(canary,'fixture_read',lambda path:fixture)
+    def denied(fixture):
+        raise LibraryIdentityDenied('library course access is unavailable')
+    monkeypatch.setattr(canary,'preflight_library_course',denied)
+    receipt=tmp_path/'should-not-exist.json'
+    with pytest.raises(LibraryIdentityDenied):
+        canary.live_step(action,path,'png-64',receipt,True)
+    assert not receipt.exists()
+    assert not list(path.parent.glob('*submit-lock*'))
+
+
+@pytest.mark.parametrize('permitted',[False,True])
+def test_course_preflight_uses_fresh_production_resolver_and_disposes_engine(tmp_path,monkeypatch,permitted):
+    import httpx
+    from scr.stores.library.contracts import LibraryActor
+    fixture=dict(course='synthetic-course',owner_user_id='student')
+    seen=[]
+    class Engine:
+        def dispose(self): seen.append('disposed')
+    engine=Engine()
+    monkeypatch.setattr(canary,'engine_owned',lambda:engine)
+    monkeypatch.setattr(canary,'sessionmaker',lambda **kwargs:('sessions',kwargs['bind']))
+    monkeypatch.setattr(canary.RavenLibraryIdentitySettings,'from_environment',classmethod(lambda cls:object()))
+    class Transport:
+        def __init__(self,**kwargs): assert kwargs['trust_env'] is False and kwargs['follow_redirects'] is False
+        def __enter__(self): return self
+        def __exit__(self,*args): seen.append('transport_closed')
+    monkeypatch.setattr(httpx,'Client',Transport)
+    monkeypatch.setattr(canary,'RavenLibraryIdentityClient',lambda settings,client:('signed-client',client))
+    class Resolver:
+        def __init__(self,sessions,identity_client):
+            assert sessions==('sessions',engine) and identity_client[0]=='signed-client'
+        def resolve_fresh(self,*,owner_user_id):
+            seen.append(('fresh',owner_user_id))
+            return LibraryActor(owner_user_id,frozenset(),frozenset({canary.canonical_lms_course_ref(fixture['course'])}) if permitted else frozenset())
+    monkeypatch.setattr(canary,'RavenLibraryIdentityResolver',Resolver)
+    if permitted:
+        result=canary.preflight_library_course(fixture)
+        assert result['canonical_course_permitted'] and result['fresh_signed_identity']
+        assert result['model_calls']==result['retrieval_calls']==0
+    else:
+        with pytest.raises(ValueError): canary.preflight_library_course(fixture)
+    assert seen[0]==('fresh','student') and seen[-1]=='disposed' and 'transport_closed' in seen
