@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 import uvicorn
 
@@ -42,6 +43,7 @@ from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
     ModalBGEHybridEmbeddingProvider,
 )
 from scr.stores.library.answer_contract import structured_answer_json_schema
+from scr.integrations.raven_job_service import _structured_answer_response_format
 from scr.integrations.raven_chat_service import (
     MedMoHttpChatClient,
     ModelUnavailableError,
@@ -1011,3 +1013,60 @@ def test_body_read_timeout_rejects_unbounded_values(value):
 def test_body_read_timeout_default_and_environment_override():
     assert QueryPathSettings().body_read_timeout_seconds == 5
     assert QueryPathSettings.from_env({'RAG_QUERY_BODY_READ_TIMEOUT_SECONDS':'30'}).body_read_timeout_seconds == 30
+
+
+@pytest.mark.parametrize("profile,image_count", [("base", 0), ("base", 1), ("image_only", 0), ("image_only", 1), ("visual", 1)])
+def test_structured_transport_schema_matches_production_builder(profile, image_count):
+    """Every caller-approved grammar crosses the actual Modal allowlist unchanged."""
+
+    value = _structured_answer_response_format(
+        image_only=profile == "image_only", allow_visual_observation=profile == "visual",
+    )
+    assert http_server._validate_structured_response_format(value, image_count=image_count) is value
+
+
+@pytest.mark.parametrize("mutation", ["kind", "citations", "extra", "strict", "name", "required", "visual"])
+def test_modal_singleton_schema_rejects_nearby_unreviewed_variants(mutation):
+
+    value = _structured_answer_response_format(image_only=True)
+    envelope = value["json_schema"]
+    schema = envelope["schema"]
+    if mutation == "kind":
+        schema["properties"]["kind"]["enum"] = ["answer", "insufficient_sources"]
+    elif mutation == "citations":
+        schema["properties"]["citations"]["maxItems"] = 1
+    elif mutation == "extra":
+        schema["additionalProperties"] = True
+    elif mutation == "strict":
+        envelope["strict"] = False
+    elif mutation == "name":
+        envelope["name"] = "raven_library_answer_v3"
+    elif mutation == "required":
+        schema["required"] = ["kind", "text"]
+    else:
+        schema["properties"]["kind"]["enum"] = ["visual_observation"]
+    with pytest.raises(HTTPException) as error:
+        http_server._validate_structured_response_format(value, image_count=1)
+    assert error.value.status_code == 400
+
+
+def test_modal_http_forwards_image_only_probe_schema_byte_equivalent_without_image():
+    """The paid R2 probe failed at this boundary before SGLang was called."""
+
+    async def scenario():
+        seen = []
+        upstream = _sglang_client(seen)
+        value = _structured_answer_response_format(image_only=True)
+        try:
+            app = create_app(runtime=_Runtime(), sglang_client=upstream)
+            response = await _request(app, "POST", "/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": "Return insufficient_sources with no citations."}],
+                "response_format": value,
+            })
+        finally:
+            await upstream.aclose()
+        assert response.status_code == 200
+        assert len(seen) == 1
+        assert json.loads(seen[0]["body"])["response_format"] == value
+
+    asyncio.run(scenario())

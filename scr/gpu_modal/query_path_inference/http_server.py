@@ -957,8 +957,11 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
 
 
 def _validate_structured_response_format(value: object, *, image_count: int) -> dict[str, object]:
-    """Pass only the two reviewed JSON-schema envelopes to SGLang.
+    """Pass only the three reviewed JSON-schema envelopes to SGLang.
 
+    The narrowed v1 envelope is a strict subset of base v1 and is also valid
+    for text-only transport probes. Image/source authority stays with the
+    signed caller; accepting this grammar does not grant visual authority.
     The v2 envelope is reserved for the trusted local backend's verified
     single-image branch. This runtime sees the image payload but deliberately
     does not receive source-selection identities, so it cannot independently
@@ -973,17 +976,17 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
         raise HTTPException(status_code=400, detail="structured response format is invalid")
     name = envelope.get("name")
     expected = {
-        "raven_library_answer_v1": _structured_answer_schema(),
-        "raven_library_answer_v2": _structured_answer_schema(allow_visual_observation=True),
+        "raven_library_answer_v1": (_structured_answer_schema(), _structured_answer_schema(image_only=True)),
+        "raven_library_answer_v2": (_structured_answer_schema(allow_visual_observation=True),),
     }
-    if not isinstance(name, str) or name not in expected or envelope.get("strict") is not True or envelope.get("schema") != expected[name]:
+    if not isinstance(name, str) or name not in expected or envelope.get("strict") is not True or envelope.get("schema") not in expected[name]:
         raise HTTPException(status_code=400, detail="structured response format is invalid")
     if name == "raven_library_answer_v2" and image_count != 1:
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
     return value
 
 
-def _structured_answer_schema(*, allow_visual_observation: bool = False) -> dict[str, object]:
+def _structured_answer_schema(*, allow_visual_observation: bool = False, image_only: bool = False) -> dict[str, object]:
     """Local copy of the reviewed provider-facing schema, with no service data."""
 
     return {
@@ -991,13 +994,13 @@ def _structured_answer_schema(*, allow_visual_observation: bool = False) -> dict
         "additionalProperties": False,
         "required": ["kind", "text", "citations"],
         "properties": {
-            "kind": {"type": "string", "enum": ["answer", "clarification", "insufficient_sources"] + (["visual_observation"] if allow_visual_observation else [])},
+            "kind": {"type": "string", "enum": ["insufficient_sources"] if image_only else ["answer", "clarification", "insufficient_sources"] + (["visual_observation"] if allow_visual_observation else [])},
             "text": {"type": "string", "minLength": 1, "maxLength": 60_000},
             "citations": {
                 "type": "array",
                 "items": {"type": "string", "pattern": r"^S[1-9][0-9]*$"},
                 "uniqueItems": True,
-                "maxItems": 20,
+                "maxItems": 0 if image_only else 20,
             },
         },
     }
