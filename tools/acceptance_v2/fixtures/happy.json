@@ -1,0 +1,1401 @@
+{
+  "notice": "SYNTHETIC sanitized REST recordings; proposed evidence hooks are NOT implemented by current A0. Never use as a live plan.",
+  "plan": {
+    "schema": "acceptance-v2-plan",
+    "synthetic": true,
+    "owner_approval_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "context": {
+      "site": "motc.albasarcamp.org",
+      "release_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "retrieval_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "deployment": {
+        "app_name": "university-assistant-generation-prod",
+        "deployment_id": "fixture-deployment",
+        "workspace": "fixture-university",
+        "model_id": "medmo-8b-fp8",
+        "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
+        "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+        "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "template_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "policy_version": "1",
+        "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "compute_region": "fixture-region",
+        "routing_region": "fixture-region",
+        "gpu": "L4",
+        "min_containers": 1,
+        "max_containers": 4,
+        "buffer_containers": 0,
+        "target_concurrency": 1,
+        "max_concurrency": 1
+      },
+      "course_id": "wp10-approved-canary",
+      "chapter_id": "wp10-chapter",
+      "lesson_id": "wp10-lesson",
+      "user_a": "acceptance-a@example.invalid",
+      "user_b": "acceptance-b@example.invalid",
+      "channel_a": "11111111-1111-4111-8111-111111111111",
+      "channel_b": "22222222-2222-4222-8222-222222222222"
+    },
+    "targets": {
+      "admin": {
+        "origin": "https://motc.albasarcamp.org",
+        "token_env": "ACCEPTANCE_ADMIN_TOKEN"
+      },
+      "student_a": {
+        "origin": "https://motc.albasarcamp.org",
+        "token_env": "ACCEPTANCE_A_TOKEN"
+      },
+      "student_b": {
+        "origin": "https://motc.albasarcamp.org",
+        "token_env": "ACCEPTANCE_B_TOKEN"
+      },
+      "api": {
+        "origin": "https://api.example.invalid"
+      },
+      "gateway": {
+        "origin": "https://gateway.example.invalid"
+      },
+      "retrieval": {
+        "origin": "https://retrieval.example.invalid"
+      },
+      "evidence": {
+        "origin": "https://evidence.example.invalid",
+        "keyring_file": "/run/secrets/acceptance-audit.json",
+        "purpose": "chat-metadata",
+        "owner_pseudonym": "acceptance-audit",
+        "channel_id": "acceptance-audit"
+      },
+      "modal_audit": {
+        "origin": "https://modal-audit.example.invalid",
+        "keyring_file": "/run/secrets/acceptance-audit.json",
+        "purpose": "chat-metadata",
+        "owner_pseudonym": "acceptance-audit",
+        "channel_id": "acceptance-audit"
+      }
+    },
+    "operations": {
+      "linkage": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.linkage_status"
+      },
+      "settings": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/Raven%20Settings/Raven%20Settings"
+      },
+      "gateway_ready": {
+        "target": "gateway",
+        "method": "GET",
+        "path": "/readyz",
+        "params": {
+          "probe": "upstream"
+        }
+      },
+      "retrieval_ready": {
+        "target": "retrieval",
+        "method": "GET",
+        "path": "/readyz"
+      },
+      "api_ready": {
+        "target": "api",
+        "method": "GET",
+        "path": "/v1/health/ready"
+      },
+      "identity_a": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/frappe.auth.get_logged_user"
+      },
+      "identity_b": {
+        "target": "student_b",
+        "method": "GET",
+        "path": "/api/method/frappe.auth.get_logged_user"
+      },
+      "view_a": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "view_b": {
+        "target": "student_b",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "view_revoked_a": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "capabilities": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/capabilities",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "canary_state": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_canary_state",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "index": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/index",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "chain": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/chain",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_a}"
+        }
+      },
+      "negative_b": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/negative_b",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_b}"
+        }
+      },
+      "revocation_barrier": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/revocation_barrier",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_revoke}"
+        }
+      },
+      "revocation_state": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_revocation_state",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_revoke}"
+        }
+      },
+      "failure": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/failure",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_failure}"
+        }
+      },
+      "hygiene": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/hygiene",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "purge": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/purge",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "modal_execution": {
+        "target": "modal_audit",
+        "method": "GET",
+        "path": "/v2/acceptance/modal_execution",
+        "params": {
+          "run_id": "${run_id}",
+          "request_id": "${gateway_request_id}"
+        }
+      },
+      "post_a": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "post_b": {
+        "target": "student_b",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_b}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "post_revoke": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "post_failure": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "native_chain": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
+        "params": {
+          "source_id": "${source_a}"
+        }
+      }
+    },
+    "canary": [
+      {
+        "request": {
+          "target": "admin",
+          "method": "GET",
+          "path": "/api/resource/User/${user_a}"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "GET",
+          "path": "/api/resource/User/${user_b}"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "GET",
+          "path": "/api/resource/LMS%20Course/${course_id}"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "GET",
+          "path": "/api/resource/Course%20Chapter/${chapter_id}"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "GET",
+          "path": "/api/resource/Course%20Lesson/${lesson_id}"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "POST",
+          "path": "/api/resource/LMS%20Enrollment",
+          "data": {
+            "course": "${course_id}",
+            "member": "${user_a}"
+          }
+        },
+        "capture": {
+          "enrollment_id": "data.name"
+        }
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "POST",
+          "path": "/api/resource/File",
+          "data": {
+            "file_name": "acceptance-${run_id}.pdf",
+            "content": "${pdf_b64}",
+            "decode": 1,
+            "is_private": 1,
+            "attached_to_doctype": "Course Lesson",
+            "attached_to_name": "${lesson_id}",
+            "attached_to_field": "body"
+          }
+        },
+        "capture": {
+          "file_id": "data.name"
+        }
+      }
+    ],
+    "revoke": [
+      {
+        "request": {
+          "target": "admin",
+          "method": "DELETE",
+          "path": "/api/resource/LMS%20Enrollment/${enrollment_id}"
+        }
+      }
+    ],
+    "restore_enrollment": [
+      {
+        "request": {
+          "target": "admin",
+          "method": "POST",
+          "path": "/api/resource/LMS%20Enrollment",
+          "data": {
+            "course": "${course_id}",
+            "member": "${user_a}"
+          }
+        },
+        "capture": {
+          "restored_enrollment_id": "data.name"
+        }
+      }
+    ],
+    "cleanup": [
+      {
+        "request": {
+          "target": "admin",
+          "method": "DELETE",
+          "path": "/api/resource/File/${file_id}"
+        },
+        "if_bound": [
+          "file_id"
+        ]
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "DELETE",
+          "path": "/api/resource/LMS%20Enrollment/${enrollment_id}"
+        },
+        "if_bound": [
+          "enrollment_id"
+        ],
+        "unless": [
+          "enrollment_revoked"
+        ]
+      },
+      {
+        "request": {
+          "target": "admin",
+          "method": "DELETE",
+          "path": "/api/resource/LMS%20Enrollment/${restored_enrollment_id}"
+        },
+        "if_bound": [
+          "restored_enrollment_id"
+        ]
+      }
+    ]
+  },
+  "records": [
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.linkage_status"
+      },
+      "status": 200,
+      "body": {
+        "message": {
+          "profile": "a0",
+          "raven_version": "3.0.0",
+          "bot_ready": true,
+          "native_dispatch_blocked": true,
+          "native_ai_dispatch_disabled": true,
+          "service_bot": "University Assistant",
+          "service_bot_names": [
+            "University Assistant"
+          ],
+          "control_queue": "ai_chat",
+          "files_queue": "assistant_files",
+          "vault_mode": true,
+          "fallback_enabled": false,
+          "stream_enabled": false,
+          "shared_cache_enabled": false,
+          "facade_enabled": false,
+          "public_entry_enabled": false,
+          "tracing_enabled": false,
+          "reference_card_format": "assistant-reference-v1",
+          "flags": {
+            "assistant_generation_enabled": true,
+            "assistant_view_enabled": true,
+            "assistant_library_push_enabled": true,
+            "assistant_policy_lock_coverage": true
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/Raven%20Settings/Raven%20Settings"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "enable_openai_services": 0,
+          "enable_ai_integration": 0,
+          "enable_local_llm": 0,
+          "local_llm_api_url": ""
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "gateway",
+        "method": "GET",
+        "path": "/readyz",
+        "params": {
+          "probe": "upstream"
+        }
+      },
+      "status": 200,
+      "body": {
+        "status": "ready",
+        "verified": true,
+        "deployment": {
+          "app_name": "university-assistant-generation-prod",
+          "deployment_id": "fixture-deployment",
+          "workspace": "fixture-university",
+          "model_id": "medmo-8b-fp8",
+          "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
+          "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "template_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "policy_version": "1",
+          "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "compute_region": "fixture-region",
+          "routing_region": "fixture-region",
+          "gpu": "L4",
+          "min_containers": 1,
+          "max_containers": 4,
+          "buffer_containers": 0,
+          "target_concurrency": 1,
+          "max_concurrency": 1
+        },
+        "pools": {
+          "chat": {
+            "upstream": "ready",
+            "circuit": "closed"
+          }
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "retrieval",
+        "method": "GET",
+        "path": "/readyz"
+      },
+      "status": 200,
+      "body": {
+        "status": "ready",
+        "manifest_sha256": "${retrieval_manifest_sha256}"
+      }
+    },
+    {
+      "request": {
+        "target": "api",
+        "method": "GET",
+        "path": "/v1/health/ready"
+      },
+      "status": 200,
+      "body": {
+        "status": "ready"
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/capabilities",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "schema": "acceptance-v2-evidence",
+        "release_commit": "${release_commit}",
+        "content_free": true,
+        "hooks": [
+          "chain",
+          "index",
+          "modal_execution",
+          "negative",
+          "revocation_barrier",
+          "failure",
+          "hygiene",
+          "purge"
+        ]
+      }
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/frappe.auth.get_logged_user"
+      },
+      "status": 200,
+      "body": {
+        "message": "${user_a}"
+      }
+    },
+    {
+      "request": {
+        "target": "student_b",
+        "method": "GET",
+        "path": "/api/method/frappe.auth.get_logged_user"
+      },
+      "status": 200,
+      "body": {
+        "message": "${user_b}"
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/User/${user_a}"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "${user_a}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/User/${user_b}"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "${user_b}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/LMS%20Course/${course_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "${course_id}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/Course%20Chapter/${chapter_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "${chapter_id}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/resource/Course%20Lesson/${lesson_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "${lesson_id}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "POST",
+        "path": "/api/resource/LMS%20Enrollment",
+        "data": {
+          "course": "${course_id}",
+          "member": "${user_a}"
+        }
+      },
+      "status": 201,
+      "body": {
+        "data": {
+          "name": "fixture-enrollment"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "POST",
+        "path": "/api/resource/File",
+        "data": {
+          "file_name": "acceptance-${run_id}.pdf",
+          "content": "${pdf_b64}",
+          "decode": 1,
+          "is_private": 1,
+          "attached_to_doctype": "Course Lesson",
+          "attached_to_name": "${lesson_id}",
+          "attached_to_field": "body"
+        }
+      },
+      "status": 201,
+      "body": {
+        "data": {
+          "name": "fixture-file"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_canary_state",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "run_id": "${run_id}",
+        "approved": true,
+        "student_a_enrolled": true,
+        "student_b_enrolled": false,
+        "pdf_sha256": "${pdf_sha256}",
+        "course_id": "${course_id}",
+        "chapter_id": "${chapter_id}",
+        "lesson_id": "${lesson_id}"
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/index",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 202,
+      "body": {}
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/index",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "state": "index-ready",
+        "job_id": "33333333-3333-4333-8333-333333333333",
+        "version_id": "8888888888888888888888888888888888888888888888888888888888888888",
+        "resource": {
+          "kind": "academic",
+          "site": "${site}",
+          "resource_id": "3333333333333333333333333333333333333333333333333333333333333333",
+          "resource_version": 1,
+          "course_id": "4444444444444444444444444444444444444444444444444444444444444444",
+          "lesson_id": "5555555555555555555555555555555555555555555555555555555555555555",
+          "placement_id": "6666666666666666666666666666666666666666666666666666666666666666",
+          "semester_id": "7777777777777777777777777777777777777777777777777777777777777777"
+        },
+        "pdf_sha256": "${pdf_sha256}",
+        "readback_verified": true
+      }
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "44444444-4444-4444-8444-444444444444",
+          "modified": "2026-10-19 00:00:00.123456"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/chain",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_a}"
+        }
+      },
+      "status": 202,
+      "body": {}
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/chain",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_a}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "binding": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "source_id": "${source_a}"
+        },
+        "source_id": "${source_a}",
+        "control": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "event_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "attempt_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_id": "${source_a}",
+          "payload_digest": "${question_sha256}"
+        },
+        "checkpoints": [
+          {
+            "site": "${site}",
+            "job_id": "55555555-5555-4555-8555-555555555555",
+            "source_revision": 1792368000123456,
+            "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+            "channel_id": "${channel_a}",
+            "stage": "scope",
+            "checkpoint_id": "1111111111111111111111111111111111111111111111111111111111111111",
+            "permit_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "dependency_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+            "decision": "allow",
+            "policy_version": "1",
+            "issued_at_ms": "${started_ms}",
+            "start_before_ms": "${permit_deadline_ms}",
+            "consumed_at_ms": "${execution_start_ms}",
+            "source_id": "${source_a}"
+          },
+          {
+            "site": "${site}",
+            "job_id": "55555555-5555-4555-8555-555555555555",
+            "source_revision": 1792368000123456,
+            "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+            "channel_id": "${channel_a}",
+            "stage": "text-rerank",
+            "checkpoint_id": "2222222222222222222222222222222222222222222222222222222222222222",
+            "permit_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "dependency_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+            "decision": "allow",
+            "policy_version": "1",
+            "issued_at_ms": "${started_ms}",
+            "start_before_ms": "${permit_deadline_ms}",
+            "consumed_at_ms": "${execution_start_ms}",
+            "source_id": "${source_a}"
+          },
+          {
+            "site": "${site}",
+            "job_id": "55555555-5555-4555-8555-555555555555",
+            "source_revision": 1792368000123456,
+            "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+            "channel_id": "${channel_a}",
+            "stage": "generation",
+            "checkpoint_id": "3333333333333333333333333333333333333333333333333333333333333333",
+            "permit_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+            "decision": "allow",
+            "policy_version": "1",
+            "issued_at_ms": "${started_ms}",
+            "start_before_ms": "${permit_deadline_ms}",
+            "consumed_at_ms": "${execution_start_ms}",
+            "source_id": "${source_a}"
+          }
+        ],
+        "retrieval": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "tuple_filter": [
+            {
+              "kind": "academic",
+              "site": "${site}",
+              "resource_id": "3333333333333333333333333333333333333333333333333333333333333333",
+              "resource_version": 1,
+              "course_id": "4444444444444444444444444444444444444444444444444444444444444444",
+              "lesson_id": "5555555555555555555555555555555555555555555555555555555555555555",
+              "placement_id": "6666666666666666666666666666666666666666666666666666666666666666",
+              "semester_id": "7777777777777777777777777777777777777777777777777777777777777777"
+            }
+          ],
+          "dependencies": [
+            {
+              "chunk_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "resource": {
+                "kind": "academic",
+                "site": "${site}",
+                "resource_id": "3333333333333333333333333333333333333333333333333333333333333333",
+                "resource_version": 1,
+                "course_id": "4444444444444444444444444444444444444444444444444444444444444444",
+                "lesson_id": "5555555555555555555555555555555555555555555555555555555555555555",
+                "placement_id": "6666666666666666666666666666666666666666666666666666666666666666",
+                "semester_id": "7777777777777777777777777777777777777777777777777777777777777777"
+              }
+            }
+          ],
+          "manifest_sha256": "${retrieval_manifest_sha256}",
+          "source_id": "${source_a}"
+        },
+        "gateway": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "permit_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+          "request_id": "66666666-6666-4666-8666-666666666666",
+          "fallback_used": false,
+          "processor": "university-modal",
+          "manifest_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source_id": "${source_a}",
+          "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        },
+        "result": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "permit_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+          "request_id": "66666666-6666-4666-8666-666666666666",
+          "deployment": {
+            "app_name": "university-assistant-generation-prod",
+            "deployment_id": "fixture-deployment",
+            "workspace": "fixture-university",
+            "model_id": "medmo-8b-fp8",
+            "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
+            "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+            "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "template_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "policy_version": "1",
+            "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "compute_region": "fixture-region",
+            "routing_region": "fixture-region",
+            "gpu": "L4",
+            "min_containers": 1,
+            "max_containers": 4,
+            "buffer_containers": 0,
+            "target_concurrency": 1,
+            "max_concurrency": 1
+          },
+          "execution_id": "fc-0000000000000001",
+          "seal_verified": true,
+          "manifest_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+          "result_id": "66666666-6666-4666-8666-666666666666",
+          "source_id": "${source_a}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
+        "params": {
+          "source_id": "${source_a}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "binding": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "source_id": "${source_a}"
+        },
+        "outbox": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "event_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_id": "${source_a}",
+          "payload_digest": "${question_sha256}"
+        },
+        "receipt": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "result_id": "66666666-6666-4666-8666-666666666666",
+          "receipt_id": "88888888-8888-4888-8888-888888888888",
+          "vault_id": "99999999-9999-4999-8999-999999999999",
+          "card_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          "card_count": 1,
+          "receipt_count": 1,
+          "reference_only": true,
+          "current_gate": "allow",
+          "source_id": "${source_a}",
+          "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333"
+        },
+        "delivery_gate": {
+          "site": "${site}",
+          "job_id": "55555555-5555-4555-8555-555555555555",
+          "source_revision": 1792368000123456,
+          "owner_pseudonym": "9999999999999999999999999999999999999999999999999999999999999999",
+          "channel_id": "${channel_a}",
+          "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source_id": "${source_a}"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "modal_audit",
+        "method": "GET",
+        "path": "/v2/acceptance/modal_execution",
+        "params": {
+          "run_id": "${run_id}",
+          "request_id": "${gateway_request_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "request_id": "66666666-6666-4666-8666-666666666666",
+        "execution_id": "fc-0000000000000001",
+        "deployment": {
+          "app_name": "university-assistant-generation-prod",
+          "deployment_id": "fixture-deployment",
+          "workspace": "fixture-university",
+          "model_id": "medmo-8b-fp8",
+          "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
+          "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+          "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "template_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "policy_version": "1",
+          "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "compute_region": "fixture-region",
+          "routing_region": "fixture-region",
+          "gpu": "L4",
+          "min_containers": 1,
+          "max_containers": 4,
+          "buffer_containers": 0,
+          "target_concurrency": 1,
+          "max_concurrency": 1
+        },
+        "account_verified": true,
+        "run_id": "${run_id}",
+        "started_at_ms": "${execution_start_ms}",
+        "completed_at_ms": "${execution_end_ms}",
+        "network_destination_verified": true,
+        "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+      }
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "message": {
+          "vault_id": "${vault_id}",
+          "status": "ready",
+          "answer": "Synthetic fixture answer: ${nonce} [${course_id}/${chapter_id}/${lesson_id}]"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "student_b",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_b}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+          "modified": "2026-10-19 00:00:00.123456"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/negative_b",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_b}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "source_id": "${source_b}",
+        "source_revision": 1792368000123456,
+        "channel_id": "${channel_b}",
+        "terminal": true,
+        "outcome": "refused",
+        "retrieved_resources": [],
+        "cited_resources": [],
+        "fallback_used": false
+      }
+    },
+    {
+      "request": {
+        "target": "student_b",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "status": 403,
+      "body": {}
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "modified": "2026-10-19 00:00:00.123456"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/revocation_barrier",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_revoke}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "source_id": "${source_revoke}",
+        "stage": "generation",
+        "decision": "allow",
+        "held_before_view": true,
+        "permit_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "checkpoint_id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "issued_at_ms": "${started_ms}"
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "DELETE",
+        "path": "/api/resource/LMS%20Enrollment/${enrollment_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {}
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_revocation_state",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_revoke}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "enrolled": false,
+        "source_id": "${source_revoke}",
+        "revoked_at_ms": "${execution_end_ms}",
+        "next_release": "refused"
+      }
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "GET",
+        "path": "/api/method/raven_chat_bridge.vault.view_answer",
+        "params": {
+          "vault_id": "${vault_id}"
+        }
+      },
+      "status": 403,
+      "body": {}
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "POST",
+        "path": "/api/resource/LMS%20Enrollment",
+        "data": {
+          "course": "${course_id}",
+          "member": "${user_a}"
+        }
+      },
+      "status": 201,
+      "body": {
+        "data": {
+          "name": "fixture-restored-enrollment"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "student_a",
+        "method": "POST",
+        "path": "/api/resource/Raven%20Message",
+        "data": {
+          "channel_id": "${channel_a}",
+          "message_type": "Text",
+          "text": "${question}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "data": {
+          "name": "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+          "modified": "2026-10-19 00:00:00.123456"
+        }
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/failure",
+        "params": {
+          "run_id": "${run_id}",
+          "source_id": "${source_failure}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "source_id": "${source_failure}",
+        "source_revision": 1792368000123456,
+        "authorised": true,
+        "fault": "modal-unreachable",
+        "fault_scope": "canary-job",
+        "upstream_attempted": true,
+        "status": "failed",
+        "fallback_requests": 0,
+        "plaintext_logged": false,
+        "card_plaintext": false,
+        "fault_restored": true
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/hygiene",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "run_id": "${run_id}",
+        "complete": true,
+        "backend_to_frappe_connections": 0,
+        "samples": [
+          {
+            "component": "api",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "bridge",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "gateway",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "retrieval",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "modal",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "metrics",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "raven-card",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "realtime",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          },
+          {
+            "component": "generic-read",
+            "collected": true,
+            "records": 1,
+            "content": "status=ok request_id=metadata-only"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "DELETE",
+        "path": "/api/resource/File/${file_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {}
+      }
+    },
+    {
+      "request": {
+        "target": "admin",
+        "method": "DELETE",
+        "path": "/api/resource/LMS%20Enrollment/${restored_enrollment_id}"
+      },
+      "status": 200,
+      "body": {
+        "data": {}
+      }
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/purge",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 202,
+      "body": {}
+    },
+    {
+      "request": {
+        "target": "evidence",
+        "method": "GET",
+        "path": "/v2/acceptance/purge",
+        "params": {
+          "run_id": "${run_id}"
+        }
+      },
+      "status": 200,
+      "body": {
+        "run_id": "${run_id}",
+        "resource": {
+          "kind": "academic",
+          "site": "${site}",
+          "resource_id": "3333333333333333333333333333333333333333333333333333333333333333",
+          "resource_version": 1,
+          "course_id": "4444444444444444444444444444444444444444444444444444444444444444",
+          "lesson_id": "5555555555555555555555555555555555555555555555555555555555555555",
+          "placement_id": "6666666666666666666666666666666666666666666666666666666666666666",
+          "semester_id": "7777777777777777777777777777777777777777777777777777777777777777"
+        },
+        "tombstone_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "writer_receipt_id": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "writer_fenced": true,
+        "producers_drained": true,
+        "state": "purged",
+        "vector_count": 0,
+        "text_count": 0,
+        "vault_count": 0,
+        "readback_verified": true
+      }
+    }
+  ]
+}
