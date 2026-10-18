@@ -12,9 +12,10 @@ from sqlalchemy import select
 from contracts.assistant_v2.models import FILE_PART_BYTES, CatalogVersion, ErrorCode, FilePartReceipt
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256
 from scr.DB.crud.jobs import at, db_now, lock_record, millis
-from scr.DB.models.assistant_v2 import DerivativeText, TombstoneRow
+from scr.DB.models.assistant_v2 import DerivativeText, TombstoneRow, TupleCatalogRow
 from scr.DB.models.rag_library import RagLibraryJob
 from scr.shared.assistant_v2 import stable_id
+from scr.stores.library.tuple_schema import tuple_tag
 
 
 def part_key(part):
@@ -65,6 +66,15 @@ class LibraryPush:
                     raise ContractRefusal(ErrorCode.CATALOG_STALE)
                 if row.state == "staging" and row.v2_expires_at > now:
                     raise ContractRefusal(ErrorCode.BUDGET_EXCEEDED)
+            tag = tuple_tag(c.resource)
+            binding = session.get(TupleCatalogRow, (site, tag), with_for_update=True)
+            if binding is not None:
+                if binding.resource_json != c.resource.model_dump(mode="json") or binding.generation >= c.generation or binding.state != "active":
+                    raise ContractRefusal(ErrorCode.CATALOG_STALE)
+                binding.generation, binding.catalog_version = c.generation, c.catalog_version
+            else:
+                session.add(TupleCatalogRow(site=site, tuple_tag=tag, resource_json=c.resource.model_dump(mode="json"),
+                    generation=c.generation, catalog_version=c.catalog_version, state="active"))
             key = sha256(canonical_json([site, "catalog", c.upload_id]))
             session.add(RagLibraryJob(id=UUID(stable_id("catalog", site, c.upload_id)), job_key=key,
                 kind="v2-catalog", state="staging", v2_site=site, v2_upload_id=c.upload_id,
@@ -76,6 +86,10 @@ class LibraryPush:
             if row is not None and (t.generation <= row.generation or t.catalog_version < row.catalog_version):
                 raise ContractRefusal(ErrorCode.CATALOG_STALE)
             # Fence both staged and indexed derivatives before acknowledging.
+            for catalog in session.scalars(select(TupleCatalogRow).where(TupleCatalogRow.site == site).with_for_update()):
+                if catalog.resource_json.get("resource_id") == t.resource_id:
+                    catalog.state = "deleting"
+                    catalog.generation = max(catalog.generation, t.generation)
             for job in session.scalars(select(RagLibraryJob).where(RagLibraryJob.v2_site == site, RagLibraryJob.v2_resource_id == t.resource_id).with_for_update()):
                 if job.v2_generation >= t.generation:
                     raise ContractRefusal(ErrorCode.CATALOG_STALE)

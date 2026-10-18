@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.dialects import mysql
-from sqlalchemy.schema import CreateTable
 
 from scr.DB.models.assistant_v2 import Base
 
@@ -72,3 +71,22 @@ def test_migration_does_not_import_runtime_models_and_binding_fk_covers_all_colu
     assert 'from scr.DB.models' not in source
     assert 'TIMESTAMPDIFF(MICROSECOND, issued_at, start_before) <= 1000000' in source
     assert '2592000000000' in source
+
+
+def test_native_microsecond_revisions_use_bigint_and_downgrade_refuses_loss(monkeypatch):
+    module = load()
+    source = PATH.read_text()
+    assert 'type_=sa.BigInteger()' in source
+    assert dict(module.LIBRARY_COLUMNS)['v2_catalog_version'].__class__ is sa.BigInteger
+    assert dict(module.LIBRARY_COLUMNS)['v2_generation'].__class__ is sa.BigInteger
+    recorder = Recorder([])
+    original = recorder.execute
+    def execute(statement, *args, **kwargs):
+        if 'source_revision > 2147483647' in str(statement):
+            return SimpleNamespace(scalar_one=lambda: 1)
+        return original(statement, *args, **kwargs)
+    recorder.bind.execute = execute
+    monkeypatch.setattr(module, 'op', recorder)
+    with pytest.raises(RuntimeError, match='assistant_v2_revision_overflow'):
+        module.downgrade()
+    assert recorder.calls == []

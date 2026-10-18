@@ -85,3 +85,38 @@ Additional merge requests:
   running_writers and pause all data writers, so obsolete constants cannot
   silently omit the trusted writer. Consolidate these overrides when adopting
   the new deployment lifecycle.
+
+## INTEGRATION-1 resolution
+
+The runtime now uses strict WP3 keyring projections from `runtime_secrets.py`,
+not bootstrap family seeds. API receives inbound jobs/chat-metadata/library-admin,
+response-only result-write, cursor and parts-AES mounts. Dispatcher receives only
+gateway signing, text-AES and read-only Qdrant/retrieval credentials. Gateway
+uses `scr.runner.gateway_app:create_app --factory`, SQL permit CAS and the
+separate sealing key. `bench/answer-vault.keyring` is its explicit native decrypt
+export; copy it through the operator's secure channel, then remove `bench/`.
+Never substitute request-signing keys for that keyring. Missing existing cipher
+or purpose seeds refuse regeneration on restart.
+
+Operators must supply `RAG_ASSISTANT_PIN_MANIFEST_FILE` (pins/deployment) and
+`RAG_RETRIEVAL_CLIENT_MANIFEST_FILE`. The latter has `approved_origin`,
+`embedding`/`reranker` LocalPins and an exhaustive `index_schemas` list. Each
+retrieval model digest is SHA256 of canonical compact sorted JSON of its pinned
+artifact-file map; tokenizer digest is that map's `tokenizer.json` digest.
+Retrieval startup compares those pins against the fully verified model manifest.
+The writer refuses unknown `assistant_*` collections outside that registry.
+No production account/region/artifact hashes are invented in this repository.
+
+The networkless sandbox and durable writer coordinator are executable. Catalog
+and part staging is pushed only; source digest is rechecked before sandbox
+staging. Publication uses producer slots before text encryption/embedding and
+checks native tombstones/job fences before final SQL completion. Unknown sends
+block drain across restarts. Restore replays the native contiguous journal and
+purges dependent results/parts/registered vector profiles; missing catalog tuple
+bindings refuse reconciliation. Live SQL/Qdrant crash/restore commissioning is
+still required; offline doubles are not proof of MariaDB lock behavior.
+
+`tools/production/{build,install}_release.sh`, v1 student simulation, pull LMS
+sync, browser console, streaming probes and LangSmith verification are retired.
+Use `tools/release` for physical app/OCI artifacts and `tools/press_rollout` for
+Press plans; `test/end_to_end/a0_retirements.json` records replacement coverage.

@@ -1,3 +1,4 @@
+# ruff: noqa: F811 -- pytest fixture injection shares the imported fixture name
 """Behavioral coverage for bridge-only TLS trust."""
 import ast
 import importlib
@@ -67,7 +68,7 @@ def test_spaces_apostrophe_valid_bundle(monkeypatch, tmp_path):
     assert tls.bridge_tls_verify() == path
 
 
-from bridge.tests.v2_double import site as native_site  # noqa: F401
+from bridge.tests.v2_double import site as native_site  # noqa: F401, E402
 
 
 @pytest.mark.parametrize('outcome', [301, 302, 307, 'tls_failure'])
@@ -131,11 +132,15 @@ def test_both_actual_wheels_contain_transport_module(tmp_path):
         source = tmp_path / kind
         source.mkdir()
         if kind == 'root':
-            shutil.copy2(root / 'pyproject.toml', source / 'pyproject.toml')
-            destination = source / 'bridge'
+            from tools.release.export_app_repo import export_app
+            export_app(root, source / 'export', worktree=True)
+            shutil.copytree(source / 'export', source, dirs_exist_ok=True)
+            shutil.rmtree(source / 'export')
+            destination = source
         else:
             destination = source
-        shutil.copytree(BRIDGE, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'build'))
+        if kind == 'nested':
+            shutil.copytree(BRIDGE, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'build'))
         output = source / 'dist'
         result = subprocess.run(
             [sys.executable, '-I', '-B', '-c', 'from setuptools.build_meta import build_wheel; build_wheel("dist")'],

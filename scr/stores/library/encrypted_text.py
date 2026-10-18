@@ -39,8 +39,8 @@ class EncryptedChunk:
 
 
 class ChunkRepository(Protocol):
-    def put_batch(self, rows: list[EncryptedChunk]) -> None:
-        """Immutable insert, enforce (tenant,chunk_id) and (key_id,nonce) uniqueness."""
+    def put_batch(self, rows: list[EncryptedChunk]) -> list[EncryptedChunk] | None:
+        """Immutable insert; return original stored rows on retry, without renewing TTL."""
         ...
 
     def fetch_batch(self, *, tenant: str, chunk_ids: tuple[str, ...]) -> list[EncryptedChunk]: ...
@@ -65,7 +65,7 @@ class SQLChunkRepository:
         if len({r.chunk_id for r in rows}) != len(rows) or len({r.tenant for r in rows}) != 1:
             raise RetrievalRefused("chunk_batch_invalid")
         with self._connect() as connection:
-            existing = text("""SELECT chunk_id, tuple_tag, chunk_index, chunk_digest FROM rag_encrypted_chunks
+            existing = text("""SELECT tenant, chunk_id, tuple_tag, chunk_index, chunk_digest, key_id, nonce, ciphertext, created_at_ms, expires_at_ms FROM rag_encrypted_chunks
                                WHERE tenant=:tenant AND chunk_id IN :ids""").bindparams(bindparam("ids", expanding=True))
             found = {r.chunk_id: r for r in connection.execute(existing, {"tenant": rows[0].tenant, "ids": tuple(r.chunk_id for r in rows)}).mappings()}
             for row in rows:
@@ -77,6 +77,7 @@ class SQLChunkRepository:
                 # Concurrent duplicate inserts may lose the SQL uniqueness race;
                 # retry the whole publisher, never overwrite a chunk or its TTL.
                 connection.execute(statement, fresh)
+            return [EncryptedChunk(**dict(found[row.chunk_id])) if row.chunk_id in found else row for row in rows]
 
     def fetch_batch(self, *, tenant, chunk_ids):
         statement = text("""SELECT tenant, chunk_id, tuple_tag, chunk_index, chunk_digest, key_id, nonce,
@@ -87,7 +88,7 @@ class SQLChunkRepository:
 
 
 class EncryptedTextStore:
-    def __init__(self, *, repository: ChunkRepository, keys: Mapping[str, bytes], active_key_id: str, permits: PermitConsumer, now_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000):
+    def __init__(self, *, repository: ChunkRepository, keys: Mapping[str, bytes], active_key_id: str, permits: PermitConsumer, now_ms: Callable[[], int] = lambda: time.time_ns() // 1_000_000, permit_digest=dependency_hash, register=None):
         if active_key_id not in keys or any(not isinstance(k, bytes) or len(k) != 32 for k in keys.values()):
             raise RetrievalRefused("text_key_invalid")
         self._repository = repository
@@ -95,22 +96,31 @@ class EncryptedTextStore:
         self._active_key_id = active_key_id
         self._permits = permits
         self._now = now_ms
+        self._permit_digest = permit_digest
+        self._register = register
 
-    def seal_batch(self, *, resource, chunks: Mapping[int, bytes], ttl_ms=RETENTION_MS) -> list[EncryptedChunk]:
+    def seal_batch(self, *, resource, chunks: Mapping[int, bytes], ttl_ms=RETENTION_MS, expires_at_ms=None) -> list[EncryptedChunk]:
         """Publisher persists ciphertext before mediated indexing; no plaintext SQL."""
         if not chunks or type(ttl_ms) is not int or not 0 < ttl_ms <= RETENTION_MS:
             raise RetrievalRefused("chunk_retention_invalid")
         now = self._now()
+        expiry = now + ttl_ms if expires_at_ms is None else min(now + ttl_ms, expires_at_ms)
+        if type(expiry) is not int or expiry <= now:
+            raise RetrievalRefused('chunk_retention_invalid')
         rows = []
         for index, plaintext in chunks.items():
             if not isinstance(plaintext, bytes) or not plaintext:
                 raise RetrievalRefused("chunk_invalid")
             row = EncryptedChunk(
-                resource.site, chunk_id(resource, index), tuple_tag(resource), index, hashlib.sha256(plaintext).hexdigest(), self._active_key_id, os.urandom(12), b"", now, now + ttl_ms
+                resource.site, chunk_id(resource, index), tuple_tag(resource), index, hashlib.sha256(plaintext).hexdigest(), self._active_key_id, os.urandom(12), b"", now, expiry
             )
             ciphertext = AESGCM(self._keys[row.key_id]).encrypt(row.nonce, plaintext, row.aad())
             rows.append(EncryptedChunk(**{**row.__dict__, "ciphertext": ciphertext}))
-        self._repository.put_batch(rows)
+        persisted = self._repository.put_batch(rows)
+        if persisted is not None:
+            rows = persisted
+        if self._register is not None:
+            self._register(resource=resource, rows=rows)
         return rows
 
     def read(self, *, permit: StagePermit, manifest: PromptManifest, scope: TupleFilter) -> dict[str, bytes]:
@@ -129,7 +139,7 @@ class EncryptedTextStore:
             raise RetrievalRefused("dependency_mismatch")
         expected = {d.dependency_id: d for d in dependencies}
         now = self._now()
-        manifest_digest = dependency_hash(manifest)
+        manifest_digest = self._permit_digest(manifest)
         validate_start(permit, now_ms=now, binding=manifest.binding, stage="text-rerank", digest=manifest_digest, consumer="runner", used=False)
         # This authoritative CAS is mandatory even if the permit object validates.
         self._permits.consume(permit, binding=manifest.binding, stage="text-rerank", dependency_hash=manifest_digest, now_ms=now)

@@ -72,8 +72,8 @@ jobs:
           python tools/release/export_app_repo.py --ref "$SOURCE_COMMIT" --out "$OUT/app-repo"
           python tools/release/export_app_repo.py --verify --out "$OUT/app-repo"
           python tools/release/archive_app.py --app "$OUT/app-repo" --out "$OUT/app-repo.tar"
-      - name: Build and smoke API, gateway and available retrieval images
-        # The script builds infrastructure/retrieval/Dockerfile only when WP6 supplies it.
+      - name: Build and smoke API, gateway and required local retrieval images
+        # All three A0 images are required; missing offline retrieval inputs refuse the build.
         # BuildKit embeds image SBOM attestations in the OCI archives.
         run: |
           python tools/release/build_images.py --commit "$SOURCE_COMMIT" --out "$OUT" --python-base "$PYTHON_BASE" --sbom-generator "$SBOM_GENERATOR"

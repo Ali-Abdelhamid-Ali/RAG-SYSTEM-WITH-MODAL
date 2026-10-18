@@ -34,6 +34,8 @@ from PIL import Image, UnidentifiedImageError
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.datastructures import Headers, MutableHeaders
 
+from contracts.assistant_v2.models import ErrorCode, Refusal
+from contracts.assistant_v2.rules import canonical_json
 from scr.observability import (
     configure_observability_identity,
     configure_safe_namespace_logging,
@@ -552,7 +554,7 @@ def _evaluation_allocation(request: Request, service: str, *, charge: str | None
     """
     if not getattr(request.app.state, "evaluation_budget_enabled", False):
         return
-    from scr.stores.library.evaluation_budget import (
+    from scr.stores.library.evaluation_budget import (  # noqa: PLC0415 -- optional budget adapter
         BudgetRefused,
         approved_allocation,
         require_configured_v2_budget,
@@ -925,7 +927,7 @@ async def _timed_upstream_stream(
             if meter is not None:
                 try:
                     meter.feed(chunk)
-                except Exception:
+                except Exception:  # noqa: BLE001 -- telemetry failure must never release content or reject inference
                     meter = None
             if chunk:
                 byte_count += len(chunk)
@@ -966,7 +968,7 @@ async def _timed_upstream_stream(
             if meter is not None:
                 try:
                     meter.finish(transport_result)
-                except Exception:
+                except Exception:  # noqa: BLE001 -- telemetry failure must never release content or reject inference
                     pass
             stream_elapsed_ms = int((time.perf_counter() - stream_started) * 1000)
             fields = [
@@ -1039,7 +1041,7 @@ class _UpstreamReadiness:
 
     async def report(self, app: FastAPI, request_id: str, *, probe: bool) -> dict[str, str]:
         states = await asyncio.gather(*(self._state(app, pool, request_id, probe=probe) for pool in self.pools))
-        return {pool.label: state for pool, state in zip(self.pools, states)}
+        return {pool.label: state for pool, state in zip(self.pools, states, strict=True)}
 
     async def _state(self, app: FastAPI, pool: PoolPlan, request_id: str, *, probe: bool) -> str:
         if app.state.breakers[pool.label].state == OPEN:
@@ -1120,6 +1122,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        for flag in ('RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_TRACING'):
+            if os.getenv(flag, '').strip().lower() in {'true', '1', 'yes', 'on'}:
+                raise RuntimeError('profile_disabled')
         configure_safe_namespace_logging("modal_gateway")
         suppress_unsafe_transport_loggers()
         active_settings = configured or GatewaySettings.from_env()
@@ -1136,7 +1141,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             raise RuntimeError("invalid evaluation budget enable flag")
         app.state.evaluation_budget_enabled = budget_flag == "true"
         if app.state.evaluation_budget_enabled:
-            from scr.stores.library.evaluation_budget import require_configured_v2_budget
+            from scr.stores.library.evaluation_budget import require_configured_v2_budget  # noqa: PLC0415 -- optional budget adapter
             require_configured_v2_budget()
         app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport, trust_env=False, event_hooks={"request": [_check_egress]})
         # Raises ValueError for any budget the replicas could jointly exceed.
@@ -1187,9 +1192,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         try:
             if active_settings.service_auth_mode == "signed":
                 try:
-                    from raven_service_auth.service_auth import ServiceAuthSettings
+                    from raven_service_auth.service_auth import ServiceAuthSettings  # noqa: PLC0415 -- standalone signed runtime dependency
 
-                    from .service_auth import verify_gateway_startup
+                    from .service_auth import verify_gateway_startup  # noqa: PLC0415 -- signed runtime only
 
                     app.state.service_auth_settings = ServiceAuthSettings.from_environment()
                     if (
@@ -1207,13 +1212,27 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             yield
         finally:
             await app.state.http.aclose()
+            if getattr(app.state, "assistant_close", None):
+                app.state.assistant_close()
 
     app = FastAPI(title="Modal Model Gateway", version="1.1.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    @app.exception_handler(HTTPException)
+    async def typed_error(request, error):
+        if getattr(request.app.state, 'settings', configured).service_auth_mode != 'signed':
+            return JSONResponse({'detail': error.detail}, status_code=error.status_code, headers=error.headers)
+        code = {400: ErrorCode.INVALID_CONTRACT, 401: ErrorCode.AUTH_INVALID, 403: ErrorCode.NOT_AUTHORIZED,
+                404: ErrorCode.RETIRED_ROUTE, 410: ErrorCode.PERMIT_EXPIRED, 413: ErrorCode.SIZE_LIMIT,
+                429: ErrorCode.BUDGET_EXCEEDED}.get(error.status_code, ErrorCode.UNAVAILABLE)
+        body = Refusal(contract='assistant-v2', code=code, request_id=uuid.uuid4().hex,
+                       retryable=code in {ErrorCode.PERMIT_EXPIRED, ErrorCode.BUDGET_EXCEEDED, ErrorCode.UNAVAILABLE})
+        return Response(canonical_json(body.model_dump(mode='json')), status_code=error.status_code,
+                        media_type='application/json', headers={**(error.headers or {}), 'Cache-Control': 'no-store'})
+
     app.add_middleware(_GatewayRequestContextMiddleware)
 
     async def require_api_key(request: Request) -> None:
         if request.app.state.settings.service_auth_mode == "signed":
-            from .service_auth import verify_gateway_request
+            from .service_auth import verify_gateway_request  # noqa: PLC0415 -- signed runtime only
 
             request.state.api_key_id = await verify_gateway_request(request)
         else:
@@ -1232,7 +1251,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                 traceparent=validate_traceparent(request.headers.get("traceparent")),
                 request_id=request.state.request_id,
             )
-        except Exception:
+        except Exception:  # noqa: BLE001 -- telemetry failures are content-free
             # Telemetry must never reject a valid model request.  The lifespan
             # still pins the required dependencies for normal deployments.
             return
@@ -1378,7 +1397,14 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             if service == MEDMO_MODEL:
                 if not 200 <= upstream.status_code < 300:
                     raise _error(upstream.status_code, 'Generation unavailable')
-                return JSONResponse(await seal_result(request, upstream.content))
+                # Seal only the bounded answer, never the OpenAI transport envelope.
+                try:
+                    answer = upstream.json()["choices"][0]["message"]["content"]
+                    if not isinstance(answer, str) or not answer.strip():
+                        raise ValueError
+                except (KeyError, IndexError, TypeError, ValueError):
+                    raise _error(503, "Generation response unavailable") from None
+                return JSONResponse(await seal_result(request, answer.encode("utf-8")), headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
             # No-op when already settled; otherwise this request produced no

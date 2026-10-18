@@ -23,7 +23,7 @@ def test_export_discovers_only_bridge_namespaces(tmp_path):
     export_app(ROOT, app, worktree=True)
     config = tomllib.loads((app / 'pyproject.toml').read_text())['tool']['setuptools']['packages']['find']
     packages = find_namespace_packages(where=str(app), include=config['include'])
-    assert packages and {p.split('.')[0] for p in packages} == {'raven_chat_bridge'}
+    assert packages and {p.split('.')[0] for p in packages} == {'raven_chat_bridge', 'contracts'}
     assert not {'tests', 'vendor', 'deploy', 'scr'} & set(packages)
     assert {'tests', 'vendor', 'deploy'} <= set(find_namespace_packages(where=str(app)))
 

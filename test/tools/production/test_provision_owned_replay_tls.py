@@ -2,10 +2,10 @@
 import importlib.util
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -109,3 +109,7 @@ def test_provisioning_refuses_overwrite_existing_secret_root(provisioned):
     with pytest.raises(FileExistsError):
         provision.main()
     assert (root/'tls/replay.crt').read_bytes() == before
+
+@pytest.fixture(autouse=True)
+def openssl_cli(monkeypatch):
+    monkeypatch.setenv("PATH", "/opt/homebrew/opt/openssl@3/bin:" + os.environ.get("PATH", ""))

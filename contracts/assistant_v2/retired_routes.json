@@ -240,8 +240,8 @@
       "method": "RPC",
       "route": "raven_chat_bridge.library_actions.library_tree",
       "owner": "WP2",
-      "status": "removed",
-      "replacement": "none (A0 disabled)",
+      "status": "kept",
+      "replacement": "session-only fresh native selection tree",
       "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
     },
     {
@@ -268,7 +268,7 @@
       "route": "raven_chat_bridge.library_selection.save_library_selection",
       "owner": "WP2",
       "status": "removed",
-      "replacement": "none (A0 disabled)",
+      "replacement": "raven_chat_bridge.library_actions.save_library_selection (session-only)",
       "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
     },
     {
@@ -285,8 +285,8 @@
       "method": "RPC",
       "route": "raven_chat_bridge.lms_entry.open_assistant",
       "owner": "WP2",
-      "status": "replaced-by",
-      "replacement": "session-authenticated native assistant entry; no S2S inbound",
+      "status": "kept",
+      "replacement": "session-only native DM entry",
       "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
     },
     {
@@ -1053,6 +1053,78 @@
       "status": "removed",
       "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
       "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/vault.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.vault.view_answer",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only native current authorization; no S2S",
+      "replacement_test": "bridge/tests/test_v2_runtime.py; removed paths 404/410, kept session methods enforce native gates"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.linkage_status",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only native current authorization; no S2S",
+      "replacement_test": "test/end_to_end/test_a0_linkage.py; operator-only GET/POST no-store evidence; removed paths 404/410"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.save_library_selection",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only fresh native selection",
+      "replacement_test": "bridge/tests/test_v2_runtime.py; removed paths 404/410"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/generation_http.py",
+      "method": "POST",
+      "route": "/v1/chat/completions",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "university Modal generation-only internal authenticated route",
+      "replacement_test": "test/scr/gpu_modal/query_path_inference/test_generation_http.py; removed retrieval 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/chat/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/chat/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
     }
   ]
 }

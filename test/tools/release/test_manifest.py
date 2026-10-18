@@ -6,7 +6,7 @@ import pytest
 
 from tools.release.archive_app import archive_app
 from tools.release.build_manifest import build_manifest
-from tools.release.export_app_repo import ROOT, canonical, digest, export_app
+from tools.release.export_app_repo import canonical, digest, export_app
 
 
 def image_archive(path, commit):
@@ -33,12 +33,12 @@ def image_archive(path, commit):
 
 
 @pytest.fixture
-def release(tmp_path):
+def release(tmp_path, snapshot_repo):
     app = tmp_path / 'app'
-    revision = export_app(ROOT, app)
+    revision = export_app(snapshot_repo, app)
     archive_app(app, tmp_path / 'app-repo.tar')
     images = []
-    for role in ('api', 'gateway'):
+    for role in ('api', 'gateway', 'retrieval'):
         archive = tmp_path / f'{role}.oci.tar'
         sha = image_archive(archive, revision['monorepo_commit'])
         images.append({'role': role, 'archive': archive.name, 'digest': sha, 'archive_sha256': digest(archive.read_bytes())})
@@ -56,7 +56,7 @@ def test_manifest_binds_source_export_images_and_schema(release):
     assert manifest['app_export']['archive_sha256'] == digest((path.parent / 'app-repo.tar').read_bytes())
     assert manifest['images'] == record['images']
     assert manifest['alembic_head'] == '20261019_head'
-    assert manifest['retrieval'].startswith('unavailable:')
+    assert manifest['retrieval'] == 'included'
 
 
 @pytest.mark.parametrize('tamper', ['source', 'digest', 'archive', 'label', 'extra-role', 'review-export', 'app-archive'])
@@ -97,5 +97,5 @@ def test_sbom_is_honest_about_unresolved_ranges(release):
     assert sbom['bomFormat'] == 'CycloneDX'
     components = sbom['components']
     sdk = next(c for c in components if c['name'] == 'raven-service-auth')
-    assert sdk['version'] == '0.1.2' and sdk['hashes']
+    assert sdk['version'] == '0.2.0' and sdk['hashes']
     assert any('version' not in c and c['properties'] for c in components)

@@ -23,6 +23,11 @@ import time
 from pathlib import Path
 from typing import Sequence
 
+try:
+    from tools.production.runtime_secrets import project
+except ModuleNotFoundError:
+    from runtime_secrets import project
+
 EXIT_OK, EXIT_REFUSED, EXIT_PENDING = 0, 2, 3
 CA_DAYS, LEAF_DAYS = 1825, 90
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -416,6 +421,8 @@ def main(argv: Sequence[str] | None = None):
                 if not re.fullmatch(('[0-9a-f]{' + str(size * 2) + '}').encode(), value):
                     raise Refusal('invalid generated secret file')
                 return value
+            if state and not stage.exists(path):
+                raise Refusal('existing secret material missing; refusing regeneration')
             value = secrets.token_hex(size).encode()
             put(path, value + b'\n')
             return value
@@ -426,8 +433,8 @@ def main(argv: Sequence[str] | None = None):
                     raise Refusal('vault rotation belongs on the native host after export')
                 continue
             path = out / ('bench' if purpose == 'vault' else 'keys') / (purpose + '.json')
-            if purpose == 'vault' and state and not stage.exists(path):
-                raise Refusal('native vault key already exported; use --no-bench, never regenerate it')
+            if state and not stage.exists(path):
+                raise Refusal('existing purpose key missing; refusing regeneration; use --no-bench for exported vault')
             if stage.exists(path):
                 old = json.loads(stage.read(path))
                 now = int(time.time())
@@ -462,6 +469,9 @@ def main(argv: Sequence[str] | None = None):
             directory = out / ('bench' if service == 'bench' else 'runtime/' + service)
             for purpose in purposes:
                 put(directory / (purpose + '.json'), keys[purpose])
+        for service in ('retrieval',):
+            _ensure_dir(out / ('runtime/' + service))
+        project(out=out, site=args.site, seeds=keys, put=put, secret=secret, no_bench=args.no_bench)
         root_password = secret('files/mariadb-root-password')
         db_password = secret('files/mariadb-app-password')
         backup = secret('backup/backup.key', size=64)
@@ -473,7 +483,7 @@ def main(argv: Sequence[str] | None = None):
         put(out / 'runtime/mediated-writer/qdrant-write.key', write + b'\n')
         _ensure_dir(out / 'runtime/qdrant')
         put(out / 'runtime/qdrant/qdrant.env', b'QDRANT__SERVICE__API_KEY=' + write + b'\nQDRANT__SERVICE__READ_ONLY_API_KEY=' + read + b'\n')
-        for service in ('api', 'dispatcher', 'mediated-writer'):
+        for service in ('api', 'dispatcher', 'mediated-writer', 'gateway'):
             put(out / 'runtime' / service / 'database.env', f'DATABASE_URL=mysql+pymysql://{args.db_user}:{db_password.decode()}@mariadb-rag:3306/{args.db_name}?charset=utf8mb4\n'.encode())
         modal = out / 'runtime/gateway/modal-proxy-token'
         if not stage.exists(modal):

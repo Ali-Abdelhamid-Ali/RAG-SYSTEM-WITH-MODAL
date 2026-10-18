@@ -14,12 +14,11 @@ network-free, and `fetch` is never invoked.
 
 from __future__ import annotations
 
-from pathlib import Path
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
-
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "tools/dev/fetch_raven_source.sh"
@@ -85,6 +84,7 @@ def test_compose_still_mounts_the_cache_read_only_and_says_where_it_comes_from()
     assert "fetch_raven_source.sh" in mount_comment
 
 
+@pytest.mark.integration
 @pytest.mark.skipif(not (CACHE / ".git").is_dir(), reason="no local .cache/raven-source to verify")
 def test_verify_mode_confirms_the_local_cache_without_network() -> None:
     result = subprocess.run(
@@ -107,11 +107,11 @@ def test_the_offline_wheel_builder_resolves_nothing_from_the_network() -> None:
     assert "../../.cache/raven-offline-wheels:/workspace/offline-auth-wheels:ro" in gpu_free
 
 
-OFFLINE_WHEELS = ROOT / ".cache/raven-offline-wheels"
+from tools.release.export_app_repo import SDK  # noqa: E402
+
+OFFLINE_WHEELS = ROOT / "bridge/vendor"
 
 
-@pytest.mark.skipif(not any(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl")),
-                    reason="no local .cache/raven-offline-wheels service-auth wheel to compare")
 def test_the_local_offline_wheel_matches_the_service_auth_source() -> None:
     """The same comparison `bootstrap.sh` makes before it installs the wheel.
 
@@ -126,7 +126,7 @@ def test_the_local_offline_wheel_matches_the_service_auth_source() -> None:
     import zipfile
 
     source = ROOT / "scr/shared"
-    wheels = list(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl"))
+    wheels = [OFFLINE_WHEELS / SDK]
     assert len(wheels) == 1, f"bootstrap refuses a missing or ambiguous wheel: {sorted(w.name for w in wheels)}"
     assert "source.glob(\"*.py\")" in BOOTSTRAP and "does not match mounted source" in BOOTSTRAP
     with zipfile.ZipFile(wheels[0]) as wheel:
@@ -137,8 +137,6 @@ def test_the_local_offline_wheel_matches_the_service_auth_source() -> None:
     assert not stale, f"rerun tools/dev/build_raven_offline_wheels.sh; stale wheel members: {stale}"
 
 
-@pytest.mark.skipif(not any(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl")),
-                    reason="no local .cache/raven-offline-wheels service-auth wheel to compare")
 def test_the_local_offline_wheel_declares_the_source_dependencies() -> None:
     """The byte comparison above sees only `*.py` members, not METADATA.
 
@@ -159,7 +157,7 @@ def test_the_local_offline_wheel_declares_the_source_dependencies() -> None:
         return {(req.name.lower().replace("_", "-"), str(req.specifier), str(req.marker or "")) for req in parsed}
 
     project = tomllib.loads((ROOT / "scr/shared/pyproject.toml").read_text(encoding="utf-8"))["project"]
-    wheels = list(OFFLINE_WHEELS.glob("raven_service_auth-*-py3-none-any.whl"))
+    wheels = [OFFLINE_WHEELS / SDK]
     assert len(wheels) == 1
     with zipfile.ZipFile(wheels[0]) as wheel:
         [metadata_name] = [name for name in wheel.namelist() if name.endswith(".dist-info/METADATA")]

@@ -163,7 +163,7 @@ def test_benchmark_thresholds_and_docker_offline_contract():
     root = Path(__file__).resolve().parents[3]
     docker = (root / 'infrastructure/retrieval/Dockerfile').read_text()
     assert '--no-index' in docker and '--require-hashes' in docker
-    assert 'USER 10001:10001' in docker and 'ARG PYTHON_IMAGE' in docker
+    assert 'USER 10001:10001' in docker and 'ARG PYTHON_BASE' in docker
 
 
 def test_model_failure_readiness_and_invalid_priority_fail_closed():
@@ -208,3 +208,27 @@ def test_paused_large_batch_response_cannot_block_interactive_event_loop():
         finally:
             lane.close()
     asyncio.run(scenario())
+
+
+def test_wp4_client_and_wp6_server_agree_on_auth_pins_priority_and_vectors():
+    import httpx
+
+    from scr.stores.embeddings.local_retrieval import LocalPins, LocalRetrievalClient
+    credential = 'synthetic-offline-retrieval-credential'
+    pins = LocalPins(model='bge-m3', model_digest='a' * 64, tokenizer_digest='b' * 64)
+    configuration = {'embedding': vars(pins)}
+    scheduler = FakeScheduler()
+    with TestClient(create_app(scheduler, credential=credential, configuration=configuration)) as server:
+        def handle(request):
+            response = server.post(request.url.path, content=request.content, headers=dict(request.headers))
+            return httpx.Response(response.status_code, content=response.content)
+        with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+            client = LocalRetrievalClient(base_url='https://retrieval', approved_origin='https://retrieval',
+                credential=credential, pins=pins, http_client=transport)
+            assert client.embed_texts(['synthetic text'])[0][0] == 1.0
+            hybrid = client.embed_texts(['synthetic text'], hybrid=True, priority='batch')[0]
+            assert hybrid.sparse_indices == (5,)
+            assert scheduler.calls[-1][0] == 'batch'
+        calls = len(scheduler.calls)
+        assert server.post('/v1/embeddings', json={}).status_code == 401
+        assert len(scheduler.calls) == calls

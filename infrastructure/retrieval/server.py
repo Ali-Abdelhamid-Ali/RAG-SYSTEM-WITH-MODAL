@@ -1,28 +1,42 @@
 """TLS-only, offline BGE-M3 + reranker contracts; no request logging."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from infrastructure.retrieval.models import PINS
+from infrastructure.retrieval.models import PINS, verify_models
 from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler
 
 MODELS = {'embeddings': 'bge-m3', 'hybrid/embeddings': 'bge-m3-hybrid', 'rerank': 'bge-reranker-v2-m3'}
 MAX_BYTES = 256 * 1024
 
 
-def create_app(scheduler=None):
+def create_app(scheduler=None, *, credential=None, configuration=None):
     @asynccontextmanager
     async def lifespan(app):
-        nonlocal scheduler
+        nonlocal scheduler, credential, configuration
         lanes = []
         try:
             if scheduler is None:
+                credential = Path(os.environ['RETRIEVAL_TOKEN_FILE']).read_text().strip()
+                if len(credential) < 32:
+                    raise ValueError('retrieval credential unavailable')
+                configuration = json.loads(Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE']).read_bytes())
+                artifacts = verify_models(Path(os.environ['RETRIEVAL_MODELS_ROOT']), os.environ['RETRIEVAL_MANIFEST_SHA256'])
+                for role, model in (('embedding', 'bge-m3'), ('reranker', 'bge-reranker-v2-m3')):
+                    files = artifacts['models'][model]['files']
+                    model_digest = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+                    pin = configuration[role]
+                    if pin['model'] != model or pin['model_digest'] != model_digest or pin['tokenizer_digest'] != files.get('tokenizer.json'):
+                        raise ValueError('retrieval artifact pins mismatch')
                 for index in range(2):
                     device = os.environ.get('RETRIEVAL_DEVICE', 'cpu') if index == 0 else 'cpu'
                     dtype = os.environ.get('RETRIEVAL_DTYPE', 'int8')
@@ -62,6 +76,10 @@ def create_app(scheduler=None):
     async def handle(route, request):
         if not app.state.ready or not getattr(scheduler, 'healthy', True):
             raise HTTPException(503, 'retrieval unavailable')
+        if credential is not None:
+            authorization = request.headers.getlist('authorization')
+            if len(authorization) != 1 or not secrets.compare_digest(authorization[0], 'Bearer ' + credential):
+                raise HTTPException(401, 'retrieval authorization required')
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
@@ -69,9 +87,18 @@ def create_app(scheduler=None):
                 raise HTTPException(413, 'request too large')
         try:
             body = json.loads(raw)
-            if not isinstance(body, dict) or body.get('model') != MODELS[route]:
+            model = 'bge-m3' if configuration and route == 'hybrid/embeddings' else MODELS[route]
+            if not isinstance(body, dict) or body.get('model') != model:
                 raise ValueError()
-            priority = request.headers.get('x-retrieval-priority', 'interactive')
+            priority = body.get('priority') if configuration else request.headers.get('x-retrieval-priority', 'interactive')
+            if configuration:
+                pin = configuration['reranker' if route == 'rerank' else 'embedding']
+                if (body.get('model_digest'), body.get('tokenizer_digest')) != (pin['model_digest'], pin['tokenizer_digest']):
+                    raise ValueError()
+                if route != 'rerank' and body.get('normalization') != pin['normalization']:
+                    raise ValueError()
+                if request.headers.get('x-retrieval-priority') != priority:
+                    raise ValueError()
             if priority not in {'interactive', 'batch'}:
                 raise ValueError()
             values = body.get('documents') if route == 'rerank' else body.get('input')
@@ -104,7 +131,11 @@ def create_app(scheduler=None):
             raise HTTPException(503, 'retrieval unavailable') from None
         if route == 'embeddings':
             rows = [{k: v for k, v in row.items() if k != 'sparse_embedding'} for row in rows]
-        response = {'object': 'list', 'model': MODELS[route], 'data': rows}
+        response = {'object': 'list', 'model': model, 'data': rows}
+        if configuration:
+            response.update(model_digest=pin['model_digest'], tokenizer_digest=pin['tokenizer_digest'])
+            if route != 'rerank':
+                response['normalization'] = pin['normalization']
         if route != 'embeddings':
             response['model_revision'] = PINS['bge-reranker-v2-m3' if route == 'rerank' else 'bge-m3'][1]
         return response

@@ -444,7 +444,7 @@ def _listed_files(*pathspecs: str, cwd: Path = ROOT) -> list[str]:
     deleted = _git("ls-files", "-z", "--deleted", "--", *pathspecs, cwd=cwd)
     assert deleted.returncode == 0, deleted.stderr
     gone = {rel for rel in deleted.stdout.split("\0") if rel}
-    files = sorted({rel for rel in listed.stdout.split("\0") if rel} - gone)
+    files = sorted({rel for rel in listed.stdout.split("\0") if rel and not (cwd / rel).is_dir()} - gone)
     missing = [rel for rel in files if not (cwd / rel).is_file()]
     assert missing == [], f"git lists files that are not on disk: {missing}"
     return files

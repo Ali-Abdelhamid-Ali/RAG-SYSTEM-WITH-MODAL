@@ -139,35 +139,11 @@ class Dependency(Base):
     )
 
 
-class DerivativeText(Base):
-    """WP4 encrypted text store; no chunk text in vector payloads."""
-    __tablename__ = "rag_derivative_texts"
-    site: Mapped[str] = mapped_column(opaque(255), primary_key=True)
-    dependency_id: Mapped[str] = mapped_column(opaque(), primary_key=True)
-    version: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    resource_json: Mapped[dict] = mapped_column(JSON)
-    digest: Mapped[str] = mapped_column(String(64))
-    generation: Mapped[int] = mapped_column(BigInteger)
-    key_id: Mapped[str] = mapped_column(opaque())
-    nonce: Mapped[bytes] = mapped_column(LargeBinary(12).with_variant(BINARY(12), "mysql", "mariadb"))
-    ciphertext: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb"))
-    created_at: Mapped[object] = mapped_column(UTC_DATETIME)
-    expires_at: Mapped[object] = mapped_column(UTC_DATETIME)
-    state: Mapped[str] = mapped_column(String(24))
-    __table_args__ = (UniqueConstraint("site", "key_id", "nonce"), Index("text_expiry", "expires_at"))
-
-
-class TombstoneRow(Base):
-    """Monotonic authoritative deletion fence; never removed by derivative TTL."""
-    __tablename__ = "rag_library_tombstones"
-    site: Mapped[str] = mapped_column(opaque(255), primary_key=True)
-    resource_id: Mapped[str] = mapped_column(opaque(), primary_key=True)
-    resource_version: Mapped[int] = mapped_column(BigInteger)
-    catalog_version: Mapped[int] = mapped_column(BigInteger)
-    generation: Mapped[int] = mapped_column(BigInteger)
-    state: Mapped[str] = mapped_column(String(24))
-    reason: Mapped[str] = mapped_column(String(24))
-    occurred_at: Mapped[object] = mapped_column(UTC_DATETIME)
-    drained_at: Mapped[object | None] = mapped_column(UTC_DATETIME)
-    purged_at: Mapped[object | None] = mapped_column(UTC_DATETIME)
-    journal_digest: Mapped[str] = mapped_column(String(64))
+# Compatibility exports preserve existing callers; library owns these tables.
+from scr.DB.models.library_v2 import (  # noqa: E402,F401
+    DerivativeText,
+    EncryptedChunkRow,
+    TombstoneRow,
+    TupleCatalogRow,
+    WriterSlotRow,
+)

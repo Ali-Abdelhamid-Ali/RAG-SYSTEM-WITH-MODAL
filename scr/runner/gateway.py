@@ -1,7 +1,9 @@
 """Signed HTTPS client for WP5's private generation gateway, with no fallback."""
 from __future__ import annotations
 
+import os
 import secrets
+import ssl
 from urllib.parse import urlsplit
 
 import httpx
@@ -19,7 +21,7 @@ class HttpGenerationGateway:
         self.endpoint = endpoint
         self.parsed = parsed
         self.auth = auth_settings
-        self.client = httpx.Client(verify=True, trust_env=False, follow_redirects=False, timeout=25, transport=transport)
+        self.client = httpx.Client(verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")), trust_env=False, follow_redirects=False, timeout=25, transport=transport)
 
     def generate(self, request):
         body = canonical_json(request.model_dump(mode="json"))

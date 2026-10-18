@@ -16,7 +16,7 @@ def test_no_trace_context_is_forwarded_to_modal(traceparent, caplog, capsys):
     requests = []
     def upstream(request):
         requests.append(request)
-        return httpx.Response(200, json={'status': 'ready'} if request.method == 'GET' else {'choices': []})
+        return httpx.Response(200, json={'status': 'ready'} if request.method == 'GET' else {'choices': [{'message': {'content': 'synthetic answer'}}]})
     with TestClient(create_app_with_permits(_gateway_settings(), transport=httpx.MockTransport(upstream))) as client:
         result = client.post('/v1/chat/completions', headers={**_auth_headers(), 'traceparent': traceparent},
                              json=inference_body(prompt=canary))
@@ -43,3 +43,13 @@ def test_transport_exception_with_prompt_canary_is_redacted(caplog, capsys):
         assert canary not in result.text
     captured = capsys.readouterr()
     assert canary not in caplog.text + captured.out + captured.err + generate_latest().decode()
+
+
+@pytest.mark.parametrize('flag', ['RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_TRACING'])
+def test_ambient_trace_enablement_refuses_gateway_startup_before_http(monkeypatch, flag):
+    monkeypatch.setenv(flag, 'true')
+    def upstream(_request):
+        pytest.fail('trace refusal opened an upstream')
+    with pytest.raises(RuntimeError, match='profile_disabled'):
+        with TestClient(create_app_with_permits(_gateway_settings(), transport=httpx.MockTransport(upstream))):
+            pass

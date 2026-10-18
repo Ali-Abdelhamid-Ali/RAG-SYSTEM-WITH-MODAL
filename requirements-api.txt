@@ -53,3 +53,6 @@ prometheus-client==0.26.0
 
 # Direct dependency of the bounded DOCX XML extractor.
 lxml>=5.0,<7.0
+
+# AES-GCM chunk/result stores and frozen assistant-v2 contracts.
+cryptography>=46,<51

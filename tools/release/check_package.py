@@ -23,7 +23,7 @@ def check_package(app: Path, out: Path) -> None:
                        cwd=app, check=True)
     with zipfile.ZipFile(next(out.glob('*.whl'))) as wheel:
         names = wheel.namelist()
-        if 'raven_chat_bridge/hooks.py' not in names or any(not (name.startswith('raven_chat_bridge/') or '.dist-info/' in name) for name in names):
+        if 'raven_chat_bridge/hooks.py' not in names or any(not (name.startswith(('raven_chat_bridge/', 'contracts/assistant_v2/')) or '.dist-info/' in name) for name in names):
             raise ValueError('wheel package boundary violated')
     with tarfile.open(next(out.glob('*.tar.gz'))) as tar:
         members = tar.getmembers()

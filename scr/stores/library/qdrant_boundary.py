@@ -42,6 +42,14 @@ class QdrantBoundary:
         self.schema = schema
         self.__writable = writable
 
+    def schema_boundary(self, schema):
+        self._write_only()
+        return QdrantBoundary(client=self.__transport, schema=schema, writable=True)
+
+    def collection_names(self):
+        self._write_only()
+        return {entry.name for entry in self.__transport.get_collections().collections}
+
     def close(self):
         self.__transport.close()
 

@@ -9,12 +9,13 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Index, Integer, JSON, String, Text, UniqueConstraint, text
+from sqlalchemy import JSON, BigInteger, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.mysql import VARCHAR
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME
-from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
+from scr.DB.external_user import ERP_USER_NAME
+
+from .base import UTC_DATETIME, Base, utc_now, utc_timestamp
 from .raven_provenance import RAVEN_IDENTIFIER
 
 
@@ -43,7 +44,7 @@ class RagChatJob(Base):
     # Bridge-owned edit revision for native sources.  Legacy and pre-revision
     # jobs remain zero, preserving their existing deterministic identifiers.
     source_revision: Mapped[int] = mapped_column(
-        Integer(), nullable=False, default=0, server_default=text("0")
+        BigInteger(), nullable=False, default=0, server_default=text("0")
     )
     question: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # Exact SHA-256 of the validated UTF-8 question.  Callbacks use this to

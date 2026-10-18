@@ -15,7 +15,7 @@ from test.scr.gpu_modal.gateway.wire_helpers import MemoryPermitConsumer, Synthe
 def _transport(requests):
     def upstream(request):
         requests.append(request)
-        return httpx.Response(200, json={'status': 'ready'} if request.method == 'GET' else {'choices': []})
+        return httpx.Response(200, json={'status': 'ready'} if request.method == 'GET' else {'choices': [{'message': {'content': 'synthetic answer'}}]})
     return httpx.MockTransport(upstream)
 
 
@@ -87,7 +87,7 @@ def test_expiry_while_waiting_for_readiness_refuses_at_actual_dispatch(monkeypat
         return httpx.Response(200, json={'status': 'ready'})
     with TestClient(create_app(_gateway_settings(), transport=httpx.MockTransport(upstream), permit_consumer=MemoryPermitConsumer(), result_sealer=SyntheticResultSealer())) as client:
         result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
-    assert result.status_code == 403
+    assert result.status_code == 410
     assert [r.method for r in requests] == ['GET']
 
 

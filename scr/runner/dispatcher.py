@@ -74,7 +74,7 @@ class Dispatcher:
             # Envelope scope is provenance only. The native worker must confirm
             # this whole tuple set with current primary reads after our claim.
             tuples = envelope.scope.allowed
-            scope_deps = [PromptDependency(dependency_id=sha256(canonical_json(t.model_dump(mode="json"))),
+            scope_deps = [PromptDependency(dependency_id=t.resource_id,
                 kind="chunk", digest=sha256(canonical_json(t.model_dump(mode="json"))), version=t.resource_version,
                 resource=t) for t in tuples]
             scope_hash = stage_hash(b, "scope", self.pins.policy_version, scope_deps)

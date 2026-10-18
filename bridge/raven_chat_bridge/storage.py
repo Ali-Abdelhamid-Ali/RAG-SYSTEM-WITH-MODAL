@@ -2,6 +2,7 @@
 import hashlib
 import json
 import time
+import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -39,6 +40,10 @@ def milliseconds(value):
 
 def identity(*parts):
     return hashlib.sha256(json.dumps(parts, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+
+
+def reference_id(*parts):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, 'assistant-v2:' + identity(*parts)))
 
 
 @contextmanager

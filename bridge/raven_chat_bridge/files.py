@@ -1,6 +1,7 @@
 """Dedicated resumable PDF/catalog/tombstone pump; no extraction on the bench."""
 import fcntl
 import hashlib
+import json
 import os
 import secrets
 import subprocess
@@ -60,11 +61,19 @@ def _journal(tombstone):
     path = Path(frappe.conf.get('assistant_tombstone_journal_file', ''))
     if not path.is_absolute():
         policy.deny()
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
-        sequence = os.fstat(fd).st_size + 1
-        body = canonical_json({'site': config.site(), 'sequence': sequence, 'tombstone': tombstone.model_dump(mode='json')})
+        sequence = 1
+        with os.fdopen(os.dup(fd), 'rb') as stream:
+            stream.seek(0)
+            for line in stream:
+                record = json.loads(line)
+                if record.get('sequence') != sequence:
+                    raise ValueError('journal_sequence_invalid')
+                sequence += 1
+        body = canonical_json({'site': config.site(), 'sequence': sequence,
+            'resource_ref': tombstone.resource_id, 'tombstone': tombstone.model_dump(mode='json')})
         remaining = body + b'\n'
         while remaining:
             written = os.write(fd, remaining)

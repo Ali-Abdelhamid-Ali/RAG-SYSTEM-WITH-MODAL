@@ -87,7 +87,7 @@ async def _saturate_chat_then_embed(settings: GatewaySettings, *, chats: int, pr
         if request.url.path == "/v1/chat/completions":
             posted += 1
             await release.wait()
-            return httpx.Response(200, json={"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
         return httpx.Response(200, json={"object": "list", "data": []})
 
     app = create_app_with_permits(settings, transport=httpx.MockTransport(upstream))

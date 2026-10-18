@@ -182,7 +182,7 @@ def test_one_retried_call_commits_exactly_two_units_however_many_attempts_it_mak
     """The live defect: this was one unit per attempt, up to the attempt ceiling."""
     allocation = _allocation(tmp_path, monkeypatch, limits={category: 50})
     cold = [httpx.Response(503, json={"status": "warming"}) for _ in range(8)]
-    transport = _Transport([*cold, httpx.Response(200, json={"ok": True})])
+    transport = _Transport([*cold, httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True})])
 
     with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(route, headers=_headers(), json={"model": model, "input": ["x"]})
@@ -199,7 +199,7 @@ def test_a_warm_embedding_call_still_commits_exactly_one_unit(
 ) -> None:
     """The cold-start charge is a surcharge, not a doubling of the common case."""
     allocation = _allocation(tmp_path, monkeypatch, limits={"embedding": 50})
-    transport = _Transport([httpx.Response(200, json={"ok": True})])
+    transport = _Transport([httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True})])
 
     with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
@@ -221,7 +221,7 @@ def test_the_number_of_units_does_not_grow_with_the_number_of_retries(
         allocation = _allocation(directory, monkeypatch, limits={"embedding": 50})
         transport = _Transport(
             [httpx.Response(503, json={}) for _ in range(attempts - 1)]
-            + [httpx.Response(200, json={"ok": True})]
+            + [httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True})]
         )
         with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
             assert client.post(
@@ -249,7 +249,7 @@ def test_the_readiness_probe_charges_dispatch_then_one_cold_start_not_nothing(
     allocation = _allocation(tmp_path, monkeypatch, limits={"answer": 50})
     transport = _Transport(
         [httpx.Response(503, json={"status": "warming"}) for _ in range(5)]
-        + [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"ok": True})]
+        + [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True})]
     )
 
     with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
@@ -269,7 +269,7 @@ def test_a_warm_chat_completion_commits_one_unit_shared_by_probe_and_generation(
 ) -> None:
     allocation = _allocation(tmp_path, monkeypatch, limits={"answer": 50})
     transport = _Transport(
-        [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"ok": True})]
+        [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True})]
     )
 
     with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
@@ -293,7 +293,7 @@ def test_a_retryable_probe_transport_failure_also_charges_the_cold_start_once(
             httpx.ConnectError("synthetic preflight connection failure"),
             httpx.ConnectError("synthetic preflight connection failure"),
             httpx.Response(200, json={"status": "ready"}),
-            httpx.Response(200, json={"ok": True}),
+            httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}], "ok": True}),
         ]
     )
 

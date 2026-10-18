@@ -47,7 +47,7 @@ Settings عامة على الموقع؛ تغييرها يعطل native AI للب
 7. Frappe تسحب النتيجة، تعيد gate، ثم تكتب ciphertext في Answer Vault وبطاقة Raven وdelivery receipt بمعاملة واحدة وحتمية. لا plaintext في Raven message/history/search/export/attachment. مشتقات AI لها retention30 يومًا؛ النص الأصلي للطالب تحت سياسة Raven، لا حذف جماعي للرسائل.
 8. viewer داخل تجربة Raven تقرأ Vault عبر session والمالك والإذن الحالي وexpiry في كل طلب. لا browser→RAG أو token URL طويلة العمر. revoke يمنع view التالية ولو ظلت بطاقة قديمة. kill-switchs للقبول/generation/delivery والـview منفصلة، ولا تعطل LMS.
 
-**realtime للمساعد:** IDs opaque وstatus فقط، مثلاً `{"job_id":"<UUID>","answer_id":"<UUID>","status":"ready"}`. لا question/chunk/answer/lesson title أو serialized Raven Message. راجع events الأصلية وإشعارات DM/push/email؛ حذف stream خاصة لا يثبت منع native publish. نموذج البطاقة الذي تتحقق منه الأدوات أدناه مقترح تكامل صريح لـWP2، وليس endpoint موجودة في هذا الفرع.
+**realtime للمساعد:** IDs opaque وstatus فقط، مثلاً `{"job_id":"<UUID>","answer_id":"<UUID>","status":"ready"}`. لا question/chunk/answer/lesson title أو serialized Raven Message. راجع events الأصلية وإشعارات DM/push/email؛ حذف stream خاصة لا يثبت منع native publish. صيغة البطاقة أدناه منفذة في Vault والـviewer؛ إثبات real Raven/realtime يبقى ضمن commissioning الحي.
 
 ## أدوات commissioning وطريقة تشغيلها
 
@@ -101,13 +101,13 @@ python -m tools.raven_linkage.verify --samples /private/operator/samples.json
 
 العينتان إثبات sample فقط؛ لا تغنيان عن مصفوفة WP10 لـDocShare/search/export/files/realtime/native endpoints وrevoke وrole mutation لكل upgrade. لا تتحقق هذه الأداة من plaintext القديمة أو backups؛ لها inventory وترحيل مستقلان.
 
-### منفذ runtime المطلوب من WP2 — غير منفذ هنا
+### منفذ runtime — منفذ في INTEGRATION-1
 
 REST Settings لا تكشف effective hooks أو flags داخل `site_config`. **لا نستنتج أن override أزيل من غياب حقل في snapshot.** تطلب verify GET مصادقة ومقيدة بحساب commissioning:
 
 `/api/method/raven_chat_bridge.commissioning.linkage_status?bot_name=<name>`
 
-هذا **طلب تنفيذ لـWP2** في `bridge/raven_chat_bridge/commissioning.py`، وليس ادعاء أنها موجودة الآن. تعيد Frappe envelope `{"message":{…}}` وتشتق القيم من current runtime لا config يرسلها العميل. ممنوع arbitrary method/path execution، أو secrets أو نصوص أو owner من العميل. الشكل الدقيق في `test/tools/raven_linkage/fixtures/a0.json` تحت `runtime`:
+المنفذ منفذ في `bridge/raven_chat_bridge/commissioning.py`، ويقبل GET/POST لحساب Administrator أو System Manager فقط مع `Cache-Control: no-store`. تعيد Frappe envelope `{"message":{…}}` وتشتق القيم من current runtime لا config يرسلها العميل. ممنوع arbitrary method/path execution، أو secrets أو نصوص أو owner من العميل. الشكل الدقيق في `test/tools/raven_linkage/fixtures/a0.json` تحت `runtime`:
 
 | الحقول | القيمة / مصدر الإثبات |
 |---|---|
@@ -167,3 +167,5 @@ REST Settings لا تكشف effective hooks أو flags داخل `site_config`. *
 تسلسل الإثبات: source→accepted job→fresh permits→retrieval dependencies→gateway request→**دليل تشغيل Modal الجامعة**→pulled result→Vault/card/receipt→view ناجحة داخل Raven. الاسم `medmo-8b-fp8` داخل bot أو response mock لا يكفي؛ طابق request id وdigests مع سجل gateway وبيانات deployment الحقيقية. سجل release commit/digests والوقت والassertions والlatencies بلا محتوى.
 
 ثم أعد القراءة بطالب B، واسحب enrollment/role/lesson permission لطالب A بين المراحل وعند view؛ يجب رفض الإفراج التالي. اختبر edit/delete/retry/lost receipt وModal-off بلا fallback، وzero backend-initiated connections إلى الجامعة، وغياب canary من generic APIs/search/export/realtime/logs/Modal storage. تنظف canary مع tombstone موثقة بعد حفظ أدلة metadata. نجاح fixtures وverify sample وحدهما لا يحققان هذا القبول الإنتاجي.
+
+INTEGRATION-1: `test/end_to_end/test_a0_linkage.py` drives the real RPC into the strict WP9 verifier. It checks current resolved guard hooks, complete managed-bot inventory, installed Raven version, operator authorization, no writes, and drift refusals. Runtime evidence remains distinct from live enqueue/Press/network acceptance.

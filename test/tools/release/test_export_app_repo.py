@@ -19,10 +19,10 @@ def app(tmp_path):
     return path
 
 
-def test_two_frozen_exports_and_archives_are_identical(tmp_path):
+def test_two_frozen_exports_and_archives_are_identical(tmp_path, snapshot_repo):
     first, second = tmp_path / 'first', tmp_path / 'second'
-    one = export_app(ROOT, first)
-    two = export_app(ROOT, second)
+    one = export_app(snapshot_repo, first)
+    two = export_app(snapshot_repo, second)
     assert one == two
     assert one['source_mode'] == 'git'
     for path in first.rglob('*'):
@@ -110,7 +110,7 @@ def test_export_metadata_supports_bench_and_only_bridge_packages(app):
     config = tomllib.loads((app / 'pyproject.toml').read_text())
     assert config['project']['name'] == config['tool']['bench']['app_name'] == 'raven_chat_bridge'
     assert config['project']['requires-python'] == '>=3.12'
-    assert config['tool']['setuptools']['packages']['find']['include'] == ['raven_chat_bridge', 'raven_chat_bridge.*']
+    assert config['tool']['setuptools']['packages']['find']['include'] == ['raven_chat_bridge', 'raven_chat_bridge.*', 'contracts.assistant_v2', 'contracts.assistant_v2.*']
     assert 'scr' not in (app / 'pyproject.toml').read_text().split('[tool.bench]')[0].replace('description', '')
 
 

@@ -59,6 +59,15 @@ def signed_headers(*, method, url, purpose, site, owner_user_id, channel_id, bod
         raise BridgeServiceAuthError('Assistant authority denied')
     if purpose.value not in ('jobs', 'chat-metadata', 'library-admin'):
         raise BridgeServiceAuthError('Assistant purpose denied')
+    if method == 'POST' and parsed.path == '/v2/bridge/control':
+        # The control poll nonce and the authenticated RFC9421 nonce are one
+        # value. Independent random nonces make every valid exchange refuse.
+        nonce = json.loads(body)['poll_nonce']
+        core = _core()
+        facts = core.ServiceAuthRequest(method=method, scheme=parsed.scheme, authority=parsed.netloc,
+            path=parsed.path, query=parsed.query, headers={}, body=body)
+        return core.sign_http_request(facts, key=settings(purpose.value).signing_key(purpose=purpose, site=site),
+            owner_user_id=owner_user_id, channel_id=channel_id, nonce=nonce)
     return _core().sign_service_request(settings=settings(purpose.value), purpose=purpose, site=site,
         method=method, transport_url=url, body=body, owner_user_id=owner_user_id, channel_id=channel_id)
 

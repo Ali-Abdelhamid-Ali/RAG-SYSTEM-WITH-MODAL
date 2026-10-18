@@ -60,7 +60,7 @@ def _hook(doc, edited=False):
     payload = {'source_id': doc.name, 'source_revision': rev, 'channel_id': doc.channel_id, 'payload_digest': digest}
     row = {'site': config.site(), 'event_id': key, 'purpose': 'jobs', 'event_type': 'submit', 'idempotency_key': key,
            'native_owner': owner, 'channel_id': doc.channel_id, 'source_id': doc.name, 'source_revision': rev,
-           'job_id': storage.identity(config.site(), doc.name, rev), 'payload_digest': digest,
+           'job_id': storage.reference_id(config.site(), doc.name, rev), 'payload_digest': digest,
            'payload_json': canonical_json(payload).decode(), 'state': 'pending', 'attempt_count': 0,
            'next_attempt_at': storage.utc(storage.now_ms()), 'fence': 0}
     # Bound complete bridge row, including native owner, fields and JSON overhead.

@@ -4,13 +4,13 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, LargeBinary, CHAR, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
-from sqlalchemy.dialects.mysql import BINARY, VARCHAR, LONGBLOB, LONGTEXT
+from sqlalchemy import CHAR, JSON, BigInteger, CheckConstraint, ForeignKey, Index, Integer, LargeBinary, String, Text, UniqueConstraint, text
+from sqlalchemy.dialects.mysql import BINARY, LONGBLOB, LONGTEXT, VARCHAR
 from sqlalchemy.orm import Mapped, mapped_column
 
-from ..external_user import ERP_USER_NAME
-from .base import Base, UTC_DATETIME, utc_now, utc_timestamp
+from scr.DB.external_user import ERP_USER_NAME
 
+from .base import UTC_DATETIME, Base, utc_now, utc_timestamp
 
 # The LMS component a public resource carries (``20261017_library_lms_content``).
 # One closed vocabulary, mirrored by the database CHECK and by
@@ -184,8 +184,8 @@ class RagLibraryJob(Base):
     v2_resource_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
     v2_catalog_json: Mapped[dict | None] = mapped_column(JSON)
     v2_part_no: Mapped[int | None] = mapped_column(Integer())
-    v2_catalog_version: Mapped[int | None] = mapped_column(Integer())
-    v2_generation: Mapped[int | None] = mapped_column(Integer())
+    v2_catalog_version: Mapped[int | None] = mapped_column(BigInteger())
+    v2_generation: Mapped[int | None] = mapped_column(BigInteger())
     v2_digest: Mapped[str | None] = mapped_column(String(64))
     v2_bytes: Mapped[bytes | None] = mapped_column(LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb"))
     v2_key_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))

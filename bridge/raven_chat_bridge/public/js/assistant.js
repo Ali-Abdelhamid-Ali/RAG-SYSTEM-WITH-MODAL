@@ -58,11 +58,20 @@
         status.textContent = `Assistant: ${event.status}`;
       }
     });
-    const cardPattern = /^assistant:([a-f0-9]{64}) status:ready$/;
+    const cardId = (value) => {
+      try {
+        const card = JSON.parse(value);
+        const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+        if (Object.keys(card).sort().join(",") !== "answer_id,job_id,status,type" ||
+            card.type !== "assistant_answer_reference" || card.status !== "ready" ||
+            !uuid.test(card.answer_id) || !uuid.test(card.job_id)) return null;
+        return card.answer_id;
+      } catch { return null; }
+    };
     const markCards = (root) => {
       const cards = root.matches?.("p") ? [root] : root.querySelectorAll?.("p") || [];
       for (const card of cards) {
-        if (!cardPattern.test(card.textContent.trim())) continue;
+        if (!cardId(card.textContent.trim())) continue;
         card.tabIndex = 0;
         card.setAttribute("role", "button");
         card.setAttribute("aria-label", "View assistant answer");
@@ -78,8 +87,8 @@
     const view = async (event) => {
       if (event.type === "keydown" && !["Enter", " "].includes(event.key)) return;
       const element = event.target.closest?.("p");
-      const match = element?.textContent.trim().match(cardPattern);
-      if (!match) return;
+      const answerId = cardId(element?.textContent.trim());
+      if (!answerId) return;
       event.preventDefault();
       const dialog = document.createElement("dialog");
       dialog.setAttribute("aria-label", "Assistant answer");
@@ -93,7 +102,7 @@
       dialog.append(answer, close);
       dialog.addEventListener("close", () => { answer.textContent = ""; dialog.remove(); });
       try {
-        const result = await rpc("vault.view_answer", {vault_id: match[1]});
+        const result = await rpc("vault.view_answer", {vault_id: answerId});
         answer.textContent = result.answer;
         document.body.append(dialog);
         dialog.showModal();

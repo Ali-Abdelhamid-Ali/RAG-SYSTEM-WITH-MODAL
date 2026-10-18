@@ -17,6 +17,8 @@ RUN apt-get update \
     && useradd --create-home --uid 10001 appuser
 
 COPY --chown=appuser:appuser scr /app/scr
+COPY --chown=appuser:appuser contracts /app/contracts
+COPY --chown=appuser:appuser infrastructure/production /app/infrastructure/production
 COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
 # Library worker startup checks remain available to the production role.

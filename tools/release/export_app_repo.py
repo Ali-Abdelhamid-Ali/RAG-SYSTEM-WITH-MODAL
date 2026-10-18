@@ -22,8 +22,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-SDK = 'raven_service_auth-0.1.2-py3-none-any.whl'
-SDK_SHA256 = '0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9'
+SDK = 'raven_service_auth-0.2.0-py3-none-any.whl'
+SDK_SHA256 = 'ea971905d60c33c3916886dfa1be136432c057c0f05835c2995afd1c007ed726'
 PROVENANCE = 'SOURCE-REVISION.json'
 SECRET_PATTERNS = (
     rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----',
@@ -154,7 +154,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["raven_chat_bridge", "raven_chat_bridge.*"]
+include = ["raven_chat_bridge", "raven_chat_bridge.*", "contracts.assistant_v2", "contracts.assistant_v2.*"]
 
 [tool.setuptools.package-data]
 raven_chat_bridge = ["**/*.txt", "**/*.json", "public/**/*"]
@@ -168,7 +168,7 @@ def sbom(dependencies: list[str]) -> bytes:
         name = re.split(r'[<>=!~ @\[]', dep, maxsplit=1)[0]
         item = {'type': 'library', 'name': name, 'properties': [{'name': 'declared-requirement', 'value': dep}]}
         if name == 'raven-service-auth':
-            item.update(version='0.1.2', hashes=[{'alg': 'SHA-256', 'content': SDK_SHA256}])
+            item.update(version='0.2.0', hashes=[{'alg': 'SHA-256', 'content': SDK_SHA256}])
         elif match := re.fullmatch(r'[^=]+==([\w.+-]+)', dep):
             item['version'] = match[1]
         components.append(item)

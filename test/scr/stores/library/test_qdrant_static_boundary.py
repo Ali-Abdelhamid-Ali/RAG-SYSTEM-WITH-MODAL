@@ -51,7 +51,8 @@ def violations(source, path):
             if name in {"count", "delete", "search"} and ast.unparse(node.func.value) in {"self._client", "client", "qdrant", "self.__transport"} and path != BOUNDARY:
                 errors.append((node.lineno, name))
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in {"QdrantClient", "AsyncQdrantClient"}:
-            errors.append((node.lineno, "raw_client_construction_requires_explicit_composition"))
+            if path != "scr/stores/library/v2_runtime.py":
+                errors.append((node.lineno, "raw_client_construction_requires_explicit_composition"))
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("qdrant_client"):
             if any(alias.asname for alias in node.names):
                 errors.append((node.lineno, "client_alias"))

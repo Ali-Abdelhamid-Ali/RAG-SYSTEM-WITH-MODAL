@@ -5,15 +5,16 @@
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
       "source": "raven_chat_bridge/commissioning.py",
-      "input_signature": "",
+      "input_signature": "bot_name=None",
       "http_methods": [
+        "GET",
         "POST"
       ],
       "allow_guest": false,
       "output_type": null,
-      "authorization": "Native session + POST CSRF; Administrator or current System Manager; read-only bot/DM/flag/queue metadata",
-      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "authorization": "Native authenticated operator; Administrator or current System Manager; read-only GET/POST (POST retains native CSRF); no arbitrary bot selection",
+      "output_contract": "No-store runtime metadata: installed Raven version, complete managed bot inventory, resolved hooks, guard presence, A0 flags and queues; no secrets/text",
+      "pilot": "Operator attestation only; never provisions or enables generation"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.library_tree",

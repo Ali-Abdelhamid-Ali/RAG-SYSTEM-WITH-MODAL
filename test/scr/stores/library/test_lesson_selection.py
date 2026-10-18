@@ -1,17 +1,18 @@
 """Local SQL authorization and immutable selection; no providers or university data."""
-from datetime import datetime, UTC
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
+
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+
 from scr.DB.models.rag_library import RagLibraryNode, RagLibraryResource, RagLibraryVersion
 from scr.DB.schemas.native_library import NativeLibraryCourseSelection, NativeLibrarySelection
-from scr.integrations.raven_job_contract import RavenLibrarySelectionRequest
-from scr.stores.library.contracts import LibraryActor, LibraryAccessDenied, canonical_lms_course_ref
-from scr.stores.library.management import LibraryManagementService
+from scr.stores.library.contracts import LibraryAccessDenied, LibraryActor, canonical_lms_course_ref
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.lms_import import lms_node_alias
+from scr.stores.library.management import LibraryManagementService
 
 COURSE = canonical_lms_course_ref('synthetic-course-a')
 OTHER = canonical_lms_course_ref('synthetic-course-b')
@@ -61,9 +62,8 @@ def test_lesson_snapshot_round_trip_keeps_legacy_bytes_and_digest():
     legacy=NativeLibrarySelection.from_values(course_ref=COURSE,chapter_refs=[CHAPTER])
     assert 'lesson_refs' not in legacy.canonical_json
     assert NativeLibrarySelection.from_canonical_json(legacy.canonical_json).digest == legacy.digest
-    req=RavenLibrarySelectionRequest(course_ref=COURSE,lesson_refs=[LESSON])
     selected=NativeLibrarySelection.from_course_selections(course_selections=[
-        NativeLibraryCourseSelection.from_values(course_ref=req.course_ref,lesson_refs=req.lesson_refs)])
+        NativeLibraryCourseSelection.from_values(course_ref=COURSE,lesson_refs=[LESSON])])
     assert NativeLibrarySelection.from_canonical_json(selected.canonical_json)==selected
     assert selected.course_entries[0].lesson_refs == (LESSON,)
     assert selected.digest != legacy.digest
@@ -101,8 +101,9 @@ def test_revoked_grant_or_deleted_lesson_denied_at_retrieval(local_library):
 
 def test_final_human_citations_keep_scientific_s1_and_known_page_metadata():
     from dataclasses import replace
-    from scr.stores.library.retrieval_context import LibrarySource, apply_cited_sources_block
+
     from scr.DB.schemas.native_library import strip_cited_sources_block
+    from scr.stores.library.retrieval_context import LibrarySource, apply_cited_sources_block
     source=LibrarySource(label='S1',resource_id=uuid4(),version_id=uuid4(),course_ref=COURSE,
         chapter_ref=CHAPTER,scope='public',owner_user_id=None,point_id=uuid4(),
         collection_name='university_materials',chunk_index=0,page=3,score=.9,text='Synthetic text',
@@ -125,9 +126,10 @@ def test_final_human_citations_keep_scientific_s1_and_known_page_metadata():
     assert '📚 المصادر' not in strip_cited_sources_block(rendered)
 
 def test_repeated_question_only_embeds_query_and_reads_preindexed_version(local_library):
-    from scr.stores.library.search_pipeline import LibrarySearchPipeline
-    from scr.stores.library.qdrant import VECTOR_SIZE
     from sqlalchemy import event
+
+    from scr.stores.library.qdrant import VECTOR_SIZE
+    from scr.stores.library.search_pipeline import LibrarySearchPipeline
     service,factory=local_library
     question='synthetic question about one selected lesson'
     calls=[]; reads=[]; sql=[]
@@ -158,7 +160,8 @@ def test_repeated_question_only_embeds_query_and_reads_preindexed_version(local_
 def test_structured_ranges_render_human_but_free_text_medical_ranges_survive():
     import json
     from dataclasses import replace
-    from scr.stores.library.answer_contract import parse_structured_answer, canonicalize_validated_citation_markers
+
+    from scr.stores.library.answer_contract import canonicalize_validated_citation_markers, parse_structured_answer
     from scr.stores.library.retrieval_context import LibrarySource, apply_cited_sources_block
     source=LibrarySource(label='S1',resource_id=uuid4(),version_id=uuid4(),course_ref=COURSE,
         chapter_ref=CHAPTER,scope='public',owner_user_id=None,point_id=uuid4(),

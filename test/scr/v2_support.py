@@ -2,17 +2,35 @@
 from __future__ import annotations
 
 import secrets
-from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from contracts.assistant_v2.models import *  # noqa: F403
+from contracts.assistant_v2.models import (
+    AcademicTuple,
+    Binding,
+    CatalogEvent,
+    CatalogVersion,
+    CompleteEvent,
+    ControlRequest,
+    Decision,
+    DecisionEvent,
+    Deployment,
+    JobEnvelope,
+    Receipt,
+    ReceiptEvent,
+    ScopeSnapshot,
+    StagePermit,
+    SubmitEvent,
+    Tombstone,
+    TombstoneEvent,
+    VersionPins,
+)
 from contracts.assistant_v2.rules import canonical_json, idempotency_key, sha256
-from scr.DB.crud.jobs import RagChatJobRepository, db_now, millis
+from scr.DB.crud.jobs import RagChatJobRepository
 from scr.DB.models.assistant_v2 import Base, Checkpoint, Dependency, DerivativeText, Permit, Result
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryNode, RagLibraryResource, RagLibraryVersion
@@ -91,12 +109,12 @@ def deployment():
 
 
 class World:
-    def __init__(self):
-        self.engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}, hide_parameters=True)
+    def __init__(self, database_url=None):
+        self.engine = create_engine(database_url or "sqlite://", **({"poolclass": StaticPool} if database_url is None else {}), connect_args={"check_same_thread": False}, hide_parameters=True)
         tables = [RagChatJob.__table__, RagLibraryNode.__table__, RagLibraryResource.__table__, RagLibraryVersion.__table__, RagLibraryJob.__table__,
                   Checkpoint.__table__, Permit.__table__, Result.__table__, Dependency.__table__, DerivativeText.__table__]
-        from scr.DB.models.assistant_v2 import TombstoneRow
-        tables.append(TombstoneRow.__table__)
+        from scr.DB.models.assistant_v2 import EncryptedChunkRow, TombstoneRow, TupleCatalogRow, WriterSlotRow
+        tables.extend([TombstoneRow.__table__, TupleCatalogRow.__table__, WriterSlotRow.__table__, EncryptedChunkRow.__table__])
         Base.metadata.create_all(self.engine, tables=tables)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.keys = {p: ServiceKey("TEST-" + p.value, p, "university.test", secrets.token_bytes(32)) for p in (ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN, ServicePurpose.RESULT_WRITE)}

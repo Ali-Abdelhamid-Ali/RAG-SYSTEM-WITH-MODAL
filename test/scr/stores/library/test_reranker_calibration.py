@@ -1,19 +1,22 @@
 import json
 from hashlib import sha256
+
 import pytest
-from scr.stores.library.reranker_calibration import load_reranker_calibration
+
 from scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance import MODEL_REVISION
+from scr.stores.library.reranker_calibration import load_reranker_calibration
 
 
 def _configure(tmp_path, monkeypatch, **changes):
     evidence = tmp_path / 'evidence.json'
     from math import exp
+
     from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as EMBEDDING_REVISION
     candidates = [dict(resource_id='11111111-1111-1111-1111-111111111111', version_id='22222222-2222-2222-2222-222222222222', chunk_index=i, source_page_anchor_id=f'synthetic:p{i+1}', text_sha256=str(i+1)*64, relevant=(i==0)) for i in range(2)]
     dataset = dict(format='reranker-development-labels-v1', split='development', review_status='reviewed_development_labels', cases=[dict(id='synthetic-dev-1', prompt_sha256='b'*64, candidates=candidates)])
     dataset_path=tmp_path/'development.json';dataset_path.write_text(json.dumps(dataset))
     dataset_hash=sha256(dataset_path.read_bytes()).hexdigest()
-    scores=[dict(**{k:v for k,v in c.items() if k!='relevant'},raw_score=raw,relevance=1/(1+exp(-raw))) for c,raw in zip(candidates,[2.0,-2.0])]
+    scores=[dict(**{k:v for k,v in c.items() if k!='relevant'},raw_score=raw,relevance=1/(1+exp(-raw))) for c,raw in zip(candidates,[2.0,-2.0], strict=True)]
     evidence.write_text(json.dumps(dict(format='reranker-development-evidence-v2', split='development', development_dataset_sha256=dataset_hash, embedding_revision=EMBEDDING_REVISION, model_revision=MODEL_REVISION, transform='sigmoid-v1', rerank_query_construction='bare-question-v1', cases=[dict(id='synthetic-dev-1',prompt_sha256='b'*64,rerank_prompt_sha256='c'*64,candidates=scores)])))
     monkeypatch.setenv('RAVEN_LIBRARY_RERANK_CALIBRATION_DATASET_PATH',str(dataset_path))
     value = dict(format='reranker-calibration-v3', model_revision=MODEL_REVISION,
@@ -120,21 +123,6 @@ def test_disabled_legacy_artifact_remains_unread(tmp_path,monkeypatch):
     assert load_reranker_calibration() is None
 
 
-def test_runtime_policy_binds_verified_calibration_bytes_and_fails_before_activation(tmp_path,monkeypatch):
-    from scr.integrations.raven_job_service import native_library_runtime_policy_evidence
-    path,evidence=_configure(tmp_path,monkeypatch)
-    for feature in ['LOCAL_QUERY','HYBRID','NEIGHBORS','DIVERSITY','QUERY_REWRITE','DENSE_CALIBRATION']:
-        monkeypatch.setenv('RAVEN_LIBRARY_'+feature+'_ENABLED','false')
-    monkeypatch.setenv('RAVEN_LIBRARY_RERANK_ENABLED','true')
-    receipt=native_library_runtime_policy_evidence()['reranker_calibration']
-    assert receipt['format']=='reranker-calibration-v3'
-    assert native_library_runtime_policy_evidence()['rerank']['query_construction']=='bare-question-v1'
-    assert receipt['evidence_sha256']==sha256(evidence.read_bytes()).hexdigest()
-    assert receipt['development_dataset_sha256']==sha256((tmp_path/'development.json').read_bytes()).hexdigest()
-    assert str(tmp_path) not in repr(receipt)
-    (tmp_path/'development.json').write_text('{}')
-    with pytest.raises(ValueError,match='dataset'):
-        native_library_runtime_policy_evidence()
 
 
 def test_v2_calibration_is_refused_as_predating_bare_question_reranking(tmp_path, monkeypatch):

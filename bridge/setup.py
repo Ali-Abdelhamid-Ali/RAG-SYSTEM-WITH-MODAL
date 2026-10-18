@@ -1,7 +1,5 @@
-from pathlib import Path
 
 from setuptools import find_packages, setup
-
 
 setup(
     name="raven_chat_bridge",
@@ -13,7 +11,7 @@ setup(
     zip_safe=False,
     python_requires=">=3.12",
     install_requires=[
-        "raven-service-auth @ file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/raven_service_auth-0.1.2-py3-none-any.whl#sha256=0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9",
+        "raven-service-auth @ file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/raven_service_auth-0.2.0-py3-none-any.whl#sha256=ea971905d60c33c3916886dfa1be136432c057c0f05835c2995afd1c007ed726",
         "websockets>=10,<17",
         "http-message-signatures>=2.0.1,<3.0",
         "requests>=2.31,<3.0",

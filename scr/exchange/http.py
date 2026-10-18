@@ -4,33 +4,18 @@ from __future__ import annotations
 import re
 import secrets
 from dataclasses import replace
-from uuid import uuid4
 
 from fastapi import APIRouter, Request
 from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import Response
 
-from contracts.assistant_v2.models import CONTROL_BYTES, ErrorCode, FilePart, FileResponse, Refusal
+from contracts.assistant_v2.models import CONTROL_BYTES, ErrorCode, FilePart, FileResponse
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256, validate_control_bytes
 from scr.shared.service_auth import ServicePurpose, http_sfv, sign_http_request
+from scr.shared.v2_http import refusal_response
 
 router = APIRouter()
-STATUS = {
-    "invalid_contract": 400, "client_owner_forbidden": 400, "cursor_invalid": 400,
-    "auth_invalid": 401, "replay": 401, "purpose_denied": 403, "not_authorized": 403,
-    "cloud_class_denied": 403, "retired_route": 404, "size_limit": 413,
-    "permit_expired": 410, "deadline_exceeded": 410, "profile_disabled": 422,
-    "deployment_mismatch": 422, "permit_not_yet_valid": 422, "budget_exceeded": 429,
-    "unavailable": 503, "replay_unavailable": 503,
-}
-
-
-def refusal_response(code, status=None):
-    body = Refusal(contract="assistant-v2", code=code, request_id=uuid4().hex,
-                   retryable=code in {ErrorCode.UNAVAILABLE, ErrorCode.REPLAY_UNAVAILABLE, ErrorCode.BUDGET_EXCEEDED})
-    return Response(canonical_json(body.model_dump(mode="json")), status_code=status or STATUS.get(code.value, 409), media_type="application/json")
-
 
 def signature_nonce(facts):
     values = http_sfv.Dictionary()

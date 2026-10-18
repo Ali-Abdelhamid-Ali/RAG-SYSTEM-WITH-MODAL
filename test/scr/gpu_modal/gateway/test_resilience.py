@@ -148,7 +148,7 @@ def test_an_open_circuit_refuses_fast_and_explicitly_without_dispatch_or_a_ledge
     upstream = _Upstream({
         ("POST", "/v1/embeddings"): lambda _: httpx.ConnectError("synthetic refused connection"),
         ("GET", "/readyz"): lambda _: httpx.Response(200, json={"status": "ready"}),
-        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(200, json={"choices": []}),
+        ("POST", "/v1/chat/completions"): lambda _: httpx.Response(200, json={"choices": [{"message": {"content": "synthetic answer"}}]}),
     })
     settings = _settings(breaker_failure_threshold=2, breaker_open_seconds=30)
     with TestClient(create_app_with_permits(settings, transport=upstream)) as client:

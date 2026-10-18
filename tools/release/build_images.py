@@ -49,10 +49,10 @@ def main() -> None:
         src.mkdir()
         with tarfile.open(archive) as tar:
             tar.extractall(src, filter='data')
+        if any(not (src / filename).is_file() for filename in DOCKERFILES.values()):
+            raise ValueError('required A0 image Dockerfile missing')
         images = []
         for role, dockerfile in DOCKERFILES.items():
-            if role == 'retrieval' and not (src / dockerfile).is_file():
-                continue
             destination = args.out / f'{role}.oci.tar'
             metadata = args.out / f'{role}.build.json'
             tag = f'rag-{role}:{commit}'
@@ -82,7 +82,7 @@ def main() -> None:
                 (args.out / 'alembic-head.txt').write_text(match[1] + '\n')
             elif role == 'gateway':
                 run('docker', 'run', '--rm', '--network', 'none', '--read-only', '--entrypoint', 'python', tag,
-                    '-c', 'import gateway.app; print("gateway_import_smoke_ok")')
+                    '-c', 'import scr.runner.gateway_app; import scr.gpu_modal.gateway.app; print("gateway_import_smoke_ok")')
         (args.out / 'images.json').write_bytes(canonical({'source_commit': commit, 'images': images}))
 
 

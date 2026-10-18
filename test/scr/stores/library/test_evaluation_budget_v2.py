@@ -1,14 +1,17 @@
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime,timezone,timedelta
-import json
 import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import pytest
+
 import httpx
+import pytest
 from fastapi.testclient import TestClient
-from scr.stores.library.evaluation_budget import approved_allocation,reserve_allocation_call,BudgetRefused
-from scr.gpu_modal.gateway.app import create_app
+
 from scr.gpu_modal.gateway.config import GatewaySettings
+from scr.stores.library.evaluation_budget import BudgetRefused, approved_allocation, reserve_allocation_call
+from test.scr.gpu_modal.gateway.wire_helpers import create_app_with_permits as create_app
+from test.scr.gpu_modal.gateway.wire_helpers import inference_body
 
 POLICY='a'*64
 
@@ -108,8 +111,8 @@ def test_gateway_counts_routes_and_refuses_before_upstream(tmp_path,monkeypatch)
     calls=[]
     def upstream(request):
         calls.append((request.method,request.url.path))
-        return httpx.Response(200,json={'ok':True})
-    settings=GatewaySettings(api_key=key,api_keys=(key,),modal_proxy_token='test',medmo_url='https://medmo.invalid',embedding_url='https://embed.invalid',reranker_url='https://rerank.invalid')
+        return httpx.Response(200,json={'choices': [{'message': {'content': 'synthetic answer'}}], 'ok':True})
+    settings=GatewaySettings(api_key=key,api_keys=(key,),modal_proxy_token='test',medmo_url='https://university--generation.modal.run',embedding_url='http://retrieval:8080',reranker_url='http://retrieval:8080')
     with TestClient(create_app(settings,transport=httpx.MockTransport(upstream))) as client:
         headers={'Authorization':'Bearer '+key}
         assert client.post('/v1/embeddings',headers=headers,json={'input':['one']}).status_code==200
@@ -117,9 +120,9 @@ def test_gateway_counts_routes_and_refuses_before_upstream(tmp_path,monkeypatch)
         assert client.post('/v1/embeddings',headers=headers,json={'input':['two']}).status_code==503
         assert len(calls)==count
         assert client.post('/v1/rerank',headers=headers,json={'query':'q','documents':['d']}).status_code==200
-        assert client.post('/v1/chat/completions',headers=headers,json={'messages':[{'role':'user','content':'q'}]}).status_code==200
+        assert client.post('/v1/chat/completions',headers=headers,json=inference_body()).status_code==200
         count=len(calls)
-        assert client.post('/v1/chat/completions',headers=headers,json={'messages':[]}).status_code==503
+        assert client.post('/v1/chat/completions',headers=headers,json=inference_body()).status_code==503
         assert len(calls)==count
     rows=json.loads(path.with_name(path.name+'.ledger.json').read_text())['reservations']
     assert [row['category'] for row in rows]==['embedding','rerank','auxiliary']
@@ -128,7 +131,7 @@ def test_gateway_counts_routes_and_refuses_before_upstream(tmp_path,monkeypatch)
 def test_enabled_gateway_refuses_missing_allocation(monkeypatch):
     monkeypatch.setenv('RAVEN_EVALUATION_BUDGET_V2_ENABLED','true')
     monkeypatch.delenv('RAVEN_EVALUATION_ALLOCATION_PATH',raising=False)
-    settings=GatewaySettings(api_key='a'*32,api_keys=('a'*32,),modal_proxy_token='test',medmo_url='https://m.invalid',embedding_url='https://e.invalid',reranker_url='https://r.invalid')
+    settings=GatewaySettings(api_key='a'*32,api_keys=('a'*32,),modal_proxy_token='test',medmo_url='https://university--generation.modal.run',embedding_url='http://retrieval:8080',reranker_url='http://retrieval:8080')
     with pytest.raises(BudgetRefused):
         with TestClient(create_app(settings)):pass
 
@@ -152,7 +155,7 @@ def test_gateway_uncertain_request_consumes_reservation(tmp_path,monkeypatch):
     def transport(request):
         calls.append(request)
         raise httpx.ReadTimeout('ambiguous upstream timeout')
-    settings=GatewaySettings(api_key='a'*32,api_keys=('a'*32,),modal_proxy_token='test',medmo_url='https://m.invalid',embedding_url='https://e.invalid',reranker_url='https://r.invalid')
+    settings=GatewaySettings(api_key='a'*32,api_keys=('a'*32,),modal_proxy_token='test',medmo_url='https://university--generation.modal.run',embedding_url='http://retrieval:8080',reranker_url='http://retrieval:8080')
     with TestClient(create_app(settings,transport=httpx.MockTransport(transport))) as client:
         headers={'Authorization':'Bearer '+'a'*32}
         assert client.post('/v1/embeddings',headers=headers,json={'input':['x']}).status_code==502
@@ -247,9 +250,9 @@ def test_versioned_who_envelope_preserves_approved_provenance_fields(tmp_path):
 
 def test_control_plane_and_gateway_processes_share_readonly_approval_cap(tmp_path):
     """Separate processes contend on the same writable ledger directory."""
-    from pathlib import Path
     import subprocess
     import sys
+    from pathlib import Path
     path = allocation(tmp_path, limits={'answer': 0, 'auxiliary': 0, 'embedding': 3, 'rerank': 0})
     path.chmod(0o400)
     approval_bytes = path.read_bytes()
@@ -279,3 +282,6 @@ except BudgetRefused:
     assert path.read_bytes() == approval_bytes
     assert ledger.stat().st_mode & 0o077 == 0
     assert Path(str(ledger) + '.lock').stat().st_mode & 0o077 == 0
+
+# These tests use an approved synthetic university deployment, never a live URL.
+from test.scr.gpu_modal.conftest import approved_manifest as approved_manifest  # noqa: E402, F401

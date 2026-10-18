@@ -94,7 +94,7 @@ def test_the_entry_point_refuses_an_enabled_trace_before_opening_anything(monkey
     monkeypatch.setenv("RAG_TRACE_PSEUDONYM_KEY_FILE", str(key))
     monkeypatch.setattr(worker_module, "_configure_worker_observability", lambda: None)
     monkeypatch.setattr(worker_module, "LibraryQdrantStore", lambda: pytest.fail("Qdrant opened before the trace refusal"))
-    with pytest.raises(TraceConfigurationRefused, match="LANGSMITH_API_KEY"):
+    with pytest.raises(TraceConfigurationRefused, match="profile_disabled"):
         worker_module.run_library_worker_from_environment()
 
 

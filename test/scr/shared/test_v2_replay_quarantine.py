@@ -32,6 +32,7 @@ def replay_redis(tmp_path):
         process.wait(timeout=5)
 
 
+@pytest.mark.integration
 def test_loss_and_epoch_change_quarantine_before_atomic_nonce_reservation(replay_redis):
     import redis.asyncio as redis
     async def scenario():

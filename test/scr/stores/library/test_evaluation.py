@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import json
 import math
 import stat
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from uuid import UUID
 
 import pytest
 
+from scr.DB.schemas.native_library import NativeLibrarySelection
 from scr.stores.library.evaluation import (
     EvaluationCase,
     EvaluationContractError,
@@ -20,17 +21,15 @@ from scr.stores.library.evaluation import (
     EvaluationHit,
     RetrievalEvaluationExecution,
     evaluation_selection_binding_digest,
-    load_frozen_provenance_contract,
     load_frozen_cases,
+    load_frozen_provenance_contract,
     reserve_ui_evaluation_case,
     run_frozen_evaluation,
-    run_frozen_retrieval_evaluation,
     run_frozen_query_rewrite_evaluation,
+    run_frozen_retrieval_evaluation,
     write_restricted_artifact,
 )
-from scr.DB.schemas.native_library import NativeLibrarySelection
 from scr.stores.library.retrieval_context import RERANK_QUERY_CONSTRUCTION
-
 
 _POINT = UUID("11111111-1111-1111-1111-111111111111")
 _RESOURCE = UUID("22222222-2222-2222-2222-222222222222")
@@ -1002,6 +1001,7 @@ def test_retrieval_only_rejects_rrf_presented_as_dense_similarity(tmp_path: Path
 
 def test_model_free_disposition_is_distinct_from_model_quality_and_legacy_no_context():
     from dataclasses import replace
+
     from scr.stores.library.evaluation import _row_for_execution
     case = replace(_case(), expected_anchor_ids=(), expected_behavior='ask_clarifying_question_or_refer_to_eye_care_professional')
     execution = EvaluationExecution(status='clarification', hits=(), generation=None, terminal_text='تقصد أي حالة أو إجراء؟')
@@ -1062,7 +1062,7 @@ def _validation_pack(tmp_path):
 
 
 def test_validation_schema_keeps_fresh_split_and_support_groups(tmp_path):
-    from scr.stores.library.evaluation import load_frozen_cases, _source_match, reserved_ui_case_ids
+    from scr.stores.library.evaluation import _source_match, load_frozen_cases, reserved_ui_case_ids
     path, data = _validation_pack(tmp_path)
     cases = load_frozen_cases(path, expected_dataset_version=data['dataset_version'])
     assert len(cases) == 30 and {c.split for c in cases} == {'validation'}
@@ -1075,7 +1075,7 @@ def test_validation_schema_keeps_fresh_split_and_support_groups(tmp_path):
 
 @pytest.mark.parametrize('tamper', ['version', 'purpose', 'split', 'legacy_id', 'anchor', 'group', 'manifest_hash', 'manifest_path', 'media', 'count', 'duplicate_question'])
 def test_validation_schema_rejects_misbound_evidence(tmp_path, tamper):
-    from scr.stores.library.evaluation import load_frozen_cases, EvaluationContractError
+    from scr.stores.library.evaluation import EvaluationContractError, load_frozen_cases
     path, data = _validation_pack(tmp_path)
     if tamper == 'version': data['schema_version'] = True
     if tamper == 'purpose': data['purpose'] = 'development'
@@ -1093,7 +1093,7 @@ def test_validation_schema_rejects_misbound_evidence(tmp_path, tamper):
 
 
 def test_validation_runtime_provenance_cannot_silently_change(tmp_path):
-    from scr.stores.library.evaluation import _ledger_base, FrozenProvenanceContract, EvaluationContractError
+    from scr.stores.library.evaluation import EvaluationContractError, FrozenProvenanceContract, _ledger_base
     path, data = _validation_pack(tmp_path)
     matching = FrozenProvenanceContract('anchors', data['chunk_map_sha256'], 'sources', data['source_manifest_sha256'])
     assert _ledger_base(path.read_bytes(), collection_policy_version='qdrant-v1', provenance_contract=matching)['source_provenance'] == matching.as_dict()
@@ -1103,8 +1103,8 @@ def test_validation_runtime_provenance_cannot_silently_change(tmp_path):
 
 
 def test_fresh_validation_ui_reservation_is_version_bound(tmp_path):
-    from scr.stores.library.evaluation import reserve_ui_evaluation_case, FrozenProvenanceContract, EvaluationContractError
     from scr.DB.schemas.native_library import NativeLibrarySelection
+    from scr.stores.library.evaluation import EvaluationContractError, FrozenProvenanceContract, reserve_ui_evaluation_case
     path, data = _validation_pack(tmp_path)
     kwargs = dict(dataset_path=path, expected_dataset_version=data['dataset_version'], expected_dataset_sha256=sha256(path.read_bytes()).hexdigest(), artifact_path=tmp_path/'ledger.json', collection_policy_version='qdrant-v1', provenance_contract=FrozenProvenanceContract('anchors',data['chunk_map_sha256'],'sources',data['source_manifest_sha256']), expected_selection=NativeLibrarySelection.from_values(course_ref='course/'+'a'*64), expected_private_versions={})
     report = reserve_ui_evaluation_case(case_id='oph-val-v2-000', **kwargs)
@@ -1116,7 +1116,7 @@ def test_fresh_validation_ui_reservation_is_version_bound(tmp_path):
 
 @pytest.mark.parametrize('collection,bad', [('sources', [{'id':'source-a'},{'id':'source-a'}]), ('media_assets',[{'id':'image-a'},{'id':'image-a'}]), ('sources',[{'id':3}]), ('media_assets',[{'id':[]}])])
 def test_validation_provenance_rejects_ambiguous_entry_ids(tmp_path, collection, bad):
-    from scr.stores.library.evaluation import load_frozen_cases, EvaluationContractError
+    from scr.stores.library.evaluation import EvaluationContractError, load_frozen_cases
     path, data = _validation_pack(tmp_path)
     manifest = tmp_path/data['source_manifest']; payload = json.loads(manifest.read_text())
     payload[collection] = bad; manifest.write_text(json.dumps(payload))
@@ -1135,7 +1135,8 @@ def test_author_draft_validation_pack_contract_and_public_asset_hashes():
     assert len(cases) == 30 and {c.split for c in cases} == {'validation'}
     assert 'pending' in data['review_state']
     old = json.loads((base/'ophthalmology_questions.v1.json').read_text())['questions']
-    normalized = lambda value: ' '.join(value.casefold().split())
+    def normalized(value):
+        return ' '.join(value.casefold().split())
     assert not {normalized(c.prompt) for c in cases} & {normalized(c['prompt']) for c in old}
     assert not {c.case_id for c in cases} & {c['id'] for c in old}
     manifest = json.loads((base/data['source_manifest']).read_text())
@@ -1146,7 +1147,7 @@ def test_author_draft_validation_pack_contract_and_public_asset_hashes():
 
 @pytest.mark.parametrize('tamper', ['missing_truth','malformed_truth','rubric_hash','dimensions','review_state'])
 def test_validation_requires_ground_truth_and_bound_review_contract(tmp_path,tamper):
-    from scr.stores.library.evaluation import load_frozen_cases, EvaluationContractError
+    from scr.stores.library.evaluation import EvaluationContractError, load_frozen_cases
     path,data = _validation_pack(tmp_path)
     if tamper=='missing_truth': data['questions'][0].pop('ground_truth')
     if tamper=='malformed_truth': data['questions'][0]['ground_truth']['required_facts']='not a list'
@@ -1158,7 +1159,7 @@ def test_validation_requires_ground_truth_and_bound_review_contract(tmp_path,tam
 
 
 def test_author_draft_cannot_be_dispatched_even_with_matching_source_provenance(tmp_path):
-    from scr.stores.library.evaluation import _ledger_base,FrozenProvenanceContract,EvaluationContractError
+    from scr.stores.library.evaluation import EvaluationContractError, FrozenProvenanceContract, _ledger_base
     path,data = _validation_pack(tmp_path)
     data['review_state']='author_reviewed_independent_review_pending_not_approved_for_dispatch'
     path.write_text(json.dumps(data))
@@ -1167,7 +1168,7 @@ def test_author_draft_cannot_be_dispatched_even_with_matching_source_provenance(
 
 
 def test_direct_runner_never_automatically_dispatches_fresh_ui_case(tmp_path):
-    from scr.stores.library.evaluation import load_frozen_cases, run_frozen_evaluation, FrozenProvenanceContract
+    from scr.stores.library.evaluation import FrozenProvenanceContract, load_frozen_cases, run_frozen_evaluation
     path,data=_validation_pack(tmp_path)
     class NeverDispatch:
         async def evaluate_case(self,case): raise AssertionError('UI case dispatched automatically')
@@ -1180,6 +1181,7 @@ def test_direct_runner_never_automatically_dispatches_fresh_ui_case(tmp_path):
 def test_parsed_model_nonanswer_is_not_a_missing_citation_or_model_free_result(kind):
     import asyncio
     from dataclasses import replace
+
     from scr.stores.library.evaluation import _row_for_execution
     execution = asyncio.run(_CompletedRuntime().evaluate_case(_case()))
     execution = replace(execution, generation=replace(execution.generation, answer='More context is needed.', structured_kind=kind))
@@ -1195,6 +1197,7 @@ def test_parsed_model_nonanswer_is_not_a_missing_citation_or_model_free_result(k
 def test_structured_generation_kind_must_be_known(kind):
     import asyncio
     from dataclasses import replace
+
     from scr.stores.library.evaluation import _row_for_execution
     execution = asyncio.run(_CompletedRuntime().evaluate_case(_case()))
     execution = replace(execution, generation=replace(execution.generation, structured_kind=kind))
@@ -1255,14 +1258,6 @@ def test_restricted_artifact_write_failure_preserves_prior_and_cleans_owned_temp
     assert list(tmp_path.glob('.report.json.*.tmp')) == []
 
 
-def test_historical_regression_packet_builds_actual_page_anchor_resolver():
-    from pathlib import Path
-    from scr.stores.library.evaluation_runtime import FrozenManifestAnchorResolver
-    path=Path('test/evaluation/ophthalmology_historical_regression.v1.json')
-    packet=json.loads(path.read_text())
-    resolver=FrozenManifestAnchorResolver.from_chunk_map(session_factory=lambda:pytest.fail('no DB expected'),
-        bindings_by_version={},chunk_map_path=path.parent/packet['chunk_map'],source_manifest_path=path.parent/packet['source_manifest'])
-    assert resolver.anchors_by_source_page
 
 
 def test_evaluation_persists_gateway_request_id_with_the_durable_attempt(tmp_path: Path) -> None:

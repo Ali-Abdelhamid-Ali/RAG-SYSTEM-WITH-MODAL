@@ -64,7 +64,7 @@ def store_result(result, job):
         return
     now = storage.now_ms()
     card_id = storage.identity('card', result.binding.job_id, result.binding.source_revision)
-    vault_id = storage.identity('vault', result.result_id)
+    vault_id = storage.reference_id('vault', result.result_id)
     outcome, code = 'stored', None
     frappe.db.savepoint('assistant_delivery')
     try:
@@ -96,7 +96,7 @@ def store_result(result, job):
             # IDs and status only. No answer, titles, excerpt, prompt or source URL.
             card = {'channel_id': result.binding.channel_id, 'is_bot_message': 1, 'bot': bot.raven_user,
                     'message_type': 'Text', 'message_batch_id': card_id,
-                    'text': '<p>assistant:' + vault_id + ' status:ready</p>'}
+                    'text': json.dumps({'type': 'assistant_answer_reference', 'answer_id': vault_id, 'job_id': result.binding.job_id, 'status': 'ready'}, separators=(',', ':'))}
             if frappe.db.exists('Raven Message', card_id):
                 policy.deny()  # A card without the atomic receipt is a conflict.
             storage.insert('Raven Message', card_id, **card)
@@ -104,7 +104,7 @@ def store_result(result, job):
         frappe.db.rollback(save_point='assistant_delivery')
         outcome, code = 'refused', 'not_authorized'
         vault_id, card_id = None, None
-    receipt = Receipt(event_id=receipt_id, result_id=result.result_id, binding=result.binding, dependency_hash=result.dependency_hash,
+    receipt = Receipt(event_id=result.event_id, result_id=result.result_id, binding=result.binding, dependency_hash=result.dependency_hash,
         vault_id=vault_id, card_id=card_id, committed_at_ms=now, outcome=outcome, code=code)
     storage.insert(storage.INBOX, receipt_id, site=config.site(), record_kind='receipt', event_id=receipt_id,
         result_id=result.result_id, job_id=result.binding.job_id, source_revision=result.binding.source_revision,

@@ -1,4 +1,4 @@
-include vendor/raven_service_auth-0.1.2-py3-none-any.whl
+include vendor/raven_service_auth-0.2.0-py3-none-any.whl
 include *.md *.json
 recursive-include raven_chat_bridge *.txt *.json *.js
 include raven_chat_bridge/public/js/library_panel.css

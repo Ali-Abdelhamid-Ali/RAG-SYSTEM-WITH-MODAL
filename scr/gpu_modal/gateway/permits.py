@@ -70,7 +70,7 @@ async def consume_at_dispatch(request: Request) -> None:
     now = int(time.time() * 1000)
     permit = envelope.permit
     if not permit.issued_at_ms <= now < min(permit.start_before_ms, envelope.deadline_ms):
-        raise HTTPException(403, 'Generation permit expired or not yet valid')
+        raise HTTPException(410, 'Generation permit expired or not yet valid')
     if request.app.state.result_sealer is None:
         raise HTTPException(503, 'Encrypted result sealer unavailable')
     consumer = request.app.state.permit_consumer

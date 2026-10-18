@@ -1,9 +1,10 @@
 """One-way assistant v2 gates, encrypted derivatives, reversible v1 retirement."""
 
 import sqlalchemy as sa
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKeyConstraint, Index, Integer, JSON, LargeBinary, PrimaryKeyConstraint, String, UniqueConstraint
-from sqlalchemy.dialects.mysql import BINARY, VARCHAR, DATETIME, LONGBLOB
+from sqlalchemy import JSON, BigInteger, CheckConstraint, ForeignKeyConstraint, Index, Integer, LargeBinary, PrimaryKeyConstraint, String, UniqueConstraint
+from sqlalchemy.dialects.mysql import BINARY, DATETIME, LONGBLOB, VARCHAR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
 from alembic import op
 
 revision = "20261022_assistant_v2"
@@ -177,6 +178,48 @@ class TombstoneRow(Base):
     purged_at: Mapped[object | None] = mapped_column(UTC_DATETIME)
     journal_digest: Mapped[str] = mapped_column(String(64))
 
+
+
+class EncryptedChunkRow(Base):
+    __tablename__ = "rag_encrypted_chunks"
+    tenant: Mapped[str] = mapped_column(opaque(255), primary_key=True)
+    chunk_id: Mapped[str] = mapped_column(opaque(), primary_key=True)
+    tuple_tag: Mapped[str] = mapped_column(String(64))
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    chunk_digest: Mapped[str] = mapped_column(String(64))
+    key_id: Mapped[str] = mapped_column(opaque())
+    nonce: Mapped[bytes] = mapped_column(LargeBinary(12).with_variant(BINARY(12), "mysql", "mariadb"))
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb"))
+    created_at_ms: Mapped[int] = mapped_column(BigInteger)
+    expires_at_ms: Mapped[int] = mapped_column(BigInteger)
+    __table_args__ = (UniqueConstraint("tenant", "key_id", "nonce"), Index("chunk_tuple", "tenant", "tuple_tag"),
+        Index("chunk_expiry", "expires_at_ms"), CheckConstraint("chunk_index >= 0", name="chunk_index_nonnegative"),
+        CheckConstraint("expires_at_ms > created_at_ms AND expires_at_ms-created_at_ms <= 2592000000", name="chunk_retention"))
+
+
+class TupleCatalogRow(Base):
+    """Immutable tuple plus monotonic generation; serializes producers and pause."""
+    __tablename__ = "rag_tuple_catalog"
+    site: Mapped[str] = mapped_column(opaque(255), primary_key=True)
+    tuple_tag: Mapped[str] = mapped_column(String(64), primary_key=True)
+    resource_json: Mapped[dict] = mapped_column(JSON)
+    generation: Mapped[int] = mapped_column(BigInteger)
+    catalog_version: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(24))
+    fence: Mapped[str | None] = mapped_column(opaque())
+
+
+class WriterSlotRow(Base):
+    __tablename__ = "rag_writer_slots"
+    token: Mapped[str] = mapped_column(opaque(), primary_key=True)
+    site: Mapped[str] = mapped_column(opaque(255))
+    scope_json: Mapped[dict] = mapped_column(JSON)
+    generation: Mapped[int] = mapped_column(BigInteger)
+    state: Mapped[str] = mapped_column(String(24))
+    created_at: Mapped[object] = mapped_column(UTC_DATETIME)
+    __table_args__ = (Index("writer_drain", "site", "state"),)
+
+
 JOB_COLUMNS = (
     ("record_kind", sa.String(16)), ("v2_site", opaque(255)), ("v2_owner", opaque()), ("v2_channel", opaque()),
     ("wire_job_id", opaque()), ("purpose", sa.String(24)), ("event_id", sa.String(128)), ("idempotency_key", sa.String(64)),
@@ -185,18 +228,19 @@ JOB_COLUMNS = (
 )
 LIBRARY_COLUMNS = (
     ("v2_site", opaque(255)), ("v2_upload_id", opaque(128)), ("v2_resource_id", opaque(128)),
-    ("v2_catalog_json", sa.JSON()), ("v2_part_no", sa.Integer()), ("v2_catalog_version", sa.Integer()),
-    ("v2_generation", sa.Integer()), ("v2_digest", sa.String(64)), ("v2_bytes", sa.LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb")),
+    ("v2_catalog_json", sa.JSON()), ("v2_part_no", sa.Integer()), ("v2_catalog_version", sa.BigInteger()),
+    ("v2_generation", sa.BigInteger()), ("v2_digest", sa.String(64)), ("v2_bytes", sa.LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb")),
     ("v2_key_id", opaque(128)), ("v2_nonce", sa.LargeBinary(12).with_variant(BINARY(12), "mysql", "mariadb")), ("v2_expires_at", UTC_DATETIME),
 )
 RETIRED = ("message_feedback", "retrieval_results", "rag_student_feedback_events", "rag_student_feedback_gate", "user_memory_facts",
            "rag_browser_auth_access", "rag_browser_auth_refresh", "rag_browser_auth_families", "rag_browser_auth_identities",
            "rag_browser_auth_transactions", "rag_browser_auth_gate")
-NEW_TABLES = ("rag_checkpoint_requests", "rag_stage_permits", "rag_result_outbox", "rag_prompt_dependencies", "rag_derivative_texts", "rag_library_tombstones")
+NEW_TABLES = ("rag_checkpoint_requests", "rag_stage_permits", "rag_result_outbox", "rag_prompt_dependencies", "rag_derivative_texts", "rag_library_tombstones", "rag_encrypted_chunks", "rag_tuple_catalog", "rag_writer_slots")
 
 
 def upgrade():
     bind = op.get_bind()
+    op.alter_column("rag_chat_jobs", "source_revision", existing_type=sa.Integer(), type_=sa.BigInteger(), existing_nullable=False)
     for name, type_ in JOB_COLUMNS:
         op.add_column("rag_chat_jobs", sa.Column(name, type_, nullable=True))
     op.create_unique_constraint("uq_v2_job_binding", "rag_chat_jobs", ["v2_site", "wire_job_id", "source_revision", "v2_owner", "v2_channel"])
@@ -212,7 +256,7 @@ def upgrade():
     # Only known binding columns are needed to resolve composite foreign keys.
     sa.Table("rag_chat_jobs", Base.metadata,
              sa.Column("v2_site", opaque(255)), sa.Column("wire_job_id", opaque()),
-             sa.Column("source_revision", sa.Integer()), sa.Column("v2_owner", opaque()), sa.Column("v2_channel", opaque()),
+             sa.Column("source_revision", sa.BigInteger()), sa.Column("v2_owner", opaque()), sa.Column("v2_channel", opaque()),
              extend_existing=True)
     for name in NEW_TABLES:
         Base.metadata.tables[name].create(bind=bind)
@@ -233,6 +277,9 @@ def downgrade():
     count = bind.execute(sa.text("SELECT COUNT(*) FROM rag_chat_jobs WHERE record_kind='job' AND state NOT IN ('delivered','failed','cancelled','expired')")).scalar_one()
     if count:
         raise RuntimeError("assistant_v2_work_remains")
+    overflow = bind.execute(sa.text("SELECT COUNT(*) FROM rag_chat_jobs WHERE source_revision > 2147483647 OR source_revision < -2147483648")).scalar_one()
+    if overflow:
+        raise RuntimeError("assistant_v2_revision_overflow")
     tables = set(sa.inspect(bind).get_table_names())
     for name in reversed(RETIRED):
         if "retired_v1_" + name in tables:
@@ -248,5 +295,6 @@ def downgrade():
     op.create_check_constraint("ck_rag_library_jobs_lms_sync_target", "rag_library_jobs", "(kind = 'lms_sync' AND resource_id IS NULL AND version_id IS NULL) OR (kind <> 'lms_sync' AND resource_id IS NOT NULL AND version_id IS NOT NULL AND lms_sync_targets IS NULL)")
     for name, _ in reversed(LIBRARY_COLUMNS):
         op.drop_column("rag_library_jobs", name)
+    op.alter_column("rag_chat_jobs", "source_revision", existing_type=sa.BigInteger(), type_=sa.Integer(), existing_nullable=False)
     for name, _ in reversed(JOB_COLUMNS):
         op.drop_column("rag_chat_jobs", name)

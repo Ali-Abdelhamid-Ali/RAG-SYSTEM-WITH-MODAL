@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import ssl
 from dataclasses import dataclass
 from typing import Mapping
 
@@ -77,7 +79,7 @@ class LocalRetrievalClient:
         self._url, self._credential, self.pins = str(url).rstrip("/"), credential, pins
         self.model_digest, self.tokenizer_digest = pins.model_digest, pins.tokenizer_digest
         self._owned = http_client is None
-        self._http = http_client or httpx.Client(timeout=httpx.Timeout(60, connect=5), follow_redirects=False)
+        self._http = http_client or httpx.Client(timeout=httpx.Timeout(60, connect=5), follow_redirects=False, trust_env=False, verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")))
         # UTF-8 byte count plus special tokens is a conservative upper bound.
         # A supplied exact tokenizer must advertise the pinned artifact digest.
         if token_counter is not None and getattr(token_counter, "tokenizer_digest", None) != pins.tokenizer_digest:
@@ -105,7 +107,7 @@ class LocalRetrievalClient:
             response = self._http.post(
                 self._url + path,
                 content=body,
-                headers={"authorization": "Bearer " + self._credential, "content-type": "application/json", "x-raven-priority": priority},
+                headers={"authorization": "Bearer " + self._credential, "content-type": "application/json", "x-raven-priority": priority, "x-retrieval-priority": priority},
                 follow_redirects=False,
                 timeout=60,
             )

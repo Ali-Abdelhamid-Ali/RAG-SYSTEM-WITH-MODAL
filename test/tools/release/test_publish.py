@@ -47,7 +47,7 @@ def test_registry_copy_preserves_bound_digests_and_keeps_credentials_off_argv(mo
 
     monkeypatch.setattr('tools.release.publish_images.subprocess.run', copy)
     publish(directory)
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert all(not path.exists() for path in authpaths)
     receipt = json.loads((directory / 'published-images.json').read_text())
     assert receipt['source_commit'] == manifest['source_commit']

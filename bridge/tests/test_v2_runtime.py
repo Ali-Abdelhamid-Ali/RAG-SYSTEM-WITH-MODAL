@@ -127,7 +127,7 @@ def test_result_is_ciphertext_card_and_receipt_in_same_transaction(site, tmp_pat
     vault.store_result(result, job)
     stored = next(iter(site.rows[site.storage.VAULT].values()))
     card = site.rows['Raven Message'][stored['card_id']]
-    assert card['text'] == '<p>assistant:' + stored['vault_id'] + ' status:ready</p>'
+    assert json.loads(card['text']) == {'type': 'assistant_answer_reference', 'answer_id': stored['vault_id'], 'job_id': result.binding.job_id, 'status': 'ready'}
     assert 'ANSWER CANARY' not in json.dumps(site.rows, default=str)
     assert any(row['record_kind'] == 'receipt' for row in site.rows[site.storage.INBOX].values())
     assert set(site.realtime[0][1]) == {'vault_id', 'card_id', 'status'} and site.realtime[0][2]['after_commit']

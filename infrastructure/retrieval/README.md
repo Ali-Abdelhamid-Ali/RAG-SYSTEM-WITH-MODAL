@@ -88,8 +88,8 @@ before importing the ML libraries. A changed/missing/additional artifact or
 symlink refuses startup. A Hub revision string alone is not a content pin.
 
 Build the image only in WP7's builder using a Python3.12 base **digest** via
-`--build-arg PYTHON_IMAGE=...@sha256:...`; generate a complete transitive
-`requirements.lock` with hashes from `requirements.in` and stage its exact
+`--build-arg PYTHON_BASE=...@sha256:...`; generate a complete transitive
+`requirements-lock.txt` with hashes from `requirements.in` and stage its exact
 wheels under `wheelhouse/` before invoking this Dockerfile. The build uses
 `--no-index --require-hashes`; these large artifacts/lock are not present in
 this network-disabled worktree. WP7 owns the security scan, lock and SBOM.

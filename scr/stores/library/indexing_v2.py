@@ -15,7 +15,7 @@ class TupleIndexPipeline:
         self._text, self._writer = text_store, writer
         check_embedding_pins(embeddings, schema)
 
-    def index(self, *, scope, resource, chunks, generation, hybrid=False, heartbeat=None):
+    def index(self, *, scope, resource, chunks, generation, hybrid=False, heartbeat=None, ttl_ms=None, expires_at_ms=None):
         check_embedding_pins(self._embeddings, self._schema)
         scope = single_scope(scope, resource)
         if sorted(chunks) != list(range(len(chunks))) or not chunks:
@@ -23,7 +23,7 @@ class TupleIndexPipeline:
         collection = self._schema.collection(resource.kind, hybrid=hybrid)
 
         def prepare():
-            rows = self._text.seal_batch(resource=resource, chunks=chunks)
+            rows = self._text.seal_batch(resource=resource, chunks=chunks, **({"ttl_ms": ttl_ms} if ttl_ms is not None else {}), **({"expires_at_ms": expires_at_ms} if expires_at_ms is not None else {}))
             texts = {str(index): value.decode("utf-8") for index, value in chunks.items()}
             # Client owns token-sized planning and immutable model/tokenizer pins.
             embeddings = self._embeddings.embed_documents(texts, priority="batch", hybrid=hybrid)

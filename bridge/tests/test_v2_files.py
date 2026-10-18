@@ -8,6 +8,7 @@ import pytest
 from pypdf import PdfWriter
 
 from bridge.tests.v2_double import site as site  # noqa: F401
+from infrastructure.production.dr import journal_state
 
 
 def catalog(site, monkeypatch, tmp_path):
@@ -100,3 +101,16 @@ def test_unpublish_republish_uses_new_resource_identity_without_reviving_tombsto
     assert new_resource.resource_id != event.catalog.resource.resource_id
     files.reconcile()
     assert len([r for r in site.rows[site.storage.OUTBOX].values() if r['event_type'] == 'catalog']) == 2
+
+
+def test_native_tombstone_journal_uses_contiguous_dr_sequences(site, monkeypatch, tmp_path):
+    files, event, _row = catalog(site, monkeypatch, tmp_path)
+    journal = tmp_path / 'tombstones.jsonl'
+    site.f.conf['assistant_tombstone_journal_file'] = str(journal)
+    files._tombstone(event.catalog)
+    site.f.db.rollback()
+    files._tombstone(event.catalog)
+    records = [json.loads(line) for line in journal.read_bytes().splitlines()]
+    assert [record['sequence'] for record in records] == [1, 2]
+    assert all(record['resource_ref'] == event.catalog.resource.resource_id for record in records)
+    assert journal_state(tmp_path)['sequence'] == 2

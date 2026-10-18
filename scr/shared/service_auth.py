@@ -10,18 +10,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 import hashlib
 import hmac
 import json
 import os
 import secrets
-from pathlib import Path
 import stat
-from threading import Lock
 import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from threading import Lock
 from typing import Mapping, Protocol
 from urllib.parse import quote, unquote_to_bytes, urlsplit
 
@@ -33,7 +33,6 @@ from http_message_signatures import (
     http_sfv,
 )
 from requests import Request as RequestsRequest
-
 
 SIGNATURE_TAG = "raven-s2s-v1"
 SERVICE_AUTH_VERSION = "1"
@@ -303,7 +302,7 @@ class RedisReplayStore:
 
     @classmethod
     def from_url(cls, url: str) -> "RedisReplayStore":
-        import redis.asyncio as redis
+        import redis.asyncio as redis  # noqa: PLC0415 -- optional replay client loads only on explicit startup
 
         return cls(
             redis.from_url(

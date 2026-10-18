@@ -75,8 +75,8 @@ def build_manifest(app: Path, images_path: Path, commit: str, alembic_head: str)
         raise ValueError('image/source commit mismatch')
     images = record['images']
     roles = [item['role'] for item in images]
-    if len(roles) != len(set(roles)) or set(roles) not in ({'api', 'gateway'}, {'api', 'gateway', 'retrieval'}):
-        raise ValueError('release must bind API/gateway and optional retrieval images')
+    if len(roles) != len(set(roles)) or set(roles) != {'api', 'gateway', 'retrieval'}:
+        raise ValueError('release must bind API, gateway and local retrieval images')
     for item in images:
         archive = item['archive']
         if Path(archive).name != archive or not DIGEST.fullmatch(item['digest']):
@@ -89,7 +89,7 @@ def build_manifest(app: Path, images_path: Path, commit: str, alembic_head: str)
     return {'schema': 'university-assistant-release/2', 'source_commit': commit, 'alembic_head': alembic_head,
             'app_export': {'tree_sha256': revision['tree_sha256'], 'archive': 'app-repo.tar', 'archive_sha256': archive_sha256, 'source_revision_sha256': digest((app / 'SOURCE-REVISION.json').read_bytes()),
                            'sbom_sha256': digest((app / 'SBOM.cdx.json').read_bytes())},
-            'images': images, 'retrieval': 'included' if 'retrieval' in roles else 'unavailable: infrastructure/retrieval/Dockerfile absent'}
+            'images': images, 'retrieval': 'included'}
 
 
 def main() -> None:

@@ -140,7 +140,13 @@ def test_real_sql_repository_uses_one_executemany_and_one_select_for_a_batch():
     assert len(calls) == 1 and calls[0][1] is False
     assert all("SQL-CANARY" not in statement for statement, _ in calls)
     original_rows = repo.fetch_batch(tenant="test.invalid", chunk_ids=tuple(r.chunk_id for r in rows))
-    store.seal_batch(resource=resource(), chunks={i: ("SQL-CANARY-" + str(i)).encode() for i in range(10)})
+    store._now = lambda: NOW + 1000
+    registered = []
+    store._register = lambda **kwargs: registered.append(kwargs["rows"])
+    returned = store.seal_batch(resource=resource(), chunks={i: ("SQL-CANARY-" + str(i)).encode() for i in range(10)})
+    original_by_id = {row.chunk_id: row for row in original_rows}
+    assert {row.chunk_id: row for row in returned} == original_by_id
+    assert len(registered) == 1 and {row.chunk_id: row for row in registered[0]} == original_by_id
     retried_rows = repo.fetch_batch(tenant="test.invalid", chunk_ids=tuple(r.chunk_id for r in rows))
     assert original_rows == retried_rows, "retry must not overwrite ciphertext, nonce or retention"
     with pytest.raises(RetrievalRefused, match="immutable_chunk_conflict"):

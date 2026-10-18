@@ -71,7 +71,7 @@ def test_idempotence_and_one_purpose_rotation(prepared):
     assert digest(out) == before
     assert tool.main([*argv, '--rotate', 'control']) == 0
     changed = {name for name, value in digest(out).items() if before[name] != value}
-    assert changed == {'keys/control.json', 'runtime/api/control.json', 'runtime/dispatcher/control.json', 'bench/control.json'}
+    assert changed == {'keys/control.json', 'runtime/api/control.json', 'runtime/dispatcher/control.json', 'bench/control.json', 'runtime/api/inbound.keyring', 'bench/outbound.keyring'}
     records = json.loads((out / 'keys/control.json').read_text())
     assert [r['key_id'] for r in records] == ['prod-control-v1', 'prod-control-v2']
     assert records[0]['status'] == 'retiring' and records[0]['not_after'] > 0
@@ -137,3 +137,30 @@ def test_vault_export_never_leaves_a_canonical_copy_or_regenerates_silently(prep
     assert digest(out) == before
     assert tool.main([*argv, '--no-bench']) == 0
     assert not list(out.rglob('vault.json'))
+
+
+def test_runtime_keyrings_are_canonical_and_aes_capabilities_are_separate(prepared):
+    from scr.shared.secret_keys import load_keys
+    from scr.shared.service_auth import ServiceAuthSettings
+    out, _ = prepared
+    settings = ServiceAuthSettings.from_keyring_file(environment='production', authority='rag.test',
+        keyring_file=out / 'runtime/api/inbound.keyring', replay_redis_url='redis://replay.invalid/0')
+    assert {key.purpose.value for key in settings.keys} == {'jobs', 'chat-metadata', 'library-admin'}
+    assert len({key.secret for key in settings.keys}) == 3
+    aes = []
+    for path in ('runtime/api/parts.keyring', 'runtime/dispatcher/text.keyring', 'runtime/gateway/sealing.keyring'):
+        key_id, key = load_keys(out / path)('lms.test')
+        assert len(key) == 32
+        aes.append(key)
+    assert len(set(aes)) == 3 and not set(aes).intersection(key.secret for key in settings.keys)
+    native = json.loads((out / 'bench/answer-vault.keyring').read_text())
+    assert base64.b64decode(native['keys'][key_id]) == aes[-1]
+
+
+@pytest.mark.parametrize('relative', ['keys/result-sealing.key', 'keys/text-aes.key', 'keys/control.json'])
+def test_restart_never_regenerates_missing_purpose_or_cipher_material(prepared, relative):
+    out, argv = prepared
+    (out / relative).unlink()
+    before = digest(out)
+    assert tool.main(argv) == tool.EXIT_REFUSED
+    assert digest(out) == before

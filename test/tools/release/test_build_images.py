@@ -63,6 +63,11 @@ def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monk
 
     monkeypatch.setattr(builder, 'run', run)
     monkeypatch.setattr(builder.subprocess, 'check_output', output)
+    if not retrieval:
+        with pytest.raises(ValueError, match="required A0 image Dockerfile missing"):
+            builder.main()
+        assert calls == []
+        return
     builder.main()
     record = json.loads((out / 'images.json').read_text())
     roles = {'api', 'gateway'} | ({'retrieval'} if retrieval else set())

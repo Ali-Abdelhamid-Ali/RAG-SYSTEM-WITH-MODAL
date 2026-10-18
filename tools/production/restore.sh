@@ -48,7 +48,7 @@ RAG_DR_SCRATCH_DIR=${RAG_DR_SCRATCH_DIR:-/dev/shm}
 running_writers() {
   local running service result=""
   running=$(running_services) || die "cannot list RAG services"
-  for service in api dispatcher library-worker mediated-writer; do
+  for service in api dispatcher library-worker mediated-writer gateway; do
     if grep -qx -- "$service" <<<"$running"; then result+="$service "; fi
   done
   printf '%s' "${result% }"
@@ -273,7 +273,7 @@ fi
 # This command must drain producers, apply all external tombstones to SQL/text/Qdrant,
 # reconcile and verify readback. A missing implementation fails with readers fenced.
 writing=tombstones
-dc run --rm --no-deps mediated-writer python -m scr.stores.library.mediated_writer \
+dc run --rm --no-deps mediated-writer python -m scr.integrations.library_writer \
   --restore-reconcile --journal /run/rag-dr/tombstones.jsonl > "$work/replay-receipt.json"
 python3 "$DR_TOOL" approve "$RAG_DR_STATE_DIR" "$work/replay-receipt.json"
 writing=""

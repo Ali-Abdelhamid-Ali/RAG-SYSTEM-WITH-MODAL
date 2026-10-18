@@ -100,7 +100,7 @@ file hashes or infer successful inference from the contract tests.
    journal, drain stale producers, reconcile and verify deletion readback:
    ```sh
    umask 077
-   dc run --rm --no-deps mediated-writer python -m scr.stores.library.mediated_writer \
+   dc run --rm --no-deps mediated-writer python -m scr.integrations.library_writer \
      --restore-reconcile --journal /run/rag-dr/tombstones.jsonl > /dev/shm/replay-receipt.json
    python3 infrastructure/production/dr.py approve /srv/rag-tombstones /dev/shm/replay-receipt.json
    rm /dev/shm/replay-receipt.json

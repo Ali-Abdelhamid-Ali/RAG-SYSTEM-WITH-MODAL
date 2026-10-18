@@ -1,4 +1,3 @@
-# Dedicated RAG VM only. See README.md; RUNBOOK.md describes the retired topology.
 name: rag-assistant
 services:
   api:
@@ -64,7 +63,7 @@ services:
       ASSISTANT_CONTROL_PROTOCOL: v2
       SSL_CERT_FILE: /run/secrets/internal-ca.crt
       RAG_RUN_MODE: api
-      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/control.json
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/inbound.keyring
       RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
       RAVEN_LIBRARY_HYBRID_ENABLED: 'true'
       RETRIEVAL_BASE_URL: https://retrieval:8443
@@ -72,10 +71,9 @@ services:
       RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:-prod-gateway-v1}
       RAG_API_BIND_IP: ${RAG_API_BIND_IP:?tailnet IPv4 address required}
       RAVEN_LIBRARY_QDRANT_API_KEY_FILE: /run/secrets/qdrant-read.key
-      ASSISTANT_CONTROL_KEYRING_FILE: /run/secrets/control.json
-      ASSISTANT_FILES_KEYRING_FILE: /run/secrets/files.json
-      ASSISTANT_RESULTS_KEYRING_FILE: /run/secrets/results.json
-      ASSISTANT_REPLAY_KEYRING_FILE: /run/secrets/replay.json
+      ASSISTANT_RESPONSE_KEYRING_FILE: /run/secrets/response.keyring
+      ASSISTANT_FILES_KEY_FILE: /run/secrets/parts.keyring
+      ASSISTANT_CURSOR_KEY_FILE: /run/secrets/cursor.key
     env_file:
     - path: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/database.env
       required: true
@@ -100,30 +98,6 @@ services:
       read_only: true
       bind:
         create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/control.json
-      target: /run/secrets/control.json
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/files.json
-      target: /run/secrets/files.json
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/results.json
-      target: /run/secrets/results.json
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/replay.json
-      target: /run/secrets/replay.json
-      read_only: true
-      bind:
-        create_host_path: false
     - rag-library-originals:/var/lib/raven-library/originals
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/api-tls.crt
@@ -144,12 +118,36 @@ services:
       bind:
         create_host_path: false
     - rag-sandbox-input:/var/lib/rag-sandbox/input
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/inbound.keyring
+      target: /run/secrets/inbound.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/response.keyring
+      target: /run/secrets/response.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/parts.keyring
+      target: /run/secrets/parts.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/api/cursor.key
+      target: /run/secrets/cursor.key
+      read_only: true
+      bind:
+        create_host_path: false
     healthcheck:
       test:
       - CMD
       - python
       - -c
-      - import ssl,urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/healthz',timeout=3,context=ssl._create_unverified_context()).read()
+      - import ssl,urllib.request; urllib.request.urlopen('https://127.0.0.1:8443/v1/health/live',timeout=3,context=ssl._create_unverified_context()).read()
       interval: 15s
       timeout: 5s
       retries: 6
@@ -210,16 +208,18 @@ services:
       ASSISTANT_CONTROL_PROTOCOL: v2
       SSL_CERT_FILE: /run/secrets/internal-ca.crt
       RAG_RUN_MODE: job-dispatcher
-      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/control.json
       RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
       RAVEN_LIBRARY_HYBRID_ENABLED: 'true'
       RETRIEVAL_BASE_URL: https://retrieval:8443
       MODEL_GATEWAY_URL: https://gateway:8443
       RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:-prod-gateway-v1}
       RAVEN_LIBRARY_QDRANT_API_KEY_FILE: /run/secrets/qdrant-read.key
-      ASSISTANT_CONTROL_KEYRING_FILE: /run/secrets/control.json
-      ASSISTANT_RESULTS_KEYRING_FILE: /run/secrets/results.json
-      ASSISTANT_GATEWAY_KEYRING_FILE: /run/secrets/gateway.json
+      ASSISTANT_GATEWAY_KEYRING_FILE: /run/secrets/gateway.keyring
+      ASSISTANT_GATEWAY_URL: https://gateway:8443/v1/chat/completions
+      ASSISTANT_PIN_MANIFEST_FILE: /run/config/pins.json
+      ASSISTANT_RETRIEVAL_MANIFEST_FILE: /run/config/retrieval.json
+      ASSISTANT_TEXT_KEY_FILE: /run/secrets/text.keyring
+      RETRIEVAL_TOKEN_FILE: /run/secrets/retrieval-token.key
     env_file:
     - path: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/database.env
       required: true
@@ -232,28 +232,40 @@ services:
       read_only: true
       bind:
         create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/control.json
-      target: /run/secrets/control.json
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/results.json
-      target: /run/secrets/results.json
-      read_only: true
-      bind:
-        create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/gateway.json
-      target: /run/secrets/gateway.json
-      read_only: true
-      bind:
-        create_host_path: false
     - rag-library-originals:/var/lib/raven-library/originals:ro
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/qdrant-read.key
       target: /run/secrets/qdrant-read.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/gateway.keyring
+      target: /run/secrets/gateway.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/text.keyring
+      target: /run/secrets/text.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/retrieval-token.key
+      target: /run/secrets/retrieval-token.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_ASSISTANT_PIN_MANIFEST_FILE:?approved assistant pins required}
+      target: /run/config/pins.json
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_RETRIEVAL_CLIENT_MANIFEST_FILE:?approved retrieval pins required}
+      target: /run/config/retrieval.json
       read_only: true
       bind:
         create_host_path: false
@@ -291,7 +303,7 @@ services:
     - /opt/rag/runtime_guard.py
     - python
     - -m
-    - scr.stores.library.mediated_writer
+    - scr.integrations.library_writer
     restart: unless-stopped
     networks:
     - backend
@@ -316,14 +328,17 @@ services:
       ASSISTANT_CONTROL_PROTOCOL: v2
       SSL_CERT_FILE: /run/secrets/internal-ca.crt
       RAG_RUN_MODE: library-worker
-      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/files.json
       RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
       RAVEN_LIBRARY_HYBRID_ENABLED: 'true'
       RETRIEVAL_BASE_URL: https://retrieval:8443
       MODEL_GATEWAY_URL: https://gateway:8443
       RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:-prod-gateway-v1}
       RAVEN_LIBRARY_QDRANT_API_KEY_FILE: /run/secrets/qdrant-write.key
-      ASSISTANT_FILES_KEYRING_FILE: /run/secrets/files.json
+      ASSISTANT_PIN_MANIFEST_FILE: /run/config/pins.json
+      ASSISTANT_RETRIEVAL_MANIFEST_FILE: /run/config/retrieval.json
+      ASSISTANT_TEXT_KEY_FILE: /run/secrets/text.keyring
+      ASSISTANT_FILES_KEY_FILE: /run/secrets/parts.keyring
+      RETRIEVAL_TOKEN_FILE: /run/secrets/retrieval-token.key
     env_file:
     - path: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/mediated-writer/database.env
       required: true
@@ -336,12 +351,6 @@ services:
       read_only: true
       bind:
         create_host_path: false
-    - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/mediated-writer/files.json
-      target: /run/secrets/files.json
-      read_only: true
-      bind:
-        create_host_path: false
     - rag-library-originals:/var/lib/raven-library/originals
     - rag-sandbox-output:/var/lib/rag-sandbox/output
     - type: bind
@@ -350,6 +359,37 @@ services:
       read_only: true
       bind:
         create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/mediated-writer/text.keyring
+      target: /run/secrets/text.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/mediated-writer/parts.keyring
+      target: /run/secrets/parts.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/mediated-writer/retrieval-token.key
+      target: /run/secrets/retrieval-token.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_ASSISTANT_PIN_MANIFEST_FILE:?approved assistant pins required}
+      target: /run/config/pins.json
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_RETRIEVAL_CLIENT_MANIFEST_FILE:?approved retrieval pins required}
+      target: /run/config/retrieval.json
+      read_only: true
+      bind:
+        create_host_path: false
+    - rag-sandbox-input:/var/lib/rag-sandbox/input
     healthcheck:
       test:
       - CMD
@@ -428,7 +468,8 @@ services:
     - python
     - /opt/rag/runtime_guard.py
     - uvicorn
-    - gateway.app:app
+    - scr.runner.gateway_app:create_app
+    - --factory
     - --host
     - 0.0.0.0
     - --port
@@ -453,7 +494,7 @@ services:
       RAVEN_SERVICE_AUTH_MODE: signed
       RAVEN_SERVICE_AUTH_ENVIRONMENT: production
       RAVEN_SERVICE_AUTH_AUTHORITY: gateway:8443
-      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/gateway.json
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/secrets/inbound.keyring
       RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://auth-replay:6379/0
       RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: 'false'
       MODAL_PROXY_TOKEN_FILE: /run/secrets/modal-proxy-token
@@ -466,6 +507,9 @@ services:
       GATEWAY_REPLICAS: '1'
       GATEWAY_READYZ_PROBE_UPSTREAMS: 'false'
       LANGSMITH_TRACING: 'false'
+      DATABASE_CONNECTION_MODE: direct
+      RAG_RUN_MODE: job-dispatcher
+      ASSISTANT_RESULT_SEALING_KEY_FILE: /run/secrets/sealing.keyring
     volumes:
     - *id006
     - *id007
@@ -488,14 +532,20 @@ services:
       bind:
         create_host_path: false
     - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/gateway.json
-      target: /run/secrets/gateway.json
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/modal-proxy-token
+      target: /run/secrets/modal-proxy-token
       read_only: true
       bind:
         create_host_path: false
     - type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/modal-proxy-token
-      target: /run/secrets/modal-proxy-token
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/inbound.keyring
+      target: /run/secrets/inbound.keyring
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/sealing.keyring
+      target: /run/secrets/sealing.keyring
       read_only: true
       bind:
         create_host_path: false
@@ -512,6 +562,9 @@ services:
     depends_on:
       auth-replay:
         condition: service_healthy
+    env_file:
+    - path: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/gateway/database.env
+      required: true
   retrieval:
     security_opt: *id001
     cap_drop: *id002
@@ -545,6 +598,8 @@ services:
       DO_NOT_TRACK: '1'
       OMP_NUM_THREADS: '3'
       TOKENIZERS_PARALLELISM: 'false'
+      RETRIEVAL_TOKEN_FILE: /run/secrets/retrieval-token.key
+      ASSISTANT_RETRIEVAL_MANIFEST_FILE: /run/config/retrieval.json
     volumes:
     - type: bind
       source: ${RAG_MODELS_DIR:?verified offline model directory required}
@@ -561,6 +616,18 @@ services:
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/retrieval-tls.key
       target: /run/secrets/retrieval-tls.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/retrieval/retrieval-token.key
+      target: /run/secrets/retrieval-token.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_RETRIEVAL_CLIENT_MANIFEST_FILE:?approved retrieval pins required}
+      target: /run/config/retrieval.json
       read_only: true
       bind:
         create_host_path: false
@@ -652,9 +719,8 @@ services:
     healthcheck:
       test:
       - CMD-SHELL
-      - 'bash -c ''exec 3<>/dev/tcp/127.0.0.1/6333; printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection:
-        close\r\n\r\n" >&3; IFS= read -r status <&3; status=$$(printf "%s" "$$status" | tr -d "\\r"); test "$$status"
-        = "HTTP/1.1 200 OK"'''
+      - 'bash -c ''exec 3<>/dev/tcp/127.0.0.1/6333; printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        >&3; IFS= read -r status <&3; status=$$(printf "%s" "$$status" | tr -d "\\r"); test "$$status" = "HTTP/1.1 200 OK"'''
       interval: 10s
       timeout: 5s
       retries: 10

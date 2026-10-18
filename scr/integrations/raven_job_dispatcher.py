@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 import signal
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,12 +16,17 @@ from scr.DB.database import create_session_factory
 from scr.permits.service import PermitService
 from scr.runner.dispatcher import Dispatcher
 from scr.runner.gateway import HttpGenerationGateway
+from scr.runner.maintenance import sweep
 from scr.shared.service_auth import ServiceAuthSettings, ServicePurpose
 from scr.trace_export import refuse_trace_configuration
 
 
 async def run(dispatcher, *, stop):
+    last_sweep = time.monotonic()
     while not stop.is_set():
+        if time.monotonic() - last_sweep >= 60:
+            await asyncio.to_thread(sweep, dispatcher.sessions)
+            last_sweep = time.monotonic()
         worked = await dispatcher.run_once()
         if not worked:
             await asyncio.sleep(.25)

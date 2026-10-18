@@ -137,3 +137,30 @@ def materialize_and_rerank(*, text_store, permit, manifest, scope, candidates, q
         if key:
             cache.put(key, scores)
     return text, scores
+
+
+class RunnerRetrieval:
+    """Called only after Dispatcher consumes its fresh native scope permit.
+
+    The index returns metadata only. Text/rerank and generation each require
+    separate checkpoints; no index result or numeric cache is an access grant.
+    """
+    def __init__(self, *, boundary, embeddings, reranker):
+        self.boundary, self.embeddings, self.reranker = boundary, embeddings, reranker
+
+    def search(self, *, question, scope):
+        scope = checked_scope(scope)
+        vector = self.embeddings.embed_texts([question], priority="interactive")[0]
+        self.boundary.schema.vector(vector)
+        found = []
+        for kind in ("academic", "private"):
+            resources = [resource for resource in scope.any_of if resource.kind == kind]
+            if resources:
+                subset = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources)
+                found.extend(self.boundary.search(collection=self.boundary.schema.collection(kind), scope=subset, dense=vector, limit=20))
+        return [candidate_dependency(item) for item in sorted(found, key=lambda c: (-c.score, c.chunk_id))[:20]]
+
+    def rerank(self, *, question, texts):
+        ids = sorted(texts)
+        scores = self.reranker.score(question, [texts[key].decode("utf-8") for key in ids], priority="interactive")
+        return [ids[index] for index in sorted(range(len(ids)), key=lambda index: (-scores[index], ids[index]))]

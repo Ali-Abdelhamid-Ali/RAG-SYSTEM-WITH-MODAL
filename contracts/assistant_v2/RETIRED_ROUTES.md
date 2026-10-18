@@ -45,12 +45,12 @@ assertions. The test column in JSON assigns that obligation explicitly.
 | `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.delete_private_library_file` | removed | none (A0 disabled) | WP2 |
 | `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.library_job_status` | removed | none (A0 disabled) | WP2 |
 | `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.library_private_files` | removed | none (A0 disabled) | WP2 |
-| `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.library_tree` | removed | none (A0 disabled) | WP2 |
+| `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.library_tree` | kept | session-only fresh native selection tree | WP2 |
 | `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.stage_private_library_file` | removed | none (A0 disabled) | WP2 |
 | `bridge/raven_chat_bridge/library_selection.py` | `RPC raven_chat_bridge.library_selection.prepare_library_selection` | removed | none (A0 disabled) | WP2 |
-| `bridge/raven_chat_bridge/library_selection.py` | `RPC raven_chat_bridge.library_selection.save_library_selection` | removed | none (A0 disabled) | WP2 |
+| `bridge/raven_chat_bridge/library_selection.py` | `RPC raven_chat_bridge.library_selection.save_library_selection` | removed | raven_chat_bridge.library_actions.save_library_selection (session-only) | WP2 |
 | `bridge/raven_chat_bridge/lms_access.py` | `RPC raven_chat_bridge.lms_access.authorize_lms_lessons` | replaced-by | native worker local gate/build + outbound /v2/bridge/control; no whitelisted S2S replacement | WP2 |
-| `bridge/raven_chat_bridge/lms_entry.py` | `RPC raven_chat_bridge.lms_entry.open_assistant` | replaced-by | session-authenticated native assistant entry; no S2S inbound | WP2 |
+| `bridge/raven_chat_bridge/lms_entry.py` | `RPC raven_chat_bridge.lms_entry.open_assistant` | kept | session-only native DM entry | WP2 |
 | `bridge/raven_chat_bridge/lms_read.py` | `RPC raven_chat_bridge.lms_read.lms_catalog` | replaced-by | native worker local gate/build + outbound /v2/bridge/control; no whitelisted S2S replacement | WP2 |
 | `bridge/raven_chat_bridge/lms_read.py` | `RPC raven_chat_bridge.lms_read.lms_file` | replaced-by | native local worker reads under current policy gate; outbound catalog/files or submit; no inbound whitelisted reader | WP2 |
 | `bridge/raven_chat_bridge/lms_read.py` | `RPC raven_chat_bridge.lms_read.lms_lesson_content` | replaced-by | native local worker reads under current policy gate; outbound catalog/files or submit; no inbound whitelisted reader | WP2 |
@@ -136,3 +136,30 @@ assertions. The test column in JSON assigns that obligation explicitly.
 | `bridge/raven_chat_bridge/hooks.py` | `RPC-ALIAS raven.api.raven_channel.get_channels` | removed | remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native | WP2 |
 | `bridge/raven_chat_bridge/hooks.py` | `RPC-ALIAS raven.api.raven_message.send_message_with_attachments` | removed | remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native | WP2 |
 | `bridge/raven_chat_bridge/hooks.py` | `RPC-ALIAS raven.api.raven_users.get_list` | removed | remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native | WP2 |
+| `bridge/raven_chat_bridge/vault.py` | `RPC raven_chat_bridge.vault.view_answer` | kept | session-only native current authorization; no S2S | WP2 |
+| `bridge/raven_chat_bridge/commissioning.py` | `RPC raven_chat_bridge.commissioning.linkage_status` | kept | session-only native current authorization; no S2S | WP2 |
+| `bridge/raven_chat_bridge/library_actions.py` | `RPC raven_chat_bridge.library_actions.save_library_selection` | kept | session-only fresh native selection | WP2 |
+| `scr/gpu_modal/query_path_inference/generation_http.py` | `POST /v1/chat/completions` | kept | university Modal generation-only internal authenticated route | WP5 |
+| `scr/main.py` | `GET /v1/health/live` | kept | private health metadata only; live schema/replay readiness | WP3 |
+| `scr/main.py` | `GET /v1/health/ready` | kept | private health metadata only; live schema/replay readiness | WP3 |
+| `scr/main.py` | `GET /v1/health/chat/live` | kept | private health metadata only; live schema/replay readiness | WP3 |
+| `scr/main.py` | `GET /v1/health/chat/ready` | kept | private health metadata only; live schema/replay readiness | WP3 |
+
+## Integrated A0 runtime
+
+`retired_routes.json` now records the five native **session-only** WP2 entry,
+selection, commissioning and Vault-view RPCs, plus the relocated health and
+Modal generation routes. None is an inbound S2S reader/callback. The old
+`library_selection.save_library_selection` remains absent; the live RPC is
+`library_actions.save_library_selection`.
+
+INTEGRATION-1's exhaustive test/module retirement ledger is
+`test/end_to_end/a0_retirements.json`. Callback-era student simulation,
+chat-jobs operator tooling, LMS pull sync, browser console/OpenAPI, LangSmith
+verification, streaming probes and production evaluation entrypoints are
+absent. Their replacements are explicit absence/refusal tests, v2 authorization
+and permit tests, the signed offline A0 flow, release tamper tests and Press
+rollout tests. Pure extraction, tuple authorization, batching, provenance,
+calibration, HMAC and historical migration checks remain independently tested.
+Legacy shared-host release activation was retired in favor of the physical
+app/OCI release and Press rollout workflows; it cannot reactivate v1 routes.

@@ -14,7 +14,7 @@ python tools/release/export_app_repo.py --verify --out /tmp/raven-app
 
 Outputs are physical files: app package (hooks/modules/patches/public/DocTypes),
 `deploy/`, bridge tests and their fixtures, `contracts/`, project metadata and
-only the reviewed `raven_service_auth-0.1.2` wheel. `contracts/assistant_v2/`
+only the reviewed `raven_service_auth-0.2.0` wheel. `contracts/assistant_v2/`
 from WP1 is included when present at that revision. No backend, infrastructure,
 `.env*`, links or recognized credentials are accepted. The scanner checks
 private keys, common provider tokens and literal credential assignments; it is
@@ -36,14 +36,13 @@ with a SHA-256 fragment. An installation elsewhere needs the same app path or a
 reviewed dependency-location adaptation. No backend dependencies enter Bench.
 
 The `v*` workflow builds the API (`infrastructure/images/api.Dockerfile`), WP5
-gateway (`scr/gpu_modal/gateway/Dockerfile`) and, when supplied by WP6, retrieval
+gateway (`scr/gpu_modal/gateway/Dockerfile`) and retrieval
 (`infrastructure/retrieval/Dockerfile`). All use one frozen Git snapshot. OCI
 archives include BuildKit SBOM attestations; the manifest verifies their blobs
 and source labels and binds their distribution digests, app tree and the API
 image's single Alembic head. `app-repo.tar` preserves modes across artifact
 upload/download and is verified byte-for-byte against the app tree; use that
-archive as the Press repository input. Missing retrieval is recorded as unavailable;
-that artifact is not evidence that the production release is complete.
+archive as the Press repository input. All three image definitions are required before any build; missing retrieval refuses a release.
 Set repository variable `RELEASE_PYTHON_BASE` to a reviewed
 `python:3.12-slim@sha256:<digest>` and `RELEASE_SBOM_GENERATOR` to a reviewed
 `docker/buildkit-syft-scanner@sha256:<digest>` before building. WP5/WP6 own the base/model
@@ -54,9 +53,7 @@ Registry publishing is disabled by default. Explicit repository variable
 artifacts are uploaded. Set `RELEASE_REGISTRY=hostname/namespace` and secrets
 `RELEASE_REGISTRY_USER` / `RELEASE_REGISTRY_PASSWORD`. Skopeo uses a temporary
 private authfile and preserves the bound OCI digests; a registry receipt records
-pushed references. No workflow deploys or contacts Press/Modal. The existing
-`tools/production/build_release.sh` retains its transport-compatible bundle and
-now also emits a separately verified `app-repo.tar` from the same commit.
+pushed references. No workflow deploys or contacts Press/Modal. The callback-era `tools/production/{build,install}_release.sh` entrypoints are retired. Use `tools/release` and the reviewed Press rollout plan.
 
 During transition ONLY, root Bench discovery can be explicitly enabled:
 

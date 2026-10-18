@@ -12,7 +12,6 @@ from fastapi import HTTPException, Request
 from starlette.responses import JSONResponse
 
 from contracts.assistant_v2.models import ErrorCode
-from scr.exchange.http import refusal_response
 from scr.shared.service_auth import (
     CHANNEL_HEADER,
     MAX_SIGNED_BODY_BYTES,
@@ -31,6 +30,7 @@ from scr.shared.service_auth import (
     ServicePurpose,
     verify_http_request,
 )
+from scr.shared.v2_http import refusal_response
 
 # The ``error`` field of the canonical envelope for a status that carries no
 # domain-specific code.  A fixed vocabulary keyed on the status alone, so the
