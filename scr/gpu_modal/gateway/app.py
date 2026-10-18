@@ -15,7 +15,6 @@ import asyncio
 import base64
 import binascii
 import hashlib
-from io import BytesIO
 import json
 import logging
 import os
@@ -25,6 +24,7 @@ import time
 import uuid
 import warnings
 from contextlib import asynccontextmanager
+from io import BytesIO
 from typing import Any, AsyncIterator
 
 import httpx
@@ -39,7 +39,6 @@ from scr.observability import (
     configure_safe_namespace_logging,
     current_correlation_context,
     log_metric,
-    outbound_trace_headers,
     start_observability_span,
     suppress_unsafe_transport_loggers,
     validate_traceparent,
@@ -58,7 +57,6 @@ from .admission import (
 )
 from .config import (
     FALLBACK_GRACEFUL_ERROR,
-    GatewaySettings,
     MAX_CHAT_IMAGE_ASPECT_RATIO,
     MAX_CHAT_IMAGE_BYTES,
     MAX_CHAT_IMAGE_PIXELS,
@@ -68,9 +66,11 @@ from .config import (
     ROUTE_EMBEDDING,
     ROUTE_HYBRID,
     ROUTE_RERANK,
+    GatewaySettings,
     PoolPlan,
     plan_admission,
 )
+from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_envelope
 
 LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
@@ -178,7 +178,6 @@ def _upstream_headers(settings: GatewaySettings, request_id: str) -> dict[str, s
     return {
         "Authorization": f"Bearer {settings.modal_proxy_token}",
         "X-Request-ID": request_id,
-        **outbound_trace_headers(),
     }
 
 
@@ -249,8 +248,8 @@ async def _json_body(request: Request) -> dict[str, Any]:
     body = b"".join(chunks)
     request.state.gateway_raw_body_bytes = len(body)
     try:
-        parsed = json.loads(body)
-    except (TypeError, ValueError):
+        parsed = parse_inference_json(body) if request.url.path == '/v1/chat/completions' else json.loads(body)
+    except (TypeError, ValueError, RecursionError):
         raise _error(400, "Request body must be JSON", "invalid_request_error") from None
     if not isinstance(parsed, dict):
         raise _error(400, "Request body must be an object", "invalid_request_error")
@@ -554,7 +553,10 @@ def _evaluation_allocation(request: Request, service: str, *, charge: str | None
     if not getattr(request.app.state, "evaluation_budget_enabled", False):
         return
     from scr.stores.library.evaluation_budget import (
-        BudgetRefused, approved_allocation, require_configured_v2_budget, reserve_allocation_call,
+        BudgetRefused,
+        approved_allocation,
+        require_configured_v2_budget,
+        reserve_allocation_call,
     )
     try:
         path = require_configured_v2_budget()
@@ -632,6 +634,8 @@ async def _post_with_cold_start_retry(
                 # the remaining cold-start window.
                 timeout=httpx.Timeout(request_timeout, connect=min(settings.connect_timeout_seconds, request_timeout)),
             )
+            if service == MEDMO_MODEL:
+                await consume_at_dispatch(request)
             upstream = await request.app.state.http.send(built, stream=stream)
         except httpx.HTTPError as error:
             _gateway_stage(
@@ -1089,8 +1093,30 @@ def _service_map(settings: GatewaySettings) -> dict[str, str]:
     return services
 
 
-def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None, permit_consumer=None, result_sealer=None) -> FastAPI:
     configured = settings
+
+    async def _check_egress(outbound: httpx.Request) -> None:
+        active = configured or GatewaySettings.from_env()
+        try:
+            active.validate_egress()
+        except ValueError:
+            raise httpx.RequestError('egress policy unavailable') from None
+        allowed = {base + suffix for base, suffix in (
+            (active.medmo_url, '/v1/chat/completions'), (active.medmo_url, active.medmo_readiness_path),
+            (active.embedding_url, '/v1/embeddings'), (active.reranker_url, '/v1/rerank'),
+            (active.hybrid_embedding_url, '/v1/hybrid/embeddings'),
+            (active.embedding_url, active.retrieval_readiness_path),
+            (active.reranker_url, active.retrieval_readiness_path),
+            (active.hybrid_embedding_url, active.retrieval_readiness_path)) if base}
+        if str(outbound.url) not in allowed:
+            raise httpx.RequestError('egress destination refused')
+        # Proxy credentials and correlation never leave toward local retrieval.
+        if not str(outbound.url).startswith(active.medmo_url + '/'):
+            outbound.headers.pop('authorization', None)
+        if str(outbound.url).endswith('/v1/chat/completions'):
+            outbound.headers.pop('traceparent', None)
+            outbound.headers.pop('tracestate', None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -1101,7 +1127,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             service_name="model-gateway",
             environment=active_settings.environment,
         )
+        active_settings.validate_egress()
         app.state.settings = active_settings
+        app.state.permit_consumer = permit_consumer
+        app.state.result_sealer = result_sealer
         budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
         if budget_flag not in {"true", "false"}:
             raise RuntimeError("invalid evaluation budget enable flag")
@@ -1109,7 +1138,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         if app.state.evaluation_budget_enabled:
             from scr.stores.library.evaluation_budget import require_configured_v2_budget
             require_configured_v2_budget()
-        app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport)
+        app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport, trust_env=False, event_hooks={"request": [_check_egress]})
         # Raises ValueError for any budget the replicas could jointly exceed.
         plan = plan_admission(active_settings)
         app.state.admission_plan = plan
@@ -1159,6 +1188,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             if active_settings.service_auth_mode == "signed":
                 try:
                     from raven_service_auth.service_auth import ServiceAuthSettings
+
                     from .service_auth import verify_gateway_startup
 
                     app.state.service_auth_settings = ServiceAuthSettings.from_environment()
@@ -1345,6 +1375,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     route=SERVICE_ROUTE[service],
                     usage=telemetry.usage_from_json_body(upstream.content, upstream.headers.get("content-type")),
                 )
+            if service == MEDMO_MODEL:
+                if not 200 <= upstream.status_code < 300:
+                    raise _error(upstream.status_code, 'Generation unavailable')
+                return JSONResponse(await seal_result(request, upstream.content))
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
             # No-op when already settled; otherwise this request produced no
@@ -1357,7 +1391,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, _: None = Depends(throttle)) -> Response:
         body = await _json_body(request)
-        _validate_chat_image_payload(request, body)
+        body = validate_envelope(request, body)
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)
         url = request.app.state.settings.medmo_url + "/v1/chat/completions"

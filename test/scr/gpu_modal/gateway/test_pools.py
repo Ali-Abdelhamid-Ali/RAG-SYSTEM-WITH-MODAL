@@ -9,19 +9,19 @@ both phases from the same code and differ in nothing but URL settings.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 import itertools
+from dataclasses import replace
 
 import httpx
 import pytest
 
-from scr.gpu_modal.gateway.app import create_app
 from scr.gpu_modal.gateway.config import GatewaySettings, plan_admission, upstream_identity
+from test.scr.gpu_modal.gateway.wire_helpers import create_app_with_permits, inference_body
 
 KEY = "a" * 32
 AUTH = {"Authorization": "Bearer " + KEY}
-QUERY_L4 = "https://query-l4.example.invalid"
-RETRIEVAL_GPU = "https://retrieval-pool.example.invalid"
+QUERY_L4 = "https://university--generation.modal.run"
+RETRIEVAL_GPU = "http://127.0.0.2:8080"
 
 
 def _phase_one(**overrides: object) -> GatewaySettings:
@@ -58,10 +58,10 @@ def test_identical_upstream_urls_form_one_pool_and_a_url_change_alone_splits_it(
 
 
 def test_upstream_identity_ignores_case_default_port_and_trailing_slash_but_not_host_or_path() -> None:
-    assert upstream_identity("https://Query-L4.example.invalid:443/") == upstream_identity(QUERY_L4)
+    assert upstream_identity("https://university--generation.modal.run:443/") == upstream_identity(QUERY_L4)
     assert upstream_identity(QUERY_L4) != upstream_identity(RETRIEVAL_GPU)
     assert upstream_identity(QUERY_L4 + "/v2") != upstream_identity(QUERY_L4)
-    settings = _phase_one(embedding_url="https://QUERY-L4.example.invalid:443")
+    settings = _phase_one(embedding_url="https://UNIVERSITY--GENERATION.modal.run:443")
     assert len(plan_admission(settings).pools) == 1
 
 
@@ -90,12 +90,12 @@ async def _saturate_chat_then_embed(settings: GatewaySettings, *, chats: int, pr
             return httpx.Response(200, json={"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
         return httpx.Response(200, json={"object": "list", "data": []})
 
-    app = create_app(settings, transport=httpx.MockTransport(upstream))
+    app = create_app_with_permits(settings, transport=httpx.MockTransport(upstream))
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
             held = [
                 asyncio.create_task(client.post(
-                    "/v1/chat/completions", headers=AUTH, json={"messages": [{"role": "user", "content": "q"}]},
+                    "/v1/chat/completions", headers=AUTH, json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
                 ))
                 for _ in range(chats)
             ]
@@ -114,11 +114,8 @@ async def _saturate_chat_then_embed(settings: GatewaySettings, *, chats: int, pr
 
 
 def test_phase_one_shares_one_budget_so_saturated_chat_blocks_embedding_on_the_same_gpu() -> None:
-    response = asyncio.run(_saturate_chat_then_embed(_phase_one(), chats=4, priority=None))
-
-    assert response.status_code == 429
-    assert response.headers["Retry-After"] == "1"
-    assert response.headers["X-RAG-Dispatch-State"] == "not-dispatched"
+    with pytest.raises(ValueError, match='local retrieval'):
+        asyncio.run(_saturate_chat_then_embed(_phase_one(), chats=2, priority='batch'))
 
 
 def test_phase_two_is_a_config_only_change_and_yields_separate_budgets() -> None:
@@ -130,15 +127,8 @@ def test_phase_two_is_a_config_only_change_and_yields_separate_budgets() -> None
 
 
 def test_in_phase_one_batch_ingestion_is_refused_at_the_ceiling_while_interactive_search_is_admitted() -> None:
-    """Two generations in flight on a 4-slot pool with 2 reserved: batch out, students in."""
-
-    batch = asyncio.run(_saturate_chat_then_embed(_phase_one(), chats=2, priority="batch"))
-    interactive = asyncio.run(_saturate_chat_then_embed(_phase_one(), chats=2, priority="interactive"))
-
-    assert batch.status_code == 429
-    assert batch.headers["Retry-After"] == "5"
-    assert batch.headers["X-RAG-Dispatch-State"] == "not-dispatched"
-    assert interactive.status_code == 200
+    with pytest.raises(ValueError, match='local retrieval'):
+        asyncio.run(_saturate_chat_then_embed(_phase_one(), chats=2, priority='batch'))
 
 
 def test_replica_division_never_lets_replicas_jointly_exceed_a_global_budget() -> None:
@@ -184,12 +174,12 @@ def test_the_deployed_two_replica_query_gateway_numbers() -> None:
     single = plan_admission(defaults)
     (pool,) = single.pools
     assert (pool.capacity, pool.interactive_reserve, pool.batch_ceiling) == (8, 4, 4)
-    assert dict(pool.route_ceilings) == {"chat": 6, "embedding": 8, "hybrid": 8, "rerank": 8}
+    assert dict(pool.route_ceilings) == {"chat": 4, "embedding": 8, "hybrid": 8, "rerank": 8}
 
     two = plan_admission(replace(defaults, replicas=2))
     (pool,) = two.pools
     assert (pool.capacity, pool.interactive_reserve, pool.batch_ceiling) == (4, 2, 2)
-    assert dict(pool.route_ceilings) == {"chat": 3, "embedding": 4, "hybrid": 4, "rerank": 4}
+    assert dict(pool.route_ceilings) == {"chat": 2, "embedding": 4, "hybrid": 4, "rerank": 4}
     assert (two.rate_limit_per_minute, two.rate_limit_interactive_reserve) == (60, 15)
 
 

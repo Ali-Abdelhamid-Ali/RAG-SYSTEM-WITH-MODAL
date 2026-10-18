@@ -53,11 +53,14 @@ Boolean coercion is mirrored, not imported
 mirror exact (the pattern of ``scr/gpu_modal/config.py``, deleted 2026-10-06).
 """
 
-from dataclasses import dataclass, field
+import ipaddress
 import math
 import os
+from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
+from scr.gpu_modal.manifest import load_manifest
 
 # The model client permits one image of at most 10 MiB. Base64 plus the small
 # OpenAI-compatible JSON envelope stays below this hard 14 MiB transport cap.
@@ -70,7 +73,7 @@ MAX_CHAT_IMAGE_PIXELS = 1_638_400
 # Mirrors Qwen's ``smart_resize`` guard. A compressed, narrow image can fit
 # the pixel cap yet still be rejected by the processor for its aspect ratio.
 MAX_CHAT_IMAGE_ASPECT_RATIO = 200
-MAX_CHAT_IMAGE_REQUEST_BYTES = 14 * 1024 * 1024
+MAX_CHAT_IMAGE_REQUEST_BYTES = 256 * 1024
 
 #: Mirrors ``scr/shared/env_flags.py``'s ``TRUE_VALUES``/``FALSE_VALUES``
 #: byte-for-byte, after ``strip().lower()``.
@@ -166,7 +169,7 @@ class GatewaySettings:
     hybrid_embedding_url: str = field(default="", repr=False)
     request_timeout_seconds: float = 660.0
     connect_timeout_seconds: float = 10.0
-    max_request_bytes: int = 10 * 1024 * 1024
+    max_request_bytes: int = 256 * 1024
     max_chat_image_request_bytes: int = MAX_CHAT_IMAGE_REQUEST_BYTES
     # Per *process*: bounds this gateway's own sockets and memory.  It is not
     # a GPU budget and is not divided by replicas; the pools below are.
@@ -176,7 +179,7 @@ class GatewaySettings:
     # embedding a student's search needs precedes the generation, so chat may
     # never take the whole pool.  A ceiling above its pool's capacity is inert.
     # Chat 6 is the ADR-0001 section 2.4 upper bound (bf16 KV, 8,064 tokens).
-    max_inflight_chat: int = 6
+    max_inflight_chat: int = 4
     max_inflight_embedding: int = 8
     max_inflight_rerank: int = 8
     rate_limit_requests_per_minute: int = 120
@@ -246,23 +249,24 @@ class GatewaySettings:
             keys = (legacy_key,)
         if len(keys) > 4 or len(set(keys)) != len(keys) or any(not _service_key(key) for key in keys):
             raise ValueError("Gateway API keys must be 32..512 printable ASCII characters and unique")
+        manifest = load_manifest()
         settings = cls(
             api_key=legacy_key or (keys[0] if keys else ""),
             api_keys=keys,
-            modal_proxy_token=os.getenv("MODAL_PROXY_TOKEN", "").strip(),
-            medmo_url=os.getenv("MEDMO_SERVER_URL", "").strip().rstrip("/"),
-            embedding_url=os.getenv("BGE_SERVER_URL", "").strip().rstrip("/"),
-            reranker_url=os.getenv("RERANKER_SERVER_URL", "").strip().rstrip("/"),
+            modal_proxy_token=_proxy_token(),
+            medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url).strip().rstrip("/"),
+            embedding_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
+            reranker_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
             medmo_readiness_path=os.getenv("GATEWAY_MEDMO_READINESS_PATH", "/readyz").strip(),
-            hybrid_embedding_url=os.getenv("HYBRID_BGE_SERVER_URL", "").strip().rstrip("/"),
+            hybrid_embedding_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("HYBRID_BGE_SERVER_URL", "")).strip().rstrip("/"),
             request_timeout_seconds=_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "660"),
             connect_timeout_seconds=_positive_float("GATEWAY_CONNECT_TIMEOUT_SECONDS", "10"),
-            max_request_bytes=_positive_int("GATEWAY_MAX_REQUEST_BYTES", str(10 * 1024 * 1024)),
+            max_request_bytes=_positive_int("GATEWAY_MAX_REQUEST_BYTES", str(256 * 1024)),
             max_chat_image_request_bytes=_positive_int(
                 "GATEWAY_MAX_CHAT_IMAGE_REQUEST_BYTES", str(MAX_CHAT_IMAGE_REQUEST_BYTES)
             ),
             max_inflight_requests=_positive_int("GATEWAY_MAX_INFLIGHT_REQUESTS", "32"),
-            max_inflight_chat=_positive_int("GATEWAY_MAX_INFLIGHT_CHAT", "6"),
+            max_inflight_chat=_positive_int("GATEWAY_MAX_INFLIGHT_CHAT", str(manifest.max_containers * manifest.max_concurrency)),
             max_inflight_embedding=_positive_int("GATEWAY_MAX_INFLIGHT_EMBEDDING", "8"),
             max_inflight_rerank=_positive_int("GATEWAY_MAX_INFLIGHT_RERANK", "8"),
             rate_limit_requests_per_minute=_positive_int("GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE", "120"),
@@ -300,14 +304,6 @@ class GatewaySettings:
             raise ValueError("MODAL_PROXY_TOKEN is required")
         if settings.medmo_readiness_path not in READINESS_PATHS:
             raise ValueError("GATEWAY_MEDMO_READINESS_PATH must be /health or /readyz")
-        for name, url in (("MEDMO_SERVER_URL", settings.medmo_url), ("BGE_SERVER_URL", settings.embedding_url), ("RERANKER_SERVER_URL", settings.reranker_url)):
-            parsed = urlparse(url)
-            if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
-                raise ValueError(f"{name} must be a base HTTPS URL")
-        if settings.hybrid_embedding_url:
-            parsed = urlparse(settings.hybrid_embedding_url)
-            if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.query or parsed.fragment:
-                raise ValueError("HYBRID_BGE_SERVER_URL must be a base HTTPS URL")
         if settings.service_auth_mode not in {"development", "signed"}:
             raise ValueError("GATEWAY_SERVICE_AUTH_MODE must be development or signed")
         if settings.environment not in {"development", "isolated", "production"}:
@@ -320,7 +316,31 @@ class GatewaySettings:
         # here as well as at app startup, so a bad deployment fails before it
         # can accept a request.
         plan_admission(settings)
+        manifest.require_ready()
+        settings.validate_egress()
         return settings
+
+    def validate_egress(self) -> None:
+        manifest = load_manifest()
+        manifest.require_ready()
+        if self.medmo_url != manifest.modal_url:
+            raise ValueError('MEDMO_SERVER_URL must equal the manifest Modal URL')
+        for name, url in (('BGE_SERVER_URL', self.embedding_url), ('RERANKER_SERVER_URL', self.reranker_url),
+                          ('HYBRID_BGE_SERVER_URL', self.hybrid_embedding_url)):
+            if not url and name == 'HYBRID_BGE_SERVER_URL':
+                continue
+            parsed = urlparse(url)
+            # Local retrieval is private host3 traffic; never a Modal/public fallback.
+            try:
+                local = ipaddress.ip_address(parsed.hostname or '').is_private
+                local = local and not ipaddress.ip_address(parsed.hostname or '').is_unspecified
+            except ValueError:
+                local = parsed.hostname in {'localhost', 'retrieval', 'local-retrieval'}
+            if (parsed.scheme not in {'http', 'https'} or not local or parsed.username or parsed.password
+                    or parsed.query or parsed.fragment or parsed.path not in {'', '/'}):
+                raise ValueError(f'{name} must point to the configured local retrieval service')
+        if self.max_request_bytes > manifest.request_bytes or self.max_chat_image_request_bytes > manifest.request_bytes:
+            raise ValueError('request budget exceeds manifest 256KiB limit')
 
     def request_body_limit(self, *, method: str, path: str) -> int:
         """Return the only route-specific larger signed envelope."""
@@ -535,3 +555,24 @@ def _service_key(value: str) -> bool:
         and value.isascii()
         and all("!" <= character <= "~" for character in value)
     )
+
+
+def _proxy_token() -> str:
+    path = os.getenv('MODAL_PROXY_TOKEN_FILE')
+    if path is not None:
+        try:
+            target = Path(path)
+            if not target.is_file() or target.stat().st_size > 4096:
+                raise ValueError
+            token = target.read_text().strip()
+            if token.startswith('MODAL_PROXY_TOKEN='):
+                token = token.removeprefix('MODAL_PROXY_TOKEN=')
+            if not token or any(c.isspace() for c in token) or not token.isascii():
+                raise ValueError
+            return token
+        except (OSError, ValueError):
+            raise ValueError('MODAL_PROXY_TOKEN_FILE is missing or invalid') from None
+    token = os.getenv('MODAL_PROXY_TOKEN', '').strip()
+    if not token:
+        raise ValueError('MODAL_PROXY_TOKEN or MODAL_PROXY_TOKEN_FILE is required')
+    return token

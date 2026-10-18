@@ -41,6 +41,8 @@ volumes = {core.volume_mount(name): modal.Volume.from_name(name, create_if_missi
 @app.function(image=download_image, volumes=volumes, cpu=core.PREPARE_CPU_CORES, memory=core.PREPARE_MEMORY_MIB,
               timeout=core.PREPARE_TIMEOUT_SECONDS, max_containers=1, retries=0)
 def prepare_artifact(spec: dict, force: bool = False) -> dict:
+    if spec.get('volume') != 'medmo-model' or spec.get('key') != 'MedMO-8B-FP8':
+        raise ValueError('Modal retrieval preparation is retired')
     result = core.prepare_artifact_at(spec, Path(core.volume_mount(spec["volume"])), force=force,
                                       download=core.downloader_for(spec))
     volumes[core.volume_mount(spec["volume"])].commit()
@@ -50,6 +52,8 @@ def prepare_artifact(spec: dict, force: bool = False) -> dict:
 @requantize_app.function(image=quantize_image, gpu=core.QUANTIZE_GPU, volumes=volumes, cpu=core.QUANTIZE_CPU_CORES,
                          memory=core.QUANTIZE_MEMORY_MIB, timeout=core.QUANTIZE_TIMEOUT_SECONDS, max_containers=1, retries=0)
 def requantize_artifact(spec: dict, force: bool = False) -> dict:
+    if spec.get('volume') != 'medmo-model' or spec.get('key') != 'MedMO-8B-FP8':
+        raise ValueError('Modal retrieval preparation is retired')
     result = core.prepare_artifact_at(spec, Path(core.volume_mount(spec["volume"])), force=force,
                                       download=core.downloader_for(spec), quantize=core._requantize_medmo)
     volumes[core.volume_mount(spec["volume"])].commit()
