@@ -128,3 +128,14 @@ verification proves actual exporter 401/401/200, API target up, four dashboards,
 and datasource OK. Credentials are retained mode0600 only under the private
 cache; `runtime.env` contains paths/UID for subsequent image recreates. This
 activation does not claim worker/GPU telemetry or a successful generated answer.
+
+## Dedicated-VM A0 production
+
+The existing `compose.yml` is a legacy **isolated-development** overlay, not an
+A0 production stack. For the new VM use production/compose.yml and
+`prometheus.production.yml` as the scrape contract after WP3/4 wire their
+metadata-only metrics. Do not attach the extraction sandbox to a metrics
+network or mount it a metrics token. Only the trusted writer exports indexing
+metadata. Closed labels only: no resource titles, owners, questions or chunks.
+Budget monitoring separately from the 48GiB steady content-service envelope.
+Never publish Grafana/Prometheus on a public or student-facing address.

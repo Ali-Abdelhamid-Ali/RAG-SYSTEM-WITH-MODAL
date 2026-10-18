@@ -1,44 +1,42 @@
 #!/usr/bin/env bash
-# Backup of the production stack's own data (M13 P4; RUNBOOK.md §5).
-#
-#   tools/production/backup.sh [--keep N] [--stop-writers] [--label NAME] [--min-free-mb MB]
-#   tools/production/backup.sh --prune-only [--keep N]
-#
-# Writes /opt/rag-assistant/backups/<UTC timestamp>/ (0700) holding:
-#   mariadb.sql.gz            consistent dump (--single-transaction) of our database only
-#   qdrant/<collection>.snapshot   one Qdrant snapshot per collection
-#   volumes/<name>.tar.gz     the library originals and the LMS sync reports
-#   volumes/<name>.sha256     SHA-256 of every file in that archive (read from the archive)
-#   manifest.json             format, time, Alembic head, rows per table (counted from the
-#                             dump), points per collection, files per volume
-#   SHA256SUMS                every file above, `sha256sum -c` compatible
-#
-# It works in <timestamp>.partial and renames it only when everything above
-# is written and re-verified, so a directory without the suffix is complete.
-# It then keeps the newest N complete backups (default 14) and deletes older
-# complete ones; it never deletes anything else, and nothing outside
-# RAG_BACKUP_DIR.  A backup made with --label (e.g. pre-upgrade, RUNBOOK §2.6
-# and §4) holds a KEEP file and is never deleted by the retention.
-# Exit status: 0 done, 1 failed (its own .partial removed), 2 usage.
-#
-# Consistency: library-worker, the only writer of Qdrant, is always paused
-# around the dump and the snapshots (no student-facing downtime; indexing
-# waits), so MariaDB and Qdrant describe the same moment.  --stop-writers also
-# stops api and dispatcher for the whole run, so the file volumes match too.
-#
-# Settings (environment; defaults are production): RAG_ROOT, RAG_BACKUP_DIR,
-# RAG_COMPOSE_FILE, RAG_ENV_FILE, RAG_RELEASE_ENV, RAG_HELPER_IMAGE, RAG_COMPOSE_PROJECT, RAG_ORIGINALS_VOLUME,
-# RAG_LMS_REPORTS_VOLUME, RAG_BACKUP_KEEP.
+# Encrypted RAG-only DR backup. See infrastructure/production/README.md.
+# tools/production/backup.sh [--keep N] [--label NAME] [--min-free-mb MB]
+# tools/production/backup.sh --prune-only [--keep N]
+# All data writers pause. Plaintext uses encrypted/tmpfs scratch only.
+# Every derivative backup expires within 30 days, including labelled backups.
 set -Eeuo pipefail
 umask 077
 
 # shellcheck source=tools/production/backup-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/backup-lib.sh"
+# The legacy library remains read-only to this WP; override its obsolete writer set.
+DR_TOOL=${RAG_DR_TOOL:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../infrastructure/production" && pwd)/dr.py}
+py() {
+  local result
+  if result=$(python3 -c "$PY_HELPER" "$@" 2>/dev/null); then
+    printf '%s\n' "$result"
+  else
+    die "content validation refused ($1)"
+  fi
+}
+
+RAG_BACKUP_KEY_FILE=${RAG_BACKUP_KEY_FILE:?separate escrowed backup key file required}
+RAG_DR_SCRATCH_DIR=${RAG_DR_SCRATCH_DIR:-/dev/shm}
+[[ -d "$RAG_DR_SCRATCH_DIR" && ! -L "$RAG_DR_SCRATCH_DIR" ]] || die "private encrypted/tmpfs scratch required"
+running_writers() {
+  local running service result=""
+  running=$(running_services) || die "cannot list RAG services"
+  for service in api dispatcher library-worker mediated-writer; do
+    if grep -qx -- "$service" <<<"$running"; then result+="$service "; fi
+  done
+  printf '%s' "${result% }"
+}
+
 
 usage() { sed -n '4,5p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
 
 keep=${RAG_BACKUP_KEEP:-14}
-stop_writers=false
+stop_writers=true
 prune_only=false
 min_free_mb=5120
 label=""
@@ -90,6 +88,7 @@ else
   lock_dir=$lock
 fi
 partial=""
+scratch=""
 writers_stopped=""
 pending_snapshot=""
 cleanup() {
@@ -106,10 +105,12 @@ cleanup() {
     (qdrant_api DELETE "/collections/$pending_snapshot?wait=true" >/dev/null) \
       || log "WARNING: could not delete the Qdrant snapshot $pending_snapshot; delete it by hand"
   fi
+  if [[ -n "$scratch" ]]; then rm -rf -- "$scratch"; fi
   if ((status != 0)) && [[ -n "$partial" && "$partial" == "$RAG_BACKUP_DIR"/*.partial && -d "$partial" ]]; then
     rm -rf -- "$partial"
     log "removed the incomplete $partial"
   fi
+  if ((status != 0)) && [[ -n "${final:-}" && -d "$final.partial" ]]; then rm -rf -- "$final.partial"; fi
   if [[ -n "$lock_dir" ]]; then rm -f -- "$lock_dir/pid"; rmdir -- "$lock_dir" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -144,24 +145,7 @@ done
 # <YYYYmmddTHHMMSSZ> that are real directories holding SHA256SUMS and
 # manifest.json are candidates; anything else in the directory is left alone.
 prune() {
-  local entry name candidates=()
-  for entry in "$RAG_BACKUP_DIR"/*; do
-    name=${entry##*/}
-    [[ "$name" =~ $BACKUP_NAME_RE ]] || continue
-    [[ -d "$entry" && ! -L "$entry" ]] || continue
-    [[ -f "$entry/SHA256SUMS" && -f "$entry/manifest.json" ]] || continue
-    [[ ! -e "$entry/KEEP" ]] || continue     # --label: kept until deleted by hand
-    candidates+=("$name")
-  done
-  local count=${#candidates[@]} i
-  ((count > keep)) || { log "retention: $count complete unlabelled backup(s), keeping up to $keep"; return 0; }
-  # Glob order is lexical, and the name is a UTC timestamp, so oldest first.
-  for ((i = 0; i < count - keep; i++)); do
-    name=${candidates[i]}
-    [[ "$name" =~ $BACKUP_NAME_RE ]] || die "refusing to delete $name"
-    rm -rf -- "${RAG_BACKUP_DIR:?}/$name"
-    log "retention: deleted $name"
-  done
+  python3 "$DR_TOOL" prune "$RAG_BACKUP_DIR" "$keep"
 }
 
 if $prune_only; then
@@ -182,7 +166,8 @@ require_running "$MARIADB_SERVICE" "$QDRANT_SERVICE"
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 final="$RAG_BACKUP_DIR/$ts"
-partial="$final.partial"
+scratch=$(mktemp -d "$RAG_DR_SCRATCH_DIR/rag-backup.XXXXXX")
+partial="$scratch/$ts"
 [[ ! -e "$final" && ! -e "$partial" ]] || die "$final already exists"
 mkdir -m 0700 -- "$partial"
 mkdir -m 0700 -- "$partial/qdrant" "$partial/volumes" "$partial/.work"
@@ -199,9 +184,9 @@ if $stop_writers; then
   fi
 else
   running=$(running_writers)
-  if grep -qw -- "$INDEX_WRITER_SERVICE" <<<"$running"; then
-    log "pausing $INDEX_WRITER_SERVICE (the only Qdrant writer) for the dump and the snapshots"
-    stop_services "$INDEX_WRITER_SERVICE"
+  if grep -qw -- "mediated-writer" <<<"$running"; then
+    log "pausing mediated-writer (the only Qdrant writer) for the dump and the snapshots"
+    stop_services "mediated-writer"
   fi
 fi
 
@@ -300,7 +285,10 @@ fi
 py write-sums "$partial" >/dev/null
 py verify-sums "$partial" >/dev/null
 [[ ! -e "$final" ]] || die "$final appeared during the backup"
-mv -- "$partial" "$final"
+python3 "$DR_TOOL" seal "$partial" "$final.partial" "$RAG_BACKUP_KEY_FILE"
+mv -- "$final.partial" "$final"
+rm -rf -- "$scratch"
+scratch=""
 partial=""
 log "backup complete: $final"
 

@@ -255,5 +255,132 @@ def main(argv: list[str]) -> int:
     return 64
 
 
+
+def dr_main(argv: list[str]) -> int:
+    """Offline SQL/Qdrant/originals drill with a durable fake daemon state."""
+    import base64
+    import re
+    with open(os.environ['FAKE_DOCKER_LOG'], 'a') as stream:
+        stream.write(json.dumps(argv) + '\n')
+    path = Path(os.environ['FAKE_DOCKER_DR_STATE'])
+    state = json.loads(path.read_text())
+    def save():
+        path.write_text(json.dumps(state))
+    def emit(value):
+        print(value)
+    if argv[:2] == ['volume', 'inspect']:
+        return 0 if argv[2] in state['volumes'] else 1
+    if argv[0] == 'run':
+        spec = argv[argv.index('-v') + 1]
+        volume, _, target = spec.partition(':')
+        files = state['volumes'].setdefault(volume, {})
+        if 'tar' in argv:
+            if '-czf' in argv:
+                output = io.BytesIO()
+                with tarfile.open(fileobj=output, mode='w:gz') as tar:
+                    for name, data in files.items():
+                        raw = base64.b64decode(data)
+                        info = tarfile.TarInfo('./' + name)
+                        info.size = len(raw)
+                        tar.addfile(info, io.BytesIO(raw))
+                sys.stdout.buffer.write(output.getvalue())
+            else:
+                with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()), mode='r:gz') as tar:
+                    state['volumes'][volume] = {m.name.removeprefix('./'): base64.b64encode(tar.extractfile(m).read()).decode() for m in tar if m.isfile()}
+                save()
+        elif 'sha256sum' in argv[-1]:
+            for name, data in sorted(files.items()):
+                emit(hashlib.sha256(base64.b64decode(data)).hexdigest() + '  ./' + name)
+        elif files:
+            emit('/src/' + next(iter(files)))
+        return 0
+    rest = argv[argv.index('-f') + 2:]
+    if rest[0] == 'ps':
+        emit('\n'.join(state['running']))
+    elif rest[0] in {'stop', 'start'}:
+        if os.environ.get('FAKE_DOCKER_DR_FAIL') == rest[0]:
+            return 1
+        if rest[0] == 'stop':
+            state['running'] = [s for s in state['running'] if s not in rest[1:]]
+        else:
+            state['running'] = list(set(state['running']) | set(rest[1:]))
+        save()
+    elif rest[0] == 'run':
+        if os.environ.get('FAKE_DOCKER_DR_FAIL') == 'replay':
+            return 1
+        journal = Path(os.environ['RAG_DR_STATE_DIR']) / 'tombstones.jsonl'
+        raw = journal.read_bytes()
+        removed = {json.loads(line)['resource_ref'] for line in raw.splitlines()}
+        state['rows'] = [r for r in state['rows'] if r not in removed]
+        for collection in state['collections'].values():
+            collection['points'] = [p for p in collection['points'] if p not in removed]
+        for files in state['volumes'].values():
+            for name in list(files):
+                if name.split('/')[0] in removed:
+                    del files[name]
+        save()
+        emit(json.dumps({'journal_sha256': hashlib.sha256(raw).hexdigest(), 'sequence': len(raw.splitlines()), 'reconciled': True, 'writers_drained': True, 'readback_verified': True}))
+    elif rest[:2] == ['exec', '-T']:
+        service, script = rest[2], rest[5]
+        extra = rest[6:]
+        if service == 'mariadb-rag':
+            if 'mariadb-dump' in script:
+                emit('CREATE TABLE `t` (\n `id` text\n);')
+                for row in state['rows']:
+                    emit("INSERT INTO `t` VALUES ('" + row + "');")
+                emit("CREATE TABLE `rag_alembic_version` (\n `version_num` text\n);\nINSERT INTO `rag_alembic_version` VALUES ('dr_head');\n-- Dump completed on x")
+            else:
+                sql = sys.stdin.read()
+                if sql.startswith('SELECT DATABASE'):
+                    emit('rag_assistant')
+                elif 'SELECT COUNT(*) FROM information_schema' in sql:
+                    emit('2' if state.get('initialized') else '0')
+                elif sql.startswith('CREATE TABLE'):
+                    state['rows'] = re.findall(r"INSERT INTO `t` VALUES \('([^']+)'\)", sql)
+                    state['initialized'] = True
+                    save()
+                elif 'SELECT version_num' in sql:
+                    emit('dr_head')
+                elif "COUNT(*) FROM `" in sql:
+                    emit('rag_alembic_version\t1\nt\t' + str(len(state['rows'])))
+                elif 'SELECT table_name' in sql:
+                    emit('rag_alembic_version\t0\nt\t0')
+                elif sql.startswith('DROP DATABASE'):
+                    state['initialized'] = False
+                    save()
+                else:
+                    return 64
+        elif extra[:1] == ['read-snapshot']:
+            sys.stdout.buffer.write(json.dumps(state['collections'][extra[1]]).encode())
+        elif extra[:1] == ['write-snapshot']:
+            state['uploaded'] = json.loads(sys.stdin.buffer.read())
+            save()
+            emit('/qdrant/snapshots/rag-restore/' + extra[1] + '.snapshot')
+        elif extra[:1] == ['remove-snapshot']:
+            pass
+        elif extra[:1] == ['qdrant-http']:
+            method, endpoint = extra[1:3]
+            body, status = {'result': True}, 200
+            parts = endpoint.split('?')[0].split('/')
+            collection = parts[2] if len(parts) > 2 else None
+            if method == 'GET' and endpoint == '/collections':
+                body = {'result': {'collections': [{'name': n} for n in state['collections']]}}
+            elif endpoint.endswith('/points/count'):
+                body = {'result': {'count': len(state['collections'][collection]['points'])}}
+            elif method == 'POST' and '/snapshots' in endpoint:
+                body = {'result': {'name': collection + '-1.snapshot'}}
+            elif method == 'PUT' and '/snapshots/recover' in endpoint:
+                state['collections'][collection] = state['uploaded']
+                save()
+            elif method == 'GET' and collection not in state['collections']:
+                status = 404
+            emit('HTTP/1.0 ' + str(status) + ' X\r\nContent-Type: application/json\r\n\r\n' + json.dumps(body))
+        else:
+            return 64
+    else:
+        return 64
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(dr_main(sys.argv[1:]) if os.environ.get("FAKE_DOCKER_DR_STATE") else main(sys.argv[1:]))

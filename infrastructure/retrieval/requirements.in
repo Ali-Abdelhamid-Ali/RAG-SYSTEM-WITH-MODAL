@@ -1,0 +1,9 @@
+# WP7 resolves Python3.12 CPU wheels, security-scans and generates a complete hash lock.
+# Versions below come from this repository/current test environment, not a network query.
+fastapi==0.146.0
+uvicorn==0.54.0
+FlagEmbedding==1.4.2
+# CPU torch wheel version/digest is selected by WP7; no unreviewed runtime download.
+torch>=2.6,<3
+transformers==5.17.0
+safetensors==0.8.0
