@@ -7,82 +7,147 @@ import math
 import os
 from pathlib import Path
 
-PINS = {
-    'bge-m3': ('BAAI/bge-m3', '5617a9f61b028005a4858fdac845db406aefb181'),
-    'bge-reranker-v2-m3': ('BAAI/bge-reranker-v2-m3', '953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e'),
-}
+REVIEWED_PINS = json.loads(Path(__file__).with_name('MODEL_PINS.json').read_bytes())
+PINS = {name: (spec['repository'], spec['revision']) for name, spec in REVIEWED_PINS['models'].items()}
+UNSAFE_SUFFIXES = {'.bin', '.pt', '.pth', '.pkl', '.pickle', '.py'}
+
+
+def _sha256(path: Path) -> str:
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def verify_models(root: Path, digest: str) -> dict:
-    """The separately reviewed manifest pins *every* runtime file, including tokenizer/code."""
+    """The deployment's reviewed manifest pins every model and tokenizer byte.
+
+    MODEL_PINS.json records the reviewed release. The environment digest is the
+    release trust anchor; no artifact may be added outside that inventory.
+    """
+    if any(parent.is_symlink() for parent in (root, *root.parents)):
+        raise ValueError('unsafe model artifact')
+    artifacts = list(root.rglob('*'))
+    if any(p.is_symlink() or p.suffix.lower() in UNSAFE_SUFFIXES for p in artifacts):
+        raise ValueError('unsafe model artifact')
     raw = (root / 'manifest.json').read_bytes()
-    if len(digest) != 64 or hashlib.sha256(raw).hexdigest() != digest:
+    if not isinstance(digest, str) or len(digest) != 64 or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError('model manifest digest mismatch')
     manifest = json.loads(raw)
-    if manifest.get('format') != 'rag-retrieval-models/1':
+    if not isinstance(manifest, dict) or manifest.get('format') != 'rag-retrieval-models/1':
         raise ValueError('unknown model manifest')
+    models = manifest.get('models')
+    if not isinstance(models, dict) or set(models) != set(PINS):
+        raise ValueError('model inventory mismatch')
+    inventory = {'manifest.json'}
+    directories = set(PINS)
     for name, (repo, revision) in PINS.items():
-        spec = manifest['models'][name]
-        if (spec['repository'], spec['revision']) != (repo, revision):
+        spec = models[name]
+        if not isinstance(spec, dict) or (spec.get('repository'), spec.get('revision')) != (repo, revision):
             raise ValueError('model revision mismatch')
-        directory = root / name
-        expected = spec['files']
-        actual = {p.relative_to(directory).as_posix() for p in directory.rglob('*') if p.is_file()}
-        if not expected or actual != set(expected):
+        expected = spec.get('files')
+        required = {'model.safetensors', 'config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json'}
+        if name == 'bge-m3':
+            required |= {'sparse_linear.safetensors', 'colbert_linear.safetensors'}
+        if not isinstance(expected, dict) or not required <= set(expected):
             raise ValueError('model inventory mismatch')
         for relative, checksum in expected.items():
-            path = directory / relative
-            if Path(relative).is_absolute() or '..' in Path(relative).parts:
+            if not isinstance(relative, str) or Path(relative).is_absolute() or '..' in Path(relative).parts or Path(relative).as_posix() != relative:
                 raise ValueError('unsafe model path')
-            if any(p.is_symlink() for p in [directory, path, *path.parents]) or path.suffix in {'.bin', '.pt', '.pth', '.pkl', '.pickle', '.py'}:
-                raise ValueError('unsafe model artifact')
-            h = hashlib.sha256()
-            with path.open('rb') as stream:
-                for block in iter(lambda: stream.read(1024 * 1024), b''):
-                    h.update(block)
-            if h.hexdigest() != checksum:
+            path = root / name / relative
+            if not isinstance(checksum, str) or len(checksum) != 64 or not path.is_file() or _sha256(path) != checksum:
                 raise ValueError('model file digest mismatch')
+            inventory.add(f'{name}/{relative}')
+            directories.update(parent.as_posix() for parent in Path(name, relative).parents if parent != Path('.'))
+    actual = {p.relative_to(root).as_posix() for p in artifacts if p.is_file()}
+    if actual != inventory or any(not p.is_file() and (not p.is_dir() or p.relative_to(root).as_posix() not in directories) for p in artifacts):
+        raise ValueError('model inventory mismatch')
     return manifest
 
 
 class Engine:
-    def __init__(self, root: Path, digest: str, dtype: str = 'int8', device: str = 'cpu'):
-        # Imports are deliberately after verification and offline environment setup.
+    def __init__(self, root: Path, digest: str, dtype: str = 'fp32', device: str = 'cpu', *, enable_colbert: bool = False):
         verify_models(root, digest)
-        for key in ('HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE', 'HF_HUB_DISABLE_TELEMETRY'):
-            os.environ[key] = '1'
-        import torch  # noqa: PLC0415 - verified offline runtime is optional
-        from FlagEmbedding import BGEM3FlagModel, FlagReranker  # noqa: PLC0415 - heavyweight optional runtime
-
         if dtype not in {'int8', 'fp32'} or device not in {'cpu', 'cuda:0'}:
             raise ValueError('unsupported inference configuration')
         if dtype == 'int8' and device != 'cpu':
             raise ValueError('dynamic int8 is CPU only')
-        torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '3')))
-        self.embedding = BGEM3FlagModel(str(root / 'bge-m3'), use_fp16=False, devices=device, trust_remote_code=False)
-        self.reranker = FlagReranker(str(root / 'bge-reranker-v2-m3'), use_fp16=False, devices=device, trust_remote_code=False)
-        if dtype == 'int8':
-            self.embedding.model = torch.ao.quantization.quantize_dynamic(self.embedding.model, {torch.nn.Linear}, dtype=torch.qint8)
-            self.reranker.model = torch.ao.quantization.quantize_dynamic(self.reranker.model, {torch.nn.Linear}, dtype=torch.qint8)
+        for key in ('HF_HUB_OFFLINE', 'TRANSFORMERS_OFFLINE', 'HF_HUB_DISABLE_TELEMETRY'):
+            os.environ[key] = '1'
+        # Verification and offline settings precede all optional ML imports.
+        import torch  # noqa: PLC0415 - verified offline runtime is optional
+        from safetensors.torch import load_file  # noqa: PLC0415 - optional runtime
+        from transformers import AutoModelForSequenceClassification, AutoTokenizer, XLMRobertaModel  # noqa: PLC0415 - optional runtime
 
-    def infer(self, operation: str, inputs: list[str], query: str = '') -> list[dict]:
-        if operation == 'rerank':
-            values = self.reranker.compute_score([[query, text] for text in inputs], batch_size=20, max_length=512, normalize=False)
-            if hasattr(values, 'tolist'):
-                values = values.tolist()
-            if isinstance(values, (int, float)):
-                values = [values]
-            if len(values) != len(inputs) or not all(math.isfinite(float(v)) for v in values):
-                raise ValueError('invalid reranker output')
-            return [{'index': i, 'relevance_score': float(v)} for i, v in enumerate(values)]
-        encoded = self.embedding.encode(inputs, batch_size=1, max_length=512, return_dense=True, return_sparse=True, return_colbert_vecs=False)
-        rows = []
-        for i, (dense, sparse) in enumerate(zip(encoded['dense_vecs'], encoded['lexical_weights'], strict=True)):
-            vector = [float(v) for v in dense]
-            weights = sorted((int(k), float(v)) for k, v in sparse.items() if float(v) > 0)
-            if len(vector) != 1024 or not all(math.isfinite(v) for v in vector) or not all(math.isfinite(v) for _, v in weights):
-                raise ValueError('invalid embedding output')
-            rows.append({'object': 'embedding', 'index': i, 'embedding': vector, 'sparse_embedding': {'indices': [k for k, _ in weights], 'values': [v for _, v in weights]}})
-        if len(rows) != len(inputs):
-            raise ValueError('invalid embedding count')
-        return rows
+        self.torch, self.device = torch, device
+        torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '3')))
+        embedding_dir, reranker_dir = root / 'bge-m3', root / 'bge-reranker-v2-m3'
+        safe = {'use_safetensors': True, 'trust_remote_code': False, 'local_files_only': True, 'output_loading_info': True}
+        self.embedding, embedding_info = XLMRobertaModel.from_pretrained(str(embedding_dir), **safe)
+        self.reranker, reranker_info = AutoModelForSequenceClassification.from_pretrained(str(reranker_dir), **safe)
+        if any(info.get(key) for info in (embedding_info, reranker_info) for key in ('missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs')):
+            raise ValueError('incomplete model weights')
+        if self.reranker.config.num_labels != 1:
+            raise ValueError('invalid reranker configuration')
+        self.dimension = self.embedding.config.hidden_size
+        self.tokenizer = AutoTokenizer.from_pretrained(str(embedding_dir), local_files_only=True, trust_remote_code=False)
+        self.rerank_tokenizer = AutoTokenizer.from_pretrained(str(reranker_dir), local_files_only=True, trust_remote_code=False)
+        self.special_ids = set(self.tokenizer.all_special_ids)
+
+        def head(filename, size):
+            weights = load_file(str(embedding_dir / filename), device='cpu')
+            if set(weights) != {'weight', 'bias'} or weights['weight'].shape != (size, self.dimension) or weights['bias'].shape != (size,):
+                raise ValueError('invalid model head')
+            # Converted heads are fp16. Runtime computation defaults to fp32.
+            linear = torch.nn.Linear(self.dimension, size)
+            linear.load_state_dict(weights, strict=True)
+            return linear.float().eval()
+
+        self.sparse_linear = head('sparse_linear.safetensors', 1)
+        self.colbert_linear = head('colbert_linear.safetensors', self.dimension) if enable_colbert else None
+        self.embedding.float().eval()
+        self.reranker.float().eval()
+        if dtype == 'int8':
+            self.embedding = torch.ao.quantization.quantize_dynamic(self.embedding, {torch.nn.Linear}, dtype=torch.qint8)
+            self.reranker = torch.ao.quantization.quantize_dynamic(self.reranker, {torch.nn.Linear}, dtype=torch.qint8)
+        for model in (self.embedding, self.reranker, self.sparse_linear, self.colbert_linear):
+            if model is not None:
+                model.to(device)
+
+    def infer(self, operation: str, inputs: list[str], query: str = '', *, return_colbert: bool = False) -> list[dict]:
+        if operation not in {'embedding', 'rerank'}:
+            raise ValueError('unsupported inference operation')
+        if return_colbert and (self.colbert_linear is None or operation != 'embedding'):
+            raise ValueError('colbert unavailable')
+        torch = self.torch
+        with torch.inference_mode():
+            if operation == 'rerank':
+                tokens = self.rerank_tokenizer([[query, text] for text in inputs], padding=True, truncation=True, max_length=512, return_tensors='pt').to(self.device)
+                logits = self.reranker(**tokens).logits.reshape(-1).float()
+                if logits.numel() != len(inputs) or not torch.isfinite(logits).all():
+                    raise ValueError('invalid reranker output')
+                return [{'index': i, 'relevance_score': float(v)} for i, v in enumerate(torch.sigmoid(logits).cpu().tolist())]
+            rows = []
+            # Keep document activation memory bounded independently of request size.
+            for index, text in enumerate(inputs):
+                tokens = self.tokenizer([text], padding=True, truncation=True, max_length=512, return_tensors='pt').to(self.device)
+                hidden = self.embedding(**tokens).last_hidden_state
+                dense = torch.nn.functional.normalize(hidden[:, 0].float(), p=2, dim=-1)[0].cpu().tolist()
+                token_weights = torch.relu(self.sparse_linear(hidden)).squeeze(-1)[0].cpu().tolist()
+                sparse = {}
+                for token_id, weight, active in zip(tokens['input_ids'][0].tolist(), token_weights, tokens['attention_mask'][0].tolist(), strict=True):
+                    if active and token_id not in self.special_ids and weight > 0:
+                        sparse[token_id] = max(sparse.get(token_id, 0.0), weight)
+                weights = sorted(sparse.items())
+                if len(dense) != self.dimension or not all(math.isfinite(v) for v in dense + token_weights):
+                    raise ValueError('invalid embedding output')
+                row = {'object': 'embedding', 'index': index, 'embedding': dense,
+                       'sparse_embedding': {'indices': [k for k, _ in weights], 'values': [v for _, v in weights]}}
+                if return_colbert:
+                    # BGE drops CLS, projects and normalizes each remaining token;
+                    # padding is masked. EOS is retained, matching BGE-M3.
+                    vectors = torch.nn.functional.normalize(self.colbert_linear(hidden[:, 1:]).float(), p=2, dim=-1)
+                    vectors *= tokens['attention_mask'][:, 1:, None]
+                    if not torch.isfinite(vectors).all():
+                        raise ValueError('invalid colbert output')
+                    row['colbert_vectors'] = vectors[0].cpu().tolist()
+                rows.append(row)
+            return rows

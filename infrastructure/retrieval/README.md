@@ -7,14 +7,23 @@ contracts match `scr/gpu_modal/gateway/app.py` and its existing query server:
 | Path | Request | Response |
 |---|---|---|
 | `/v1/embeddings` | `{"model":"bge-m3","input":"text or list"}` | object=list, model, data[{object=embedding,index,embedding[1024]}] |
-| `/v1/hybrid/embeddings` | `{"model":"bge-m3-hybrid","input":["text"]}` | same dense embedding plus sparse_embedding{indices,values}, model_revision |
+| `/v1/hybrid/embeddings` | `{"model":"bge-m3-hybrid-v1","input":["text"]}` | same dense embedding plus sparse_embedding{indices,values}, model_revision |
 | `/v1/rerank` | `{"model":"bge-reranker-v2-m3","query":"q","documents":["d"]}` | data[{index,relevance_score}], model_revision |
 
-Reranker scores are raw logits, index order preserved; downstream code ranks
-scores. Sparse indices are sorted, unique, positive finite weights. Dense and
-hybrid routes use the same BGE forward settings; max_length=512, normalized
-1024-dimensional dense vectors. Clients must explicitly split long documents;
-max_length truncates inputs and is not an arbitrary-document ingestion policy.
+Reranker scores are sigmoid(logits), index order preserved. The original
+`bge-m3-hybrid` alias remains accepted on the unconfigured local interface.
+The pinned WP4 client uses `bge-m3` on both embedding routes and receives that
+same model name in responses; its bearer credential, model/tokenizer digests,
+normalization and matching body/header priority remain mandatory. Sparse indices
+are sorted, unique, positive finite weights. Dense and hybrid routes use the same BGE forward settings; max_length=512, normalized
+1024-dimensional dense vectors. Dense inference uses XLMRobertaModel CLS
+pooling and L2 normalization. Sparse inference projects each token with the
+safetensors sparse head, applies ReLU, removes special/padding tokens, and
+max-pools repeated token IDs. Both heads are converted from fp16 to fp32 for
+computation. `Engine(..., enable_colbert=True)` loads the optional safetensors
+ColBERT head; `infer(..., return_colbert=True)` exposes projected normalized
+token vectors to offline callers. HTTP never requests ColBERT vectors. Clients
+must explicitly split long documents; max_length truncates inputs and is not an arbitrary-document ingestion policy.
 A request accepts <=32 embedding inputs or <=20 rerank documents, <=16,384
 characters per string, and <=256 KiB encoded body. Invalid/unknown model,
 priority or input refuses before inference. No chat/completions route exists.
@@ -40,8 +49,11 @@ suspension, so it also bounds a long CPU forward pass; cancelling a Python
 Future alone would not. Responses are read from separate IPC pipes.
 
 The 6vCPU/12GiB container cap covers **both copies** of BGE/reranker, scheduler,
-activations and tmpfs. Default int8 quantizes Linear layers dynamically; fp32 is
-for comparison. A 50ms scheduling quantum is a control interval, not proof of
+activations and tmpfs. The engine/service default is fp32; explicitly selecting
+int8 dynamically quantizes backbone/reranker Linear layers on CPU. The tiny
+sparse/ColBERT heads remain fp32. Production must set `RAG_RETRIEVAL_DTYPE=fp32`
+until the compose/env owner updates the previous int8 defaults. A 50ms
+scheduling quantum is a control interval, not proof of
 <=100ms on an oversubscribed/unresponsive kernel; measure it on the actual VM.
 OOM/model failures must fail closed. Two fp32 lanes may exceed12GiB: reduce
 measured workload or obtain a reviewed capacity change rather than raising
@@ -54,46 +66,85 @@ a reviewed CUDA image. Interactive inference uses cuda:0, batch remains CPU
 because SIGSTOP cannot preempt an already submitted GPU kernel. Benchmark and
 quality-check this configuration separately; no GPU is assumed available.
 
-## Artifact preparation (documented, NOT executed)
+## Reviewed converted artifacts
 
-On an approved connected university builder, fetch these **exact revisions**
-with `huggingface_hub.snapshot_download`, never an unversioned branch:
+[MODEL_PINS.json](MODEL_PINS.json) records the complete reviewed inventory,
+upstream repositories/revisions, converted weight hashes, upstream reranker
+hashes, tokenizer hashes and manifest digest. BGE-M3 at this revision ships
+pickle weights upstream: **do not load upstream .bin/.pt files at runtime**.
+Use the already completed, isolated, tensor-by-tensor verified conversion
+recorded in `arch-review/deploy/bge-m3-conversion-report.md` and `CONVERSION.json`.
+The runtime export must contain only `manifest.json` and its two model directories;
+keep the conversion workspace and source pickles outside the mounted root.
+No online download or conversion runs in the service.
 
-* `BAAI/bge-m3`: `5617a9f61b028005a4858fdac845db406aefb181`
-* `BAAI/bge-reranker-v2-m3`: `953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e`
+The production manifest format is `rag-retrieval-models/1`. Its `models` object
+maps `bge-m3` and `bge-reranker-v2-m3` to `repository`, `revision` and a `files`
+map of relative names to SHA256. The reviewed BGE directory contains backbone,
+sparse and ColBERT safetensors, tokenizer/configuration files and CONVERSION.json.
+The reranker uses upstream safetensors. Each byte, including tokenizer and
+conversion metadata, is verified before importing optional ML libraries.
+Missing heads, any extra file/directory, symlinks, traversal and any
+.bin/.pt/.pth/.pkl/.pickle/Python file anywhere under the root refuse startup.
+The environment manifest digest is the deployment trust anchor; updating it
+requires a reviewed release and updating MODEL_PINS.json. Both transformers
+loaders explicitly require safetensors, local files and no remote code; missing
+or unexpected tensors refuse startup rather than using random parameters.
 
-Export to a new staging directory, dereferencing model-cache links. Retain only
-the safetensors model weights, configuration and tokenizer files actually
-needed by the reviewed FlagEmbedding runtime. No .bin/.pt/.pth/pickle or Python
-model code. Remove download/cache metadata and unrelated docs from runtime
-artifacts. Inspect tokenizer/config for remote/custom code and prove offline
-load with the target image before approving the export.
+Compose values (model and TLS/credential/config mounts must already exist):
 
-Construct `/models/manifest.json` with this shape (placeholders are not pins):
-
-```json
-{"format":"rag-retrieval-models/1","models":{
-  "bge-m3":{"repository":"BAAI/bge-m3","revision":"5617a9f61b028005a4858fdac845db406aefb181","files":{"config.json":"<sha256>","model.safetensors":"<sha256>","tokenizer.json":"<sha256>"}},
-  "bge-reranker-v2-m3":{"repository":"BAAI/bge-reranker-v2-m3","revision":"953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e","files":{"config.json":"<sha256>","model.safetensors":"<sha256>","tokenizer.json":"<sha256>"}}
-}}
+```dotenv
+RAG_MODELS_DIR=/srv/rag-models
+RAG_MODEL_MANIFEST_SHA256=28879ae3c86a860044c173c389d1f656fe14f0850362eb2ee05cb2f6087c73cd
+RAG_RETRIEVAL_DTYPE=fp32
 ```
 
-`files` must enumerate **every** actual runtime file, including sharded
-safetensors/index files and all tokenizer assets. Compute SHA256 of each byte
-stream, review/sign the inventory through the release process, then pin the
-SHA256 of the exact manifest bytes in `RAG_MODEL_MANIFEST_SHA256`. Copy the
-complete export onto encrypted `/srv/rag-models` on the new VM and mount it
-read-only. Startup verifies inventory equality, revisions and every file hash
-before importing the ML libraries. A changed/missing/additional artifact or
-symlink refuses startup. A Hub revision string alone is not a content pin.
+Compose maps the digest to
+`RETRIEVAL_MANIFEST_SHA256=28879ae3c86a860044c173c389d1f656fe14f0850362eb2ee05cb2f6087c73cd`
+and mounts the export at `RETRIEVAL_MODELS_ROOT=/models` read-only. Copy the
+reviewed export to RAG host3's encrypted storage; its current staging location
+on db-server is not permission to run retrieval alongside university MariaDB.
 
-Build the image only in WP7's builder using a Python3.12 base **digest** via
-`--build-arg PYTHON_BASE=...@sha256:...`; generate a complete transitive
-`requirements-lock.txt` with hashes from `requirements.in` and stage its exact
-wheels under `wheelhouse/` before invoking this Dockerfile. The build uses
-`--no-index --require-hashes`; these large artifacts/lock are not present in
-this network-disabled worktree. WP7 owns the security scan, lock and SBOM.
-No production builder access to Hub/pip is needed.
+The separate `RAG_RETRIEVAL_CLIENT_MANIFEST_FILE` JSON must be regenerated for
+these artifacts. It has `embedding` and `reranker` objects with `model`,
+`model_digest=sha256(canonical files JSON)` (sorted keys, compact separators),
+`tokenizer_digest`, `normalization` (`l2` for embeddings, `none` for reranking),
+and `dimension=1024`. The reviewed values are:
+
+| Model | model_digest | tokenizer_digest |
+|---|---|---|
+| bge-m3 | `e64522482863fc9025b2872d51c9c5fe23bec13ac689e77c025039bed5a41f2f` | `21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08` |
+| bge-reranker-v2-m3 | `51bc76d63441742f1add6fe37d31caaf519d91a84b32aad2f8f904cfc41a802d` | `69564b696052886ed0ac63fa393e928384e0f8caada38c1f4864a9bfbf379c15` |
+
+The gateway relay keeps these response shapes. Its local outbound transport
+must supply the per-purpose retrieval bearer credential, body digest pins,
+normalization and matching priority header/body; generic Modal proxy credentials
+cannot authenticate the retrieval service.
+
+## Offline image build
+
+Build only on WP7's connected, approved builder with a Python 3.12 image
+**digest** via `--build-arg PYTHON_BASE=...@sha256:...`. Generate a complete
+transitive `requirements-lock.txt` with hashes from `requirements.in` and stage
+its exact wheels under `wheelhouse/`. The runtime pins match the conversion
+verification environment: CPU `torch==2.14.1+cpu`, `transformers==4.57.6`,
+`safetensors==0.8.0`; no FlagEmbedding. The Dockerfile constrains the lock to
+these pins and verifies installed versions and CPU-only Torch. Installation
+uses `--no-index --require-hashes`; HF/Transformers stay offline at runtime,
+the service runs as UID/GID 10001, and deployment mounts weights read-only.
+The lock/wheelhouse are release inputs, absent in this network-disabled
+worktree. WP7 owns their generation, security scan and SBOM. No production
+builder needs Hub/pip access.
+
+Tests need no downloaded models: tiny random XLM-R models and safetensors
+heads/tokenizers are built in temporary test directories. They replace
+`torch.load` with a refusal while loading and exercising inference. Torch is
+required to execute those tests; missing runtime is reported as a skip, not
+inference acceptance. Run:
+
+```sh
+python -m pytest test/infrastructure/retrieval -q
+```
 
 ## Micro-benchmark / acceptance
 

@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from infrastructure.retrieval.models import PINS, verify_models
 from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler
 
-MODELS = {'embeddings': 'bge-m3', 'hybrid/embeddings': 'bge-m3-hybrid', 'rerank': 'bge-reranker-v2-m3'}
+MODELS = {'embeddings': 'bge-m3', 'hybrid/embeddings': 'bge-m3-hybrid-v1', 'rerank': 'bge-reranker-v2-m3'}
 MAX_BYTES = 256 * 1024
 
 
@@ -39,7 +39,7 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
                         raise ValueError('retrieval artifact pins mismatch')
                 for index in range(2):
                     device = os.environ.get('RETRIEVAL_DEVICE', 'cpu') if index == 0 else 'cpu'
-                    dtype = os.environ.get('RETRIEVAL_DTYPE', 'int8')
+                    dtype = os.environ.get('RETRIEVAL_DTYPE', 'fp32')
                     if index == 1 and os.environ.get('RETRIEVAL_DEVICE') == 'cuda:0':
                         dtype = 'int8'
                     lane = ProcessLane(os.environ['RETRIEVAL_MODELS_ROOT'], os.environ['RETRIEVAL_MANIFEST_SHA256'], dtype, device)
@@ -88,8 +88,14 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
         try:
             body = json.loads(raw)
             model = 'bge-m3' if configuration and route == 'hybrid/embeddings' else MODELS[route]
-            if not isinstance(body, dict) or body.get('model') != model:
+            allowed_models = {model}
+            if route == 'hybrid/embeddings':
+                allowed_models.add(MODELS[route])
+                if not configuration:
+                    allowed_models.add('bge-m3-hybrid')  # Preserve the original local contract.
+            if not isinstance(body, dict) or body.get('model') not in allowed_models:
                 raise ValueError()
+            model = body['model']
             priority = body.get('priority') if configuration else request.headers.get('x-retrieval-priority', 'interactive')
             if configuration:
                 pin = configuration['reranker' if route == 'rerank' else 'embedding']

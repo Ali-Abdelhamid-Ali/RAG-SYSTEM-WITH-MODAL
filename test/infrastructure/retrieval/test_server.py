@@ -86,8 +86,12 @@ def manifest(tmp_path):
         directory = tmp_path / name
         directory.mkdir()
         data = b'offline-fixture'
-        (directory / 'model.safetensors').write_bytes(data)
-        models[name] = {'repository': repo, 'revision': revision, 'files': {'model.safetensors': hashlib.sha256(data).hexdigest()}}
+        filenames = ['model.safetensors', 'config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json']
+        if name == 'bge-m3':
+            filenames += ['sparse_linear.safetensors', 'colbert_linear.safetensors']
+        for filename in filenames:
+            (directory / filename).write_bytes(data)
+        models[name] = {'repository': repo, 'revision': revision, 'files': {filename: hashlib.sha256(data).hexdigest() for filename in filenames}}
     raw = json.dumps({'format': 'rag-retrieval-models/1', 'models': models}).encode()
     (tmp_path / 'manifest.json').write_bytes(raw)
     return hashlib.sha256(raw).hexdigest()
@@ -232,3 +236,79 @@ def test_wp4_client_and_wp6_server_agree_on_auth_pins_priority_and_vectors():
         calls = len(scheduler.calls)
         assert server.post('/v1/embeddings', json={}).status_code == 401
         assert len(scheduler.calls) == calls
+
+
+def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path, monkeypatch):
+    """Drive the actual gateway over an offline transport into retrieval ASGI."""
+    import httpx
+
+    from scr.gpu_modal.gateway.app import create_app as gateway_app
+    from scr.gpu_modal.gateway.config import GatewaySettings
+
+    # Supply the same explicit synthetic approval used by scoped gateway tests.
+    text = Path('infrastructure/modal/manifest.toml').read_text()
+    values = {'compute_region': 'eu-west', 'routing_region': 'eu-west', 'workspace': 'university',
+              'modal_url': 'https://university--generation.modal.run', 'approved_data_classes': '["academic"]',
+              'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',
+              'policy_digest': 'a' * 64, 'image_digest': 'b' * 64, 'template_digest': 'c' * 64,
+              'image_ref': 'registry.invalid/university/generation@sha256:' + 'b' * 64}
+    for field, value in values.items():
+        text = text.replace(f'{field} = []' if field == 'approved_data_classes' else f'{field} = ""',
+                            f'{field} = {value}' if field == 'approved_data_classes' else f'{field} = "{value}"')
+    target = tmp_path / 'manifest.toml'
+    target.write_text(text)
+    monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(target))
+    monkeypatch.delenv('ASSISTANT_MODAL_PROFILE', raising=False)
+    key = 'synthetic-gateway-credential-00000'
+    settings = GatewaySettings(api_key=key, api_keys=(key,), modal_proxy_token='synthetic-proxy-token',
+                               medmo_url='https://university--generation.modal.run',
+                               embedding_url='http://127.0.0.2:8080', reranker_url='http://127.0.0.3:8080',
+                               hybrid_embedding_url='http://127.0.0.4:8080')
+    scheduler = FakeScheduler()
+    expected = []
+    with TestClient(create_app(scheduler)) as retrieval:
+        def relay(request):
+            result = retrieval.post(request.url.path, content=request.content, headers=dict(request.headers))
+            expected.append(result.json())
+            return httpx.Response(result.status_code, content=result.content, headers={'content-type': 'application/json'})
+
+        transport = httpx.MockTransport(relay)
+        with TestClient(gateway_app(settings, transport=transport)) as gateway:
+            for route, body in [
+                ('embeddings', {'model': 'bge-m3', 'input': ['synthetic']}),
+                ('hybrid/embeddings', {'model': 'bge-m3-hybrid-v1', 'input': ['synthetic']}),
+                ('rerank', {'model': 'bge-reranker-v2-m3', 'query': 'synthetic', 'documents': ['a', 'b']}),
+            ]:
+                result = gateway.post('/v1/' + route, headers={'authorization': 'Bearer ' + key}, json=body)
+                assert result.status_code == 200
+                assert result.json() == expected[-1]
+                assert result.json()['object'] == 'list'
+                rows = result.json()['data']
+                assert [r['index'] for r in rows] == list(range(len(rows)))
+                if route == 'rerank':
+                    assert all(set(row) == {'index', 'relevance_score'} for row in rows)
+                else:
+                    assert len(rows[0]['embedding']) == 1024
+                    assert ('sparse_embedding' in rows[0]) == (route == 'hybrid/embeddings')
+    assert [call[1] for call in scheduler.calls] == ['embedding', 'embedding', 'rerank']
+
+
+def test_configured_hybrid_accepts_gateway_model_with_all_local_pins():
+    scheduler = FakeScheduler()
+    pin = {'model': 'bge-m3', 'model_digest': 'a' * 64, 'tokenizer_digest': 'b' * 64, 'normalization': 'l2'}
+    with TestClient(create_app(scheduler, configuration={'embedding': pin})) as client:
+        response = client.post('/v1/hybrid/embeddings', headers={'x-retrieval-priority': 'interactive'},
+                               json={**pin, 'model': 'bge-m3-hybrid-v1', 'priority': 'interactive', 'input': ['synthetic']})
+    assert response.status_code == 200
+    assert response.json()['model'] == 'bge-m3-hybrid-v1'
+    assert response.json()['model_digest'] == pin['model_digest']
+
+
+def test_runtime_versions_pinned_offline_and_reviewed_metadata_in_image():
+    requirements = Path('infrastructure/retrieval/requirements.in').read_text()
+    docker = Path('infrastructure/retrieval/Dockerfile').read_text()
+    for pin in ('torch==2.14.1+cpu', 'transformers==4.57.6', 'safetensors==0.8.0'):
+        assert pin in requirements
+    assert '-c /build/requirements.in' in docker
+    assert 'COPY infrastructure/retrieval/MODEL_PINS.json' in docker
+    assert 'HF_HUB_OFFLINE=1' in docker and 'TRANSFORMERS_OFFLINE=1' in docker
