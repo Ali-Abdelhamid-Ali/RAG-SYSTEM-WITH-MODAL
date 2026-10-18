@@ -1,0 +1,83 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Policy Lock",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "scope_kind",
+    "scope_id",
+    "policy_version",
+    "mutation_revision",
+    "changed_at"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 255
+    },
+    {
+      "fieldname": "scope_kind",
+      "label": "Scope Kind",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "scope_id",
+      "label": "Scope Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "policy_version",
+      "label": "Policy Version",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "mutation_revision",
+      "label": "Mutation Revision",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "changed_at",
+      "label": "Changed At",
+      "fieldtype": "Datetime",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    }
+  ]
+}

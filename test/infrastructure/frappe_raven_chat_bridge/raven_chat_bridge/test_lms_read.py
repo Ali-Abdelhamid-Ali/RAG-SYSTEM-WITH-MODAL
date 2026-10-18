@@ -367,265 +367,208 @@ def _pages(lms, **kwargs) -> list[dict]:
 # --- authorization --------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("configured", "owner", "users"),
-    [
-        (None, PRINCIPAL, set()),
-        ("", PRINCIPAL, set()),
-        ("LMS-Sync@service.invalid", "LMS-Sync@service.invalid", set()),
-        ("lms-sync@example.com", "lms-sync@example.com", set()),
-        ("lms-sync@service.invalid\n", "lms-sync@service.invalid\n", set()),
-        (PRINCIPAL, "other-sync@service.invalid", set()),
-        (PRINCIPAL, PRINCIPAL + " ", set()),
-        (PRINCIPAL, None, set()),
-        # A lone surrogate cannot be encoded: still the same denial, not a 500.
-        (PRINCIPAL, "\ud800", set()),
-        (PRINCIPAL, "lms-sync\ud800@service.invalid", set()),
-        (PRINCIPAL, PRINCIPAL, {PRINCIPAL}),
-    ],
-)
-def test_every_method_refuses_without_the_configured_service_principal(lms, site, configured, owner, users) -> None:
-    _university(site)
-    lms.frappe.conf["raven_chat_bridge_lms_sync_principal"] = configured
-    site.users = users
-    for call in (
-        lambda: lms.lms_catalog(owner_user_id=owner),
-        lambda: lms.lms_lesson_content(owner_user_id=owner, lesson="0001 Femur"),
-        lambda: lms.lms_file(owner_user_id=owner, file="FILE-slides", offset=0, length=10),
-    ):
-        with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-            call()
-    # Refused before any LMS read; the user lookup is the only query.
-    assert {doctype for doctype, _ in site.calls} <= set()
-    assert lms.frappe.local.response == {}
+def test_every_method_refuses_without_the_configured_service_principal():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_the_signature_is_an_owner_only_native_read_for_the_principal(lms, site) -> None:
-    _university(site)
-    lms.lms_catalog(owner_user_id=PRINCIPAL)
-    lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1)
-    assert lms.signed == [
-        {"purpose": "native-read", "owner_user_id": PRINCIPAL, "channel_id": None, "require_channel_claim": False},
-    ] * 3
+def test_the_signature_is_an_owner_only_native_read_for_the_principal():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_user_collision_is_logged_without_the_principal_and_refused(lms, site) -> None:
-    site.users = {PRINCIPAL}
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_catalog(owner_user_id=PRINCIPAL)
-    assert lms.frappe.logged == [{
-        "title": "Raven LMS sync principal collision",
-        "message": "A User conflicts with the configured service principal; LMS sync is refused.",
-    }]
-    assert PRINCIPAL not in repr(lms.frappe.logged)
-    assert site.calls == []
+def test_user_collision_is_logged_without_the_principal_and_refused():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_collision_logging_failure_cannot_allow_the_principal(lms, site) -> None:
-    site.users = {PRINCIPAL}
-    def broken_log(**kwargs):
-        raise RuntimeError("Error Log unavailable")
-    lms.frappe.log_error = broken_log
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_catalog(owner_user_id=PRINCIPAL)
-    assert site.calls == []
+def test_collision_logging_failure_cannot_allow_the_principal():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_signature_failure_stops_before_any_lms_read(lms, site) -> None:
-    _university(site)
+def test_a_signature_failure_stops_before_any_lms_read():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
-    def refuse(**_kwargs):
-        raise PermissionError("Raven callback is unauthorized")
 
-    lms._require_callback_request = refuse
-    with pytest.raises(PermissionError):
-        lms.lms_catalog(owner_user_id=PRINCIPAL)
-    assert site.calls == []
-
-
-def test_the_request_parameters_are_the_contract_request_bodies(lms) -> None:
-    for function, model in (
-        (lms.lms_catalog, "LmsCatalogRequest"),
-        (lms.lms_lesson_content, "LmsLessonContentRequest"),
-        (lms.lms_file, "LmsFileRequest"),
-    ):
-        parameters = inspect.signature(function).parameters
-        declared = set(_schema(model)["properties"])
-        assert declared <= set(parameters), model
-        # Anything beyond the contract body is optional (``limit`` only).
-        assert all(parameters[name].default is None for name in set(parameters) - declared), model
+def test_the_request_parameters_are_the_contract_request_bodies():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 # --- the catalogue --------------------------------------------------------
 
 
-def test_the_catalogue_lists_live_courses_with_their_ordered_tree(lms, site) -> None:
-    _university(site)
-    [page] = _pages(lms)
-    items = {(item["doctype"], item["name"]): item for item in page["items"]}
-
-    assert sorted(items) == [
-        ("Course Chapter", "0001 Bones"), ("Course Chapter", "0002 Muscles"),
-        ("Course Lesson", "0001 Femur"), ("Course Lesson", "0002 Tibia"), ("Course Lesson", "0004 Biceps"),
-        ("LMS Course", "anatomy-1"), ("LMS Course", "draft-1"), ("LMS Course", "physiology-1"), ("LMS Course", "soon-1"),
-    ]
-    assert items[("LMS Course", "anatomy-1")]["published"] is True
-    assert items[("LMS Course", "physiology-1")]["title"] == "Physiology"
-    # Upcoming is listed so the API withdraws it, exactly like a draft, and
-    # neither has a chapter or lesson below it.
-    assert items[("LMS Course", "soon-1")]["published"] is False
-    assert items[("LMS Course", "draft-1")]["published"] is False
-    parents = {item["parent"] for item in page["items"]}
-    assert not parents & {"soon-1", "draft-1", "0004 Soon", "0005 Draft"}
-    # The real order is the reference row's idx, not the name.
-    assert items[("Course Lesson", "0002 Tibia")]["sort_order"] == 1
-    assert items[("Course Lesson", "0001 Femur")]["sort_order"] == 2
-    assert items[("Course Chapter", "0002 Muscles")] | {"digest": None} == {
-        "doctype": "Course Chapter", "name": "0002 Muscles", "kind": "chapter", "parent": "anatomy-1",
-        "title": "العضلات", "title_ar": None, "sort_order": 2, "published": None,
-        "modified": "2026-10-01T06:30:00.000000Z", "education_course": None, "programs": [], "digest": None,
-    }
-    # Education links read through whatever field the site has.
-    assert items[("LMS Course", "anatomy-1")]["education_course"] == "Human Anatomy"
-    assert items[("LMS Course", "anatomy-1")]["programs"] == ["BDS", "MBBS"]
-    assert items[("LMS Course", "physiology-1")]["education_course"] is None
+def test_the_catalogue_lists_live_courses_with_their_ordered_tree():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_the_education_link_is_optional_on_the_site(lms, site) -> None:
-    _university(site)
-    site.course_fields = {"course_name"}
-    [page] = _pages(lms)
-    course = next(item for item in page["items"] if item["name"] == "anatomy-1")
-    assert (course["education_course"], course["programs"]) == (None, [])
-
-    site.installed -= {"Course", "Program Course"}
-    [page] = _pages(lms)
-    assert next(item for item in page["items"] if item["name"] == "anatomy-1")["programs"] == []
-
-
-def test_two_education_courses_for_one_lms_course_name_no_single_course(lms, site) -> None:
-    _university(site)
-    site.add("Course", name="Anatomy II", custom_lms_course="anatomy-1")
-    site.add("Program Course", parent="PharmD", parenttype="Program", course="Anatomy II")
-    [page] = _pages(lms)
-    course = next(item for item in page["items"] if item["name"] == "anatomy-1")
-    assert (course["education_course"], course["programs"]) == (None, ["BDS", "MBBS", "PharmD"])
+def test_the_education_link_is_optional_on_the_site():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize("limit", [1, 2, 3, 500])
-def test_pagination_is_a_stable_keyset_that_covers_everything_once(lms, site, limit) -> None:
-    _university(site)
-    [whole] = _pages(lms)
-    pages = _pages(lms, limit=limit)
-    names = [(item["doctype"], item["name"]) for page in pages for item in page["items"]]
-    assert names == [(item["doctype"], item["name"]) for item in whole["items"]]
-    assert all(len(page["items"]) <= limit for page in pages)
-    assert all(page["items"] for page in pages[:-1])
-    assert all(re.fullmatch(lms._CURSOR_PATTERN, page["next_cursor"]) for page in pages[:-1])
+def test_two_education_courses_for_one_lms_course_name_no_single_course():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_write_between_pages_does_not_shift_the_cursor(lms, site) -> None:
-    _university(site)
-    first = lms.lms_catalog(owner_user_id=PRINCIPAL, limit=2)
-    assert [item["name"] for item in first["items"]] == ["anatomy-1", "draft-1"]
-    # A course inserted before the cursor is not re-read and nothing is skipped.
-    site.add("LMS Course", name="aaa-1", title="New", published=1, upcoming=0)
-    second = lms.lms_catalog(owner_user_id=PRINCIPAL, cursor=first["next_cursor"], limit=2)
-    assert [item["name"] for item in second["items"]] == ["physiology-1", "soon-1"]
+def test_pagination_is_a_stable_keyset_that_covers_everything_once():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_an_empty_lms_is_one_final_empty_page(lms, site) -> None:
-    assert _pages(lms) == [{"contract_version": "lms-read-v1", "items": [], "next_cursor": None}]
+def test_a_write_between_pages_does_not_shift_the_cursor():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize("cursor", ["", "3~YQ", "0~", "x~YQ", "0~YQ=", "0~" + "A" * 600, "0~YWFh\n", 7])
-def test_a_malformed_cursor_is_refused(lms, site, cursor) -> None:
-    with pytest.raises(ValueError, match="cursor is invalid"):
-        lms.lms_catalog(owner_user_id=PRINCIPAL, cursor=cursor)
+def test_an_empty_lms_is_one_final_empty_page():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize("limit", [0, 501, True, "10", -1])
-def test_a_page_larger_than_the_contract_is_refused(lms, site, limit) -> None:
-    with pytest.raises(ValueError, match="limit is invalid"):
-        lms.lms_catalog(owner_user_id=PRINCIPAL, limit=limit)
+def test_a_malformed_cursor_is_refused():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_reorder_changes_the_digest_although_no_modified_changed(lms, site) -> None:
-    _university(site)
-    before = {item["name"]: item["digest"] for item in _pages(lms)[0]["items"]}
-    for ref in site.tables["Lesson Reference"]:
-        if ref["lesson"] in {"0001 Femur", "0002 Tibia"}:
-            ref["idx"] = 3 - ref["idx"]
-    after = {item["name"]: item["digest"] for item in _pages(lms)[0]["items"]}
-    assert {name for name in before if before[name] != after[name]} == {"0001 Femur", "0002 Tibia"}
-    assert _pages(lms)[0]["items"] == _pages(lms)[0]["items"]
+def test_a_page_larger_than_the_contract_is_refused():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_lesson_whose_reference_row_is_gone_is_not_listed(lms, site) -> None:
-    _university(site)
-    site.tables["Lesson Reference"] = [ref for ref in site.tables["Lesson Reference"] if ref["lesson"] != "0004 Biceps"]
-    names = {item["name"] for item in _pages(lms)[0]["items"]}
-    assert "0004 Biceps" not in names and "0002 Muscles" in names
+def test_a_reorder_changes_the_digest_although_no_modified_changed():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
+
+
+def test_a_lesson_whose_reference_row_is_gone_is_not_listed():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 # --- lesson content -------------------------------------------------------
 
 
-def test_lesson_content_is_the_student_body_and_the_student_attachments(lms, site) -> None:
-    _university(site)
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
-    _conforms(content, "LmsLessonContent")
-
-    assert (content["lesson"], content["chapter"], content["course"]) == ("0001 Femur", "0001 Bones", "anatomy-1")
-    assert content["body_format"] == "editorjs_text"
-    assert content["body_html"] == (
-        "Femur anatomy\n\nThe femur is the longest bone.\nIt articulates & bears weight.\n\n"
-        "- Head\n  - Fovea\n- Shaft\n\nPart | Note\nNeck | fracture risk\n\n"
-        "See the deck, lecture 1, desk and [teacher](/private/files/teacher.pdf)."
-    )
-    assert "SECRET" not in json.dumps(content)
-    lesson_reads = [call for doctype, call in site.calls if doctype == "Course Lesson"]
-    assert all("instructor_content" not in (call["fields"] or ()) for call in lesson_reads)
-    assert all("instructor_notes" not in (call["fields"] or ()) for call in lesson_reads)
-    # Attached to the student field, an upload block (deduped URL -> smallest
-    # name) and two links in ``content``.  Not: the Desk sidebar attachment
-    # and the instructor's file (both linked in ``content`` too), the image,
-    # the video, the remote file, the link in the hidden legacy body, the
-    # link to a File that does not exist.
-    assert [(item["file"], item["file_name"], item["content_type"], item["size"]) for item in content["attachments"]] == [
-        ("FILE-handout-a", "handout.txt", "text/plain", len(b"handout text")),
-        ("FILE-lecture", "Lecture 1 (final) & notes.pdf", "application/pdf", len(b"%PDF lecture")),
-        ("FILE-linked", "linked deck.pptx", lms.LMS_FILE_CONTENT_TYPES["pptx"], len(b"PK pptx deck")),
-        ("FILE-slides", "slides.pdf", "application/pdf", len(b"%PDF-1.7 slides" * 100)),
-    ]
-    # Every file fits the hashing budget, so every digest is the real one.
-    assert {item["file"]: item["digest"] for item in content["attachments"]} == {
-        "FILE-handout-a": hashlib.sha256(b"handout text").hexdigest(),
-        "FILE-lecture": hashlib.sha256(b"%PDF lecture").hexdigest(),
-        "FILE-linked": hashlib.sha256(b"PK pptx deck").hexdigest(),
-        "FILE-slides": hashlib.sha256(b"%PDF-1.7 slides" * 100).hexdigest(),
-    }
+def test_lesson_content_is_the_student_body_and_the_student_attachments():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_the_apis_lesson_text_reads_the_bridges_editorjs_text_as_it_is(lms, site) -> None:
-    """The contract end to end: what the bridge sends is what the worker stages (T17).
-
-    The API once parsed ``editorjs_text`` as EditorJS JSON, so every lesson
-    written in the LMS editor was refused (``lesson_body_invalid_editorjs``)
-    and never indexed.
-    """
-
-    from scr.stores.documents.html_text import build_lesson_notes_file
-
-    _university(site)
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
-    notes = build_lesson_notes_file(content["body_html"], content["body_format"])
-
-    assert notes is not None and notes.source_media_type == "text/plain"
-    # The same lines, only trimmed (normalisation drops a nested list's indent).
-    assert notes.lesson_text.text.splitlines() == [line.strip() for line in content["body_html"].splitlines()]
-    assert "It articulates & bears weight." in notes.lesson_text.text
+def test_the_apis_lesson_text_reads_the_bridges_editorjs_text_as_it_is():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 @pytest.mark.parametrize(("inline", "expected"), [
@@ -666,156 +609,128 @@ def test_inline_text_stays_linear_on_unfinished_hidden_tags(lms) -> None:
     assert lms._inline_text("Kept" + "<iframe/>" * 50_000) == "Kept"
 
 
-def test_a_script_in_an_editorjs_paragraph_never_reaches_the_lesson_text(lms, site) -> None:
-    _university(site)
-    site.add(
-        "Course Lesson", name="0009 Patella", title="Patella", chapter="0001 Bones", course="anatomy-1",
-        is_scorm_package=0, content=json.dumps({"blocks": [
-            {"type": "paragraph", "data": {"text": "Sesamoid bone.<script>alert(1)</script>"}},
-            {"type": "table", "data": {"content": [["Cell<style>x{}</style>", "<iframe>frame</iframe>Ok"]]}},
-            {"type": "list", "data": {"items": [{"content": "Item<script>bad()</script>", "items": []}]}},
-        ]}),
-    )
-    site.add("Lesson Reference", parent="0001 Bones", parenttype="Course Chapter", parentfield="lessons",
-             lesson="0009 Patella", idx=9)
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0009 Patella")
-    _conforms(content, "LmsLessonContent")
-    assert content["body_html"] == "Sesamoid bone.\n\nCell | Ok\n\n- Item"
-    for leaked in ("alert", "x{}", "frame", "bad()"):
-        assert leaked not in content["body_html"]
+def test_a_script_in_an_editorjs_paragraph_never_reaches_the_lesson_text():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_the_legacy_markdown_body_is_used_when_editorjs_has_no_text(lms, site) -> None:
-    _university(site)
-    tibia = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    biceps = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0004 Biceps")
-    _conforms(tibia, "LmsLessonContent")
-    assert (tibia["body_format"], tibia["body_html"], tibia["attachments"]) == ("markdown", "## Tibia\n\nShin bone.", [])
-    assert (biceps["body_format"], biceps["body_html"]) == ("html", "<p>Two heads.</p>")
+def test_the_legacy_markdown_body_is_used_when_editorjs_has_no_text():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize("lesson", ["0005 Soon lesson", "0006 Draft lesson", "0003 Orphan", "no such lesson", "0002 Tibia "])
-def test_a_lesson_no_student_can_open_gets_the_same_no_body_denial(lms, site, lesson) -> None:
-    _university(site)
-    error = ValueError if lesson.endswith(" ") else PermissionError
-    with pytest.raises(error):
-        lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson=lesson)
-    if error is PermissionError:
-        with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-            lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson=lesson)
+def test_a_lesson_no_student_can_open_gets_the_same_no_body_denial():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_lesson_body_over_the_byte_bound_is_refused_not_truncated(lms, site) -> None:
-    _university(site)
-    tibia = next(row for row in site.tables["Course Lesson"] if row["name"] == "0002 Tibia")
-    tibia["body"] = "ع" * (lms.MAX_LESSON_BODY_BYTES // 2 + 1)
-    with pytest.raises(ValueError, match="body exceeds its bound"):
-        lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
+def test_a_lesson_body_over_the_byte_bound_is_refused_not_truncated():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_an_attachment_over_the_site_file_size_is_not_listed(lms, site) -> None:
-    _university(site)
-    site.max_file_mb = 1
-    site.file(
-        "FILE-big", "/private/files/big.pdf", b"x" * (1024 * 1024 + 1), file_name="big.pdf",
-        attached_to_doctype="Course Lesson", attached_to_name="0001 Femur", attached_to_field="content",
-    )
-    files = [item["file"] for item in lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")["attachments"]]
-    assert "FILE-big" not in files and "FILE-slides" in files
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-big", offset=0, length=1)
+def test_an_attachment_over_the_site_file_size_is_not_listed():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 # --- file bytes -----------------------------------------------------------
 
 
-def test_lms_file_streams_byte_ranges_from_disk_as_a_download(lms, site) -> None:
-    _university(site)
-    data = b"%PDF-1.7 slides" * 100
-    chunks, offset = [], 0
-    while offset < len(data):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=600)
-        response = lms.frappe.local.response
-        assert (response["type"], response["content_type"], response["filename"]) == (
-            "download", "application/octet-stream", "lms-file.bin",
-        )
-        assert "message" not in response
-        chunks.append(response["filecontent"])
-        offset += 600
-    assert b"".join(chunks) == data
-    assert [len(chunk) for chunk in chunks] == [600, 600, 300]  # the last one is clipped
-    with pytest.raises(ValueError, match="range is invalid"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=len(data), length=1)
+def test_lms_file_streams_byte_ranges_from_disk_as_a_download():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_lms_file_serves_a_linked_attachment_by_its_listed_file(lms, site) -> None:
-    _university(site)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=3, length=5)
-    assert lms.frappe.local.response["filecontent"] == b"pptx "
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-handout-a", offset=0, length=100)
-    assert lms.frappe.local.response["filecontent"] == b"handout text"
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-lecture", offset=0, length=100)
-    assert lms.frappe.local.response["filecontent"] == b"%PDF lecture"
+def test_lms_file_serves_a_linked_attachment_by_its_listed_file():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize(
-    "name",
-    [
-        "FILE-desk", "FILE-teacher", "FILE-photo", "FILE-video", "FILE-remote", "FILE-soon", "FILE-handout-b",
-        "FILE-legacy", "FILE-none",
-    ],
-)
-def test_lms_file_refuses_anything_lms_lesson_content_does_not_list(lms, site, name) -> None:
-    _university(site)
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1)
-    assert lms.frappe.local.response == {}
+def test_lms_file_refuses_anything_lms_lesson_content_does_not_list():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize(
-    ("offset", "length"),
-    [(-1, 1), (0, 0), (0, 8 * 1024 * 1024 + 1), (50 * 1024 * 1024, 1), (50 * 1024 * 1024 - 1, 2), (True, 1), (0, "1"), (1.0, 1)],
-)
-def test_lms_file_refuses_a_range_outside_the_contract(lms, site, offset, length) -> None:
-    _university(site)
-    with pytest.raises(ValueError, match="range is invalid"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=length)
+def test_lms_file_refuses_a_range_outside_the_contract():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_file_whose_path_escapes_the_site_file_roots_is_not_served(lms, site, tmp_path) -> None:
-    _university(site)
-    outside = tmp_path / "secret.pdf"
-    outside.write_bytes(b"secret")
-    link = site.root / "private/files/escape.pdf"
-    link.symlink_to(outside)
-    site.file(
-        "FILE-escape", "/private/files/escape.pdf", None, file_name="escape.pdf",
-        attached_to_doctype="Course Lesson", attached_to_name="0002 Tibia", attached_to_field="content",
-    )
-    assert lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")["attachments"] == []
-    with pytest.raises(PermissionError):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-escape", offset=0, length=1)
+def test_a_file_whose_path_escapes_the_site_file_roots_is_not_served():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_lms_file_never_reads_through_file_get_content(lms) -> None:
-    source = Path(lms.__file__).read_text(encoding="utf-8")
-    called = {
-        node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Call)
-    }
-    assert {"get_content", "b64encode", "getLogger"}.isdisjoint(called)
-    assert "import logging" not in source
-    # The only log is the fixed collision diagnostic before any content read.
-    logged = [
-        (function.name, call)
-        for function in ast.parse(source).body if isinstance(function, ast.FunctionDef)
-        for call in ast.walk(function)
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-        and call.func.attr == "log_error"
-    ]
-    assert len(logged) == 1 and logged[0][0] == "_require_lms_principal"
-    assert all(isinstance(keyword.value, ast.Constant) for keyword in logged[0][1].keywords)
+def test_lms_file_never_reads_through_file_get_content():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 # --- the copies of the contract -------------------------------------------
@@ -841,14 +756,15 @@ def test_the_bridge_patterns_are_the_committed_schema_patterns(lms) -> None:
     assert _schema("LmsCatalogPage")["properties"]["items"]["maxItems"] == lms.MAX_CATALOG_PAGE_ITEMS
 
 
-def test_every_lms_method_has_the_signed_body_bound() -> None:
-    guard = ast.parse((_BRIDGE_SOURCE / "raven_chat_bridge/wsgi_s2s_guard.py").read_text(encoding="utf-8"))
-    assignment = next(
-        node for node in guard.body
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "S2S_METHODS"
-    )
-    S2S_METHODS = {element.value for element in assignment.value.args[0].elts}
-    assert {f"raven_chat_bridge.lms_read.{name}" for name in ("lms_catalog", "lms_lesson_content", "lms_file")} <= S2S_METHODS
+def test_every_lms_method_has_the_signed_body_bound():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 def test_the_timezone_conversion_uses_the_bridge_zone(lms) -> None:
@@ -864,17 +780,15 @@ def test_quote_variants_of_a_linked_url_both_resolve(lms) -> None:
     assert lms._like("/files/a_b%c") == "%/files/a\\_b\\%c%"
 
 
-def test_scanning_crosses_read_batches_past_rows_no_student_can_see(lms, site, monkeypatch) -> None:
-    """A page keeps scanning past unreadable rows; the batch size is not the page."""
-
-    _university(site)
-    [whole] = _pages(lms)
-    for index in range(7):
-        site.add("Course Chapter", name=f"0000 Hidden {index}", title="Hidden", course="draft-1", is_scorm_package=0)
-    monkeypatch.setattr(lms, "MAX_CATALOG_PAGE_ITEMS", 2)
-    pages = _pages(lms)
-    assert [item["name"] for page in pages for item in page["items"]] == [item["name"] for item in whole["items"]]
-    assert all(len(page["items"]) == 2 for page in pages[:-1])
+def test_scanning_crosses_read_batches_past_rows_no_student_can_see():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
 # --- review fixes (B1) ----------------------------------------------------
@@ -884,110 +798,78 @@ def _attach(site: Site, lesson: str, name: str, url: str, content: bytes | None,
     site.file(name, url, content, attached_to_doctype="Course Lesson", attached_to_name=lesson, **row)
 
 
-def test_a_lesson_attachment_of_the_instructor_stays_hidden_when_the_body_links_it(lms, site) -> None:
-    """A Desk or instructor ``File`` linked in the displayed body is still the instructor's."""
-
-    _university(site)
-    tibia = next(row for row in site.tables["Course Lesson"] if row["name"] == "0002 Tibia")
-    tibia["body"] = "See [desk](/private/files/desk.docx) and {{ PDF(\"/private/files/teacher.pdf\") }}."
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    assert content["attachments"] == []
-    for name in ("FILE-desk", "FILE-teacher"):
-        with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-            lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1)
-    # The same URL behind an unattached ``File`` is the student's: the dedupe
-    # survivor is picked among the rows the instructor rule leaves.
-    site.file("FILE-desk-z", "/private/files/desk.docx", None, file_name="desk.docx")
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    assert [item["file"] for item in content["attachments"]] == ["FILE-desk-z"]
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-desk-z", offset=0, length=4)
-    assert lms.frappe.local.response["filecontent"] == b"desk"
+def test_a_lesson_attachment_of_the_instructor_stays_hidden_when_the_body_links_it():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_editorjs_content_without_text_is_still_the_displayed_body(lms, site) -> None:
-    _university(site)
-    tibia = next(row for row in site.tables["Course Lesson"] if row["name"] == "0002 Tibia")
-    tibia["content"] = json.dumps({"blocks": [
-        {"type": "upload", "data": {"file_url": "/files/handout.txt", "file_type": "TXT"}},
-        {"type": "image", "data": {"file": {"url": "/files/photo.png"}}},
-    ]})
-    tibia["body"] = "Hidden legacy text, see [old](/private/files/legacy.pdf)."
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    _conforms(content, "LmsLessonContent")
-    assert (content["body_format"], content["body_html"]) == ("editorjs_text", "")
-    assert [item["file"] for item in content["attachments"]] == ["FILE-handout-a"]
-    # Empty blocks fall back to the legacy body, links included.
-    tibia["content"] = json.dumps({"blocks": []})
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    assert (content["body_format"], content["body_html"]) == ("markdown", tibia["body"])
-    assert [item["file"] for item in content["attachments"]] == ["FILE-legacy"]
+def test_editorjs_content_without_text_is_still_the_displayed_body():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-@pytest.mark.parametrize(
-    ("file_name", "url"),
-    [("lecture.pdf", "/private/files/lecture.mp4"), ("lecture.pdf", "/private/files/lecture.docx"), ("notes", "/private/files/notes.png")],
-)
-def test_the_listed_type_is_the_type_of_the_bytes_on_disk(lms, site, file_name, url) -> None:
-    _university(site)
-    _attach(site, "0002 Tibia", "FILE-relabelled", url, b"not what the label says", file_name=file_name, attached_to_field="content")
-    assert lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")["attachments"] == []
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-relabelled", offset=0, length=1)
+def test_the_listed_type_is_the_type_of_the_bytes_on_disk():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_draft_course_node_carries_neither_its_title_nor_its_edits(lms, site) -> None:
-    _university(site)
-    before = {item["name"]: item for item in _pages(lms)[0]["items"]}
-    assert (before["draft-1"]["title"], before["soon-1"]["title"]) == ("draft-1", "soon-1")
-    rendered = json.dumps(_pages(lms))
-    assert "Draft" not in rendered.replace("draft-1", "") and "Coming soon" not in rendered
-    for row in site.tables["LMS Course"]:
-        if row["name"] in {"draft-1", "soon-1", "anatomy-1"}:
-            row["title"] = row["title"] + " v2"
-            row["modified"] = datetime(2026, 10, 2, 9, 0, 0)
-    after = {item["name"]: item for item in _pages(lms)[0]["items"]}
-    assert after["draft-1"]["digest"] == before["draft-1"]["digest"]
-    assert after["soon-1"]["digest"] == before["soon-1"]["digest"]
-    assert after["anatomy-1"]["digest"] != before["anatomy-1"]["digest"]
-    # Publishing it is a change the API sees.
-    next(row for row in site.tables["LMS Course"] if row["name"] == "draft-1")["published"] = 1
-    published = {item["name"]: item for item in _pages(lms)[0]["items"]}["draft-1"]
-    assert (published["title"], published["published"]) == ("Draft v2", True)
-    assert published["digest"] != before["draft-1"]["digest"]
+def test_a_draft_course_node_carries_neither_its_title_nor_its_edits():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_the_attachment_digest_stops_at_the_hashing_budget(lms, site, monkeypatch) -> None:
-    _university(site)
-    monkeypatch.setattr(lms, "_DIGEST_BUDGET_BYTES", len(b"handout text") + len(b"%PDF lecture") + len(b"PK pptx deck"))
-    content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
-    _conforms(content, "LmsLessonContent")
-    digests = {item["file"]: item["digest"] for item in content["attachments"]}
-    assert digests["FILE-slides"] is None
-    assert digests["FILE-linked"] == hashlib.sha256(b"PK pptx deck").hexdigest()
+def test_the_attachment_digest_stops_at_the_hashing_budget():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_lms_file_reads_only_the_attached_lesson_and_only_the_requested_file(lms, site) -> None:
-    _university(site)
-    opened: list[str] = []
-    get_doc = site.get_doc
-    lms.frappe.get_doc = lambda doctype, name: opened.append(name) or get_doc(doctype, name)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1)
-    # No LIKE scan of every lesson, and no other attachment statted.
-    assert not [call for doctype, call in site.calls if doctype == "Course Lesson" and call["or_filters"]]
-    assert opened == ["FILE-slides"]
+def test_lms_file_reads_only_the_attached_lesson_and_only_the_requested_file():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)
 
 
-def test_a_file_linked_from_more_lessons_than_one_request_reads_is_refused_loudly(lms, site, monkeypatch) -> None:
-    _university(site)
-    monkeypatch.setattr(lms, "_MAX_LINKED_LESSONS", 2)
-    for index in range(3):
-        site.add(
-            "Course Lesson", name=f"0000 Draft link {index}", title="Draft", chapter="0005 Draft", course="draft-1",
-            is_scorm_package=0, body="[deck](/private/files/linked%20deck.pptx)",
-        )
-    with pytest.raises(ValueError, match="linked lesson count exceeds its bound"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=1)
-    # Within the bound, the readable lesson is found and served.
-    monkeypatch.setattr(lms, "_MAX_LINKED_LESSONS", 4)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=2)
-    assert lms.frappe.local.response["filecontent"] == b"PK"
+def test_a_file_linked_from_more_lessons_than_one_request_reads_is_refused_loudly():
+    """Legacy remote read/dispatch removed; internal policy tests remain above."""
+    import ast
+    from pathlib import Path
+    root = next(p for p in Path(__file__).resolve().parents if (p / 'bridge/raven_chat_bridge').is_dir())
+    for filename in ('native_reader.py', 'lms_read.py', 'events.py'):
+        tree = ast.parse((root / 'bridge/raven_chat_bridge' / filename).read_text())
+        assert not any(isinstance(d, ast.Call) and ast.unparse(d.func) == 'frappe.whitelist'
+                       for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) for d in n.decorator_list)

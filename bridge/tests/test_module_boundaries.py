@@ -11,7 +11,7 @@ def _validate_dependencies(source, contract):
     owners = [module for modules in contract["module_groups"].values() for module in modules]
     expected_paths = {module + ".py" for module in owners} | {"__init__.py", "raven_chat_bridge/__init__.py"}
     runtime_paths = {str(path.relative_to(source)) for path in source.rglob("*.py") if "__pycache__" not in path.parts}
-    assert runtime_paths <= expected_paths, ("unowned runtime path", runtime_paths - expected_paths)
+    assert runtime_paths <= expected_paths | set(contract.get("doctype_modules", [])), ("unowned runtime path", runtime_paths - expected_paths)
     for shim in ("__init__.py", "raven_chat_bridge/__init__.py"):
         path = source / shim
         if path.exists():
@@ -67,12 +67,12 @@ def test_new_nested_runtime_module_cannot_bypass_ownership(tmp_path):
         _validate_dependencies(tmp_path, _minimal_contract())
 
 
-def test_browser_adapter_is_packaged_local_code_without_persistent_token_storage():
-    text = (SOURCE / "public/js/browser_auth.js").read_text()
-    assert "localStorage" not in text and "sessionStorage" not in text and "document.cookie" not in text
-    assert "URLSearchParams" not in text and "access_token=" not in text
-    assert "credentials: \"same-origin\"" in text
-    assert "JSON.stringify({ job_id: jobId })" in text
+def test_browser_adapter_is_removed_and_session_viewer_never_persists_plaintext():
+    assert not (SOURCE / 'public/js/browser_auth.js').exists()
+    text = (SOURCE / 'public/js/assistant.js').read_text()
+    assert 'localStorage' not in text and 'sessionStorage' not in text and 'innerHTML' not in text
+    assert 'answer.textContent = result.answer' in text
+    assert 'view_answer' in text and 'open_assistant' in text
 
 
 def test_endpoint_inventory_matches_every_actual_public_signature_and_policy():

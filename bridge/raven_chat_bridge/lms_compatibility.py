@@ -41,9 +41,9 @@ def assert_native_compatibility(*, installing=False):
         raise frappe.ValidationError('Active LMS assistant requires lesson authorization')
     # Validate the policy even while disabled; malformed config cannot be armed.
     pilot_scope.config_bool('raven_chat_bridge_lms_access_required', True)
-    from lms.lms.permissions import get_lesson_gate
-    from lms.lms.utils import get_membership
-    from raven.api.raven_message import send_message_with_attachments
+    from lms.lms.permissions import get_lesson_gate  # noqa: PLC0415 - preflight only
+    from lms.lms.utils import get_membership  # noqa: PLC0415 - preflight only
+    from raven.api.raven_message import send_message_with_attachments  # noqa: PLC0415 - preflight only
 
     for distribution, major in [('frappe', '16'), ('lms', '2'), ('raven', '3')]:
         if version(distribution).split('.')[0] != major:
