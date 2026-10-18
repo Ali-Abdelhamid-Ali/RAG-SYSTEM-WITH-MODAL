@@ -1,0 +1,17 @@
+{
+  "student_roles": [
+    "LMS Student"
+  ],
+  "students": [
+    {
+      "user": "student-a@example.invalid",
+      "channel": "dm-a",
+      "message": "message-a"
+    },
+    {
+      "user": "student-b@example.invalid",
+      "channel": "dm-b",
+      "message": "message-b"
+    }
+  ]
+}
