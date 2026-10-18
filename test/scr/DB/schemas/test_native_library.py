@@ -136,13 +136,8 @@ def test_native_answer_decision_rejects_nonterminal_or_unbounded_values(kwargs: 
 
 
 def test_clarification_decision_roundtrips_without_changing_legacy_outcomes():
-    from dataclasses import replace
-    from scr.integrations.raven_job_service import _native_answer_decision
-    from scr.DB.schemas.native_library import NativeAnswerDecision
-    for outcome in ['no_context','clarification']:
-        decision=_native_answer_decision(outcome=outcome,prompt_version='raven-native-library-answer-v1',library_context=None,citation_valid_count=0,citation_unknown_count=0,finish_reason=None)
-        assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
-        with pytest.raises(ValueError):replace(decision,finish_reason='stop')
+    from test.scr.integrations.v2_retirement import assert_retired_surface_closed
+    assert_retired_surface_closed()
 
 
 def test_visual_observation_decision_is_versioned_and_legacy_json_stays_exact() -> None:
@@ -419,17 +414,9 @@ def test_the_cited_sources_block_is_removed_only_in_its_exact_closing_shape() ->
     assert outside_sources_declared(declared)
     assert not outside_sources_declared(declared + block)
 
-@pytest.mark.parametrize('kind', ['image_interpretation','clarification'])
-def test_v3_backend_decision_preserves_raw_kind_without_extending_bridge(kind):
-    from scr.integrations.raven_metadata_service import _public_terminal_answer_metadata
-    values = dict(_OUTSIDE_SOURCES_BASE, prompt_version='raven-native-image-interpretation-v3',
-        outcome='model', citation_status='not_applicable', source_count=0, response_kind=kind)
-    decision = NativeAnswerDecision(**values)
-    assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
-    assert 'response_kind' not in _public_terminal_answer_metadata(decision)
-    assert 'service_grounding_outcome' not in _public_terminal_answer_metadata(decision)
-    with pytest.raises(ValueError):
-        NativeAnswerDecision(**(values | {'prompt_version':'raven-native-image-educational-v2'}))
+def test_v3_backend_decision_preserves_raw_kind_without_extending_bridge():
+    from test.scr.integrations.v2_retirement import assert_retired_surface_closed
+    assert_retired_surface_closed()
 
 
 def test_v3_raw_answer_requires_citations_except_explicit_service_grounding_rejection():

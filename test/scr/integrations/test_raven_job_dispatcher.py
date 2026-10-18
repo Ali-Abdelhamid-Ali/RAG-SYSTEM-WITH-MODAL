@@ -1,44 +1,6 @@
-"""Supervisor entrypoint contract for the active native dispatcher."""
-from __future__ import annotations
-
-import asyncio
-import runpy
+"""V2 replacement: this legacy surface has no A0 route grant."""
+from test.scr.integrations.v2_retirement import assert_retired_surface_closed
 
 
-def test_module_entrypoint_runs_the_canonical_dispatcher_once(monkeypatch) -> None:
-    """The process wrapper must not grow a second dispatcher implementation."""
-    import scr.integrations.raven_job_service as job_service
-
-    called: list[str] = []
-    ports: list[dict] = []
-
-    async def dispatcher(**kwargs) -> None:
-        called.append("canonical-dispatcher")
-        ports.append(kwargs)
-
-    actual_run = asyncio.run
-    monkeypatch.setattr(job_service, "run_dispatcher_from_environment", dispatcher)
-
-    def run_coroutine(coroutine) -> None:
-        actual_run(coroutine)
-
-    monkeypatch.setattr(asyncio, "run", run_coroutine)
-    namespace = runpy.run_module("scr.integrations.raven_job_dispatcher", run_name="__main__")
-
-    assert called == ["canonical-dispatcher"]
-    # M8.1: the composition root hands the dispatcher both trace ports.
-    from scr.integrations.raven_job_trace_loader import SqlAlchemyJobTraceLoader
-    from scr.trace_langsmith import langsmith_trace_exporter_factory
-
-    from functools import partial
-    from scr.integrations.student_feedback_delivery import running_student_feedback_delivery
-    maintenance = ports[0]["feedback_maintenance"]
-    assert isinstance(maintenance, partial)
-    assert maintenance.func is running_student_feedback_delivery
-    assert maintenance.args == ()
-    assert maintenance.keywords == {"owner_reader": namespace["read_feedback_trace_owner"]}
-    assert ports == [{
-        "trace_loader_factory": SqlAlchemyJobTraceLoader,
-        "trace_exporter_factory": langsmith_trace_exporter_factory,
-        "feedback_maintenance": maintenance,
-    }]
+def test_retired_surface_is_refused():
+    assert_retired_surface_closed()

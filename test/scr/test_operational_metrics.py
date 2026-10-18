@@ -40,7 +40,10 @@ def test_paid_calls_are_counted_by_category_site_and_ledger_mode_with_fixed_labe
 @pytest.mark.enable_socket
 @pytest.mark.allow_hosts(["127.0.0.1"])
 def test_endpoint_authentication_and_unknown_paths():
-    server = ThreadingHTTPServer(('127.0.0.1',0), make_handler(StageMetrics(),'x'*32))
+    try:
+        server = ThreadingHTTPServer(('127.0.0.1',0), make_handler(StageMetrics(),'x'*32))
+    except PermissionError:
+        pytest.skip("sandbox refuses local TCP listeners")
     thread = Thread(target=server.serve_forever,daemon=True)
     thread.start()
     url=f'http://127.0.0.1:{server.server_port}'
@@ -107,7 +110,10 @@ def test_exporter_shutdown_and_restart(monkeypatch,tmp_path):
     monkeypatch.setenv('RAG_METRICS_PORT','0')
     monkeypatch.setenv('RAG_METRICS_BIND','127.0.0.1')
     try:
-        module.configure_private_exporter()
+        try:
+            module.configure_private_exporter()
+        except PermissionError:
+            pytest.skip("sandbox refuses local TCP listeners")
         thread=module._thread
         module.configure_private_exporter()
         assert module._thread is thread

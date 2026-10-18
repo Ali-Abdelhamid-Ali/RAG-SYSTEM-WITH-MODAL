@@ -663,3 +663,6 @@ class SafeStageTimer:
         else:
             self.fail(exc)
         return False
+
+# A0 exports timings/counts only. Token values never enter structured logs.
+_SAFE_FIELDS = _SAFE_FIELDS - {"cached_tokens", "completion_tokens", "prompt_tokens", "total_tokens"}

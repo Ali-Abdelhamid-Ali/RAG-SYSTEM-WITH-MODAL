@@ -55,15 +55,12 @@ REQUIRED_COVERED_COMPONENTS = (
     CHANNEL_HEADER,
 )
 MAX_SIGNED_BODY_BYTES = 98_304
-# The Gateway accepts exactly one larger signed envelope: an inline, validated
-# image on the native chat-completions route.  The route/path check below keeps
-# every other Gateway operation at the generic cap, including embeddings and
-# reranking.  Keep this in sync with the Gateway's independent transport cap.
-MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 14 * 1024 * 1024
-# Library uploads have their own larger signed envelope. The content ceiling is
-# 50 MiB; the extra 64 KiB permits multipart framing and small resource fields.
-# All remaining purpose/route combinations retain the tighter general envelope.
-MAX_LIBRARY_SIGNED_BODY_BYTES = (50 * 1024 * 1024) + (64 * 1024)
+MAX_V2_SIGNED_BODY_BYTES = 1_048_576
+# The private generation route is bounded to 256KiB. The old constant name
+# remains a compatibility alias for separately packaged auth consumers.
+MAX_GATEWAY_CHAT_IMAGE_SIGNED_BODY_BYTES = 262_144
+# V2 control and raw file-part bytes are independently bounded to 1MiB.
+MAX_LIBRARY_SIGNED_BODY_BYTES = 1_048_576
 SIGNED_BODY_READ_TIMEOUT_SECONDS = 5.0
 REPLAY_COMMAND_TIMEOUT_SECONDS = 2.0
 
@@ -266,8 +263,12 @@ class ServiceAuthSettings:
             raise ServiceAuthConfigurationError("signed service auth timing settings are invalid")
         if not 1 <= self.websocket_lease_seconds <= 60 or not 1 <= self.keyring_refresh_seconds <= 60:
             raise ServiceAuthConfigurationError("service auth bounded lifetime is invalid")
+        scopes = {}
         for key in self._reload_keyring_if_needed():
             key.validate()
+            previous = scopes.setdefault(key.secret, (key.site, key.purpose))
+            if previous != (key.site, key.purpose):
+                raise ServiceAuthConfigurationError("service keys must be separate for each site and purpose")
 
     def _reload_keyring_if_needed(self) -> tuple[ServiceKey, ...]:
         if self.keyring_file is None:
@@ -314,11 +315,35 @@ class RedisReplayStore:
             )
         )
 
+    # The marker and nonce are checked in the SAME Redis operation. A restart,
+    # restore or FLUSH loses continuity and quarantines the accepted signature
+    # window before any signing key in this namespace may be used again.
+    _RESERVE = r"""
+local server = redis.call('INFO', 'server')
+local run_id = string.match(server, 'run_id:([^\r\n]+)')
+if not run_id then return -1 end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local marker = redis.call('GET', KEYS[1])
+local epoch, ready = nil, nil
+if marker then epoch, ready = string.match(marker, '^([^:]+):(%d+)$') end
+if epoch ~= run_id or not ready then
+  redis.call('SET', KEYS[1], run_id .. ':' .. tostring(now + 421000))
+  return -1
+end
+if now < tonumber(ready) then return -1 end
+if redis.call('SET', KEYS[2], '1', 'NX', 'EX', ARGV[1]) then return 1 end
+return 0
+"""
+
     async def consume(self, *, key: str, ttl_seconds: int) -> bool:
         accepted = await asyncio.wait_for(
-            self._client.set(f"{self._namespace}:{key}", "1", nx=True, ex=ttl_seconds),
+            self._client.eval(self._RESERVE, 2, f"{self._namespace}:epoch",
+                              f"{self._namespace}:{key}", ttl_seconds),
             timeout=REPLAY_COMMAND_TIMEOUT_SECONDS,
         )
+        if accepted == -1:
+            raise ServiceAuthUnavailable("replay state continuity quarantine")
         return bool(accepted)
 
     async def verify_durable_configuration(self) -> None:
@@ -582,6 +607,12 @@ def signed_body_limit(
     endpoint.
     """
 
+    if method and path and (
+        (method.upper() == "POST" and path == "/v2/bridge/control" and purpose in {
+            ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN, ServicePurpose.RESULT_WRITE})
+        or (method.upper() == "PUT" and path.startswith("/v2/bridge/files/") and purpose in {ServicePurpose.LIBRARY_ADMIN, ServicePurpose.RESULT_WRITE})
+    ):
+        return MAX_V2_SIGNED_BODY_BYTES
     if purpose in {ServicePurpose.LIBRARY, ServicePurpose.LIBRARY_ADMIN}:
         return MAX_LIBRARY_SIGNED_BODY_BYTES
     if purpose is ServicePurpose.GATEWAY and method and path:

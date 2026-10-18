@@ -4,8 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CHAR, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
-from sqlalchemy.dialects.mysql import LONGTEXT
+from sqlalchemy import JSON, LargeBinary, CHAR, CheckConstraint, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy.dialects.mysql import BINARY, VARCHAR, LONGBLOB, LONGTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..external_user import ERP_USER_NAME
@@ -177,10 +177,26 @@ class RagLibraryJob(Base):
     created_at: Mapped[datetime] = mapped_column(UTC_DATETIME, nullable=False, default=utc_now, server_default=utc_timestamp())
     completed_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME, nullable=True)
 
+    # v2 catalog, raw-part staging and index intents share existing library
+    # job storage. Only WP4's mediated writer activates a verified version.
+    v2_site: Mapped[str | None] = mapped_column(String(255).with_variant(VARCHAR(255, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
+    v2_upload_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
+    v2_resource_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
+    v2_catalog_json: Mapped[dict | None] = mapped_column(JSON)
+    v2_part_no: Mapped[int | None] = mapped_column(Integer())
+    v2_catalog_version: Mapped[int | None] = mapped_column(Integer())
+    v2_generation: Mapped[int | None] = mapped_column(Integer())
+    v2_digest: Mapped[str | None] = mapped_column(String(64))
+    v2_bytes: Mapped[bytes | None] = mapped_column(LargeBinary().with_variant(LONGBLOB, "mysql", "mariadb"))
+    v2_key_id: Mapped[str | None] = mapped_column(String(128).with_variant(VARCHAR(128, charset="ascii", collation="ascii_bin"), "mysql", "mariadb"))
+    v2_nonce: Mapped[bytes | None] = mapped_column(LargeBinary(12).with_variant(BINARY(12), "mysql", "mariadb"))
+    v2_expires_at: Mapped[datetime | None] = mapped_column(UTC_DATETIME)
+
     __table_args__ = (
+        UniqueConstraint("v2_site", "v2_key_id", "v2_nonce", name="uq_v2_staging_nonce"),
         Index("ix_rag_library_jobs_claim", "state", "available_at", "created_at", "id"),
         Index("ix_rag_library_jobs_version", "version_id", "kind", "state"),
-        CheckConstraint(LMS_SYNC_JOB_TARGET_PREDICATE, name="ck_rag_library_jobs_lms_sync_target"),
+        CheckConstraint("(kind IN ('v2-catalog', 'v2-part') AND resource_id IS NULL AND version_id IS NULL AND lms_sync_targets IS NULL) OR (" + LMS_SYNC_JOB_TARGET_PREDICATE + ")", name="ck_rag_library_jobs_lms_sync_target"),
         {"mysql_engine": "InnoDB", "mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
     )
 

@@ -1,0 +1,173 @@
+"""Bounded A0 dispatcher. Fresh scope → text/rerank → generation checkpoints.
+
+Gateway admission/consumption is WP5's responsibility at actual start. No
+history/memory/image reloads, browser endpoints, fallback or native HTTP client.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import timedelta
+
+from contracts.assistant_v2.models import ErrorCode, InferenceRequest, PromptDependency, PromptManifest, TupleFilter
+from contracts.assistant_v2.rules import ContractRefusal, canonical_json, dependency_hash, sha256, validate_inference_bytes
+from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now, millis
+from scr.DB.models.assistant_v2 import Dependency, DerivativeText, Permit
+from scr.exchange.results import persist_result
+from scr.permits.service import PermitService
+from scr.runner.prompt import TEMPLATE_DIGEST, TEMPLATE_VERSION, assemble
+from scr.shared.assistant_v2 import stable_id, stage_hash
+from scr.trace_export import refuse_trace_configuration
+
+
+class Dispatcher:
+    def __init__(self, session_factory, *, retrieval, text_store, gateway, pins, deployment):
+        refuse_trace_configuration()
+        if pins.template_version != TEMPLATE_VERSION or pins.template_digest != TEMPLATE_DIGEST:
+            raise ContractRefusal(ErrorCode.DEPLOYMENT_MISMATCH)
+        self.sessions = session_factory
+        self.retrieval, self.text_store, self.gateway = retrieval, text_store, gateway
+        self.pins, self.deployment = pins, deployment
+        self.permits = PermitService(session_factory)
+
+    async def checkpoint(self, claim, *, stage, dependencies, digest):
+        for _refresh in range(3):
+            cp = self.permits.request(claim, stage=stage, digest=digest, dependencies=dependencies, policy_version=self.pins.policy_version)
+            for _poll in range(200):
+                with self.sessions() as session:
+                    now = millis(db_now(session))
+                if now >= min(cp.deadline_ms, claim.envelope.deadline_ms):
+                    break
+                permit = self.permits.lookup(cp)
+                if permit is not None:
+                    if now < permit.start_before_ms:
+                        return permit
+                    break
+                await asyncio.sleep(.025)
+        raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
+
+    def _require_consumed(self, permit, claim):
+        with self.sessions() as session:
+            row = session.get(Permit, (permit.binding.site, permit.permit_id))
+            if row is None or row.consumed_at is None or row.job_fence != claim.fence:
+                raise ContractRefusal(ErrorCode.PERMIT_USED)
+
+    async def _bounded_call(self, claim, operation, *args, **kwargs):
+        with self.sessions() as session:
+            job = bound_job(session, claim.envelope.binding)
+            now = db_now(session)
+            deadline = min(job.lease_expires_at, job.deadline_at)
+            remaining = (deadline - now).total_seconds()
+        if remaining <= 0:
+            raise ContractRefusal(ErrorCode.DEADLINE_EXCEEDED)
+        # Timeout cannot cancel a provider send. A generation already marked
+        # started becomes uncertain below and is never silently retried.
+        return await asyncio.wait_for(asyncio.to_thread(operation, *args, **kwargs), timeout=remaining)
+
+    async def run_once(self):
+        with self.sessions.begin() as session:
+            RagChatJobRepository(session).expire()
+            claim = RagChatJobRepository(session).claim_next_generation()
+        if claim is None:
+            return False
+        b, envelope = claim.envelope.binding, claim.envelope
+        try:
+            # Envelope scope is provenance only. The native worker must confirm
+            # this whole tuple set with current primary reads after our claim.
+            tuples = envelope.scope.allowed
+            scope_deps = [PromptDependency(dependency_id=sha256(canonical_json(t.model_dump(mode="json"))),
+                kind="chunk", digest=sha256(canonical_json(t.model_dump(mode="json"))), version=t.resource_version,
+                resource=t) for t in tuples]
+            scope_hash = stage_hash(b, "scope", self.pins.policy_version, scope_deps)
+            scope_permit = await self.checkpoint(claim, stage="scope", dependencies=scope_deps, digest=scope_hash)
+            self.permits.consume(scope_permit, binding=b, stage="scope", dependency_hash=scope_hash, now_ms=0)
+            scope = TupleFilter(site=b.site, owner_pseudonym=b.owner_pseudonym, any_of=tuples)
+            # Each seam runs after its short SQL transaction has closed.
+            candidates = await self._bounded_call(claim, self.retrieval.search, question=envelope.question, scope=scope)
+            if not candidates or len(candidates) > 99 or len({c.dependency_id for c in candidates}) != len(candidates):
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            if any(c.kind not in {"chunk", "neighbor"} or c.resource not in scope.any_of or c.derived_from for c in candidates):
+                raise ContractRefusal(ErrorCode.NOT_AUTHORIZED)
+            question = PromptDependency(dependency_id=b.source_id, kind="question", digest=envelope.question_digest, version=b.source_revision)
+            dependencies = [question, *sorted(candidates, key=lambda d: d.dependency_id)]
+            manifest = PromptManifest(contract="assistant-v2", binding=b, dependencies=dependencies,
+                pins=self.pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest)
+            text_hash = stage_hash(b, "text-rerank", self.pins.policy_version, dependencies)
+            text_permit = await self.checkpoint(claim, stage="text-rerank", dependencies=dependencies, digest=text_hash)
+            # WP4 consumes this permit before decryption. Require SQL evidence
+            # before using the returned bytes or sending anything to rerank.
+            texts = await self._bounded_call(claim, self.text_store.read, permit=text_permit, manifest=manifest, scope=scope)
+            self._require_consumed(text_permit, claim)
+            if set(texts) != {c.dependency_id for c in candidates} or any(sha256(texts[c.dependency_id]) != c.digest for c in candidates):
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            selected = await self._bounded_call(claim, self.retrieval.rerank, question=envelope.question, texts=texts)
+            if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            prompt = assemble(envelope.question, texts, selected)
+            manifest = manifest.model_copy(update={"assembled_prompt_digest": sha256(prompt.encode())})
+            digest = dependency_hash(manifest)
+            with self.sessions.begin() as session:
+                job = RagChatJobRepository(session).fenced(b, claim.fence)
+                now = db_now(session)
+                if job.rag_library_selection_digest is not None and job.rag_library_selection_digest != digest:
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                job.rag_library_selection_digest = digest
+                job.rag_library_selection_json = canonical_json(manifest.model_dump(mode="json")).decode()
+                # WP4 must provide authoritative retention metadata. No default
+                # expiry may extend a chunk by copying it into a new prompt.
+                expiry_by_id = {}
+                for candidate in candidates:
+                    text_row = session.get(DerivativeText, (b.site, candidate.dependency_id, candidate.version))
+                    if text_row is None or text_row.state != "active" or text_row.digest != candidate.digest or text_row.resource_json != candidate.resource.model_dump(mode="json"):
+                        raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                    expiry_by_id[candidate.dependency_id] = text_row.expires_at
+                if set(expiry_by_id) != {c.dependency_id for c in candidates}:
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                for ordinal, dep in enumerate(dependencies):
+                    expiry = min(job.expires_at, now + timedelta(days=30), expiry_by_id.get(dep.dependency_id, job.expires_at))
+                    if expiry <= now:
+                        raise ContractRefusal(ErrorCode.DEADLINE_EXCEEDED)
+                    resource = dep.resource.model_dump(mode="json") if dep.resource else {}
+                    session.add(Dependency(site=b.site, job_id=b.job_id, source_revision=b.source_revision,
+                        dependency_hash=digest, dependency_id=dep.dependency_id, ordinal=ordinal, kind=dep.kind,
+                        digest=dep.digest, dependency_version=dep.version, resource_kind=resource.get("kind"),
+                        resource_id=resource.get("resource_id"), resource_version=resource.get("resource_version"),
+                        owner_pseudonym=resource.get("owner_pseudonym"), course_id=resource.get("course_id"),
+                        lesson_id=resource.get("lesson_id"), placement_id=resource.get("placement_id"),
+                        semester_id=resource.get("semester_id"), derived_from_json=dep.derived_from, expires_at=expiry))
+            for admission_attempt in range(3):
+                permit = await self.checkpoint(claim, stage="generation", dependencies=dependencies, digest=digest)
+                request = InferenceRequest(contract="assistant-v2", request_id=stable_id("inference", b.job_id, claim.fence, admission_attempt),
+                    manifest=manifest, dependency_hash=digest, permit=permit, prompt=prompt, prompt_digest=sha256(prompt.encode()),
+                    deadline_ms=envelope.deadline_ms)
+                validate_inference_bytes(canonical_json(request.model_dump(mode="json")))
+                try:
+                    result = await self._bounded_call(claim, self.gateway.generate, request)
+                    break
+                except ContractRefusal as error:
+                    if error.code != ErrorCode.PERMIT_EXPIRED:
+                        raise
+                    # A fresh native gate is safe only with authoritative proof
+                    # that the old operation never started. Requesting it also
+                    # cancels the old checkpoint under the same job lock.
+                    with self.sessions() as session:
+                        job = RagChatJobRepository(session).fenced(b, claim.fence)
+                        old = session.get(Permit, (b.site, permit.permit_id))
+                        if old is None or old.consumed_at is not None or job.generation_started_at is not None:
+                            raise ContractRefusal(ErrorCode.PERMIT_USED) from error
+            else:
+                raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
+            self._require_consumed(permit, claim)
+            if result.manifest != manifest:
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            with self.sessions.begin() as session:
+                persist_result(session, claim, result)
+            return True
+        except Exception as error:  # noqa: BLE001 -- quarantine ambiguous provider/driver failures
+            # Record only closed refusal codes; never repr(error), prompts or
+            # provider/SQL errors (which may include sensitive request values).
+            with self.sessions.begin() as session:
+                job = bound_job(session, b)
+                if job.lease_fence == claim.fence and job.state not in {"delivered", "generated", "cancelled"}:
+                    job.state = "uncertain" if job.generation_started_at else "failed"
+                    job.failure_kind = error.code.value if isinstance(error, ContractRefusal) else ErrorCode.UNAVAILABLE.value
+            return True

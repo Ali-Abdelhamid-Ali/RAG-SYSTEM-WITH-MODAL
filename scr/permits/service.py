@@ -1,0 +1,160 @@
+"""SQL-backed native checkpoint decisions and authoritative permit consumption."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from sqlalchemy import select, text, update
+
+from contracts.assistant_v2.models import CheckpointRequest, Decision, ErrorCode, PromptDependency, StagePermit
+from contracts.assistant_v2.rules import ContractRefusal, validate_start
+from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
+from scr.DB.models.assistant_v2 import Checkpoint, Permit
+from scr.shared.assistant_v2 import stable_id
+
+
+def checkpoint_wire(row, binding):
+    return CheckpointRequest(event_id=row.event_id, checkpoint_id=row.checkpoint_id, binding=binding,
+                             stage=row.stage, dependency_hash=row.dependency_hash,
+                             dependencies=[PromptDependency.model_validate(d) for d in row.dependencies_json],
+                             requested_at_ms=millis(row.created_at), deadline_ms=millis(row.deadline_at))
+
+
+def permit_wire(row, binding):
+    return StagePermit(contract="assistant-v2", permit_id=row.permit_id, checkpoint_id=row.checkpoint_id,
+                       binding=binding, stage=row.stage, dependency_hash=row.dependency_hash,
+                       policy_version=row.policy_version, consumer=row.consumer,
+                       issued_at_ms=millis(row.issued_at), start_before_ms=millis(row.start_before))
+
+
+class PermitService:
+    """Implements contracts.assistant_v2.ports.PermitConsumer.
+
+    The gateway injects this authoritative consumer at actual admitted start.
+    The caller's now_ms is diagnostic only; the transaction uses DB UTC.
+    """
+    def __init__(self, session_factory):
+        self.sessions = session_factory
+
+    def request(self, claim, *, stage, digest, dependencies, policy_version):
+        b = claim.envelope.binding
+        with self.sessions.begin() as session:
+            job = RagChatJobRepository(session).fenced(b, claim.fence)
+            now = db_now(session)
+            if job.generation_started_at is not None:
+                raise ContractRefusal(ErrorCode.PERMIT_USED)
+            previous_stage = {"text-rerank": "scope", "generation": "text-rerank"}.get(stage)
+            if stage not in {"scope", "text-rerank", "generation"}:
+                raise ContractRefusal(ErrorCode.PURPOSE_DENIED)
+            if previous_stage and session.scalar(select(Permit).where(Permit.site == b.site, Permit.job_id == b.job_id,
+                Permit.job_fence == claim.fence, Permit.stage == previous_stage, Permit.consumed_at.is_not(None))) is None:
+                raise ContractRefusal(ErrorCode.PERMIT_USED)
+            for old in session.scalars(select(Checkpoint).where(Checkpoint.site == b.site, Checkpoint.job_id == b.job_id,
+                Checkpoint.job_fence == claim.fence, Checkpoint.stage == stage, Checkpoint.state.in_(("pending", "allowed")))):
+                old.state = "cancelled"
+            stream = stream_record(session, b.site, b.owner_pseudonym, b.channel_id)
+            # A new request identity on each refresh; timestamps/permits never
+            # get extended on retry. Sequence allocation shares the stream lock.
+            stream.stream_sequence += 1
+            identifier = stable_id("checkpoint", b.model_dump(mode="json"), claim.fence, stage, stream.stream_sequence)
+            row = Checkpoint(**binding_fields(b), checkpoint_id=identifier, job_fence=claim.fence,
+                             stage=stage, dependency_hash=digest, dependencies_json=[d.model_dump(mode="json") for d in dependencies],
+                             policy_version=policy_version, state="pending", event_id=stable_id("checkpoint-event", identifier),
+                             stream_sequence=stream.stream_sequence, created_at=now,
+                             deadline_at=min(job.deadline_at, now + timedelta(seconds=5)))
+            session.add(row)
+            job.state = "waiting"
+            session.flush()
+            return checkpoint_wire(row, b)
+
+    @staticmethod
+    def decide(session, decision: Decision):
+        b = decision.binding
+        job = bound_job(session, b)
+        now = db_now(session)
+        cp = session.scalar(select(Checkpoint).where(Checkpoint.site == b.site, Checkpoint.checkpoint_id == decision.checkpoint_id).with_for_update())
+        if cp is None or (cp.job_id, cp.source_revision, cp.owner_pseudonym, cp.channel_id, cp.stage, cp.dependency_hash) != (
+            b.job_id, b.source_revision, b.owner_pseudonym, b.channel_id, decision.stage, decision.dependency_hash
+        ):
+            raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+        if cp.job_fence != job.lease_fence or job.state not in {"processing", "waiting"} or job.lease_expires_at <= now or job.deadline_at <= now:
+            raise ContractRefusal(ErrorCode.STALE_REVISION)
+        if cp.state != "pending":
+            raise ContractRefusal(ErrorCode.PERMIT_USED)
+        if cp.deadline_at <= now:
+            raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
+        cp.decided_at = now
+        if decision.outcome == "deny":
+            cp.state = "denied"
+            cp.refusal_code = decision.code.value
+            job.state = "failed"
+            job.failure_kind = decision.code.value
+            job.lease_fence += 1
+            return
+        p = decision.permit
+        if cp.stage == "generation" and job.rag_library_selection_digest != cp.dependency_hash:
+            raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+        if p.policy_version != cp.policy_version or p.stage in {"delivery", "view"}:
+            raise ContractRefusal(ErrorCode.PURPOSE_DENIED)
+        validate_start(p, now_ms=millis(now), binding=b, stage=cp.stage, digest=cp.dependency_hash,
+                       consumer="gateway" if cp.stage == "generation" else "runner", used=False)
+        if at(p.start_before_ms) > min(job.deadline_at, cp.deadline_at):
+            raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
+        session.add(Permit(**binding_fields(b), permit_id=p.permit_id, checkpoint_id=p.checkpoint_id,
+                           job_fence=job.lease_fence, stage=p.stage, dependency_hash=p.dependency_hash,
+                           policy_version=p.policy_version, consumer=p.consumer,
+                           issued_at=at(p.issued_at_ms), start_before=at(p.start_before_ms)))
+        cp.state = "allowed"
+
+    def lookup(self, checkpoint):
+        with self.sessions() as session:
+            cp = session.get(Checkpoint, (checkpoint.binding.site, checkpoint.checkpoint_id))
+            if cp is None:
+                raise ContractRefusal(ErrorCode.UNAVAILABLE)
+            if cp.state == "denied":
+                raise ContractRefusal(ErrorCode(cp.refusal_code))
+            if cp.state == "cancelled":
+                raise ContractRefusal(ErrorCode.STALE_REVISION)
+            if cp.state != "allowed":
+                return None
+            row = session.scalar(select(Permit).where(Permit.site == cp.site, Permit.checkpoint_id == cp.checkpoint_id))
+            if row is None:
+                raise ContractRefusal(ErrorCode.UNAVAILABLE)
+            return permit_wire(row, checkpoint.binding)
+
+    def consume(self, permit: StagePermit, *, binding, stage, dependency_hash, now_ms=None):  # noqa: ARG002 -- SQL UTC is authoritative
+        with self.sessions.begin() as session:
+            job = bound_job(session, binding)
+            row = session.scalar(select(Permit).where(Permit.site == binding.site, Permit.permit_id == permit.permit_id).with_for_update())
+            if row is None:
+                raise ContractRefusal(ErrorCode.UNAVAILABLE)
+            cp = session.get(Checkpoint, (binding.site, row.checkpoint_id))
+            now = db_now(session)
+            if permit != permit_wire(row, binding) or cp is None or cp.state != "allowed":
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            if (row.job_id, row.source_revision, row.owner_pseudonym, row.channel_id) != (
+                binding.job_id, binding.source_revision, binding.owner_pseudonym, binding.channel_id
+            ) or row.job_fence != job.lease_fence:
+                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            if job.state not in {"processing", "waiting"} or job.lease_expires_at <= now or job.deadline_at <= now or job.expires_at <= now:
+                raise ContractRefusal(ErrorCode.STALE_REVISION)
+            validate_start(permit_wire(row, binding), now_ms=millis(now), binding=binding, stage=stage,
+                           digest=dependency_hash, consumer="gateway" if stage == "generation" else "runner", used=row.consumed_at is not None)
+            # Admission is complete. The final check and single-use write
+            # are one SQL CAS evaluated against CURRENT database time while
+            # the immutable job binding/fence remains locked.
+            clock = text("UTC_TIMESTAMP(3)") if session.bind.dialect.name in {"mysql", "mariadb"} else db_now(session)
+            consumed = session.execute(update(Permit).where(
+                Permit.site == binding.site, Permit.permit_id == permit.permit_id,
+                Permit.job_id == binding.job_id, Permit.source_revision == binding.source_revision,
+                Permit.owner_pseudonym == binding.owner_pseudonym, Permit.channel_id == binding.channel_id,
+                Permit.job_fence == job.lease_fence, Permit.stage == stage,
+                Permit.dependency_hash == dependency_hash, Permit.consumer == permit.consumer,
+                Permit.consumed_at.is_(None), Permit.issued_at <= clock, Permit.start_before > clock,
+            ).values(consumed_at=clock, consumption_id=stable_id("consume", permit.permit_id))
+              .execution_options(synchronize_session=False))
+            if consumed.rowcount != 1:
+                raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
+            job.state = "processing"
+            if stage == "generation":
+                job.state = "generating"
+                job.generation_started_at = now

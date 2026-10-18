@@ -492,6 +492,8 @@ class TraceExportSettings:
     cloud_full_text_approved: bool = False
 
     def __post_init__(self) -> None:
+        if self.enabled:
+            raise TraceConfigurationRefused("profile_disabled")
         if self.mode not in TRACE_REDACTION_MODES:
             raise TraceConfigurationRefused(f"{ENV_MODE} must be identifiers_only or full")
         if not isinstance(self.cloud_full_text_approved, bool):

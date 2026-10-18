@@ -39,6 +39,7 @@ from scr.DB.models import (
     RetrievalResult, UserMemoryFact,
 )
 # Register the new auth tables without making the platform model facade import a business slice.
+import scr.DB.models.assistant_v2  # noqa: F401
 import scr.DB.models.browser_session  # noqa: F401
 import scr.DB.models.student_feedback_event  # noqa: F401
 from scr.DB.migration import (

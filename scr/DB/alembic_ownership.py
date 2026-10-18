@@ -121,9 +121,13 @@ BROWSER_AUTH_OWNED_TABLES = frozenset({
     "rag_browser_auth_refresh", "rag_browser_auth_access", "rag_browser_auth_gate",
 })
 ACTIVE_OWNED_TABLES = ACTIVE_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES
+V2_OWNED_TABLES = frozenset({"rag_checkpoint_requests", "rag_stage_permits", "rag_result_outbox", "rag_prompt_dependencies", "rag_derivative_texts", "rag_library_tombstones"})
+V2_RETIRED_TABLES = frozenset({"message_feedback", "retrieval_results", "rag_student_feedback_events", "rag_student_feedback_gate", "user_memory_facts", *BROWSER_AUTH_OWNED_TABLES})
+ACTIVE_OWNED_TABLES = (ACTIVE_OWNED_TABLES - V2_RETIRED_TABLES) | V2_OWNED_TABLES
+
 # Compatibility name for historical tests and handwritten revisions.  It must
 # not be used as the active autogenerate filter.
-OWNED_TABLES = HISTORICAL_OWNED_TABLES
+OWNED_TABLES = HISTORICAL_OWNED_TABLES | V2_OWNED_TABLES
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +176,7 @@ BROWSER_AUTH_IDENTITY_COLUMNS = (
     ("rag_browser_auth_families", "owner_user_id", PURGE_ROW),
     ("rag_browser_auth_identities", "owner_user_id", PURGE_ROW),
 )
-ACTIVE_IDENTITY_COLUMNS = BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS
+ACTIVE_IDENTITY_COLUMNS = tuple(row for row in BROWSER_AUTH_IDENTITY_COLUMNS + IDENTITY_COLUMNS if row[0] in ACTIVE_OWNED_TABLES)
 
 
 def purge_retired_identity(connection, user_id: str) -> dict[str, int]:
@@ -222,7 +226,7 @@ def owned_table_name(name: str) -> str:
     helper for every table operation they own.
     """
 
-    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RETIRED_TRACE_TABLES:
+    if name not in HISTORICAL_OWNED_TABLES | LIBRARY_OWNED_TABLES | BROWSER_AUTH_OWNED_TABLES | RETIRED_TRACE_TABLES | V2_OWNED_TABLES:
         raise RuntimeError(f"RAG migrations do not own table {name!r}")
     return name
 
