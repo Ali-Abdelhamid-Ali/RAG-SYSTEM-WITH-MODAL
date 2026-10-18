@@ -1,0 +1,731 @@
+{
+  "state": "REVIEWED_WORKTREE_SNAPSHOT",
+  "canonical_source": "Big repository bridge/",
+  "upstream_base": "ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9",
+  "published_commit": null,
+  "source_snapshot": "bridge-lms-compat-r1 run-15-full; reviewed uncommitted worktree",
+  "archive_path": ".cache/deleted-archive-20261005/bridge-monorepo-r1-20261018/pre-change",
+  "archived_legacy_tracked_files": 117,
+  "entries": [
+    {
+      "path": "ARCHITECTURE.md",
+      "sha256": "1f0cb231f81080c51aef5361a861af259c5fa3a2c39f9869ad95a47a46e1c2b3",
+      "bytes": 23125,
+      "mode": "0o644"
+    },
+    {
+      "path": "BROWSER_DIRECT_HANDOFF.ar.md",
+      "sha256": "36e973e418293ac94e577e2b262bc2aff5522faa421e01dafd1b63468c7d8e89",
+      "bytes": 5250,
+      "mode": "0o644"
+    },
+    {
+      "path": "BROWSER_LIBRARY_CONTRACT.ar.md",
+      "sha256": "49ce5dde892efd18973dfc9d5d7a435522ca806d81c83cb8df02a6f4108ac300",
+      "bytes": 5870,
+      "mode": "0o644"
+    },
+    {
+      "path": "CONTENT_TRIGGER.ar.md",
+      "sha256": "4de34b4958678f41eb963b2ca853f87883d46b6a409251d35017892ea52f2043",
+      "bytes": 7609,
+      "mode": "0o644"
+    },
+    {
+      "path": "ENDPOINTS.ar.md",
+      "sha256": "5ae86831f3dbf31610bf9e5382300831d8f85979d449b63080a453107cd2e212",
+      "bytes": 25427,
+      "mode": "0o644"
+    },
+    {
+      "path": "IMPLEMENTATION_PLAN.ar.md",
+      "sha256": "560bd426bc3f7cb8b146bbd5e812805dd1a9ce291e596b42437759a8cf9a0f37",
+      "bytes": 10565,
+      "mode": "0o644"
+    },
+    {
+      "path": "MANIFEST.in",
+      "sha256": "2ea8e42ef29c8d99603e8d7f22cfce9cb7b8d27dcfcb52bf30487b9e98f89936",
+      "bytes": 369,
+      "mode": "0o644"
+    },
+    {
+      "path": "PRESS_INSTALL.md",
+      "sha256": "67f4ec39f4e9f3aa1f523cda5a332a3bba28dae64ea69989bffbb6b9a2c87f30",
+      "bytes": 4470,
+      "mode": "0o644"
+    },
+    {
+      "path": "PRODUCTION_CONFIG_CHECKLIST.ar.md",
+      "sha256": "6616dfa6bb7721f814c32dc7313f5133721fe6059c479d969f4fe9a6537f7449",
+      "bytes": 8835,
+      "mode": "0o644"
+    },
+    {
+      "path": "PRODUCTION_FASTAPI_CONTRACT.ar.md",
+      "sha256": "8fb4be9a7f061a54fce111d232e49e02358d085ccb4a6c91187722e3649ab5ea",
+      "bytes": 5430,
+      "mode": "0o644"
+    },
+    {
+      "path": "PUBLICATION_DELTA_FILE_UPDATE.json",
+      "sha256": "e9be34cfa1cc556114485300828f20c0a10b2d647fcf314816fffc6701ff4678",
+      "bytes": 4005,
+      "mode": "0o644"
+    },
+    {
+      "path": "PUBLICATION_TRANSFORMS.json",
+      "sha256": "f49191bb8fb974647a19a5db1fd4231b474cd10787c49e58628af9f080b1187b",
+      "bytes": 2754,
+      "mode": "0o644"
+    },
+    {
+      "path": "README.md",
+      "sha256": "c93e61658fc485b09ad932cc922818e9ac8d67076daab80789bd381e1eb7317b",
+      "bytes": 6101,
+      "mode": "0o644"
+    },
+    {
+      "path": "REHEARSAL_PROVENANCE.json",
+      "sha256": "9ca3b682c49aca7ceb4c7fd7c5045e5eebb7f1589a3ca12bd3138616fc7b4528",
+      "bytes": 21161,
+      "mode": "0o644"
+    },
+    {
+      "path": "THIRD_PARTY_NOTICES.md",
+      "sha256": "6e6008e16f182eedbb2143f563f005d98e3d7bc117e6f724ebc4016ce17378a6",
+      "bytes": 1627,
+      "mode": "0o644"
+    },
+    {
+      "path": "deploy/ai_chat_worker.conf",
+      "sha256": "2c72065b282c5101258104e0de4007db378020997f569f6cfc3ee6160c2736c6",
+      "bytes": 410,
+      "mode": "0o644"
+    },
+    {
+      "path": "endpoint_contracts.json",
+      "sha256": "b2a5f591696b0995cf3a8d54e6e44585fce86c2ca7998266348134bde809de49",
+      "bytes": 37828,
+      "mode": "0o644"
+    },
+    {
+      "path": "module_boundaries.json",
+      "sha256": "081f95e6398eda87734b269055ec2d8373b34c4180b43716c009dac3ec5f9ac4",
+      "bytes": 3849,
+      "mode": "0o644"
+    },
+    {
+      "path": "notice-contract.json",
+      "sha256": "d7ea9d06d98c95d13782fda0b1dcf57fc972fd06e1a72df57c940bb2bff4c3af",
+      "bytes": 1341,
+      "mode": "0o644"
+    },
+    {
+      "path": "notice-manifest.example.json",
+      "sha256": "71d228978e2a52e51d617bbf37939a7714e3fbd0f71abef69aff6c071eb3c677",
+      "bytes": 1120,
+      "mode": "0o644"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "dc6f8465118f178267cfa8cab9a065710293b0b1df964120f08ed08f864956d8",
+      "bytes": 1019,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/__init__.py",
+      "sha256": "58d7a5236ec437938a376b4557af4624708532346cbe7e369b0cf34b0c2c357e",
+      "bytes": 79,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/api.py",
+      "sha256": "96efbf65cd031640a13f15a342ef03891acfeb80f592cc88e0776ba628580194",
+      "bytes": 2257,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/browser_auth.py",
+      "sha256": "cefbdacc51dae5128cf01bd8f60106c214b3bc4abb973bc5a38278bd42ba0a95",
+      "bytes": 10368,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/browser_handoff.py",
+      "sha256": "c4a8f113733146c084b003845f5ddcf2be26c40fcadf597eef671badb773a1ff",
+      "bytes": 950,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/browser_library.py",
+      "sha256": "a9ee78daa7913949bcdc03ecb0bc2f01c3ea496bcc3a52797cc08cc8aa6bd42b",
+      "bytes": 11129,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/browser_submit.py",
+      "sha256": "4a2299e69c77d9e6110d2dced06deca71a41d6838b9b57a369f7860819cf3975",
+      "bytes": 5097,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/events.py",
+      "sha256": "445b6b8cc01a928f10bf155d73353c420f7b00090667cef5d436801728661d61",
+      "bytes": 82195,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/hooks.py",
+      "sha256": "a29255fe25be03cede5af4a752837a9000f3fa7a02c1d4d18096212339b72aa5",
+      "bytes": 7850,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/identity_retirement.py",
+      "sha256": "3871f5ad7dea9d44974ef38e46900c89eb6e4203ebfe5d3d2d4924908acf63d8",
+      "bytes": 10188,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/library_actions.py",
+      "sha256": "cb6aa6ce08ddf10a7238d2c2197e46e7375159c8df9bb52fc407a4f29f208a9f",
+      "bytes": 10666,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/library_fixture.py",
+      "sha256": "1924024495215f0325f091f90b6a1fce6a44542847fb4a0176ff5c4ca2b07bc7",
+      "bytes": 19362,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/library_selection.py",
+      "sha256": "dc9ad6618481d921974d0bd5bbebb7a7e92c07198b5bae4bac3177c8c1a3e76c",
+      "bytes": 20945,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_access.py",
+      "sha256": "87bc3e99b7002f109e15560674494707a75c65e5fd88de0000b1305fc4ff8e3a",
+      "bytes": 5439,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_compatibility.py",
+      "sha256": "e4b8f70912752a6b9f400cc1496a77731dc33fdd73386fa50efd1d52d3325ee6",
+      "bytes": 4127,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_entry.py",
+      "sha256": "f7cbd5e23fbcaeb561c611fede236f61a530cbbb622bda3f058156d10465e60e",
+      "bytes": 11797,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_fixture.py",
+      "sha256": "b22b6fb7875aefa74528485d2d0cee27869643af429b02a925db795946bdcb5c",
+      "bytes": 52361,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_placement.py",
+      "sha256": "9dfb51e71afd0ae181e4c4bac170e646e397f6891cab904da942f03fde8c8896",
+      "bytes": 662,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_read.py",
+      "sha256": "1e722c4f83798d17b9cbd66ab7402bab1b8e657bfa5cb2e1c64da71ec0ca60a4",
+      "bytes": 52433,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/lms_sync_notify.py",
+      "sha256": "52348bfb481eebdaddbefa879f598edb87c71986e435b5c9a95d914ef7df50b8",
+      "bytes": 16891,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/managed_visibility.py",
+      "sha256": "c883326ac7bf98b7979f4f59f99946940c885a33608c38257ad0127399a9042a",
+      "bytes": 13197,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/modules.txt",
+      "sha256": "a75769511a87624b2c74d570b2654dbf37c367c3242093c9fdee179ee3aeaf36",
+      "bytes": 18,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/native_feedback.py",
+      "sha256": "bde58300f32923a1431febe02f477f81208256de29b8186db2e3415aadfd9afe",
+      "bytes": 13642,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/native_reader.py",
+      "sha256": "af5be3da6271ab0b0c21d4439826bf7b07c9990e7fb4af811aaab79a806cd31a",
+      "bytes": 36347,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/notice_manifest.py",
+      "sha256": "3349f831c47cc04d103154eb242e1b6aadfddb76eeb836fc5c7153abadab7e57",
+      "bytes": 3965,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/notice_scope.py",
+      "sha256": "53e2de64b1f2a64af4947ed4a8fc3d96886754e6b8e1257b6f6510fdc16e4cab",
+      "bytes": 6875,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/overrides.py",
+      "sha256": "9ab4ba7bf3bdfa8df6098d9ee9d063b6f7c5ba2767f48e56d7a1e7b3fd67e070",
+      "bytes": 2287,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/patches.txt",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/pilot_scope.py",
+      "sha256": "d83aaf42171ae82a41244f596897b3f18a90f7488cd2bfc0779ad7d53020500b",
+      "bytes": 6358,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/provisioning.py",
+      "sha256": "7f820079eeb8e0108e01cea8894c7fa9ddea965f8afc4d721588c53929f08212",
+      "bytes": 51222,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/public/js/SOCKET_IO_LICENSE.txt",
+      "sha256": "62e2032a1e1458b1d92a62f5fc51be48e08b95062295c91a9f3bd3686809d37e",
+      "bytes": 1082,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/public/js/browser_auth.js",
+      "sha256": "724913fd70fefff1d4e0d820f1281a014b62216063501026cddda90ee42ca6e8",
+      "bytes": 20125,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/public/js/library_panel.css",
+      "sha256": "0dab40601434d57d4301f863e1160e92bb32cf91d4a035d2d196c3cc34af2ee7",
+      "bytes": 769,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/public/js/library_panel.js",
+      "sha256": "f51a7aea2e8d84619952d8453e34500fd9c7942706a506593bdfbc8663c9555a",
+      "bytes": 11145,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/public/js/socket_client.js",
+      "sha256": "53d171a2fa6afba55cb6e476477a06b91d46cb4479c7434dc19df20d9476920e",
+      "bytes": 50057,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/raven_chat_bridge/__init__.py",
+      "sha256": "3c1b08d4c1d252e2924f5ba57008358877d7458de2f3b022c6b949b57f8a5bed",
+      "bytes": 369,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/raven_message_guard.py",
+      "sha256": "e68ba0a61a1fab206e8db501684f5df6ffe78408dbe647a1951d6d19c9c815bb",
+      "bytes": 6680,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/service_auth.py",
+      "sha256": "a5895d724d1bbbe0ad11f5273462a9977d022cafa470452d9028bfe719e2b850",
+      "bytes": 16887,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/stream_adapter.py",
+      "sha256": "4e106831a37689a2a919706ff416891319a96602f2f3aaa47ce080aba6f5cabb",
+      "bytes": 15343,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/stream_relay.py",
+      "sha256": "8739492643badf0b2edb87272f59369925b032d1cf4737a636a88da1a743a2f0",
+      "bytes": 34224,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/timing.py",
+      "sha256": "588d755f744494700c9e9288f2554e294f39a6ca2a31800dabaff697c95da11b",
+      "bytes": 2971,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/transport_tls.py",
+      "sha256": "beaff9f69516caa8131fe89892793b21cccdfabd8bf85487a801c754f690f4f7",
+      "bytes": 958,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/ui_actions.py",
+      "sha256": "248d8b34853c6d8112446a93758e4576f339a6c028c4674812981993b026975e",
+      "bytes": 5333,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/wsgi_s2s_guard.py",
+      "sha256": "257f0622640eed687c229455f46630108e35ccdfae2e5f596c710eefd458a186",
+      "bytes": 5889,
+      "mode": "0o644"
+    },
+    {
+      "path": "setup.py",
+      "sha256": "ff40a1815f141610e6985fa75458ce3875c81e89552c8ba1eb785b437ac57f9a",
+      "bytes": 728,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/conftest.py",
+      "sha256": "750be5bc16218de4a1fa993406cbc1d619bc5d5a7d855b130c4f6ed626d2bd73",
+      "bytes": 641,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/LICENSE.frappe.txt",
+      "sha256": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
+      "bytes": 1118,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/LICENSE.raven.txt",
+      "sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
+      "bytes": 34522,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/ATTRIBUTION.ar.md",
+      "sha256": "8fa3ce99c29667e45243d282edb67f34ae551e6a236169f5ecd3ab9324dbf3dc",
+      "bytes": 1581,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/LICENSE.frappe.txt",
+      "sha256": "bc6001a54ffcc4ab520424d7dbb85b293578efcdcb7d8f8055e00dddf942e5d7",
+      "bytes": 1118,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/LICENSE.raven.txt",
+      "sha256": "4df3c306dddaaf4baffdff5ca820cc679ac8cd6dc263c6a74517783e42fa7a3b",
+      "bytes": 34522,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/LICENSE.rq.txt",
+      "sha256": "8460b8ac592189fa38543b09ca6e86e4a996387af8cdf7951b7485ff0328ceae",
+      "bytes": 1502,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/PROVENANCE.json",
+      "sha256": "b99753d8ed96f090d67b92385e5598c8a3d964e82861f54adc0bc189abd92fec",
+      "bytes": 4110,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/frappe_client.py",
+      "sha256": "642a8b465d1fde2ccb5b4483a73965ffbeba7439619060732ff413fc7ab00a80",
+      "bytes": 16441,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/frappe_rename_doc.py",
+      "sha256": "f42fbc4d26c5acf018dc1edadd296899d42fb7d3f134f28787e63af3913a312b",
+      "bytes": 23153,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/raven_message_reaction.py",
+      "sha256": "2a746eefb60101a449bc30c0a6fffcd1b18944ba9ee3b0bffd272f72d3bc99e5",
+      "bytes": 1995,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/raven_reactions.py",
+      "sha256": "6c6966d1483ad043b33b79ed72537b1a3577900709d5a7473ee6d9049fd0773d",
+      "bytes": 5127,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/rq/timeouts.py",
+      "sha256": "aa606dd3c0bc5e991ec1681b354a0bce2d1c7cbc22e3fa34629be022aa1d29e4",
+      "bytes": 4331,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/native_feedback_sources/rq/worker.py",
+      "sha256": "55d79437f45f8e78934f5842877919c02189027a8490ef0357a111d8b67c8fe6",
+      "bytes": 76256,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_permissions.manifest.json",
+      "sha256": "6db0c588a98ca171f5320352b9f5a3bd4082f82b55aa2e24679e2afa7ff6783b",
+      "bytes": 720,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_permissions.py.fixture",
+      "sha256": "f2bc44754ac54dbf55cc13f0e7fd8ad820263cbd90474979d56b8e502477c5ce",
+      "bytes": 8028,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_response_handle.py.fixture",
+      "sha256": "06af9ab583a392363980f5445b2a30ac5aa55d0d355a61135dde833e42952619",
+      "bytes": 505,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_response_handle.py.manifest.json",
+      "sha256": "7b6e2433908c18f04097ca91723357a8cffb2e6ac43f29a2b91c003a5c51b24e",
+      "bytes": 547,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_send_batch.manifest.json",
+      "sha256": "e76ed7e129ca9f6f588ea54ccb40b4677f0978254320c5203666c4c60a24c580",
+      "bytes": 738,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_send_batch.py.fixture",
+      "sha256": "b7b63cc8259f1574ce6766b73994fdea3ca4fdc10c1c12e56caec9bc38c212aa",
+      "bytes": 7217,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_visibility.manifest.json",
+      "sha256": "8abd472c88a49d7f850857fcd24a4545d133fedc294fbc43b45705eba5a506db",
+      "bytes": 816,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/fixtures/pinned_visibility.py.fixture",
+      "sha256": "b3dd997aea274d46bc2be3e2c333c12b106b54630f6349254a524f99edee5071",
+      "bytes": 3723,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/response_double.py",
+      "sha256": "f826e74b526a8840a91cf92a9ecf080c72e7bbb765f4830869d8181ec5dc6ea0",
+      "bytes": 271,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_auth.cjs",
+      "sha256": "5912475c178b079f0c3f463577c8a8577500384bd505c004c061e5a6b9b484c1",
+      "bytes": 9526,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_auth.py",
+      "sha256": "c074ac48b0da5d6183fd065d817784c79f3354cb31d91c407d0ef9475e4dfdd8",
+      "bytes": 8171,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_auto_login.cjs",
+      "sha256": "96daad8c25604bb035d5adf86a52279f009c0cb2bbe390deb2d169eb2bb682fe",
+      "bytes": 3705,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_auto_login.py",
+      "sha256": "6088dcc02168297f8f8d7047d96f74c9e7db444f022891af29f2589e83028e0d",
+      "bytes": 668,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_handoff.cjs",
+      "sha256": "5689265451afb81774e46f02dc91a11d83dc73513de213594309ed5c2a8d48fe",
+      "bytes": 2519,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_handoff.py",
+      "sha256": "cd2ea284f66a5685ecec470277b3ab37d7d53916acbd86087553566eb766a5c4",
+      "bytes": 9496,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_handoff_bootstrap.cjs",
+      "sha256": "0c81fc59c28e164020c548a694bc8a72a5b87eabcbdfe07d6e01d001cd2d8f07",
+      "bytes": 3079,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_handoff_bootstrap.py",
+      "sha256": "b8075c3e9fde3c557ce24670027ac1bfe19e99eb544c6801f3e174cbc1bad28b",
+      "bytes": 227,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_handoff_node.py",
+      "sha256": "4cae36cc7dcc114a2b8a6697bcfaa7ec237f6ae0f875794e906d5f607591022c",
+      "bytes": 247,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_library.py",
+      "sha256": "16a274d450cc66244394bfd5f16819697bcb7e0598bee3d846e0966a45d4bf85",
+      "bytes": 6265,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_lifecycle_schema.py",
+      "sha256": "90c35b4826ea6d5d3fae84f14406ae53bdfeaf915cf5565075e66c68b4db964d",
+      "bytes": 5499,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_preference_capture.py",
+      "sha256": "d0481c5aabbf38ef8865b921886da45301806f0892eafb722250d6a49456a285",
+      "bytes": 2599,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_route_probe.cjs",
+      "sha256": "e904048d7187d40a9c7c250afc9960112fd59b59615c216464a0495901282520",
+      "bytes": 3096,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_browser_route_probe.py",
+      "sha256": "2b013d6384488fe5c72474e6a2dcdf4b6af727759daf880d9f937df04bc42df8",
+      "bytes": 214,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_distribution_manifest.py",
+      "sha256": "cc8a88f4bddd7804b9badec50761a865b5ff0e6eb620daa0815ce06c1911c84e",
+      "bytes": 1603,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_hooks.py",
+      "sha256": "1ea7815de7d54c33b1bfa33aa2ed32c8ae77ce7776c29ae8951d30fcaf04397f",
+      "bytes": 3948,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_library_panel.cjs",
+      "sha256": "b1f79561fe55c7748a44da5fea204cf675a4d2a35ad0751f0b1196628ad9395e",
+      "bytes": 5834,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_library_panel.py",
+      "sha256": "bcbe4da7f1016854fa32e983cc324e63ceb402499c8e1f9d216abd4b76d581bb",
+      "bytes": 243,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_lms_access_policy.py",
+      "sha256": "740e332f59f95917d863fc8e2071448acd591bb889fe15a65585ea315b951050",
+      "bytes": 17109,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_lms_sync_notify.py",
+      "sha256": "4e18ce92ddceec9ffeef2c559e52ddf08e7243008c20a7139b7f4a535bd539ba",
+      "bytes": 26491,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_managed_visibility.py",
+      "sha256": "6513f12d700bd8aba9247c8d48ec4291d8cb6c0f122980dbfa773c55afb9e48c",
+      "bytes": 13701,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_module_boundaries.py",
+      "sha256": "5d655cbe1ade1133daa68fe474d5fc1ed819d2b23a016a6aa175a7e71583e4af",
+      "bytes": 5714,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_native_feedback.py",
+      "sha256": "d4c88f58fbb343f0ac727c652743bea1b0a1961b5884d275e59699df434e0e36",
+      "bytes": 21374,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_native_pdf_response.py",
+      "sha256": "c8b0b9fbcc2b12559e0de293cbf3f07531e2621d995970c7682d0b76f1ba7747",
+      "bytes": 1272,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_pilot_scope.py",
+      "sha256": "f2af3d8c86bcdfa54bb4bb32ffbd1e8ad07ecf7dbad6721d4ce10efb49f60f05",
+      "bytes": 21930,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_production_context_contract.py",
+      "sha256": "4c16b217e633fa4a4faecf8ab5e81446cffd8ea2b9e054766bdfb3f523717eb3",
+      "bytes": 7869,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_production_selection_notice.py",
+      "sha256": "cd5f6f19e28387b527b818b41a35f654a482151c2846eed94b259fd0625c3331",
+      "bytes": 2943,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_scoped_notices.py",
+      "sha256": "c420873b6e173ebc15b3dfadaddb988dafd0fe2d82a68419d9e8c208a00d100c",
+      "bytes": 11115,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_socket_vendor.py",
+      "sha256": "e150e7c31e582fc0d2c8eb970173b5aa54079f4d771d622d150fa59261951a48",
+      "bytes": 614,
+      "mode": "0o644"
+    },
+    {
+      "path": "tests/test_student_isolation.py",
+      "sha256": "6573b87a7d7011ae7059c572c6b19442e2d2fcff9ac03822436fe0c86cf87422",
+      "bytes": 16198,
+      "mode": "0o644"
+    },
+    {
+      "path": "vendor/raven_service_auth-0.1.1-py3-none-any.whl",
+      "sha256": "751ac4591b86cc883394c0ced96d7070d23fb82c2bf9a88308cfb941f801b64b",
+      "bytes": 12886,
+      "mode": "0o644"
+    },
+    {
+      "path": "vendor/raven_service_auth-0.1.2-py3-none-any.whl",
+      "sha256": "0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9",
+      "bytes": 12905,
+      "mode": "0o644"
+    }
+  ]
+}

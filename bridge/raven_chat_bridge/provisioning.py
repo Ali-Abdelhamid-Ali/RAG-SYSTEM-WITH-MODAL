@@ -278,7 +278,7 @@ def _require_student_bot_custom_field() -> None:
     existing = frappe.db.get_value(
         "Custom Field",
         {"dt": "Raven Bot", "fieldname": STUDENT_USER_FIELD},
-        ["fieldtype", "options", "unique"],
+        ["fieldtype", "options", "unique", "read_only"],
         as_dict=True,
     )
     if (
@@ -286,8 +286,13 @@ def _require_student_bot_custom_field() -> None:
         or existing.get("fieldtype") != "Link"
         or existing.get("options") != "User"
         or not existing.get("unique")
+        or not existing.get("read_only")
     ):
-        raise frappe.ValidationError("Raven Bot student_user field must be a unique User link")
+        raise frappe.ValidationError("Raven Bot student_user field must be a read-only unique User link")
+
+
+def _handoff_field_specs():
+    return tuple(dict(spec, options=spec.get('options', '')) for spec in _HANDOFF_FIELDS)
 
 
 def ensure_message_handoff_custom_fields() -> None:
@@ -298,7 +303,7 @@ def ensure_message_handoff_custom_fields() -> None:
     an interactive request.
     """
     global _handoff_schema_verified
-    for field_spec in _HANDOFF_FIELDS:
+    for field_spec in _handoff_field_specs():
         filters = {"dt": "Raven Message", "fieldname": field_spec["fieldname"]}
         existing = frappe.db.get_value(
             "Custom Field", filters, ["fieldtype", "options", "read_only", "hidden"], as_dict=True
@@ -327,7 +332,7 @@ def require_message_handoff_custom_fields() -> None:
     global _handoff_schema_verified
     if _handoff_schema_verified:
         return
-    for field_spec in _HANDOFF_FIELDS:
+    for field_spec in _handoff_field_specs():
         existing = frappe.db.get_value(
             "Custom Field",
             {"dt": "Raven Message", "fieldname": field_spec["fieldname"]},
@@ -408,7 +413,7 @@ def ensure_assistant() -> dict[str, str]:
     """Create/retrieve this session's bot and a native Raven direct-message path."""
 
     user = _authenticated_student_user()
-    if not frappe.conf.get("raven_chat_bridge_enabled"):
+    if not pilot_scope.config_bool(ENABLED_CONFIG):
         raise frappe.ValidationError("Raven student assistant is disabled")
     _require_student_bot_custom_field()
     _current_student_raven_user(user)
@@ -439,21 +444,26 @@ def _authenticated_student_user() -> str:
     if not isinstance(user, str) or not user or user in {"Guest", "Administrator"}:
         raise frappe.PermissionError("An authenticated student session is required")
     pilot_scope.require_identity(user, bootstrap=True)
+    require_student_eligibility(user)
+    return user
+
+
+def require_student_eligibility(user: str) -> None:
+    """Shared current eligibility; no identity/role grants or session mutation."""
+    if not isinstance(user, str) or not user or user in {"Guest", "Administrator"}:
+        raise frappe.PermissionError("An authenticated student is required")
     if not has_configured_student_role(user):
         raise frappe.PermissionError("Only students may provision this Raven bot")
     if frappe.db.get_value("User", user, "enabled") != 1:
         raise frappe.PermissionError("The current user is disabled")
     if not has_required_student_record(user):
         raise frappe.PermissionError("An Education Student record is required")
-    return user
+    _require_non_staff_student_account(user)
 
 
 def student_record_required() -> bool:
     """Only an explicit JSON false disables the production-safe default."""
-    value = frappe.conf.get(REQUIRE_STUDENT_RECORD_CONFIG, True)
-    if not isinstance(value, bool):
-        raise frappe.ValidationError("Student record policy must be a JSON boolean")
-    return value
+    return pilot_scope.config_bool(REQUIRE_STUDENT_RECORD_CONFIG, True)
 
 
 def has_required_student_record(user: str) -> bool:
@@ -834,14 +844,56 @@ _FEEDBACK_FIELDS=(
     {'fieldname':'rag_feedback_failure_code','label':'Managed feedback failure code','fieldtype':'Data'},
 )
 
+def _feedback_field_specs():
+    """One effective schema for creation, verification, and preflight."""
+    return tuple(dict(spec, dt='Raven Message', hidden=1, read_only=1, no_copy=1,
+                      options=spec.get('options', ''), default=spec.get('default', ''))
+                 for spec in _FEEDBACK_FIELDS)
+
+
 def ensure_native_feedback_custom_fields():
-    for spec in _FEEDBACK_FIELDS:
+    for spec in _feedback_field_specs():
         existing=frappe.db.get_value('Custom Field',{'dt':'Raven Message','fieldname':spec['fieldname']},['fieldtype','options','read_only','hidden','default','no_copy'],as_dict=True)
         if existing:
             if existing.get('fieldtype')!=spec['fieldtype']or(existing.get('options')or'')!=spec.get('options','')or not existing.get('read_only')or not existing.get('hidden')or not existing.get('no_copy')or str(existing.get('default')or'')!=spec.get('default',''):
                 raise frappe.ValidationError('managed native feedback field conflicts')
-        else:frappe.get_doc({'doctype':'Custom Field','dt':'Raven Message',**spec,'hidden':1,'read_only':1,'no_copy':1}).insert(ignore_permissions=True)
+        else:frappe.get_doc({'doctype':'Custom Field',**spec}).insert(ignore_permissions=True)
     frappe.db.add_index('Raven Message',['is_bot_message','rag_feedback_next_attempt_at','name'],'rag_native_feedback_due')
+
+
+def _preflight_owned_fields(*, selection: bool) -> None:
+    """Inspect all existing owned fields before issuing any lifecycle DDL."""
+    specs = [dict(spec, dt="Raven Message") for spec in _handoff_field_specs()]
+    specs.extend(_feedback_field_specs())
+    if selection:
+        specs.extend(_LIBRARY_SELECTION_FIELDS)
+    specs.append({"dt": "Raven Bot", "fieldname": STUDENT_USER_FIELD,
+                  "fieldtype": "Link", "options": "User", "unique": 1, "read_only": 1})
+    checks = ("fieldtype", "options", "read_only", "hidden", "no_copy", "default", "unique")
+    for spec in specs:
+        existing = frappe.db.get_value("Custom Field", {"dt": spec["dt"], "fieldname": spec["fieldname"]}, list(checks), as_dict=True)
+        column_present = frappe.db.has_column(spec["dt"], spec["fieldname"])
+        if not existing:
+            if frappe.get_meta(spec["dt"]).has_field(spec["fieldname"]) or column_present:
+                raise frappe.ValidationError("Bridge field conflicts with an existing native field or column")
+            continue
+        if not column_present:
+            raise frappe.ValidationError("Bridge custom field is missing its native database column")
+        for key in checks:
+            if key not in spec:
+                continue
+            actual, expected = existing.get(key), spec[key]
+            if key in {"read_only", "hidden", "no_copy", "unique"}:
+                matches = actual in (True, 1) if expected == 1 else actual in (False, 0, None)
+            elif key in {"options", "default"}:
+                matches = str(actual or "") == str(expected or "")
+            else:
+                matches = actual == expected
+            if not matches:
+                raise frappe.ValidationError("Bridge custom field conflicts with native schema")
+        if spec["dt"] == "Raven Bot" and spec["fieldname"] == STUDENT_USER_FIELD:
+            if not frappe.db.get_column_index("tabRaven Bot", STUDENT_USER_FIELD, unique=True):
+                raise frappe.ValidationError("Raven Bot student_user unique database index is missing")
 
 
 def provision_lifecycle_schema() -> None:
@@ -862,9 +914,13 @@ def provision_lifecycle_schema() -> None:
 
     global _handoff_schema_verified
     _handoff_schema_verified = False
+    # The recovery entry point must enforce the same guard as installation.
+    from .lms_compatibility import assert_native_compatibility
+    assert_native_compatibility()
     # Validate dispatch/auth configuration before any lifecycle mutation.
     browser_mode = browser_dispatch_enabled()
     patch_mode = patch_features_enabled()
+    _preflight_owned_fields(selection=browser_mode or patch_mode)
     ensure_student_bot_custom_field()
     ensure_message_handoff_custom_fields()
     ensure_native_feedback_custom_fields()
@@ -876,9 +932,18 @@ def provision_lifecycle_schema() -> None:
         remove_bridge_message_actions()
 
 
+def before_install() -> None:
+    """Refuse incompatible native dependencies before bridge installation."""
+    from .lms_compatibility import assert_native_compatibility
+    assert_native_compatibility(installing=True)
+    _preflight_owned_fields(selection=False)
+
+
 def after_install() -> None:
     """Installing our own app may fail loudly: nothing of the site depends on it."""
 
+    from .lms_compatibility import assert_native_compatibility
+    assert_native_compatibility(installing=True)
     provision_lifecycle_schema()
 
 
@@ -903,6 +968,8 @@ def after_migrate() -> None:
     """
 
     try:
+        from .lms_compatibility import assert_native_compatibility
+        assert_native_compatibility()
         provision_lifecycle_schema()
     except Exception as exc:  # noqa: BLE001 - must not fail the site's migrate
         _log_bridge_error("raven_chat_bridge: after_migrate provisioning failed; bridge disabled")

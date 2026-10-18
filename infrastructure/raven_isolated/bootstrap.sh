@@ -317,6 +317,9 @@ bridge_python_files=(
   raven_chat_bridge/library_actions.py
   raven_chat_bridge/library_fixture.py
   raven_chat_bridge/library_selection.py
+  raven_chat_bridge/lms_access.py
+  raven_chat_bridge/lms_compatibility.py
+  raven_chat_bridge/lms_placement.py
   raven_chat_bridge/lms_entry.py
   raven_chat_bridge/lms_fixture.py
   raven_chat_bridge/lms_read.py

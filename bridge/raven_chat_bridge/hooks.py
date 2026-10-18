@@ -9,6 +9,7 @@ app_license = "MIT"
 # error disables the bridge instead of failing the university's migrate);
 # ``before_uninstall`` removes the app's own actions, selection fields and
 # scheduled job and keeps the core student data columns (see provisioning).
+before_install = "raven_chat_bridge.provisioning.before_install"
 after_install = "raven_chat_bridge.provisioning.after_install"
 after_migrate = "raven_chat_bridge.provisioning.after_migrate"
 before_uninstall = "raven_chat_bridge.provisioning.before_uninstall"
@@ -53,6 +54,18 @@ doc_events = {
     # queues a job after commit and never raises, so it cannot fail the
     # university's save or delete; it is a no-op unless the bridge is enabled
     # and the LMS sync principal is configured (``lms_sync_notify``).
+    # Native reference inserts/saves/trash become parent update hints. Raw DB
+    # reorder/delete still require periodic reconciliation; no LMS override.
+    "Chapter Reference": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+    },
+    "Lesson Reference": {
+        "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+        "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+        "on_trash": "raven_chat_bridge.lms_sync_notify.enqueue_lms_reference_notice",
+    },
     "LMS Course": {
         "after_insert": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",
         "on_update": "raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice",

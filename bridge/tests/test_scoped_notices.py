@@ -38,6 +38,9 @@ def scoped(monkeypatch,tmp_path):
         queries.append((kind,kw))
         assert not {'body','content','instructor_content','instructor_notes'} & set(kw['fields'])
         if kind=='User':return []
+        if kind=='Lesson Reference':
+            lesson=docs.get(('Course Lesson',kw['filters']['lesson']))
+            return [{'parent':lesson.chapter,'lesson':lesson.name}] if lesson else []
         row=docs.get((kind,kw['filters']['name']))
         return [{field:getattr(row,field,None) for field in kw['fields']}] if row else []
     module.frappe.get_all=get_all

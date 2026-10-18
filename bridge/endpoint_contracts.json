@@ -1,7 +1,7 @@
 {
   "source_base_commit": "6e8f61bc9bd1565882440f55733bd476b682c007",
-  "source_delta": "production-fastapi-contract-20261016 local candidate; not published",
-  "endpoint_count": 51,
+  "source_delta": "LMS child-reference placement + lms-access-v1 strict handshake/fresh delivery authorization",
+  "endpoint_count": 52,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.api.native_browser_context",
@@ -10,7 +10,7 @@
       "output_contract": "schema_version1/owner_user_id/parent_channel/thread_channels فقط",
       "direct_return_keys": [],
       "source": "raven_chat_bridge/api.py",
-      "line": 6,
+      "line": 7,
       "input_signature": "*, owner_user_id: str",
       "http_methods": [
         "POST"
@@ -21,7 +21,7 @@
     {
       "endpoint": "raven_chat_bridge.events.answer_completion_for_reply",
       "source": "raven_chat_bridge/events.py",
-      "line": 705,
+      "line": 718,
       "input_signature": "channel_id: str, reply_message_id: str",
       "http_methods": [
         "POST"
@@ -39,7 +39,7 @@
     {
       "endpoint": "raven_chat_bridge.events.approve_memory_fact",
       "source": "raven_chat_bridge/events.py",
-      "line": 407,
+      "line": 420,
       "input_signature": "channel_id: str, source_message_id: str, fact: str | None=None, kind: str='preference'",
       "http_methods": [
         "POST"
@@ -54,7 +54,7 @@
     {
       "endpoint": "raven_chat_bridge.events.cancel_uncertain_handoff",
       "source": "raven_chat_bridge/events.py",
-      "line": 892,
+      "line": 904,
       "input_signature": "channel_id: str, question_message_id: str",
       "http_methods": [
         "POST"
@@ -69,8 +69,8 @@
     {
       "endpoint": "raven_chat_bridge.events.deliver_job_result",
       "source": "raven_chat_bridge/events.py",
-      "line": 250,
-      "input_signature": "*, job_id: str | None=None, owner_user_id: str | None=None, channel_id: str | None=None, question_message_id: str | None=None, source_revision: int=0, reply_message_id: str | None=None, reply: str | None=None, question_digest: str | None=None",
+      "line": 259,
+      "input_signature": "*, job_id: str | None=None, owner_user_id: str | None=None, channel_id: str | None=None, question_message_id: str | None=None, source_revision: int=0, reply_message_id: str | None=None, reply: str | None=None, question_digest: str | None=None, lms_access_contract: str | None=None, lms_source_lessons: list | None=None",
       "http_methods": [
         "POST"
       ],
@@ -88,7 +88,7 @@
     {
       "endpoint": "raven_chat_bridge.events.forget_memory_fact",
       "source": "raven_chat_bridge/events.py",
-      "line": 429,
+      "line": 442,
       "input_signature": "channel_id: str, fact_id: str",
       "http_methods": [
         "POST"
@@ -103,7 +103,7 @@
     {
       "endpoint": "raven_chat_bridge.events.get_assistant_panel",
       "source": "raven_chat_bridge/events.py",
-      "line": 761,
+      "line": 774,
       "input_signature": "channel_id: str",
       "http_methods": [
         "POST"
@@ -126,7 +126,7 @@
     {
       "endpoint": "raven_chat_bridge.events.get_chat_history",
       "source": "raven_chat_bridge/events.py",
-      "line": 307,
+      "line": 320,
       "input_signature": "channel_id: str, before: str | None=None, limit: int=30",
       "http_methods": [
         "POST"
@@ -141,7 +141,7 @@
     {
       "endpoint": "raven_chat_bridge.events.handoff_status",
       "source": "raven_chat_bridge/events.py",
-      "line": 439,
+      "line": 452,
       "input_signature": "channel_id: str, question_message_id: str",
       "http_methods": [
         "POST"
@@ -160,7 +160,7 @@
     {
       "endpoint": "raven_chat_bridge.events.library_citation_capability",
       "source": "raven_chat_bridge/events.py",
-      "line": 549,
+      "line": 562,
       "input_signature": "channel_id: str",
       "http_methods": [
         "POST"
@@ -177,7 +177,7 @@
     {
       "endpoint": "raven_chat_bridge.events.library_citations",
       "source": "raven_chat_bridge/events.py",
-      "line": 483,
+      "line": 496,
       "input_signature": "channel_id: str, question_message_id: str",
       "http_methods": [
         "POST"
@@ -194,7 +194,7 @@
     {
       "endpoint": "raven_chat_bridge.events.library_citations_for_reply",
       "source": "raven_chat_bridge/events.py",
-      "line": 565,
+      "line": 578,
       "input_signature": "channel_id: str, reply_message_id: str",
       "http_methods": [
         "POST"
@@ -212,7 +212,7 @@
     {
       "endpoint": "raven_chat_bridge.events.library_relevance_for_reply",
       "source": "raven_chat_bridge/events.py",
-      "line": 646,
+      "line": 659,
       "input_signature": "channel_id: str, reply_message_id: str",
       "http_methods": [
         "POST"
@@ -230,7 +230,7 @@
     {
       "endpoint": "raven_chat_bridge.events.record_chat_event",
       "source": "raven_chat_bridge/events.py",
-      "line": 389,
+      "line": 402,
       "input_signature": "channel_id: str, ui_session_id: str, event_id: str, event_type: str",
       "http_methods": [
         "POST"
@@ -245,7 +245,7 @@
     {
       "endpoint": "raven_chat_bridge.events.rename_chat",
       "source": "raven_chat_bridge/events.py",
-      "line": 330,
+      "line": 343,
       "input_signature": "channel_id: str, title: str",
       "http_methods": [
         "POST"
@@ -260,7 +260,7 @@
     {
       "endpoint": "raven_chat_bridge.events.set_message_feedback",
       "source": "raven_chat_bridge/events.py",
-      "line": 342,
+      "line": 355,
       "input_signature": "channel_id: str, message_id: str, feedback: str | None=None, reason_code: str | None=None, detail: str | None=None, suggested_answer: str | None=None",
       "http_methods": [
         "POST"
@@ -512,7 +512,7 @@
       "endpoint": "raven_chat_bridge.native_reader.library_identity",
       "source": "raven_chat_bridge/native_reader.py",
       "line": 214,
-      "input_signature": "*, owner_user_id: str",
+      "input_signature": "*, owner_user_id: str, lms_access_contract: str | None=None",
       "http_methods": [
         "POST"
       ],
@@ -522,12 +522,13 @@
         "course_source_ids",
         "enabled",
         "has_student_record",
+        "lms_access_contract",
         "lms_course_ids",
         "owner_user_id",
         "program",
         "roles"
       ],
-      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: course_source_ids، enabled، has_student_record، lms_course_ids، owner_user_id، program، roles",
+      "output_contract": "dict؛ مفاتيح إرجاع محتملة حسب الفرع: course_source_ids، enabled، has_student_record، lms_course_ids، owner_user_id، program، roles؛ كل response ناجح يحمل lms_access_contract=lms-access-v1 في pilot وnonpilot؛ request omission/version mismatch مرفوض",
       "authorization": "signed native-read: exact owner/channel؛ identity owner-only",
       "pilot": "discovery identity-only؛ bound يعود LMS course المحدد فقط"
     },
@@ -643,7 +644,7 @@
     {
       "endpoint": "raven_chat_bridge.provisioning.ensure_assistant",
       "source": "raven_chat_bridge/provisioning.py",
-      "line": 406,
+      "line": 407,
       "input_signature": "",
       "http_methods": [
         "POST"
@@ -741,7 +742,7 @@
       "pilot": "existing exact channel gate",
       "output_contract": "source-bound metadata/envelope only; no browser authority",
       "source": "raven_chat_bridge/api.py",
-      "line": 11,
+      "line": 12,
       "input_signature": "*, owner_user_id, channel_id, question_message_id, source_revision",
       "http_methods": [
         "POST"
@@ -769,7 +770,7 @@
       "pilot": "existing exact channel gate",
       "output_contract": "source-bound metadata/envelope only; no browser authority",
       "source": "raven_chat_bridge/api.py",
-      "line": 22,
+      "line": 21,
       "input_signature": "*, owner_user_id, channel_id, question_message_id, source_revision, job_id",
       "http_methods": [
         "POST"
@@ -783,7 +784,7 @@
       "pilot": "optional library feature disabled in pilot",
       "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
       "source": "raven_chat_bridge/api.py",
-      "line": 29,
+      "line": 27,
       "input_signature": "*, owner_user_id, channel_id, courses",
       "http_methods": [
         "POST"
@@ -797,7 +798,7 @@
       "pilot": "optional library feature disabled in pilot",
       "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
       "source": "raven_chat_bridge/api.py",
-      "line": 34,
+      "line": 31,
       "input_signature": "*, owner_user_id, channel_id, cursor=None",
       "http_methods": [
         "POST"
@@ -811,7 +812,7 @@
       "pilot": "optional library feature disabled in pilot",
       "output_contract": "bounded owned private attachment metadata/PDF or preference acknowledgement",
       "source": "raven_chat_bridge/api.py",
-      "line": 39,
+      "line": 35,
       "input_signature": "*, owner_user_id, channel_id, source_message_id",
       "http_methods": [
         "POST"
@@ -825,13 +826,34 @@
       "pilot": "optional library feature disabled in pilot",
       "output_contract": "current server-owned selection preference only",
       "source": "raven_chat_bridge/api.py",
-      "line": 45,
+      "line": 40,
       "input_signature": "*, owner_user_id, channel_id",
       "http_methods": [
         "POST"
       ],
       "allow_guest": true,
       "output_type": null
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_access.authorize_lms_lessons",
+      "source": "raven_chat_bridge/lms_access.py",
+      "direct_return_keys": [
+        "contract_version",
+        "owner_user_id",
+        "course",
+        "allowed_lessons",
+        "checked_at"
+      ],
+      "output_contract": "lms-access-v1; UTC checked_at; sorted unique subset; no lesson bodies",
+      "authorization": "signed native-read exact student owner-only; enrollment+fresh native get_lesson_gate; no principal impersonation",
+      "pilot": "bound exact pilot user/course; no bypass",
+      "line": 108,
+      "input_signature": "*, owner_user_id: str, course: str, lessons: list, contract_version: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": true,
+      "output_type": "dict"
     }
   ]
 }

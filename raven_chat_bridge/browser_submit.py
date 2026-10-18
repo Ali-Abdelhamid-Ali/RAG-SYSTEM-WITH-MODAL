@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/browser_submit.py
+../bridge/raven_chat_bridge/browser_submit.py

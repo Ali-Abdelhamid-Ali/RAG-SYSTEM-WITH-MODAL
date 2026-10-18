@@ -69,7 +69,7 @@ already covers the transport (decision, B1 review).
 
 from __future__ import annotations
 
-from . import pilot_scope
+from . import lms_placement, pilot_scope
 
 import hashlib
 import hmac
@@ -130,7 +130,7 @@ _SCAN_FIELDS = {
 _LESSON_CONTENT_FIELDS = ["name", "chapter", "course", "is_scorm_package", "modified", "content", "body"]
 _STUDENT_ATTACHMENT_FIELDS = ("content", "body")
 _FILE_FIELDS = [
-    "name", "file_name", "file_url", "is_folder", "modified",
+    "name", "file_name", "file_url", "is_folder", "is_private", "modified",
     "attached_to_doctype", "attached_to_name", "attached_to_field",
 ]
 # Education links an LMS course from its own ``Course`` through a Custom Field
@@ -391,18 +391,10 @@ class _Tree:
     def lesson_place(self, row) -> tuple[str, int, str] | None:
         """Return ``(chapter, idx, course)`` for a readable lesson, else ``None``."""
 
-        if _flag(row.get("is_scorm_package")):
-            return None
-        chapter = row.get("chapter")
-        if not isinstance(chapter, str) or self.chapter_order.get(chapter) is None:
-            return None
-        info = self.chapters[chapter]
-        if row.get("course") != info["course"]:
-            return None
-        orders = [idx for parent, idx in self.lesson_refs.get(row["name"], []) if parent == chapter]
-        if not orders:
-            return None
-        return chapter, min(orders), info["course"]
+        return lms_placement.lesson_place(
+            row, chapters=self.chapters, chapter_order=self.chapter_order,
+            references=self.lesson_refs,
+        )
 
     def _load_chapters(self, rows: list) -> None:
         fresh = [row for row in rows if row["name"] not in self.chapters]
@@ -423,12 +415,13 @@ class _Tree:
             references.setdefault(ref.get("chapter"), []).append((ref.get("parent"), _sort_order(ref.get("idx"))))
         for name in names:
             info = self.chapters[name]
-            orders = [
-                idx for parent, idx in references.get(name, [])
-                if info["course"] is not None and parent == info["course"]
-            ]
-            readable = bool(orders) and not info["scorm"] and self.courses.get(info["course"]) is True
-            self.chapter_order[name] = min(orders) if readable else None
+            refs = references.get(name, [])
+            readable = (
+                len(refs) == 1 and info["course"] is not None
+                and refs[0][0] == info["course"] and not info["scorm"]
+                and self.courses.get(info["course"]) is True
+            )
+            self.chapter_order[name] = refs[0][1] if readable else None
 
     def _load_courses(self, names) -> None:
         missing = sorted({name for name in names if name not in self.courses})
@@ -436,18 +429,6 @@ class _Tree:
         self.courses.update(_course_states(missing))
 
     def _load_lessons(self, rows: list) -> None:
-        chapters = sorted({row.get("chapter") for row in rows if isinstance(row.get("chapter"), str) and row.get("chapter")})
-        missing = [name for name in chapters if name not in self.chapters]
-        if missing:
-            chapter_rows = _get_all_in(
-                "Course Chapter", "name", missing, fields=["name", "course", "is_scorm_package"]
-            )
-            found = {row.get("name") for row in chapter_rows}
-            self._load_chapters([row for row in chapter_rows if isinstance(row.get("name"), str)])
-            for name in missing:
-                if name not in found:
-                    self.chapters[name] = None
-                    self.chapter_order[name] = None
         names = [row["name"] for row in rows if row["name"] not in self.lesson_refs]
         for name in names:
             self.lesson_refs[name] = []
@@ -459,6 +440,19 @@ class _Tree:
             lesson = ref.get("lesson")
             if lesson in self.lesson_refs:
                 self.lesson_refs[lesson].append((ref.get("parent"), _sort_order(ref.get("idx"))))
+        chapters = sorted({parent for refs in self.lesson_refs.values() for parent, _idx in refs if isinstance(parent, str) and parent})
+        missing = [name for name in chapters if name not in self.chapters]
+        if missing:
+            chapter_rows = _get_all_in(
+                "Course Chapter", "name", missing, fields=["name", "course", "is_scorm_package"]
+            )
+            found = {row.get("name") for row in chapter_rows}
+            self._load_chapters([row for row in chapter_rows if isinstance(row.get("name"), str)])
+            for name in missing:
+                if name not in found:
+                    self.chapters[name] = None
+                    self.chapter_order[name] = None
+
 
 
 def _course_states(names: list[str]) -> dict[str, bool]:
@@ -872,6 +866,15 @@ def _linked_files(row) -> list[dict]:
     return list(by_url.values())
 
 
+def _is_private_raven_file(file_row: dict) -> bool:
+    # A body link cannot republish a chat upload. A separately attached LMS
+    # File record is evaluated on its own academic origin, even if Frappe
+    # deduplicated its bytes/URL with a chat upload.
+    return (file_row.get("attached_to_doctype") == "Raven Message"
+            and (file_row.get("is_private") in (1, True)
+                 or str(file_row.get("file_url", "")).startswith("/private/files/")))
+
+
 def _is_instructor_file(file_row: dict) -> bool:
     """The LMS's own fail-closed rule for a ``File`` attached to a lesson.
 
@@ -881,6 +884,8 @@ def _is_instructor_file(file_row: dict) -> bool:
     too, exactly as the direct path admits only ``content`` and ``body``.
     """
 
+    if _is_private_raven_file(file_row):
+        return True
     if file_row.get("attached_to_doctype") != "Course Lesson":
         return False
     field = file_row.get("attached_to_field")
@@ -925,6 +930,8 @@ def _file_urls(text) -> set[str]:
 
 def _attachment(file_row: dict) -> tuple[dict, str] | None:
     url = file_row.get("file_url")
+    if _is_private_raven_file(file_row):
+        return None
     if _flag(file_row.get("is_folder")) or not isinstance(url, str) or not _is_local_file_url(url):
         return None
     name = file_row.get("name")

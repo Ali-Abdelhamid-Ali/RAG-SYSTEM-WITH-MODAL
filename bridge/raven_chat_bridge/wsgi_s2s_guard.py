@@ -34,6 +34,8 @@ S2S_METHODS = frozenset(
         "raven_chat_bridge.native_reader.native_history_page",
         # M13: the signed LMS reads.  Their bodies are a few hundred bytes;
         # ``lms_file``'s bound is on its request, not on its binary answer.
+        "raven_chat_bridge.lms_access.authorize_lms_lessons",
+        "raven_chat_bridge.native_reader.library_identity",
         "raven_chat_bridge.lms_read.lms_catalog",
         "raven_chat_bridge.lms_read.lms_lesson_content",
         "raven_chat_bridge.lms_read.lms_file",

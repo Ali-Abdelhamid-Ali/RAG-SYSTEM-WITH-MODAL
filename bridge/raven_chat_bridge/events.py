@@ -266,6 +266,8 @@ def deliver_job_result(
     reply_message_id: str | None = None,
     reply: str | None = None,
     question_digest: str | None = None,
+    lms_access_contract: str | None = None,
+    lms_source_lessons: list | None = None,
 ) -> dict[str, str]:
     """Accept an API-only result callback and insert its Raven reply once."""
     _required_callback_text(job_id, "job_id")
@@ -298,6 +300,8 @@ def deliver_job_result(
         bot = _authorized_request(channel_id, owner_user_id, question_message_id, question)
         if bot is None:
             _raise_callback_status(403, "forbidden")
+        from .lms_access import require_delivery_access
+        require_delivery_access(owner_user_id, lms_access_contract, lms_source_lessons)
         raven_reply_message_id = _send_once_as_student_bot(
             channel_id=channel_id,
             bot=bot,
@@ -1226,7 +1230,12 @@ def _canonical_bridge_reply_text(raw) -> str | None:
 
 
 def _feature_enabled() -> bool:
-    return bool(frappe.conf.get("raven_chat_bridge_enabled"))
+    # A malformed switch disables native hooks; installation/preflight reports
+    # the configuration error without breaking the university's message save.
+    try:
+        return pilot_scope.config_bool("raven_chat_bridge_enabled")
+    except frappe.ValidationError:
+        return False
 
 
 def _queue_name() -> str:

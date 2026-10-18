@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/lms_sync_notify.py
+../bridge/raven_chat_bridge/lms_sync_notify.py

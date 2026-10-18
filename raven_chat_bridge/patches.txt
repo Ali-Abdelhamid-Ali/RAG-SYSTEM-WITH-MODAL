@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/patches.txt
+../bridge/raven_chat_bridge/patches.txt

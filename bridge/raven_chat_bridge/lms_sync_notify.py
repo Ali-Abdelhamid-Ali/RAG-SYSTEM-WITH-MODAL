@@ -137,6 +137,30 @@ def enqueue_lms_file_notice(doc, method=None) -> None:
     _hook(doc, method, file=True)
 
 
+def enqueue_lms_reference_notice(doc, method=None) -> None:
+    """Translate a real child document event to an existing parent-update notice."""
+    try:
+        if method not in _EVENTS or not lms_sync_notify_enabled() or _bulk_operation():
+            return
+        kinds = {"Chapter Reference": ("LMS Course", "chapters"), "Lesson Reference": ("Course Chapter", "lessons")}
+        expected = kinds.get(_field(doc, "doctype"))
+        if expected is None or _field(doc, "parenttype") != expected[0] or _field(doc, "parentfield") != expected[1]:
+            return
+        parent = _field(doc, "parent")
+        if not _is_name(parent):
+            return
+        fields = ["name"] if expected[0] == "LMS Course" else ["name", "course", "is_scorm_package"]
+        rows = frappe.get_all(expected[0], filters={"name": parent}, fields=fields, limit=2)
+        if len(rows) != 1 or rows[0].get("name") != parent:
+            return
+        metadata = dict(rows[0], doctype=expected[0], modified=None)
+        # Child raw index changes do not advance parent.modified. A fresh hint
+        # stamp avoids deduplicating distinct commits under the old parent stamp.
+        _hook(metadata, "on_update", file=False)
+    except Exception:
+        _record(doctype=None, event="update", outcome="not_queued")
+
+
 def _hook(doc, method, *, file: bool) -> None:
     doctype = None
     event = None
@@ -259,7 +283,7 @@ def lms_sync_notify_enabled() -> bool:
     try:
         if pilot_scope.enabled():
             notice_scope.snapshot()
-        if frappe.conf.get("raven_chat_bridge_enabled") is not True:
+        if not pilot_scope.config_bool("raven_chat_bridge_enabled"):
             return False
         if not _is_principal(frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)):
             return False

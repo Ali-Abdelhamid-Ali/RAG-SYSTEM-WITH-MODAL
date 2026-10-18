@@ -68,7 +68,7 @@ services:
       # reviewed pin it declares.
       - ../../.cache/raven-source:/workspace/raven-source:ro
       - ./bootstrap.sh:/workspace/bootstrap.sh:ro
-      - ../frappe_raven_chat_bridge:/workspace/raven-chat-bridge:ro
+      - ../../bridge:/workspace/raven-chat-bridge:ro
       - ../../scr/shared:/workspace/raven-service-auth:ro
       - ./.api.runtime.env:/workspace/api.runtime.env:ro
       - ../raven_frontend/apply_raven_bridge_patch.sh:/workspace/apply_raven_bridge_patch.sh:ro

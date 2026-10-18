@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/api.py
+../bridge/raven_chat_bridge/api.py

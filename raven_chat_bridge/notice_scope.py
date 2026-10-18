@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/notice_scope.py
+../bridge/raven_chat_bridge/notice_scope.py

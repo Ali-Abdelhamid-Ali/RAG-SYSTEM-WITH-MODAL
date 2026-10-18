@@ -1,1 +1,1 @@
-../infrastructure/frappe_raven_chat_bridge/raven_chat_bridge/native_feedback.py
+../bridge/raven_chat_bridge/native_feedback.py

@@ -8,6 +8,11 @@ def lifecycle(monkeypatch):
  f=types.ModuleType('frappe');f.conf={};f.ValidationError=ValueError;f.whitelist=lambda **kw:lambda fn:fn
  monkeypatch.setitem(sys.modules,'frappe',f)
  module=importlib.import_module('raven_chat_bridge.provisioning');calls=[]
+ # This fixture tests mode selection only, with no native apps/DB installed.
+ # Actual guard and read-only schema preflight have independent negative tests.
+ compatibility=importlib.import_module('raven_chat_bridge.lms_compatibility')
+ monkeypatch.setattr(compatibility,'assert_native_compatibility',lambda **kw:None)
+ monkeypatch.setattr(module,'_preflight_owned_fields',lambda **kw:None)
  monkeypatch.setattr(module,'_test_actual_selection',module.ensure_library_selection_custom_fields,raising=False)
  monkeypatch.setattr(module,'_test_actual_feedback',module.ensure_native_feedback_custom_fields,raising=False)
  for name in ('ensure_student_bot_custom_field','ensure_message_handoff_custom_fields','ensure_native_feedback_custom_fields','ensure_library_selection_custom_fields','ensure_bridge_message_actions','remove_bridge_message_actions'):

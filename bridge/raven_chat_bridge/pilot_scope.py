@@ -39,16 +39,24 @@ def _snapshot(current):
     return immutable
 
 
+def config_bool(key, default=False):
+    """Accept JSON booleans and persisted Frappe 0/1, never truthy strings."""
+    value = frappe.conf.get(key, default)
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    raise frappe.ValidationError("Bridge boolean configuration is invalid")
+
+
 def enabled() -> bool:
     conf = getattr(frappe, "conf", {})
     if _PREFIX + "enabled" not in conf and any(str(key).startswith(_PREFIX) for key in conf):
         _deny()
-    value = conf.get(_PREFIX + "enabled", False)
-    if value is False:
-        return False
-    if value is not True:
+    try:
+        return config_bool(_PREFIX + "enabled")
+    except frappe.ValidationError:
         _deny()
-    return True
 
 
 def _deny():
@@ -92,9 +100,7 @@ def scope(*, discovery=False):
     roles = frappe.get_all("Has Role", filters={"parent": user, "parenttype": "User"}, fields=["parent", "role"], limit=101)
     if len(roles) > 100 or not any(row.get("parent") == user and row.get("role") in configured_roles for row in roles):
         _deny()
-    require_student = frappe.conf.get("raven_chat_bridge_require_student_record", True)
-    if not isinstance(require_student, bool):
-        _deny()
+    require_student = config_bool("raven_chat_bridge_require_student_record", True)
     if require_student and not frappe.db.exists("Student", {"user": user}):
         _deny()
     if phase == "discovery":

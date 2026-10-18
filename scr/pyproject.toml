@@ -8,7 +8,7 @@
 # this file changes nothing about how anything is installed today.
 #
 # The root `pyproject.toml` packages only the Frappe bridge
-# (`infrastructure/frappe_raven_chat_bridge`) and `scr/shared/pyproject.toml`
+# (`bridge`) and `scr/shared/pyproject.toml`
 # packages only `raven-service-auth`. Neither described `scr/` at all, so the
 # single-interpreter target had no home here. This file is that home.
 

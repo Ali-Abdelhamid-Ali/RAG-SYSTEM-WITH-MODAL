@@ -424,7 +424,7 @@ def test_a_doctype_or_method_it_does_not_own_queues_nothing(monkeypatch, tmp_pat
     [
         {"raven_chat_bridge_enabled": False},
         {"raven_chat_bridge_enabled": "true"},  # a truthy stand-in is not an opt-in
-        {"raven_chat_bridge_enabled": 1},
+        {"raven_chat_bridge_enabled": 0},
         {"raven_chat_bridge_lms_sync_principal": None},
         {"raven_chat_bridge_lms_sync_principal": "student@example.invalid"},
         {"raven_chat_bridge_lms_sync_principal": _PRINCIPAL + "\n"},
@@ -624,3 +624,11 @@ def test_file_updates_on_peer_doctor_or_other_nonlesson_documents_do_nothing(mon
         module.enqueue_lms_file_notice(_doc("File", attached_to_doctype=parent, is_private=1), "on_update")
     module.frappe.db.commit()
     assert queued == []
+
+
+def test_persisted_enabled_one_has_same_notice_activation_as_true(monkeypatch, tmp_path):
+    module = _module(monkeypatch, tmp_path, raven_chat_bridge_enabled=1)
+    queued = _queue(module)
+    module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
+    module.frappe.db.commit()
+    assert len(queued) == 1

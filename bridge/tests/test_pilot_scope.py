@@ -201,10 +201,11 @@ def _discovery_identity(pilot, monkeypatch):
 
 def test_discovery_returns_only_exact_live_enrollment_ids_without_course_or_program(pilot, monkeypatch):
     reader, _ = _discovery_identity(pilot, monkeypatch)
-    result = reader.library_identity(owner_user_id=USER)
+    result = reader.library_identity(lms_access_contract="lms-access-v1", owner_user_id=USER)
     assert result["lms_course_ids"] == [COURSE]
     assert result["program"] is None and result["course_source_ids"] == []
-    assert set(result) == {"owner_user_id", "enabled", "has_student_record", "roles", "program", "course_source_ids", "lms_course_ids"}
+    assert set(result) == {"lms_access_contract", "owner_user_id", "enabled", "has_student_record", "roles", "program", "course_source_ids", "lms_course_ids"}
+    assert result["lms_access_contract"] == "lms-access-v1"
     scope, _, _, _ = pilot
     with pytest.raises(PermissionError): scope.require_identity(USER, bootstrap=True)
     with pytest.raises(PermissionError): scope.require_lms()
@@ -214,13 +215,13 @@ def test_discovery_returns_only_exact_live_enrollment_ids_without_course_or_prog
 def test_discovery_invalid_signature_reads_no_enrollment(pilot, monkeypatch):
     reader, events = _discovery_identity(pilot, monkeypatch)
     monkeypatch.setattr(events, "verify_frappe_request", lambda **kw: (_ for _ in ()).throw(events.BridgeServiceAuthError("bad")))
-    with pytest.raises(PermissionError): reader.library_identity(owner_user_id=USER)
+    with pytest.raises(PermissionError): reader.library_identity(lms_access_contract="lms-access-v1", owner_user_id=USER)
     assert pilot[2] == []
 
 
 def test_discovery_other_owner_reads_nothing(pilot, monkeypatch):
     reader, _ = _discovery_identity(pilot, monkeypatch)
-    with pytest.raises(PermissionError): reader.library_identity(owner_user_id="other@example.invalid")
+    with pytest.raises(PermissionError): reader.library_identity(lms_access_contract="lms-access-v1", owner_user_id="other@example.invalid")
     assert pilot[2] == []
 
 
@@ -229,7 +230,7 @@ def test_discovery_development_token_cannot_grant_access(pilot, monkeypatch):
     frappe = pilot[1]
     frappe.conf.update(raven_service_auth_mode="development", raven_chat_callback_token="x" * 32)
     frappe.request.headers = {"X-Raven-Callback-Token": "x" * 32}
-    with pytest.raises(PermissionError): reader.library_identity(owner_user_id=USER)
+    with pytest.raises(PermissionError): reader.library_identity(lms_access_contract="lms-access-v1", owner_user_id=USER)
     assert pilot[2] == []
 
 
@@ -238,7 +239,7 @@ def test_discovery_enrollment_overflow_denies(pilot, monkeypatch):
     frappe = pilot[1]
     original = frappe.get_all
     frappe.get_all = lambda doctype, **kw: [{"member": USER, "course": COURSE}] * (kw["limit"] + 1) if doctype == "LMS Enrollment" else original(doctype, **kw)
-    with pytest.raises(ValueError): reader.library_identity(owner_user_id=USER)
+    with pytest.raises(ValueError): reader.library_identity(lms_access_contract="lms-access-v1", owner_user_id=USER)
 
 
 def test_catalog_cursor_remains_course_filtered_and_exact(pilot):
@@ -411,3 +412,25 @@ def test_lesson_attachment_count_does_not_repeat_live_enrollment_queries(pilot, 
     assert len(result["attachments"]) == count
     assert sum(kind == "LMS Enrollment" for kind, _ in reads) == 1
     assert pilot[0]._REQUEST_SCOPE.get() is None
+
+
+@pytest.mark.parametrize("pilot_enabled", [True, False])
+def test_identity_actual_producer_handshake_is_required_and_echoed_in_both_paths(pilot, monkeypatch, pilot_enabled):
+    reader, _ = _discovery_identity(pilot, monkeypatch)
+    f = pilot[1]
+    if not pilot_enabled:
+        f.conf["raven_chat_bridge_pilot_enabled"] = False
+        # This nonpilot fixture has an LMS identity without Education records.
+        monkeypatch.setattr(reader, "_student_record", lambda owner: None)
+        original_get_all = f.get_all
+        # Nonpilot enrollment uses Frappe pluck='course', unlike pilot scope rows.
+        monkeypatch.setattr(f, "get_all", lambda kind, **kw: [COURSE]
+                            if kind == "LMS Enrollment" and kw.get("pluck") == "course"
+                            else original_get_all(kind, **kw))
+    with pytest.raises(PermissionError): reader.library_identity(owner_user_id=USER)
+    with pytest.raises(PermissionError): reader.library_identity(owner_user_id=USER, lms_access_contract="old-contract")
+    response = reader.library_identity(owner_user_id=USER, lms_access_contract="lms-access-v1")
+    assert "lms_access_contract" in response
+    assert response["lms_access_contract"] == "lms-access-v1"
+    assert response["owner_user_id"] == USER
+    assert response["lms_course_ids"] == [COURSE]

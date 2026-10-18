@@ -7,7 +7,7 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-PACKAGE = Path("infrastructure/frappe_raven_chat_bridge/raven_chat_bridge")
+PACKAGE = Path("bridge/raven_chat_bridge")
 
 
 def git(root, *args):
@@ -15,8 +15,7 @@ def git(root, *args):
 
 
 def tracked_children():
-    entries = git(ROOT, "ls-tree", "--name-only", "HEAD", str(PACKAGE) + "/").splitlines()
-    return {Path(name).relative_to(PACKAGE).parts[0] for name in entries}
+    return {p.name for p in (ROOT / PACKAGE).iterdir() if p.name != "__pycache__"}
 
 
 def test_root_view_is_complete_relative_single_source():

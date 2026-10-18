@@ -211,7 +211,7 @@ def native_history_page(
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @pilot_scope.request_boundary
-def library_identity(*, owner_user_id: str) -> dict:
+def library_identity(*, owner_user_id: str, lms_access_contract: str | None = None) -> dict:
     """Return the university's own answer about one identity, and nothing else.
 
     This is the whole of the identity boundary.  The assistant's tables moved
@@ -257,6 +257,8 @@ def library_identity(*, owner_user_id: str) -> dict:
         require_channel_claim=False,
         allow_pilot_discovery=True,
     )
+    from .lms_access import CONTRACT_VERSION as LMS_ACCESS_CONTRACT, require_access_contract
+    require_access_contract(lms_access_contract)
     owner = _identity(owner_user_id)
     if not _user_is_enabled(owner):
         raise frappe.PermissionError("Raven library identity is not authorized")
@@ -278,7 +280,7 @@ def library_identity(*, owner_user_id: str) -> dict:
     if pilot_scope.enabled():
         current = pilot_scope.scope(discovery=True)
         courses = enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES)[0] if current["phase"] == "discovery" else [current["course"]]
-        return {"owner_user_id": owner, "enabled": True, "has_student_record": student is not None, "roles": roles, "program": None, "course_source_ids": [], "lms_course_ids": courses}
+        return {"lms_access_contract": LMS_ACCESS_CONTRACT, "owner_user_id": owner, "enabled": True, "has_student_record": student is not None, "roles": roles, "program": None, "course_source_ids": [], "lms_course_ids": courses}
     enrollment = _submitted_enrollment(student) if student is not None else None
     program = None
     course_source_ids: list[str] = []
@@ -326,6 +328,7 @@ def library_identity(*, owner_user_id: str) -> dict:
                 "raven_library_identity_lms_course_ids_dropped count=%d", dropped_lms_courses
             )
     identity = {
+        "lms_access_contract": LMS_ACCESS_CONTRACT,
         # Echoed byte-for-byte.  The caller compares this against the identity
         # it asked about, which is now the only structural check left after
         # the foreign key was dropped.

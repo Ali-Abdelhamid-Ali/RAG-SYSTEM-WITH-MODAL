@@ -23,7 +23,10 @@
     "lms": [
       "lms_entry",
       "lms_read",
-      "lms_sync_notify"
+      "lms_sync_notify",
+      "lms_placement",
+      "lms_access",
+      "lms_compatibility"
     ],
     "library": [
       "library_selection",
@@ -69,7 +72,8 @@
       "timing",
       "transport_tls",
       "browser_handoff",
-      "browser_library"
+      "browser_library",
+      "lms_access"
     ],
     "hooks": [],
     "identity_retirement": [
@@ -104,7 +108,8 @@
     "lms_read": [
       "events",
       "pilot_scope",
-      "service_auth"
+      "service_auth",
+      "lms_placement"
     ],
     "lms_sync_notify": [
       "events",
@@ -118,7 +123,8 @@
       "events",
       "lms_read",
       "pilot_scope",
-      "service_auth"
+      "service_auth",
+      "lms_access"
     ],
     "overrides": [
       "events"
@@ -126,7 +132,8 @@
     "pilot_scope": [],
     "provisioning": [
       "pilot_scope",
-      "browser_handoff"
+      "browser_handoff",
+      "lms_compatibility"
     ],
     "service_auth": [],
     "stream_adapter": [
@@ -182,6 +189,17 @@
       "service_auth"
     ],
     "native_feedback": [
+      "events"
+    ],
+    "lms_placement": [],
+    "lms_compatibility": [
+      "pilot_scope"
+    ],
+    "lms_access": [
+      "pilot_scope",
+      "lms_read",
+      "provisioning",
+      "service_auth",
       "events"
     ]
   }

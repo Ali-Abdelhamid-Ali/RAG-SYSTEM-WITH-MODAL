@@ -21,7 +21,7 @@ _FIELDS = {
 def snapshot():
     if not pilot_scope.enabled():
         return None
-    if frappe.conf.get("raven_chat_bridge_enabled") is not True or frappe.conf.get(ENABLED, False) is not True:
+    if not pilot_scope.config_bool("raven_chat_bridge_enabled") or frappe.conf.get(ENABLED, False) is not True:
         raise PermissionError("notice_scope_disabled")
     site = frappe.conf.get("raven_chat_bridge_pilot_site")
     course = frappe.conf.get("raven_chat_bridge_pilot_course")
@@ -54,7 +54,8 @@ def _matches(doc, expected, current):
         if _field(doc, "course") != current["manifest"]["course"] or _field(doc, "is_scorm_package") not in (None, 0, False):
             raise PermissionError("notice_metadata_denied")
         if kind == "Course Lesson":
-            if _field(doc, "chapter") != expected["parent"]:
+            refs = frappe.get_all("Lesson Reference", filters={"lesson": name, "parenttype": "Course Chapter", "parentfield": "lessons"}, fields=["parent", "lesson"], limit=2)
+            if len(refs) != 1 or refs[0].get("lesson") != name or refs[0].get("parent") != expected["parent"]:
                 raise PermissionError("notice_metadata_denied")
         parent = current["targets"][(expected["parent_doctype"], expected["parent"])]
         _matches(_metadata(parent["doctype"], parent["name"]), parent, current)

@@ -33,11 +33,11 @@ app_name = "raven_chat_bridge"
 frappe-dependencies = { frappe = ">=16.34.0,<17" }
 
 [tool.setuptools]
-package-dir = { "" = "infrastructure/frappe_raven_chat_bridge" }
+package-dir = { "" = "bridge" }
 include-package-data = true
 
 [tool.setuptools.packages.find]
-where = ["infrastructure/frappe_raven_chat_bridge"]
+where = ["bridge"]
 include = ["raven_chat_bridge", "raven_chat_bridge.*"]
 
 [tool.setuptools.package-data]
