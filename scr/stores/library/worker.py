@@ -1,65 +1,43 @@
-"""A fenced, local worker for durable library index and cleanup jobs.
-
-The worker deliberately keeps database transactions short: claiming, recording
-the immutable extraction, proving Qdrant write, and completion are separate
-fenced transactions.  Model and Qdrant I/O never run while a database lock is
-held.  A stale fence cannot activate, delete, or complete a version.
-
-M13 T12: a worker handed an ``LmsSyncService`` also claims ``lms_sync`` jobs
-(one at a time, under the same lease and fence) and queues a full
-LMS reconciliation every ``RAVEN_LMS_SYNC_INTERVAL_SECONDS``, checking before
-claim even while index/cleanup work remains available.  The sync only
-stages versions and queues their ``index`` jobs; this same loop then indexes
-them exactly like an upload.  A worker without the service never claims an
-``lms_sync`` job.
+"""Retired callback-era indexing worker. run_once and indexing/cleanup/pull/trace paths refuse.
+Use TupleIndexPipeline and MediatedWriter; settings and pacing utilities remain import compatible.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+import json
 import os
 import sys
-from time import monotonic, sleep
-import json
-from uuid import UUID
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from random import uniform
 from threading import Event, Lock, Thread
-from time import sleep
+from time import monotonic, sleep
 from typing import Callable, Literal
+from uuid import UUID
 
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.exc import SQLAlchemyError
-from qdrant_client.http.exceptions import ApiException, ResponseHandlingException
 
 from scr.DB.config import DatabaseSettings
-from scr.stores.library.ingestion_construction import build_configured_library_ingestion_graph
+from scr.DB.database import create_session_factory
+from scr.observability import configure_observability_identity
 from scr.shared.env_flags import (
     library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
 )
-from scr.DB.database import create_session_factory
-from scr.model_cost_ledger import PaidCallRefused
-from scr.observability import SafeStageTimer, configure_observability_identity, start_observability_span
-from scr.stores.documents.extraction import DocumentExtractionRejected, DocumentExtractionUnavailable
 from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch, batch_priority_headers
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
-    BGEProviderResponseError,
-    BGEProviderUnavailable,
     ModalBGEEmbeddingProvider,
 )
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
-    HybridEmbeddingResponseError,
-    HybridEmbeddingUnavailable,
     ModalBGEHybridEmbeddingProvider,
 )
+from scr.stores.library.ingestion_construction import build_configured_library_ingestion_graph
 from scr.trace_export import (
     MAX_INGESTION_CHUNK_SPANS,
     NULL_INGESTION_TRACE_SINK,
     IngestionChunkFact,
     IngestionTraceRecord,
-    LmsSyncTraceRecord,
     StageTimingFact,
     ingestion_trace_sink_from_environment,
 )
@@ -71,19 +49,14 @@ from .contracts import (
     ClaimedIndexContext,
     ClaimedLibraryJob,
     LibraryConflict,
-    LibraryNotFound,
 )
 from .core import LibraryRepository
 from .hybrid_qdrant import (
-    HYBRID_INDEX_PROFILE,
-    HYBRID_STUDENT_COLLECTION,
-    HYBRID_UNIVERSITY_COLLECTION,
-    HybridQdrantError,
     LibraryHybridQdrantStore,
 )
-from .lms_sync import LmsSyncError, LmsSyncReport, LmsSyncService
+from .lms_sync import LmsSyncReport, LmsSyncService
 from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
-from .qdrant import LibraryQdrantError, LibraryQdrantStore, STUDENT_COLLECTION, UNIVERSITY_COLLECTION
+from .qdrant import LibraryQdrantStore
 from .storage import LibraryOriginalStore
 
 
@@ -474,34 +447,16 @@ class LibraryWorker:
         self._next_lms_sync_check: float | None = None
 
     def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
-        self._active_trace = None
-        if getattr(self._trace_sink, "enabled", False) is not True:
-            return
-        if job.kind in {"index", "reindex"} and isinstance(context, ClaimedIndexContext):
-            try:
-                self._active_trace = _IngestionTrace(job, context)
-            except Exception:
-                self._active_trace = None
+        del job, context  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _finish_ingestion_trace(self, *, outcome: str, failure_code: str | None = None) -> None:
-        """Hand the finished attempt to the sink: one ``put_nowait``, never a raise."""
-
-        trace, self._active_trace = self._active_trace, None
-        if trace is None:
-            return
-        try:
-            self._trace_sink.submit_ingestion(trace.record(outcome=outcome, failure_code=failure_code))
-        except Exception:
-            pass
+        del outcome, failure_code  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _trace_stage(self, name: str, started: datetime, ended: datetime | None = None) -> None:
-        trace = self._active_trace
-        if trace is None:
-            return
-        try:
-            trace.stage(name, started, ended or datetime.now(UTC))
-        except Exception:
-            pass
+        del name, started, ended  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _ensure_periodic_lms_sync_due(self) -> None:
         # A restricted worker, including an empty allowlist, must never queue
@@ -517,259 +472,23 @@ class LibraryWorker:
         ))
 
     def run_once(self) -> LibraryWorkerResult:
-        try:
-            self._ensure_periodic_lms_sync_due()
-            claimed = self._claim()
-        except Exception as error:
-            SafeStageTimer.begin("sql_transaction").fail(error)
-            return LibraryWorkerResult(job_id=None, outcome="failed")
-        if claimed is None:
-            if self._allowed_job_ids is not None:
-                return LibraryWorkerResult(job_id=None, outcome="idle")
-            try:
-                self._transaction(
-                    lambda repository: repository.reconcile_pending_resource_deletions(limit=8)
-                )
-            except Exception as error:
-                SafeStageTimer.begin("sql_transaction").fail(error)
-                return LibraryWorkerResult(job_id=None, outcome="failed")
-            return LibraryWorkerResult(job_id=None, outcome="idle")
-        job, context = claimed
-        self._begin_ingestion_trace(job, context)
-        with start_observability_span(
-            "library_worker",
-            traceparent=job.traceparent,
-            request_id=job.request_id,
-            job_id=str(job.id),
-        ) as span:
-            try:
-                if job.kind in {"index", "reindex"}:
-                    assert isinstance(context, ClaimedIndexContext)
-                    self._run_index(context, trace_id=span.trace_id)
-                elif job.kind == "cleanup":
-                    assert isinstance(context, ClaimedCleanupContext)
-                    self._run_cleanup(context, trace_id=span.trace_id)
-                elif job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:
-                    self._run_lms_sync(job)
-                else:  # Core rejects this too; preserve an explicit worker boundary.
-                    raise LibraryConflict("library job kind is unsupported")
-            except LmsSyncError as error:
-                # The bridge was unavailable (retried with backoff) or refused
-                # the catalogue (fixed code; the next periodic sync retries).
-                return self._failure_result(job, failure_code=error.code, retryable=error.retryable)
-            except DocumentExtractionUnavailable:
-                # Missing OCR/PPTX capability or an OCR command timeout is a
-                # deployment condition. Retrying is safe after that condition
-                # is repaired, and it is never misreported as a BGE outage.
-                return self._failure_result(job, failure_code="extraction_unavailable", retryable=True)
-            except DocumentExtractionRejected as error:
-                # Unsafe, malformed, unsupported, or empty documents are
-                # deterministic source failures and must not consume retries.
-                # ``extraction_needs_review`` (an LMS file with too little
-                # readable text, ق-K) is one of them: it waits for the LMS
-                # content to change.
-                if self._active_trace is not None and error.skipped_pages:
-                    try:
-                        self._active_trace.skipped(error.skipped_pages)
-                    except Exception:
-                        pass
-                return self._failure_result(job, failure_code=error.code, retryable=False)
-            except _CleanupUnavailable:
-                # Qdrant deletion, original unlink, or a following durable
-                # completion can be retried idempotently under the same
-                # fenced job. A stale fence remains a non-mutating outcome.
-                return self._failure_result(job, failure_code="cleanup_unavailable", retryable=True)
-            except (LibraryConflict, LibraryNotFound, ValueError, OSError):
-                # A stale lease must never be converted into a competing mutation.
-                # An LMS sync conflict (two imports racing on a new node) is
-                # retried: the sync re-reads everything and is idempotent.
-                return self._failure_result(
-                    job, failure_code="library_contract", retryable=job.kind == LMS_SYNC_JOB_KIND,
-                )
-            except (LibraryQdrantError, HybridQdrantError, ApiException, ResponseHandlingException):
-                return self._failure_result(job, failure_code="qdrant_unavailable", retryable=True)
-            except IngestionGatewayBackpressure:
-                # Every refusal was a gateway-owned ``not-dispatched`` one, so
-                # nothing reached the GPU for the batch that gave up.  Requeue
-                # under core's backoff rather than fail ingestion.
-                return self._failure_result(job, failure_code="gateway_backpressure", retryable=True)
-            except PaidCallRefused:
-                # The paid-model cost guard refuses *before* a request is
-                # built or sent, so this job has spent nothing.  That part is
-                # correct and must not be weakened.  What it is not is a defect
-                # in this document: an unconfigured, expired or exhausted spend
-                # envelope is a transient operational condition, so the job has
-                # to be retryable once budget is approved again.  Without this
-                # handler the refusal fell through to the catch-all below and
-                # was recorded as a non-retryable ``worker_failure``, which
-                # permanently failed ingestion that had cost nothing.
-                return self._failure_result(job, failure_code="paid_budget_unavailable", retryable=True)
-            except (BGEProviderUnavailable, BGEProviderResponseError, HybridEmbeddingUnavailable, HybridEmbeddingResponseError):
-                return self._failure_result(job, failure_code="embedding_unavailable", retryable=True)
-            except Exception:
-                # A programming or third-party client exception must not kill the
-                # supervisor and strand this fenced job in processing forever.
-                return self._failure_result(job, failure_code="worker_failure", retryable=False)
-        self._finish_ingestion_trace(outcome="completed")
-        self._finish_lms_sync_trace(job, outcome="completed")
-        return LibraryWorkerResult(job_id=str(job.id), outcome="completed", kind=job.kind)
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _run_lms_sync(self, job: ClaimedLibraryJob) -> None:
-        """Run one fenced LMS sync, then complete it under the same fence.
-
-        The sync only reads the LMS and stages versions in short transactions
-        of its own; the background heartbeat keeps the lease, and the service
-        checks it between lessons, so a sync whose fence was lost stops early
-        rather than racing a newer claim.
-        """
-
-        assert self._lms_sync is not None
-        self._lms_sync_started = datetime.now(UTC)
-        self._lms_sync_report = None
-        with _LeaseHeartbeat(self, job_id=job.id, lease_fence=job.lease_fence) as lease:
-            lease.renew_now()
-            self._lms_sync_report = self._lms_sync.run(job.lms_sync_targets, heartbeat=lease.assert_live)
-            lease.assert_live()
-            self._transaction(
-                lambda repository: repository.complete_job(job_id=job.id, lease_fence=job.lease_fence)
-            )
+        del job  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _finish_lms_sync_trace(self, job: ClaimedLibraryJob, *, outcome: str, failure_code: str | None = None) -> None:
-        """Hand one LMS sync attempt's counts to the trace sink.  Never raises."""
-
-        if job.kind != LMS_SYNC_JOB_KIND or self._lms_sync_started is None:
-            return
-        started, report = self._lms_sync_started, self._lms_sync_report
-        self._lms_sync_started, self._lms_sync_report = None, None
-        if getattr(self._trace_sink, "enabled", False) is not True:
-            return
-        try:
-            record = LmsSyncTraceRecord(
-                job_id=job.id, attempts=job.attempts, traceparent=job.traceparent,
-                started_at=started, completed_at=datetime.now(UTC), outcome=outcome, failure_code=failure_code,
-                **({} if report is None else {
-                    "full": report.full, "catalogue_courses": report.catalogue_courses,
-                    "catalogue_chapters": report.catalogue_chapters, "catalogue_lessons": report.catalogue_lessons,
-                    "lessons_read": report.lessons_read, "staged": report.staged, "unchanged": report.unchanged,
-                    "reindexed": report.reindexed, "withdrawn": report.withdrawn, "failed": report.failed,
-                    "failure_codes": report.failure_codes,
-                }),
-            )
-            self._trace_sink.submit_lms_sync(record)
-        except Exception:
-            pass
+        del job, outcome, failure_code  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _run_index(self, context: ClaimedIndexContext, *, trace_id: str) -> None:
-        with _LeaseHeartbeat(self, job_id=context.job_id, lease_fence=context.lease_fence) as lease:
-            # Reset the full lease before potentially slow loader/provider I/O;
-            # the background heartbeat keeps it current thereafter.
-            lease.renew_now()
-            extraction_started = datetime.now(UTC)
-            with SafeStageTimer.begin("preparing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
-                draft, chunks = self._pipeline.prepare(context)
-            self._trace_stage("extraction", extraction_started)
-            if self._active_trace is not None:
-                try:
-                    self._active_trace.chunks(draft, chunks)
-                except Exception:
-                    pass
-            # A first extraction persists its immutable v2 manifest exactly
-            # once. Reindex uses core's copied retained manifest verbatim.
-            lease.assert_live()
-            if context.extraction_manifest is None:
-                self._transaction(
-                    lambda repository: repository.record_extracted_text(
-                        job_id=context.job_id,
-                        lease_fence=context.lease_fence,
-                        draft=draft,
-                    )
-                )
-            with SafeStageTimer.begin(
-                "indexing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant", chunk_count=len(chunks)
-            ):
-                self._pipeline.index(
-                    context=context,
-                    chunks=chunks,
-                    extraction_manifest=draft.extraction_manifest or "",
-                    heartbeat=lease.renew_now,
-                    # Passed only while tracing, so a pipeline double without
-                    # the keyword keeps working with tracing off.
-                    **({"stage_observer": self._trace_stage} if self._active_trace is not None else {}),
-                )
-            publish_started = datetime.now(UTC)
-            lease.assert_live()
-            self._transaction(
-                lambda repository: repository.verify_claimed_index(
-                    job_id=context.job_id,
-                    lease_fence=context.lease_fence,
-                    indexed_text_digest=draft.text_digest,
-                    index_profile=context.index_profile,
-                )
-            )
-            if context.scope == "public" and context.original_relative_path is not None:
-                # The DB proof is durable before removal.  A crash after unlink
-                # retries from `extracted_text`, so it never refetches a URL or
-                # requires an academic original that was already removed.
-                lease.renew_now()
-                self._originals.remove_verified_academic_original(context.original_relative_path)
-                self._transaction(
-                    lambda repository: repository.mark_claimed_academic_original_deleted(
-                        job_id=context.job_id, lease_fence=context.lease_fence
-                    )
-                )
-            lease.assert_live()
-            self._transaction(
-                lambda repository: repository.complete_job(
-                    job_id=context.job_id,
-                    lease_fence=context.lease_fence,
-                    indexed_text_digest=draft.text_digest,
-                    index_profile=context.index_profile,
-                )
-            )
-            self._trace_stage("publish", publish_started)
+        del context, trace_id  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _run_cleanup(self, context: ClaimedCleanupContext, *, trace_id: str) -> None:
-        try:
-            with _LeaseHeartbeat(self, job_id=context.job_id, lease_fence=context.lease_fence) as lease:
-                if context.index_profile == "dense-v1":
-                    collection = STUDENT_COLLECTION if context.scope == "private" else UNIVERSITY_COLLECTION
-                    qdrant = self._qdrant
-                elif context.index_profile == HYBRID_INDEX_PROFILE:
-                    if self._hybrid_qdrant is None:
-                        raise LibraryConflict("hybrid cleanup worker is unavailable")
-                    collection = HYBRID_STUDENT_COLLECTION if context.scope == "private" else HYBRID_UNIVERSITY_COLLECTION
-                    qdrant = self._hybrid_qdrant
-                else:
-                    raise LibraryConflict("library cleanup profile is unsupported")
-                with SafeStageTimer.begin("indexing", trace_id=trace_id, job_id=str(context.job_id), provider="qdrant"):
-                    qdrant.delete_version(collection_name=collection, version_id=context.version_id)
-                lease.assert_live()
-                if context.original_relative_path is not None:
-                    self._originals.remove_authorized_cleanup_original(
-                        relative_path=context.original_relative_path,
-                        retention=context.original_retention,
-                    )
-                self._transaction(
-                    lambda repository: repository.complete_job(
-                        job_id=context.job_id,
-                        lease_fence=context.lease_fence,
-                    )
-                )
-                # A resource may have several version-cleanup jobs.  Completing
-                # this one must commit even while a sibling is still pending;
-                # the last completed cleanup finalizes the durable tombstone.
-                try:
-                    self._transaction(
-                        lambda repository: repository.finalize_resource_deletion(
-                            resource_id=context.resource_id
-                        )
-                    )
-                except LibraryConflict:
-                    pass
-        except LibraryConflict:
-            raise
-        except (OSError, SQLAlchemyError, httpx.HTTPError, LibraryQdrantError, ApiException, ResponseHandlingException) as error:
-            raise _CleanupUnavailable("library cleanup dependency is unavailable") from error
+        del context, trace_id  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
 
     def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
         def claim(repository: LibraryRepository):

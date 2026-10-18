@@ -52,6 +52,14 @@ from .hybrid_qdrant import (
 from .qdrant import LibraryAdjacentChunk, LibrarySearchHit, SEARCH_PROFILE_LIVE, SEARCH_PROFILE_RECALL
 from .source_spans import ChunkPageMetadata, SourceSpan, normalize_chunk_page_metadata, read_chunk_page_metadata
 
+from .retrieval_v2 import (
+    RetrievalContextBuilder as RetrievalContextBuilder,
+    candidate_dependency as candidate_dependency,
+    citation as citation,
+    materialize_and_rerank as materialize_and_rerank,
+    scope_digest as scope_digest,
+)
+
 
 # ``LibrarySearchHit.score`` is a physical dense cosine score.  Hybrid RRF
 # returns a different, derived ordering signal, so it must enter prompt

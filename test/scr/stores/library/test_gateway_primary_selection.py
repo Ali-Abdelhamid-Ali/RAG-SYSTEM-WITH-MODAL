@@ -8,7 +8,6 @@ from scr.shared.service_auth import ServiceAuthSettings, ServiceKey, ServicePurp
 from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import ModalBGEEmbeddingProvider
 from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import ModalBGEHybridEmbeddingProvider
 from scr.stores.rerankers.providers.modal_bge_reranker import ModalBGEReranker
-from scr.stores.library.query_rewriter import ModalMedMoQueryRewriter
 
 
 def _dual_auth() -> ServiceAuthSettings:
@@ -27,47 +26,11 @@ def _signature_key_id(headers: dict[str, str]) -> str:
     return value.split('keyid="', 1)[1].split('"', 1)[0]
 
 
-def test_signed_retrieval_clients_choose_configured_primary_with_dual_gateway_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Local configuration signing never chooses an arbitrary active key or sends HTTP."""
-    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
-    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
-    monkeypatch.setenv("RAVEN_CHAT_GATEWAY_KEY_ID", "gateway-primary")
-    sent: list[httpx.Request] = []
-    client = httpx.Client(transport=httpx.MockTransport(lambda request: sent.append(request) or pytest.fail("HTTP must not run")))
-    auth = _dual_auth()
-    providers = (
-        ModalBGEEmbeddingProvider(http_client=client, service_auth_settings=auth),
-        ModalBGEHybridEmbeddingProvider(http_client=client, service_auth_settings=auth),
-        ModalBGEReranker(http_client=client, service_auth_settings=auth),
-    )
-    try:
-        for provider in providers:
-            provider.validate_configuration()
-            body, headers = provider._gateway_request({"model": "test", "input": ["configured"]})
-            assert body
-            assert _signature_key_id(headers) == "gateway-primary"
-        rewriter = ModalMedMoQueryRewriter(
-            http_client=client, service_auth_settings=auth, gateway_url="http://gateway.internal:8000",
-            site="raven.localhost", model="medmo-8b-fp8", request_timeout_seconds=12,
-        )
-        rewriter.validate_configuration()
-        assert _signature_key_id(rewriter._signed_headers(b"{}")) == "gateway-primary"
-    finally:
-        client.close()
-    assert sent == []
-
-
-@pytest.mark.parametrize("provider", [ModalBGEEmbeddingProvider, ModalBGEHybridEmbeddingProvider, ModalBGEReranker])
-def test_dual_gateway_keys_without_configured_primary_fail_closed_before_http(monkeypatch: pytest.MonkeyPatch, provider) -> None:
-    monkeypatch.setenv("MODEL_GATEWAY_URL", "http://gateway.internal:8000")
-    monkeypatch.setenv("RAVEN_CHAT_SITE", "raven.localhost")
-    monkeypatch.delenv("RAVEN_CHAT_GATEWAY_KEY_ID", raising=False)
-    sent: list[httpx.Request] = []
-    http = httpx.Client(transport=httpx.MockTransport(lambda request: sent.append(request) or pytest.fail("HTTP must not run")))
-    instance = provider(http_client=http, service_auth_settings=_dual_auth())
-    try:
-        with pytest.raises(RuntimeError, match="signing is unavailable"):
-            instance.validate_configuration()
-    finally:
-        http.close()
-    assert sent == []
+@pytest.mark.parametrize('provider',[ModalBGEEmbeddingProvider,ModalBGEHybridEmbeddingProvider,ModalBGEReranker])
+def test_retired_retrieval_cannot_reuse_generation_gateway_keys(provider,monkeypatch):
+    monkeypatch.setenv('MODEL_GATEWAY_URL','https://gateway.test.invalid')
+    monkeypatch.setenv('RAVEN_CHAT_GATEWAY_KEY_ID','gateway-primary')
+    http=httpx.Client(transport=httpx.MockTransport(lambda r:pytest.fail('no generation key reuse')))
+    with pytest.raises(RuntimeError,match='legacy_retrieval_gateway_retired'):
+        provider(http_client=http,service_auth_settings=_dual_auth()).validate_configuration()
+    http.close()

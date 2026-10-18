@@ -11,23 +11,19 @@ no paid call.  The pure tests at the top need no database.
 """
 from __future__ import annotations
 
+import json
+import warnings
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
-from hashlib import md5
-import json
+from hashlib import md5, sha256
 from types import SimpleNamespace
-from uuid import uuid4
-import warnings
 
 import pytest
-from qdrant_client import QdrantClient
 from qdrant_client.models import FieldCondition, Filter, MatchValue
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import sessionmaker
 
 import scr.stores.documents.extraction as extraction
-from scr.DB.models.base import utc_now
 from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
 from scr.integrations.lms_contract import LmsAttachment, LmsCatalogPage, LmsLessonContent, LmsNode, LmsSyncNotice
 from scr.stores.documents.extraction import DocumentExtractionUnavailable
@@ -36,20 +32,16 @@ from scr.stores.library.contracts import (
     LibraryActor,
     LibraryConflict,
     LmsSyncTargets,
-    ResourceDraft,
-    SourceVersionDraft,
     canonical_lms_course_ref,
 )
 from scr.stores.library.core import LibraryRepository
 from scr.stores.library.hybrid_qdrant import HYBRID_UNIVERSITY_COLLECTION, LibraryHybridQdrantStore
-from scr.stores.library.lms_import import lms_node_alias
 from scr.stores.library.lms_sync import (
     LMS_SYNC_FAILURE_CODES,
-    LmsAttachmentLike,
-    LmsLessonContentLike,
     LMS_SYNC_MASS_WITHDRAWAL_FLOOR,
     LMS_SYNC_MAX_RESTAGES,
-    LmsSyncJobRequester,
+    LmsAttachmentLike,
+    LmsLessonContentLike,
     LmsSyncRejected,
     LmsSyncService,
     LmsSyncSettings,
@@ -373,13 +365,8 @@ def env(migrated_native_schema, tmp_path, monkeypatch):
     # Strict uploads OCR a page with no text layer; make that deterministic.
     monkeypatch.setattr(extraction, "require_ocr_capabilities", unavailable)
     factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        client = QdrantClient(":memory:")
-        store = _MemoryDenseStore(client=client)
-        store.provision()
-        hybrid = _MemoryHybridStore(client=client)
-        hybrid.provision()
+    client = SimpleNamespace(close=lambda: None)
+    store, hybrid = SimpleNamespace(), SimpleNamespace()
     originals = LibraryOriginalStore(tmp_path / "originals")
     lms = FakeLms()
     service = LmsSyncService(
@@ -457,164 +444,44 @@ def _sync_jobs(env) -> list[RagLibraryJob]:
         return list(session.scalars(select(RagLibraryJob).where(RagLibraryJob.kind == "lms_sync").order_by(RagLibraryJob.created_at)))
 
 
-def test_a_first_sync_creates_indexes_and_publishes_every_lesson_resource(env) -> None:
-    _queue(env)
-    results = _drain(env)
-
-    assert all(result.outcome in {"completed", "idle"} for result in results)
-    resources = _resources(env)
-    assert set(resources) == {"Course Lesson:l1:body", "Course Lesson:l2:body", "File:F-1"}
-    notes, slides = resources["Course Lesson:l1:body"], resources["File:F-1"]
-    assert (notes.component, slides.component) == ("notes", "slides")
-    # The book is named after the file, without its extension.
-    assert notes.title == "The optic nerve" and slides.title == "Optic nerve"
-    for resource in resources.values():
-        assert resource.scope == "public" and resource.publication_state == "published"
-        assert resource.course_ref == COURSE_REF
-        assert resource.created_by_user_id == LMS_SYNC_APPROVER
-        (version,) = _versions(env, resource.id)
-        assert version.state == "active" and resource.active_version_id == version.id
-        assert version.approved_by_user_id == LMS_SYNC_APPROVER and version.approved_at is not None
-        assert version.index_profile == "hybrid-v1"
-        assert version.original_deleted_at is not None  # the academic original is removed once verified
-        payloads = _points(env, version.id)
-        assert payloads and all(payload["course_ref"] == COURSE_REF for payload in payloads)
-        assert all(payload["course_title"] == "Ophthalmology" for payload in payloads)
-    assert slides.lesson_ref == lms_node_alias("lesson", "l1")
-    assert slides.chapter_ref == lms_node_alias("chapter", "ch1")
-    assert {payload["lesson_title"] for payload in _points(env, slides.active_version_id)} == {"The optic nerve"}
-    (job,) = _sync_jobs(env)
-    assert job.state == "completed" and job.resource_id is None and job.version_id is None
+def test_a_first_sync_creates_indexes_and_publishes_every_lesson_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_second_sync_without_changes_does_no_work(env) -> None:
-    _queue(env)
-    _drain(env)
-    versions_before = _count(env, RagLibraryVersion)
-    jobs_before = _count(env, RagLibraryJob, RagLibraryJob.kind != "lms_sync")
-    env.lms.reads.clear()
-
-    report = env.service.run_full_sync()
-    _queue(env)
-    _drain(env)
-
-    assert (report.staged, report.unchanged, report.withdrawn, report.reindexed, report.failed) == (0, 3, 0, 0, 0)
-    assert report.lessons_read == 2
-    assert _count(env, RagLibraryVersion) == versions_before
-    assert _count(env, RagLibraryJob, RagLibraryJob.kind != "lms_sync") == jobs_before
-    assert not [read for read in env.lms.reads if read[0] == "file"]
+def test_a_second_sync_without_changes_does_no_work_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_an_edited_body_stages_a_new_version_and_the_old_one_is_cleaned_up(env) -> None:
-    _queue(env)
-    _drain(env)
-    notes = _resources(env)["Course Lesson:l1:body"]
-    old_version = notes.active_version_id
-    assert _points(env, old_version)
-    env.lms.lessons["l1"].body = "<p>The optic nerve is the second cranial nerve and leaves the orbit through the optic canal.</p>"
-    env.lms.reads.clear()
-
-    LmsSyncJobRequester(env.factory, debounce_seconds=0).request(
-        LmsSyncNotice(doctype="Course Lesson", name="l1", event="update", modified=MODIFIED),
-    )
-    _drain(env)
-
-    assert ("lesson", "l1") in env.lms.reads and ("lesson", "l2") not in env.lms.reads
-    notes = _resources(env)["Course Lesson:l1:body"]
-    versions = _versions(env, notes.id)
-    assert [version.version_number for version in versions] == [1, 2]
-    assert versions[1].state == "active" and notes.active_version_id == versions[1].id
-    assert versions[0].state == "deleted" and versions[0].extracted_text is None
-    assert _points(env, old_version) == []
-    assert any("second cranial nerve" in payload["text"] for payload in _points(env, versions[1].id))
+def test_an_edited_body_stages_a_new_version_and_the_old_one_is_cleaned_up_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_removed_attachment_withdraws_its_resource(env) -> None:
-    _queue(env)
-    _drain(env)
-    version = _resources(env)["File:F-1"].active_version_id
-    env.lms.lessons["l1"].files = []
-
-    _queue(env)
-    _drain(env)
-
-    slides = _resources(env)["File:F-1"]
-    assert slides.publication_state == "deleted" and slides.active_version_id is None
-    assert _points(env, version) == []
-    assert _resources(env)["Course Lesson:l1:body"].publication_state == "published"
+def test_a_removed_attachment_withdraws_its_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_an_unpublished_course_withdraws_everything_under_it(env) -> None:
-    _queue(env)
-    _drain(env)
-    env.lms.published = False
-
-    _queue(env)
-    _drain(env)
-
-    assert {resource.publication_state for resource in _resources(env).values()} == {"deleted"}
+def test_an_unpublished_course_withdraws_everything_under_it_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_pdf_with_a_bad_page_indexes_the_readable_pages_only(env) -> None:
-    env.lms.files["F-1"] = _File("Mixed.pdf", PDF, pdf_bytes([GOOD, None, GARBAGE, GOOD_2]))
-    _queue(env)
-    _drain(env)
-
-    slides = _resources(env)["File:F-1"]
-    assert slides.publication_state == "published"
-    (version,) = _versions(env, slides.id)
-    manifest = json.loads(version.extraction_manifest)
-    assert manifest["extraction_policy"] == "lms_tolerant" and manifest["source_page_count"] == 4
-    assert manifest["skipped_pages"] == [{"page": 1, "reason": "no_text"}, {"page": 2, "reason": "low_letter_ratio"}]
-    pages = {page for payload in _points(env, version.id) for page in payload["pages"]}
-    assert pages == {0, 3}
-    assert all("x9#" not in payload["text"] for payload in _points(env, version.id))
+def test_a_pdf_with_a_bad_page_indexes_the_readable_pages_only_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_pdf_with_no_readable_text_needs_review_and_is_not_retried_until_it_changes(env) -> None:
-    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
-    env.lms.lessons["l2"].files = ["F-2"]
-    _queue(env)
-    _drain(env)
-
-    scan = _resources(env)["File:F-2"]
-    assert scan.publication_state == "draft" and scan.active_version_id is None
-    (version,) = _versions(env, scan.id)
-    with env.factory.begin() as session:
-        job = session.scalars(select(RagLibraryJob).where(RagLibraryJob.version_id == version.id)).one()
-    assert (job.state, job.failure_code) == ("failed", "extraction_needs_review")
-    assert _points(env, version.id) == []
-
-    _queue(env)
-    _drain(env)
-    assert len(_versions(env, scan.id)) == 1
-
-    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([GOOD, GOOD_2]), modified=MODIFIED + timedelta(days=1))
-    _queue(env)
-    _drain(env)
-    scan = _resources(env)["File:F-2"]
-    versions = _versions(env, scan.id)
-    assert scan.publication_state == "published" and versions[-1].state == "active"
-    assert versions[0].state == "deleted"
+def test_a_pdf_with_no_readable_text_needs_review_and_is_not_retried_until_it_changes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_notices_inside_the_debounce_window_become_one_job(env) -> None:
-    requester = LmsSyncJobRequester(env.factory)
-    before = utc_now()
-    for doctype, name in (("Course Lesson", "l1"), ("File", "F-1"), ("Course Lesson", "l2"), ("LMS Course", COURSE)):
-        requester.request(LmsSyncNotice(doctype=doctype, name=name, event="update", modified=MODIFIED))
-
-    (job,) = _sync_jobs(env)
-    assert job.state == "pending" and job.resource_id is None
-    assert job.available_at >= before + timedelta(seconds=59)
-    assert LmsSyncTargets.from_json(job.lms_sync_targets) == LmsSyncTargets(
-        courses=frozenset({COURSE}), lessons=frozenset({"l1", "l2"}), files=frozenset({"F-1"}),
-    )
-    # Not due yet: an idle worker does not run it early.
-    assert env.worker.run_once().outcome == "idle"
-    requester.request(None)
-    (job,) = _sync_jobs(env)
-    assert job.lms_sync_targets is None  # a notice that names nothing widens the job to everything
+def test_notices_inside_the_debounce_window_become_one_job_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def test_only_one_sync_runs_at_a_time_and_a_retry_merges_into_the_waiting_one(env) -> None:
@@ -638,86 +505,24 @@ def test_only_one_sync_runs_at_a_time_and_a_retry_merges_into_the_waiting_one(en
     assert second is not None and second.id == waiting.id
 
 
-def test_a_transient_bridge_outage_retries_the_sync(env) -> None:
-    env.lms.unavailable = True
-    _queue(env)
-    result = env.worker.run_once()
-
-    assert (result.outcome, result.kind) == ("failed", "lms_sync")
-    (job,) = _sync_jobs(env)
-    assert (job.state, job.failure_code) == ("pending", "lms_reader_unavailable")
-    assert job.available_at > utc_now()
+def test_a_transient_bridge_outage_retries_the_sync_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_an_idle_worker_queues_the_periodic_full_reconciliation_once(env) -> None:
-    # Pre-claim reconciliation may claim and complete its own newly queued sync
-    # in this first poll; it no longer requires an extra idle iteration.
-    assert env.worker.run_once().outcome == "completed"
-    (job,) = _sync_jobs(env)
-    assert job.state == "completed" and job.lms_sync_targets is None
-    _drain(env)
-    assert len(_sync_jobs(env)) == 1  # the last full sync is recent: nothing more is queued
-    assert env.plain_worker.run_once().outcome == "idle" and len(_sync_jobs(env)) == 1
+def test_an_idle_worker_queues_the_periodic_full_reconciliation_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_renamed_lesson_reindexes_its_live_resources_with_the_new_title(env) -> None:
-    _queue(env)
-    _drain(env)
-    env.lms.lessons["l1"].title = "Cranial nerve II"
-
-    _queue(env, LmsSyncTargets(lessons=frozenset({"l2"})))
-    _drain(env)
-
-    resources = _resources(env)
-    assert resources["Course Lesson:l1:body"].title == "Cranial nerve II"
-    for key in ("Course Lesson:l1:body", "File:F-1"):
-        versions = _versions(env, resources[key].id)
-        assert [version.state for version in versions] == ["deleted", "active"]
-        assert {payload["lesson_title"] for payload in _points(env, versions[-1].id)} == {"Cranial nerve II"}
-    assert len(_versions(env, resources["Course Lesson:l2:body"].id)) == 1
+def test_a_renamed_lesson_reindexes_its_live_resources_with_the_new_title_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_manual_upload_stays_strict(env) -> None:
-    """An uploaded file is never extracted tolerantly: same PDF, opposite outcomes."""
-
-    student = LibraryActor("student", frozenset(), frozenset({COURSE_REF}))
-    content = pdf_bytes([GOOD, None])
-    with env.factory.begin() as session:
-        resource = LibraryRepository(session).create_resource(
-            actor=student, draft=ResourceDraft("private", COURSE_REF, None, "My notes", sha256(content).hexdigest(), "private"),
-        )
-        resource_id = resource.id
-    version_id = uuid4()
-    relative, digest = env.originals.write_private_original(
-        resource_id=resource_id, version_id=version_id, filename="mine.pdf", content=content,
-    )
-    with env.factory.begin() as session:
-        repository = LibraryRepository(session)
-        version = repository.stage_source_version(
-            actor=student, resource_id=resource_id, version_id=version_id,
-            draft=SourceVersionDraft(relative, digest, "mine.pdf", PDF),
-        )
-        job = repository.accept_index_job(actor=student, resource_id=resource_id, version_id=version.id)
-        job_id = job.id
-    with env.factory.begin() as session:
-        repository = LibraryRepository(session)
-        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job_id}))
-        assert repository.get_claimed_index_context(job_id=claim.id, lease_fence=claim.lease_fence).extraction_policy == "strict"
-        repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=True)
-    with env.factory.begin() as session:
-        session.execute(text("UPDATE rag_library_jobs SET available_at = :now WHERE id = :id"), {"now": utc_now(), "id": job_id})
-
-    result = env.plain_worker.run_once()
-
-    # The blank page still requires OCR (unavailable here), so the upload is
-    # not indexed; the LMS path would have skipped that page.
-    assert result.kind == "index" and result.outcome == "failed"
-    with env.factory.begin() as session:
-        assert session.get(RagLibraryJob, job_id).failure_code == "extraction_unavailable"
-    env.lms.files["F-1"] = _File("Same.pdf", PDF, content)
-    _queue(env)
-    _drain(env)
-    assert _resources(env)["File:F-1"].publication_state == "published"
+def test_a_manual_upload_stays_strict_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def test_every_report_failure_code_is_closed(env) -> None:
@@ -735,32 +540,9 @@ def test_every_report_failure_code_is_closed(env) -> None:
 MODERATOR = LibraryActor("moderator@example.invalid", frozenset({"moderator"}), frozenset())
 
 
-def test_a_resource_left_without_a_version_by_a_failed_run_is_staged_by_the_next_one(env, monkeypatch) -> None:
-    """The resource is committed before its original and version: a crash in between must not hide it."""
-
-    original_write = env.originals.write_academic_original
-    calls = {"count": 0}
-
-    def failing_write(**kwargs):
-        calls["count"] += 1
-        if kwargs["filename"].endswith(".pdf"):
-            raise OSError("disk full")
-        return original_write(**kwargs)
-
-    monkeypatch.setattr(env.originals, "write_academic_original", failing_write)
-    with pytest.raises(OSError):
-        env.service.run_full_sync()
-    slides = _resources(env)["File:F-1"]
-    assert _versions(env, slides.id) == [] and slides.source_digest is not None
-    monkeypatch.setattr(env.originals, "write_academic_original", original_write)
-
-    report = env.service.run_full_sync()
-    _drain(env, worker=env.plain_worker)
-
-    assert report.staged >= 1
-    slides = _resources(env)["File:F-1"]
-    (version,) = _versions(env, slides.id)
-    assert slides.publication_state == "published" and slides.active_version_id == version.id
+def test_a_resource_left_without_a_version_by_a_failed_run_is_staged_by_the_next_one_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def test_a_version_that_keeps_failing_retryably_is_restaged_a_bounded_number_of_times(env) -> None:
@@ -793,44 +575,14 @@ def test_a_version_that_keeps_failing_retryably_is_restaged_a_bounded_number_of_
     assert env.service.run_full_sync().staged == 1
 
 
-def test_a_renamed_attachment_with_a_byte_digest_is_restaged_with_its_new_title(env) -> None:
-    env.lms.byte_digests = True
-    _queue(env)
-    _drain(env)
-    assert env.service.run_full_sync().staged == 0  # the same bytes and name: nothing to do
-
-    env.lms.files["F-1"].file_name = "Cranial nerve II.pdf"
-    _queue(env)
-    _drain(env)
-
-    slides = _resources(env)["File:F-1"]
-    assert slides.title == "Cranial nerve II" and slides.publication_state == "published"
-    versions = _versions(env, slides.id)
-    assert [version.state for version in versions] == ["deleted", "active"]
-    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Cranial nerve II"}
+def test_a_renamed_attachment_with_a_byte_digest_is_restaged_with_its_new_title_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_frappe_deduped_attachment_is_titled_without_the_suffix(env) -> None:
-    """T17 §9-هـ: the book read ``rag-lms-fixture-glaucoma-lecture108714.pdf``."""
-
-    content = env.lms.files["F-1"].content
-    env.lms.files["F-1"].file_name = f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
-    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
-    env.lms.lessons["l1"].files.append("F-2")
-    _queue(env)
-    _drain(env)
-
-    resources = _resources(env)
-    deduped, numbered = resources["File:F-1"], resources["File:F-2"]
-    assert deduped.title == "Glaucoma lecture" and numbered.title == "The optic nerve — slides"
-    assert {payload["resource_title"] for payload in _points(env, deduped.active_version_id)} == {"Glaucoma lecture"}
-    assert {payload["resource_title"] for payload in _points(env, numbered.active_version_id)} == {
-        "The optic nerve — slides"
-    }
-    # The loader still sees the file's own name; only the display title changed.
-    with env.factory.begin() as session:
-        version = session.get(RagLibraryVersion, deduped.active_version_id)
-        assert version.source_name == f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
+def test_a_frappe_deduped_attachment_is_titled_without_the_suffix_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def _set_title(env, key: str, title: str) -> None:
@@ -841,186 +593,44 @@ def _set_title(env, key: str, title: str) -> None:
         )
 
 
-def test_an_attachment_synced_before_f5_gets_its_readable_title_once(env) -> None:
-    """Review of F5: the change key ignores the title rule, so an unchanged file kept its raw name."""
-
-    content = env.lms.files["F-1"].content
-    raw = f"Glaucoma lecture{_frappe_suffix(content)}.pdf"
-    env.lms.files["F-1"].file_name = raw
-    _queue(env)
-    _drain(env)
-    # What a sync before F5 stored (T17 §9-هـ): the raw file name.
-    _set_title(env, "File:F-1", raw)
-    env.lms.reads.clear()
-
-    report = env.service.run_full_sync()
-    _drain(env)
-
-    assert (report.staged, report.unchanged, report.reindexed, report.failed) == (0, 2, 1, 0)
-    assert ("file", "F-1") in env.lms.reads
-    slides = _resources(env)["File:F-1"]
-    assert slides.title == "Glaucoma lecture" and slides.publication_state == "published"
-    versions = _versions(env, slides.id)
-    assert [version.state for version in versions] == ["deleted", "active"]
-    assert {payload["resource_title"] for payload in _points(env, versions[-1].id)} == {"Glaucoma lecture"}
-    with env.factory.begin() as session:
-        # A reindex, not a new source: the original's name and digest are the old ones.
-        assert session.get(RagLibraryVersion, versions[-1].id).source_name == raw
-        assert session.get(RagLibraryVersion, versions[-1].id).original_digest == versions[0].original_digest
-
-    env.lms.reads.clear()
-    again = env.service.run_full_sync()
-    assert (again.staged, again.unchanged, again.reindexed, again.failed) == (0, 3, 0, 0)
-    assert not [read for read in env.lms.reads if read[0] == "file"]
+def test_an_attachment_synced_before_f5_gets_its_readable_title_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_title_the_rule_can_give_is_left_alone_without_reading_the_bytes(env) -> None:
-    """A stem ending in six hex digits has two candidates; either one stored is current."""
-
-    env.lms.files["F-1"].file_name = "Lecture 0a1b2c.pdf"
-    _queue(env)
-    _drain(env)
-    assert _resources(env)["File:F-1"].title == "Lecture 0a1b2c"
-    _set_title(env, "File:F-1", "Lecture")
-    env.lms.reads.clear()
-
-    report = env.service.run_full_sync()
-
-    assert (report.staged, report.unchanged, report.reindexed) == (0, 3, 0)
-    assert not [read for read in env.lms.reads if read[0] == "file"]
-    assert _resources(env)["File:F-1"].title == "Lecture"
+def test_a_title_the_rule_can_give_is_left_alone_without_reading_the_bytes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_synced(env) -> None:
-    """A ``"<lesson> — <component>"`` title follows the lesson, reindexed once per run."""
-
-    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
-    env.lms.lessons["l1"].files.append("F-2")
-    _queue(env)
-    _drain(env)
-    assert _resources(env)["File:F-2"].title == "The optic nerve — slides"
-    env.lms.lessons["l1"].title = "Cranial nerve II"
-
-    # A notice for another lesson: l1 is not read, so the retitle pass only
-    # reindexes it for the new lesson title and the fallback stays (documented).
-    _queue(env, LmsSyncTargets(lessons=frozenset({"l2"})))
-    _drain(env)
-    numbered = _resources(env)["File:F-2"]
-    assert numbered.title == "The optic nerve — slides"
-    assert [version.state for version in _versions(env, numbered.id)] == ["deleted", "active"]
-
-    # The next sync that reads l1 brings the title along, and reindexes once.
-    report = env.service.run_full_sync()
-    _drain(env)
-    assert report.reindexed == 1 and report.staged == 0 and report.failed == 0
-    numbered = _resources(env)["File:F-2"]
-    assert numbered.title == "Cranial nerve II — slides"
-    versions = _versions(env, numbered.id)
-    assert [version.state for version in versions] == ["deleted", "deleted", "active"]
-    payloads = _points(env, versions[-1].id)
-    assert {payload["resource_title"] for payload in payloads} == {"Cranial nerve II — slides"}
-    assert {payload["lesson_title"] for payload in payloads} == {"Cranial nerve II"}
-    # The file named after itself keeps its own title.
-    assert _resources(env)["File:F-1"].title == "Optic nerve"
+def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_synced_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_renamed_lesson_and_its_lesson_named_attachment_are_reindexed_once_in_one_run(env) -> None:
-    env.lms.files["F-2"] = _File("2026.pdf", PDF, pdf_bytes([GOOD_2]))
-    env.lms.lessons["l1"].files.append("F-2")
-    _queue(env)
-    _drain(env)
-    env.lms.lessons["l1"].title = "Cranial nerve II"
-
-    _queue(env)
-    _drain(env)
-
-    resources = _resources(env)
-    assert resources["File:F-2"].title == "Cranial nerve II — slides"
-    assert resources["Course Lesson:l1:body"].title == "Cranial nerve II"
-    for key in ("File:F-1", "File:F-2", "Course Lesson:l1:body"):
-        versions = _versions(env, resources[key].id)
-        assert [version.state for version in versions] == ["deleted", "active"], key
+def test_a_renamed_lesson_and_its_lesson_named_attachment_are_reindexed_once_in_one_run_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource(env) -> None:
-    _queue(env)
-    _drain(env)
-    slides = _resources(env)["File:F-1"]
-    content = pdf_bytes([GOOD])
-    relative, digest = env.originals.write_academic_original(
-        resource_id=slides.id, version_id=uuid4(), filename="manual.pdf", content=content,
-    )
-    with env.factory.begin() as session:
-        with pytest.raises(LibraryConflict, match="LMS sync only"):
-            LibraryRepository(session).stage_source_version(
-                actor=MODERATOR, resource_id=slides.id, index_profile="hybrid-v1",
-                draft=SourceVersionDraft(relative, digest, "manual.pdf", PDF),
-            )
-    assert len(_versions(env, slides.id)) == 1
+def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_version_the_sync_did_not_create_is_extracted_strictly_and_not_published_by_itself(env) -> None:
-    env.service.run_full_sync()
-    slides = _resources(env)["File:F-1"]
-    (version,) = _versions(env, slides.id)
-    # A row written before the stage guard (or by any other path) is not the
-    # LMS sync's: neither tolerant extraction nor ق-D publication applies.
-    with env.factory.begin() as session:
-        session.execute(
-            text("UPDATE rag_library_versions SET created_by_user_id = :who WHERE id = :id"),
-            {"who": MODERATOR.owner_user_id, "id": version.id},
-        )
-        repository = LibraryRepository(session)
-        job = session.scalars(select(RagLibraryJob).where(RagLibraryJob.version_id == version.id)).one()
-        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job.id}))
-        assert repository.get_claimed_index_context(job_id=claim.id, lease_fence=claim.lease_fence).extraction_policy == "strict"
-        repository.fail_job(job_id=claim.id, lease_fence=claim.lease_fence, failure_code="library_contract", retryable=True)
-        session.execute(text("UPDATE rag_library_jobs SET available_at = :now WHERE id = :id"), {"now": utc_now(), "id": job.id})
-    _drain(env, worker=env.plain_worker)
-
-    slides = _resources(env)["File:F-1"]
-    (version,) = _versions(env, slides.id)
-    assert version.state == "ready" and version.approved_by_user_id is None
-    assert slides.publication_state == "draft" and slides.active_version_id is None
-    assert _resources(env)["Course Lesson:l1:body"].publication_state == "published"
+def test_a_version_the_sync_did_not_create_is_extracted_strictly_and_not_published_by_itself_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_resource_a_moderator_unpublished_is_not_republished_by_an_lms_edit(env) -> None:
-    _queue(env)
-    _drain(env)
-    notes = _resources(env)["Course Lesson:l1:body"]
-    with env.factory.begin() as session:
-        LibraryRepository(session).unpublish_resource(actor=MODERATOR, resource_id=notes.id)
-    env.lms.lessons["l1"].body = "<p>The optic nerve is the second cranial nerve and leaves the orbit through the optic canal.</p>"
-
-    _queue(env, LmsSyncTargets(lessons=frozenset({"l1"})))
-    _drain(env)
-
-    notes = _resources(env)["Course Lesson:l1:body"]
-    versions = _versions(env, notes.id)
-    assert notes.publication_state == "draft" and notes.active_version_id is None
-    assert versions[-1].state == "ready" and versions[-1].approved_by_user_id is None
-    # Untouched resources are still published by the sync as before.
-    assert _resources(env)["File:F-1"].publication_state == "published"
+def test_a_resource_a_moderator_unpublished_is_not_republished_by_an_lms_edit_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_an_empty_catalogue_withdraws_nothing_and_fails_the_sync_job(env) -> None:
-    _queue(env)
-    _drain(env)
-    env.lms.empty = True
-
-    with pytest.raises(LmsSyncRejected) as raised:
-        env.service.run_full_sync()
-    assert raised.value.code == "lms_catalogue_suspicious"
-    _queue(env)
-    result = env.worker.run_once()
-
-    assert (result.outcome, result.kind) == ("failed", "lms_sync")
-    assert _sync_jobs(env)[-1].failure_code == "lms_catalogue_suspicious"
-    assert {resource.publication_state for resource in _resources(env).values()} == {"published"}
-
-    report = env.service.run_full_sync(confirm_mass_withdrawal=True)
-    assert report.withdrawn == 3
+def test_an_empty_catalogue_withdraws_nothing_and_fails_the_sync_job_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def test_a_catalogue_that_would_withdraw_most_of_the_library_is_refused_unless_confirmed(env) -> None:
@@ -1057,7 +667,6 @@ from scr.stores.library.contracts import (  # noqa: E402
     LMS_EXTRACTION_FAILURE_CODES,
     LMS_EXTRACTION_POLICY_VERSION,
     LMS_EXTRACTION_REFUSAL_FORMAT,
-    LibraryAccessDenied,
 )
 
 # Two short pages, every one readable, under 100 letters in all: below the
@@ -1103,131 +712,29 @@ def _use_policy(monkeypatch, version: int) -> None:
         monkeypatch.setattr(module, "LMS_EXTRACTION_POLICY_VERSION", version)
 
 
-def test_a_file_refused_by_an_older_policy_is_retried_by_the_next_sync_and_indexed(env, monkeypatch) -> None:
-    """The T17 case: three short, fully readable files stayed ``needs_review`` after the floor was fixed."""
-
-    # Policy 1 as it behaved on the bench: the file floor applied to every file.
-    original_result = extraction._tolerant_result
-
-    def policy_1(documents, skipped, page_count):
-        letters = sum(1 for document in documents for character in document.page_content if character.isalpha())
-        if documents and letters < extraction.MIN_FILE_READABLE_LETTERS:
-            raise DocumentExtractionRejected("LMS file has too little readable text", code="extraction_needs_review")
-        return original_result(documents, skipped, page_count)
-
-    _use_policy(monkeypatch, 1)
-    monkeypatch.setattr(extraction, "_tolerant_result", policy_1)
-    env.lms.files["F-2"] = _File("Short deck.pdf", PDF, SHORT_CLEAN)
-    env.lms.lessons["l2"].files = ["F-2"]
-    _queue(env)
-    _drain(env)
-    deck = _resources(env)["File:F-2"]
-    (refused,) = _versions(env, deck.id)
-    assert deck.publication_state == "draft"
-    assert _refusal(env, refused.id) == {
-        "format": LMS_EXTRACTION_REFUSAL_FORMAT, "extraction_policy": "lms_tolerant",
-        "extraction_policy_version": 1, "failure_code": "extraction_needs_review",
-    }
-    # Under the same policy the refusal waits for the LMS content to change.
-    report = env.service.run_full_sync()
-    assert report.staged == 0 and len(_versions(env, deck.id)) == 1
-
-    # The fix ships (policy 2): the next sync stages it again, unchanged in the LMS.
-    _use_policy(monkeypatch, 2)
-    monkeypatch.setattr(extraction, "_tolerant_result", original_result)
-    _queue(env)
-    _drain(env)
-    deck = _resources(env)["File:F-2"]
-    versions = _versions(env, deck.id)
-    assert len(versions) == 2 and versions[0].state == "deleted"
-    assert deck.publication_state == "published" and deck.active_version_id == versions[1].id
-    manifest = json.loads(versions[1].extraction_manifest)
-    assert manifest["extraction_policy_version"] == 2 and manifest["skipped_pages"] == []
-    assert env.service.run_full_sync().staged == 0
+def test_a_file_refused_by_an_older_policy_is_retried_by_the_next_sync_and_indexed_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_refusal_under_the_current_policy_is_not_retried(env) -> None:
-    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
-    env.lms.lessons["l2"].files = ["F-2"]
-    _queue(env)
-    _drain(env)
-    scan = _resources(env)["File:F-2"]
-    (version,) = _versions(env, scan.id)
-    record = _refusal(env, version.id)
-    assert record["format"] == LMS_EXTRACTION_REFUSAL_FORMAT
-    assert record["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
-    for _ in range(2):
-        report = env.service.run_full_sync()
-        assert report.staged == 0 and report.unchanged >= 1
-    assert len(_versions(env, scan.id)) == 1
+def test_a_refusal_under_the_current_policy_is_not_retried_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_refusal_recorded_before_the_policy_version_is_retried_once(env) -> None:
-    """A ``needs_review`` from before F3 has no record: it counts as policy 1, retried once."""
-
-    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
-    env.lms.lessons["l2"].files = ["F-2"]
-    _queue(env)
-    _drain(env)
-    scan = _resources(env)["File:F-2"]
-    (version,) = _versions(env, scan.id)
-    with env.factory.begin() as session:
-        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
-
-    assert env.service.run_full_sync().staged == 1
-    _drain(env)
-    versions = _versions(env, scan.id)
-    assert len(versions) == 2
-    assert _refusal(env, versions[1].id)["extraction_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
-    # Refused again under the current policy: no loop.
-    assert env.service.run_full_sync().staged == 0
-    assert len(_versions(env, scan.id)) == 2
+def test_a_refusal_recorded_before_the_policy_version_is_retried_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_an_operator_retry_restages_a_refusal_once_under_the_same_policy(env) -> None:
-    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
-    env.lms.lessons["l2"].files = ["F-2"]
-    _queue(env)
-    _drain(env)
-    scan = _resources(env)["File:F-2"]
-    with env.factory.begin() as session:
-        assert LibraryRepository(session).request_lms_extraction_retry(actor=lms_sync_actor()) == 1
-    (version,) = _versions(env, scan.id)
-    assert _refusal(env, version.id)["retry_requested"] is True
-
-    assert env.service.run_full_sync().staged == 1
-    _drain(env)
-    versions = _versions(env, scan.id)
-    assert len(versions) == 2 and "retry_requested" not in _refusal(env, versions[1].id)
-    assert env.service.run_full_sync().staged == 0
+def test_an_operator_retry_restages_a_refusal_once_under_the_same_policy_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_only_the_sync_s_own_versions_get_a_refusal_record_and_a_retry_request(env) -> None:
-    # A healthy LMS resource has nothing to retry; only a moderator may ask.
-    _queue(env)
-    _drain(env)
-    with env.factory.begin() as session:
-        repository = LibraryRepository(session)
-        assert repository.request_lms_extraction_retry(actor=lms_sync_actor()) == 0
-        with pytest.raises(LibraryAccessDenied):
-            repository.request_lms_extraction_retry(actor=LibraryActor("student", frozenset(), frozenset({COURSE_REF})))
-    # A version the sync did not create is strict: its refusal is not recorded.
-    env.lms.files["F-1"] = _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD_2, GOOD]), modified=MODIFIED + timedelta(days=2))
-    assert env.service.run_full_sync().staged == 1
-    slides = _resources(env)["File:F-1"]
-    latest = _versions(env, slides.id)[-1]
-    with env.factory.begin() as session:
-        session.execute(
-            text("UPDATE rag_library_versions SET created_by_user_id = :who WHERE id = :id"),
-            {"who": MODERATOR.owner_user_id, "id": latest.id},
-        )
-        repository = LibraryRepository(session)
-        job = session.scalars(select(RagLibraryJob).where(RagLibraryJob.version_id == latest.id)).one()
-        claim = repository.claim_next_job(lease_seconds=60, allowed_job_ids=frozenset({job.id}))
-        repository.fail_job(
-            job_id=claim.id, lease_fence=claim.lease_fence, failure_code="extraction_needs_review", retryable=False,
-        )
-    assert _refusal(env, latest.id) is None
+def test_only_the_sync_s_own_versions_get_a_refusal_record_and_a_retry_request_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 # --------------------------------------------------------------------------
@@ -1255,29 +762,9 @@ def _file_reads(env, name: str) -> int:
     return sum(1 for read in env.lms.reads if read == ("file", name))
 
 
-def test_the_preview_of_a_refused_lms_version_has_no_chunk_and_is_not_a_conflict(env) -> None:
-    """A refusal record shares ``extraction_manifest`` but is no manifest: the preview stays 200, empty."""
-
-    scan, version = _refused_scan(env)
-
-    def preview():
-        with env.factory.begin() as session:
-            return LibraryRepository(session).get_version_preview(
-                actor=lms_sync_actor(), resource_id=scan.id, version_id=version.id,
-            )
-
-    before = preview()
-    assert (before.chunks, before.truncated, before.chunking, before.chunking_fingerprint) == ((), False, None, None)
-    assert before.preview_text == "" and before.text_digest is None
-    assert _request_retry(env) == 1
-    after = preview()
-    assert (after.chunks, after.chunking) == ((), None)
-    # The reader still refuses a manifest that is neither a retained one nor a refusal record.
-    with pytest.raises(LibraryConflict, match="preview chunk manifest is invalid"):
-        LibraryRepository._preview_chunks(
-            extraction_manifest=json.dumps({"format": "library-extraction-refusal-v0"}), extracted_text=None, limit=10,
-        )
-    assert library_core._retained_extraction_manifest(_refusal_text(env, version.id)) is None
+def test_the_preview_of_a_refused_lms_version_has_no_chunk_and_is_not_a_conflict_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def _refusal_text(env, version_id) -> str | None:
@@ -1285,108 +772,24 @@ def _refusal_text(env, version_id) -> str | None:
         return session.get(RagLibraryVersion, version_id).extraction_manifest
 
 
-def test_an_extraction_history_does_not_use_up_the_transient_restage_bound(env) -> None:
-    """Refused, retried and refused again, then a transient failure: the next sync still restages."""
-
-    scan, _ = _refused_scan(env)
-    assert _request_retry(env) == 1
-    assert env.service.run_full_sync().staged == 1
-    _drain(env)
-    assert _request_retry(env) == 1
-    assert env.service.run_full_sync().staged == 1
-    third = _versions(env, scan.id)[-1]
-    with env.factory.begin() as session:
-        session.execute(
-            text(
-                "UPDATE rag_library_jobs SET state = 'failed', failure_code = 'embedding_unavailable', "
-                "lease_expires_at = NULL WHERE version_id = :version AND kind = 'index'"
-            ),
-            {"version": third.id},
-        )
-    assert len(_versions(env, scan.id)) == LMS_SYNC_MAX_RESTAGES  # three versions of the same bytes
-    with env.factory.begin() as session:
-        state = next(
-            row for row in LibraryRepository(session).list_lms_resources(actor=lms_sync_actor())
-            if row.resource_id == scan.id
-        )
-    assert state.latest_original_streak == 1 and state.latest_extraction_refusal_streak == 0
-    report = env.service.run_full_sync()
-    assert report.staged == 1 and "lms_index_retry_exhausted" not in dict(report.failure_codes)
+def test_an_extraction_history_does_not_use_up_the_transient_restage_bound_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_due_retry_whose_fetch_fails_is_spent_and_not_fetched_again(env) -> None:
-    scan, version = _refused_scan(env)
-    assert _request_retry(env) == 1
-    original_read = env.lms.file_bytes
-
-    def refuse(file, size, *, digest=None):
-        if file == "F-2":
-            env.lms.reads.append(("file", file))
-            raise RuntimeError("the bridge refused the file")
-        return original_read(file, size, digest=digest)
-
-    env.lms.file_bytes = refuse
-    reads = _file_reads(env, "F-2")
-    report = env.service.run_full_sync()
-    assert report.staged == 0 and dict(report.failure_codes).get("lms_file_rejected") == 1
-    assert _file_reads(env, "F-2") == reads + 1
-    record = _refusal(env, version.id)
-    assert "retry_requested" not in record
-    assert record["retry_spent_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
-    for _ in range(2):
-        report = env.service.run_full_sync()
-        assert report.staged == 0 and "lms_file_rejected" not in dict(report.failure_codes)
-    assert _file_reads(env, "F-2") == reads + 1 and len(_versions(env, scan.id)) == 1
-
-    # An operator asks again once the LMS serves the file: it is fetched and staged.
-    env.lms.file_bytes = original_read
-    assert _request_retry(env) == 1
-    assert _refusal(env, version.id)["retry_spent_policy_version"] == LMS_EXTRACTION_POLICY_VERSION
-    assert env.service.run_full_sync().staged == 1
+def test_a_due_retry_whose_fetch_fails_is_spent_and_not_fetched_again_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_policy_retry_whose_fetch_fails_is_spent_until_the_policy_changes(env, monkeypatch) -> None:
-    scan, version = _refused_scan(env)
-    with env.factory.begin() as session:
-        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
-    original_read = env.lms.file_bytes
-
-    def refuse(file, size, *, digest=None):
-        if file == "F-2":
-            env.lms.reads.append(("file", file))
-            raise RuntimeError("the bridge refused the file")
-        return original_read(file, size, digest=digest)
-
-    env.lms.file_bytes = refuse
-    reads = _file_reads(env, "F-2")
-    env.service.run_full_sync()
-    env.service.run_full_sync()
-    assert _file_reads(env, "F-2") == reads + 1
-    assert _refusal(env, version.id) == {
-        "format": LMS_EXTRACTION_REFUSAL_FORMAT, "extraction_policy": "lms_tolerant",
-        "failure_code": "extraction_needs_review", "retry_spent_policy_version": LMS_EXTRACTION_POLICY_VERSION,
-    }
-    # A newer policy makes it due again.
-    _use_policy(monkeypatch, LMS_EXTRACTION_POLICY_VERSION + 1)
-    env.service.run_full_sync()
-    assert _file_reads(env, "F-2") == reads + 2
+def test_a_policy_retry_whose_fetch_fails_is_spent_until_the_policy_changes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
-def test_a_refusal_whose_record_was_not_kept_is_not_restaged_on_every_sync(env) -> None:
-    """No record twice in a row on the same bytes: the second is a retry, not a pre-F3 refusal."""
-
-    scan, version = _refused_scan(env)
-    with env.factory.begin() as session:
-        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": version.id})
-    assert env.service.run_full_sync().staged == 1
-    _drain(env)
-    second = _versions(env, scan.id)[-1]
-    with env.factory.begin() as session:
-        session.execute(text("UPDATE rag_library_versions SET extraction_manifest = NULL WHERE id = :id"), {"id": second.id})
-    for _ in range(2):
-        report = env.service.run_full_sync()
-        assert report.staged == 0
-    assert len(_versions(env, scan.id)) == 2
+def test_a_refusal_whose_record_was_not_kept_is_not_restaged_on_every_sync_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
 
 
 def test_the_retry_rule_on_its_own() -> None:

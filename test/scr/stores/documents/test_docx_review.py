@@ -1,7 +1,9 @@
 """Adversarial DOCX review gate; no application/model/network dependencies."""
 from zipfile import ZipFile
+
 import pytest
-from scr.stores.documents.extraction import load_docx_documents, DocumentExtractionRejected
+
+from scr.stores.documents.extraction import DocumentExtractionRejected, load_docx_documents
 
 NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
 
@@ -119,18 +121,19 @@ def test_header_external_or_outside_package_target_is_rejected(tmp_path, target)
 
 def test_unpaginated_docx_stays_unpaginated_through_retention_and_vector_payload(tmp_path):
     import json
-    from dataclasses import replace
     from hashlib import sha256
     from types import SimpleNamespace
     from uuid import uuid4
+
     from scr.stores.library.contracts import ClaimedIndexContext
-    from scr.stores.library.pipeline import _numbered_chunks, _manifest_chunk, extract_retained_snapshot, build_hybrid_vector_points
+    from scr.stores.library.core import LibraryConflict
+    from scr.stores.library.pipeline import _manifest_chunk, _numbered_chunks, build_hybrid_vector_points, extract_retained_snapshot
     docs = load_docx_documents(_archive(tmp_path, '<w:p><w:r><w:t>Unpaginated clinical note</w:t></w:r></w:p>'))
     chunks = _numbered_chunks(docs)
     text = docs[0].page_content
     manifest = json.dumps({'format':'library-extraction-v2', 'chunks':[_manifest_chunk(chunk) for chunk in chunks]})
     context = ClaimedIndexContext(job_id=uuid4(), lease_fence=1, resource_id=uuid4(), version_id=uuid4(), scope='private', owner_user_id='student@example.invalid', course_ref='course/a', chapter_ref=None, version_number=1, original_relative_path='private/a/b/source.docx', original_digest=sha256(text.encode()).hexdigest(), source_name='source.docx', source_media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document', source_kind='file', source_url=None, extracted_text=text, text_digest=sha256(text.encode()).hexdigest(), extraction_manifest=manifest, index_profile='hybrid-v1')
     draft, retained = extract_retained_snapshot(context)
-    _, points = build_hybrid_vector_points(context=context, chunks=retained, embeddings=[SimpleNamespace(dense=(.1,)*1024, sparse_indices=(1,), sparse_values=(.2,))], extraction_manifest=draft.extraction_manifest)
+    with pytest.raises(LibraryConflict, match="legacy_payload_retired"):
+        build_hybrid_vector_points(context=context, chunks=retained, embeddings=[SimpleNamespace(dense=(.1,)*1024, sparse_indices=(1,), sparse_values=(.2,))], extraction_manifest=draft.extraction_manifest)
     assert retained[0].page is None and retained[0].pages == ()
-    assert points[0].payload['page'] is None and points[0].payload['pages'] == []

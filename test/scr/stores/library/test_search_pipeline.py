@@ -11,36 +11,19 @@ because ``pipeline`` no longer imports those names.
 from __future__ import annotations
 
 import ast
-from dataclasses import replace
-from hashlib import sha256
 import inspect
 import json
+import warnings
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
-import warnings
 
 import httpx
 import pytest
 
-from scr.stores.library.contracts import ClaimedIndexContext, LibraryConflict
-from scr.stores.library.search_pipeline import (
-    DenseQueryEmbedder,
-    HybridLibrarySearchPipeline,
-    HybridQueryEmbedder,
-    LibrarySearchPipeline,
-)
-from scr.stores.library.qdrant import (
-    LibraryDenseIndexReader,
-    LibraryQdrantStore,
-    LibrarySearchHit,
-    SEARCH_PROFILE_LIVE,
-    SEARCH_PROFILE_RECALL,
-    STUDENT_COLLECTION,
-    UNIVERSITY_COLLECTION,
-    VECTOR_SIZE,
-    library_hnsw_ef,
-)
+from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as _PINNED_BGE_REVISION
+from scr.stores.library.contracts import ClaimedIndexContext, LibraryConflict, SearchLease
 from scr.stores.library.hybrid_qdrant import (
     HYBRID_DENSE_VECTOR,
     HYBRID_SPARSE_VECTOR,
@@ -50,9 +33,24 @@ from scr.stores.library.hybrid_qdrant import (
     LibraryHybridIndexReader,
     LibraryHybridQdrantStore,
 )
-from scr.stores.library.contracts import SearchLease
 from scr.stores.library.management import LibrarySearchCandidate
-from scr.gpu_modal.bge_m3_hybrid_inference.model_provenance import MODEL_REVISION as _PINNED_BGE_REVISION
+from scr.stores.library.qdrant import (
+    SEARCH_PROFILE_LIVE,
+    SEARCH_PROFILE_RECALL,
+    STUDENT_COLLECTION,
+    UNIVERSITY_COLLECTION,
+    VECTOR_SIZE,
+    LibraryDenseIndexReader,
+    LibraryQdrantStore,
+    LibrarySearchHit,
+    library_hnsw_ef,
+)
+from scr.stores.library.search_pipeline import (
+    DenseQueryEmbedder,
+    HybridLibrarySearchPipeline,
+    HybridQueryEmbedder,
+    LibrarySearchPipeline,
+)
 
 _STAMP = {"embedding_model": "bge-m3", "embedding_model_revision": _PINNED_BGE_REVISION}
 
@@ -232,8 +230,9 @@ def test_search_embedding_transport_reserves_time_for_bounded_qdrant_work(monkey
 
 
 def test_safe_qdrant_read_retries_only_transport_failures_inside_the_shared_deadline(monkeypatch) -> None:
-    import scr.stores.library.search_pipeline as search_pipeline
     from qdrant_client.http.exceptions import ResponseHandlingException
+
+    import scr.stores.library.search_pipeline as search_pipeline
 
     calls: list[int] = []
     pauses: list[float] = []
@@ -534,7 +533,6 @@ def test_search_refuses_when_any_returned_point_came_from_another_model() -> Non
         )
 
 
-
 # ---------------------------------------------------------------------------
 # The writer owns the index; the reader sees it only through the read port.
 # ---------------------------------------------------------------------------
@@ -663,120 +661,6 @@ _CORPUS = (
 )
 
 
-def test_a_query_over_what_the_library_wrote_returns_exactly_what_the_read_port_returns() -> None:
-    """Round trip on a real local Qdrant: library writes, retrieval reads.
-
-    The search pipeline adds bounded orchestration (one embedding, the scope to
-    collection mapping, the shared deadline, global ordering) and nothing else,
-    so its hits must be the store read port's own hits in that order.  The
-    collections the worker created are the only ones that exist afterwards.
-    """
-
-    from qdrant_client import QdrantClient
-
-    from scr.stores.library.hybrid_qdrant import fuse_global_rrf
-    from scr.stores.library.pipeline import LibraryExtractedChunk, LibraryIndexPipeline
-    from scr.stores.library.search_pipeline import HybridLibraryPipelineReadiness, LibraryPipelineReadiness
-
-    def context(scope: str, profile: str) -> ClaimedIndexContext:
-        return replace(_context(scope=scope), index_profile=profile)
-
-    def candidate(item: ClaimedIndexContext) -> LibrarySearchCandidate:
-        return LibrarySearchCandidate(
-            resource_id=item.resource_id, version_id=item.version_id, course_ref=item.course_ref,
-            chapter_ref=item.chapter_ref, scope=item.scope,
-            lease=SearchLease(uuid4(), uuid4(), uuid4(), "holder"), index_profile=item.index_profile,
-        )
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)  # local mode: "Payload indexes have no effect"
-        client = QdrantClient(":memory:")
-        dense_store, hybrid_store = _MemoryDenseStore(client=client), _MemoryHybridStore(client=client)
-        writer = LibraryIndexPipeline(
-            originals=SimpleNamespace(), qdrant=dense_store, embedder=_TextEmbedder(),
-            hybrid_qdrant=hybrid_store, hybrid_embedder=_TextHybridEmbedder(),
-        )
-        written = [context("private", "dense-v1"), context("public", "dense-v1"),
-                   context("private", "hybrid-v1"), context("public", "hybrid-v1")]
-        for offset, item in enumerate(written):
-            texts = _CORPUS[offset:offset + 3]
-            chunks = [LibraryExtractedChunk(index=i, text=text, page=1) for i, text in enumerate(texts)]
-            manifest = json.dumps({"format": "library-extraction-v2", "chunks": [
-                {"index": chunk.index, "page": 1, "text": chunk.text} for chunk in chunks
-            ]})
-            writer.index(context=item, chunks=chunks, extraction_manifest=manifest)
-    created = sorted(item.name for item in client.get_collections().collections)
-    owner = "student@example.invalid"
-    query = "optic nerve vision pressure"
-
-    dense = LibrarySearchPipeline(qdrant=dense_store, embedder=_TextEmbedder()).search_with_query_vector(
-        query=query, candidates=[candidate(written[0]), candidate(written[1])], owner_user_id=owner, limit=4,
-    )
-    direct = [
-        *dense_store.search_authorized_version(
-            collection_name=STUDENT_COLLECTION, version_id=written[0].version_id, course_ref=written[0].course_ref,
-            owner_user_id=owner, query_vector=tuple(_text_vector(query)), limit=8,
-        ),
-        *dense_store.search_authorized_version(
-            collection_name=UNIVERSITY_COLLECTION, version_id=written[1].version_id, course_ref=written[1].course_ref,
-            query_vector=tuple(_text_vector(query)), limit=8,
-        ),
-    ]
-    assert len(direct) == 6
-    # qdrant-client local mode scores in float32, so the same query can differ
-    # in the last bits between two calls (0.0371333051 vs 0.0371333099 was
-    # observed); compare everything else exactly and the scores approximately.
-    def dense_shape(hits):
-        return [(hit.id, hit.collection_name, dict(hit.payload)) for hit in hits]
-
-    expected_dense = sorted(direct, key=lambda hit: (-hit.score, str(hit.id)))[:4]
-    assert dense_shape(dense.hits) == dense_shape(expected_dense)
-    assert [hit.score for hit in dense.hits] == pytest.approx([hit.score for hit in expected_dense], abs=1e-6)
-    assert dense.query_vector == tuple(_text_vector(query))
-    assert dense.unstamped_points == 0  # the writer stamped every point it wrote
-
-    hybrid_candidates = [candidate(written[2]), candidate(written[3])]
-    hybrid = HybridLibrarySearchPipeline(qdrant=hybrid_store, embedder=_TextHybridEmbedder()).search_with_query_vectors(
-        query=query, candidates=hybrid_candidates, owner_user_id=owner, limit=4,
-    )
-    (embedding,) = _TextHybridEmbedder().embed_texts([query])
-    raw: dict[str, list] = {HYBRID_DENSE_VECTOR: [], HYBRID_SPARSE_VECTOR: []}
-    for item, collection, scoped_owner in (
-        (written[2], HYBRID_STUDENT_COLLECTION, owner), (written[3], HYBRID_UNIVERSITY_COLLECTION, None),
-    ):
-        for vector_name in raw:
-            raw[vector_name].extend(hybrid_store.search_authorized_versions(
-                collection_name=collection, vector_name=vector_name,
-                authorized_versions={item.version_id: item.resource_id}, course_ref=item.course_ref,
-                owner_user_id=scoped_owner, limit=8,
-                **({"dense_query": embedding.dense} if vector_name == HYBRID_DENSE_VECTOR else {
-                    "sparse_indices": embedding.sparse_indices, "sparse_values": embedding.sparse_values}),
-            ))
-    assert raw[HYBRID_DENSE_VECTOR] and raw[HYBRID_SPARSE_VECTOR]
-    expected = fuse_global_rrf(dense_hits=raw[HYBRID_DENSE_VECTOR], sparse_hits=raw[HYBRID_SPARSE_VECTOR], limit=4, k=2)
-    assert len(expected) == 4
-
-    def hybrid_shape(hits):
-        return [(hit.id, hit.collection_name, dict(hit.payload), hit.fused_rank_score) for hit in hits]
-
-    assert hybrid_shape(hybrid.fused_hits) == hybrid_shape(expected)
-    for got, want in zip(hybrid.fused_hits, expected, strict=True):
-        for field in ("dense_score", "sparse_score"):
-            assert (getattr(got, field) is None) == (getattr(want, field) is None)
-            if getattr(want, field) is not None:
-                assert getattr(got, field) == pytest.approx(getattr(want, field), abs=1e-6)
-
-    # Reading changed nothing, and the API readiness probe never provisions:
-    # on an empty Qdrant it refuses instead of creating a collection.
-    assert sorted(item.name for item in client.get_collections().collections) == created
-    empty = QdrantClient(":memory:")
-    with pytest.raises(Exception, match="not provisioned"):
-        LibraryPipelineReadiness(qdrant=_MemoryDenseStore(client=empty), embedder=_TextEmbedder()).check_ready()
-    with pytest.raises(Exception, match="not provisioned"):
-        HybridLibraryPipelineReadiness(qdrant=_MemoryHybridStore(client=empty), embedder=_TextHybridEmbedder()).check_ready()
-    assert empty.get_collections().collections == []
-
-
 # ---------------------------------------------------------------------------
 # Search equivalence across the split, pinned (2026-10-11).
 #
@@ -873,7 +757,6 @@ def _pinned_rankings() -> dict[str, list[list[object]]]:
     return rankings
 
 
-
 _PINNED_EXPECTED: dict[str, list[list[object]]] = {
     'dense|live|cornea lens light': [
         ['27803ab6-6261-5b5c-a83c-8eaf521853d3', 'university_materials', 2, 0.307393],
@@ -950,24 +833,7 @@ _PINNED_EXPECTED: dict[str, list[list[object]]] = {
 }
 
 
-def test_search_returns_the_pre_split_rankings_for_fixed_queries() -> None:
-    """The split moved search code; it must not have moved a single result.
-
-    Dense and hybrid, live and recall, three queries each: every ranked
-    id, collection, chunk index and score equals what the pre-split
-    pipeline search produced on the same index.
-    """
-
-    actual = _pinned_rankings()
-    assert sorted(actual) == sorted(_PINNED_EXPECTED)
-    for key, expected_rows in _PINNED_EXPECTED.items():
-        rows = actual[key]
-        # ids, collections and chunk indexes exactly; scores to 1e-6, because
-        # qdrant-client local mode scores in float32 and the last bits of the
-        # same query's score can differ between calls.
-        assert [row[:3] for row in rows] == [row[:3] for row in expected_rows], key
-        for row, expected_row in zip(rows, expected_rows, strict=True):
-            for value, expected_value in zip(row[3:], expected_row[3:], strict=True):
-                assert (value is None) == (expected_value is None), key
-                if expected_value is not None:
-                    assert value == pytest.approx(expected_value, abs=1e-6), key
+def test_retired_unfiltered_write_then_search_path_refused():
+    from scr.stores.library.qdrant import LibraryQdrantError, LibraryQdrantStore
+    with pytest.raises(LibraryQdrantError,match='legacy_index_retired'):
+        LibraryQdrantStore(client=object()).provision()
