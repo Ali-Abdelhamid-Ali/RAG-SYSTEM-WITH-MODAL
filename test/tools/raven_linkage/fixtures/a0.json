@@ -1,0 +1,241 @@
+{
+  "synthetic_only": true,
+  "documents": {
+    "DocType": [
+      {
+        "name": "Raven Settings",
+        "fields": [
+          {
+            "fieldname": "enable_ai_integration",
+            "fieldtype": "Check"
+          },
+          {
+            "fieldname": "enable_openai_services",
+            "fieldtype": "Check"
+          },
+          {
+            "fieldname": "enable_local_llm",
+            "fieldtype": "Check"
+          },
+          {
+            "fieldname": "api_key",
+            "fieldtype": "Password"
+          },
+          {
+            "fieldname": "openai_compatible_api_key",
+            "fieldtype": "Password"
+          },
+          {
+            "fieldname": "local_llm_api_url",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "local_llm_provider",
+            "fieldtype": "Select"
+          }
+        ]
+      },
+      {
+        "name": "Raven Bot",
+        "fields": [
+          {
+            "fieldname": "bot_name",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "raven_user",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "enable_code_interpreter",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "enable_file_search",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "model_provider",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "use_google_document_parser",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "model",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "allow_bot_to_write_documents",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "is_ai_bot",
+            "fieldtype": "Data"
+          },
+          {
+            "fieldname": "bot_functions",
+            "fieldtype": "Data"
+          }
+        ]
+      }
+    ],
+    "Raven Settings": [
+      {
+        "name": "Raven Settings",
+        "enable_ai_integration": 0,
+        "enable_openai_services": 0,
+        "enable_local_llm": 0,
+        "api_key": "",
+        "openai_compatible_api_key": "",
+        "local_llm_api_url": ""
+      }
+    ],
+    "Raven Bot": [
+      {
+        "name": "university-study-assistant",
+        "bot_name": "University Study Assistant",
+        "raven_user": "service-bot",
+        "is_ai_bot": 0,
+        "enable_file_search": 0,
+        "enable_code_interpreter": 0,
+        "allow_bot_to_write_documents": 0,
+        "use_google_document_parser": 0,
+        "model_provider": "Local LLM",
+        "model": "medmo-8b-fp8",
+        "bot_functions": []
+      }
+    ],
+    "Raven AI Function": [
+      {
+        "name": "unlinked-context-function",
+        "function_path": "raven_chat_bridge.raven_tools.retrieve_course_context",
+        "params": "synthetic private schema omitted from snapshot"
+      }
+    ],
+    "Raven Channel": [
+      {
+        "name": "dm-a",
+        "is_direct_message": 1,
+        "is_thread": 0,
+        "dm_user_1": "raven-a",
+        "dm_user_2": "service-bot"
+      },
+      {
+        "name": "dm-b",
+        "is_direct_message": 1,
+        "is_thread": 0,
+        "dm_user_1": "service-bot",
+        "dm_user_2": "raven-b"
+      }
+    ],
+    "User": [
+      {
+        "name": "student-a@example.invalid",
+        "enabled": 1,
+        "user_type": "Website User",
+        "roles": [
+          {
+            "role": "LMS Student"
+          },
+          {
+            "role": "Raven User"
+          }
+        ]
+      },
+      {
+        "name": "student-b@example.invalid",
+        "enabled": 1,
+        "user_type": "Website User",
+        "roles": [
+          {
+            "role": "LMS Student"
+          },
+          {
+            "role": "Raven User"
+          }
+        ]
+      }
+    ],
+    "Raven User": [
+      {
+        "name": "raven-a",
+        "user": "student-a@example.invalid",
+        "type": "User",
+        "enabled": 1
+      },
+      {
+        "name": "raven-b",
+        "user": "student-b@example.invalid",
+        "type": "User",
+        "enabled": 1
+      }
+    ],
+    "Raven Message": [
+      {
+        "name": "message-a",
+        "channel_id": "dm-a",
+        "is_bot_message": 1,
+        "bot": "service-bot",
+        "creation": "2026-10-19T00:00:00Z",
+        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}"
+      },
+      {
+        "name": "message-b",
+        "channel_id": "dm-b",
+        "is_bot_message": 1,
+        "bot": "service-bot",
+        "creation": "2026-10-19T00:00:00Z",
+        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}"
+      }
+    ],
+    "Raven Channel Member": [
+      {
+        "name": "member-a-raven-a",
+        "channel_id": "dm-a",
+        "user_id": "raven-a"
+      },
+      {
+        "name": "member-a-service-bot",
+        "channel_id": "dm-a",
+        "user_id": "service-bot"
+      },
+      {
+        "name": "member-b-raven-b",
+        "channel_id": "dm-b",
+        "user_id": "raven-b"
+      },
+      {
+        "name": "member-b-service-bot",
+        "channel_id": "dm-b",
+        "user_id": "service-bot"
+      }
+    ]
+  },
+  "runtime": {
+    "schema_version": 1,
+    "profile": "a0",
+    "raven_version": "3.0.0",
+    "native_dispatch_blocked": true,
+    "vault_mode": true,
+    "public_entry_enabled": false,
+    "fallback_enabled": false,
+    "stream_enabled": false,
+    "shared_cache_enabled": false,
+    "facade_enabled": false,
+    "tracing_enabled": false,
+    "control_queue": "ai_chat",
+    "files_queue": "assistant_files",
+    "reference_card_format": "assistant-reference-v1",
+    "service_bot_names": [
+      "university-study-assistant"
+    ],
+    "effective_hooks": {
+      "after_request": [],
+      "override_whitelisted_methods": {},
+      "override_doctype_class": {},
+      "extend_doctype_class": {}
+    }
+  }
+}
