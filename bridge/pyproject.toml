@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 # Must equal the Frappe app name (``hooks.app_name`` and ``[tool.bench]``):
 # ``bench get-app`` names the checkout under ``apps/`` after it, and an app
@@ -15,9 +19,19 @@ dependencies = [
   # Installed into the university's bench virtualenv: Frappe 16.34 pins
   # redis~=7.1.0, so an upper bound below 7.1 downgrades Frappe's own redis.
   "redis>=5,<8",
-        "typing_extensions>=4.16,<5",
+  "typing_extensions>=4.16,<5",
 ]
 
 
 [tool.bench]
 app_name = "raven_chat_bridge"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["raven_chat_bridge", "raven_chat_bridge.*"]
+
+[tool.setuptools.package-data]
+raven_chat_bridge = ["**/*.txt", "**/*.json", "public/**/*"]

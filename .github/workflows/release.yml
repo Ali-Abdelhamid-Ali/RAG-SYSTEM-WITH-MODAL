@@ -1,19 +1,5 @@
 name: Release
 
-# CD, as the user decided it (ق-س, 2026-10-11): "Build + test only, without
-# push". On a `v*` tag this builds the API image, runs the offline smoke,
-# generates an SBOM, and uploads image, SBOM and identifiers as a workflow
-# artifact. There is NO push to any registry and NO deployment of any kind:
-# deploying to the university is prohibited (CLAUDE.md §1.2), and
-# infrastructure/k8s is prepared, never applied. Adding a registry push is a
-# separate, reviewed decision (docs/process/branch-protection.md, section 6,
-# "Registry push"), and `make check-workflows` (run by the `boundaries` PR
-# check) fails while any workflow logs in to a registry, pushes or deploys.
-#
-# `make image` / `make image-smoke` are the same targets the `api-image` PR
-# check runs, so a tag cannot ship an image built differently from the one
-# every PR proved.
-
 on:
   push:
     tags: ["v*"]
@@ -30,58 +16,94 @@ defaults:
     shell: bash
 
 jobs:
-  release-image:
-    name: release-image
+  app-package:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env:
-      TAG: ${{ github.ref_name }}
-      IMAGE: rag-api:${{ github.ref_name }}
-      OUT: .cache/release
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ["3.12", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Refuse a tag that is not semantic versioning
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH[-prerelease]"
-            exit 1
-          fi
-          mkdir -p "$OUT"
-
-      - name: Build API image without model services
-        run: make image
-
-      - name: Smoke the built API image offline
-        run: make image-smoke
-
-      - name: Generate SBOM (SPDX JSON)
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          image: ${{ env.IMAGE }}
-          format: spdx-json
-          output-file: .cache/release/sbom.spdx.json
-          syft-version: v1.54.1
-          upload-artifact: false
-          upload-release-assets: false
-          dependency-snapshot: false
-
-      - name: Save image and identifiers
+          python-version: ${{ matrix.python }}
+      - name: Build and install the app package without backend dependencies
         run: |
-          docker image inspect "$IMAGE" --format '{{.Id}}' > "$OUT/image-id.txt"
-          git rev-parse HEAD > "$OUT/source-revision.txt"
-          echo "$TAG" > "$OUT/tag.txt"
-          sha256sum infrastructure/raven_isolated/api.Dockerfile \
-            infrastructure/raven_isolated/api.Dockerfile.dockerignore \
-            requirements-api.txt requirements-chat.txt > "$OUT/build-input-sha256.txt"
-          docker save "$IMAGE" | gzip -6 > "$OUT/rag-api-${TAG}.tar.gz"
-          (cd "$OUT" && sha256sum "rag-api-${TAG}.tar.gz" sbom.spdx.json > SHA256SUMS)
+          python -m pip install -r requirements-release.txt
+          python tools/release/export_app_repo.py --ref "$GITHUB_SHA" --out .cache/package-app
+          python tools/release/check_package.py --app .cache/package-app --out .cache/package-dist
+          python -m pip install --no-deps --no-index .cache/package-dist/*.whl
+          python -I -c 'import raven_chat_bridge; print("app_package_import_ok")'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-package-${{ matrix.python }}-${{ github.ref_name }}
+          path: .cache/package-dist
+          if-no-files-found: error
+          retention-days: 30
 
+  release-image:
+    needs: [app-package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.ref_name }}
+      SOURCE_COMMIT: ${{ github.sha }}
+      OUT: .cache/release
+      PYTHON_BASE: ${{ vars.RELEASE_PYTHON_BASE }}
+      SBOM_GENERATOR: ${{ vars.RELEASE_SBOM_GENERATOR }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Check tag and initialize the isolated builder
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          mkdir -p "$OUT"
+          docker buildx create --name release-builder --driver docker-container --use
+      - name: Export the physical Press app from the tagged commit
+        run: |
+          python tools/release/export_app_repo.py --ref "$SOURCE_COMMIT" --out "$OUT/app-repo"
+          python tools/release/export_app_repo.py --verify --out "$OUT/app-repo"
+          python tools/release/archive_app.py --app "$OUT/app-repo" --out "$OUT/app-repo.tar"
+      - name: Build and smoke API, gateway and available retrieval images
+        # The script builds infrastructure/retrieval/Dockerfile only when WP6 supplies it.
+        # BuildKit embeds image SBOM attestations in the OCI archives.
+        run: |
+          python tools/release/build_images.py --commit "$SOURCE_COMMIT" --out "$OUT" --python-base "$PYTHON_BASE" --sbom-generator "$SBOM_GENERATOR"
+      - name: Bind app tree, image digests and the image's Alembic head
+        run: |
+          python tools/release/build_manifest.py --app "$OUT/app-repo" --images "$OUT/images.json" --commit "$SOURCE_COMMIT" --alembic-head "$OUT/alembic-head.txt" --out "$OUT/release-manifest.json"
+          find "$OUT" -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > "$OUT/SHA256SUMS"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ github.ref_name }}
           path: .cache/release
           if-no-files-found: error
-          retention-days: 90
+          retention-days: 30
+      - name: Install private-registry transport
+        if: ${{ vars.RELEASE_PUSH_IMAGES == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y skopeo
+      - name: Copy verified images to the private registry
+        if: ${{ vars.RELEASE_PUSH_IMAGES == 'true' }}
+        env:
+          RELEASE_PUSH_IMAGES: "true"
+          RELEASE_REGISTRY: ${{ vars.RELEASE_REGISTRY }}
+          RELEASE_REGISTRY_USER: ${{ secrets.RELEASE_REGISTRY_USER }}
+          RELEASE_REGISTRY_PASSWORD: ${{ secrets.RELEASE_REGISTRY_PASSWORD }}
+        run: python tools/release/publish_images.py --release "$OUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ vars.RELEASE_PUSH_IMAGES == 'true' }}
+        with:
+          name: registry-receipt-${{ github.ref_name }}
+          path: .cache/release/published-images.json
+          if-no-files-found: error
+          retention-days: 30

@@ -144,6 +144,9 @@ def repo(tmp_path: Path) -> tuple[Path, str]:
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(_ROOT / relative, target)
+    # Release app inputs come from this synthetic commit as well.
+    for directory in ("bridge", "tools/release"):
+        shutil.copytree(_ROOT / directory, repo / directory, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.egg-info", "build", "dist"))
     for dockerfile in ("infrastructure/raven_isolated/api.Dockerfile", "scr/gpu_modal/gateway/Dockerfile"):
         (repo / dockerfile).parent.mkdir(parents=True, exist_ok=True)
         (repo / dockerfile).write_text("FROM scratch\n", encoding="utf-8")
@@ -187,6 +190,17 @@ def test_the_bundle_is_built_from_the_commit_with_its_manifest_and_sums(repo, fa
     assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", manifest["created_at"])
     assert manifest["platform"] == "linux/amd64"
     assert manifest["alembic_head"] == _HEAD
+    assert manifest["app_export"]["archive"] == "app-repo.tar"
+    assert manifest["app_export"]["archive_sha256"] == hashlib.sha256((bundle / "app-repo.tar").read_bytes()).hexdigest()
+    with tarfile.open(bundle / "app-repo.tar") as app:
+        assert all(member.isfile() or member.isdir() for member in app)
+        paths = set(app.getnames())
+        assert {"pyproject.toml", "raven_chat_bridge/hooks.py", "SOURCE-REVISION.json"} <= paths
+        assert not any(name.startswith(("scr/", "infrastructure/")) for name in paths)
+        source = json.load(app.extractfile("SOURCE-REVISION.json"))
+        assert source["monorepo_commit"] == commit
+        assert source["tree_sha256"] == manifest["app_export"]["tree_sha256"]
+
     assert manifest["library_gate_ready"] is True
     assert manifest["smoke"] == {"app": "offline_import_smoke_ok", "gateway": "gateway_import_smoke_ok"}
 

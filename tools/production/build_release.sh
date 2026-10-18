@@ -134,6 +134,8 @@ for required in \
   infrastructure/production/compose.yml \
   infrastructure/production/RUNBOOK.md \
   infrastructure/production/.env.production.example \
+  tools/release/export_app_repo.py \
+  tools/release/archive_app.py \
   tools/production/build_release.sh \
   tools/production/install_release.sh \
   tools/production/prepare_secrets.py \
@@ -143,6 +145,11 @@ for required in \
   Makefile; do
   [ -f "$src/$required" ] || die "commit $commit has no $required"
 done
+
+# Export Press independently from the same frozen revision. Backend files never
+# enter this app archive; its verified tree is bound in the release manifest.
+"$PYTHON" "$src/tools/release/export_app_repo.py" --repo "$repo" --ref "$commit" --out "$work/app-repo" >&2
+"$PYTHON" "$src/tools/release/archive_app.py" --app "$work/app-repo" --out "$partial/app-repo.tar"
 
 stamp=$(TZ=UTC git -C "$repo" show -s --format=%cd --date=format-local:%Y.%m.%d "$commit")
 short=${commit:0:12}
@@ -452,7 +459,12 @@ for directory, subdirectories, names in os.walk(os.path.join(bundle, "files")):
     for name in sorted(names):
         files.append(os.path.relpath(os.path.join(directory, name), bundle).replace(os.sep, "/"))
 
+app_source = json.load(open(env["RELEASE_APP_SOURCE"], encoding="utf-8"))
+if app_source["monorepo_commit"] != env["RELEASE_COMMIT"] or app_source["source_mode"] != "git":
+    sys.exit("build_release: refused: app export/source commit mismatch")
 manifest = {
+    "app_export": {"tree_sha256": app_source["tree_sha256"], "archive": "app-repo.tar",
+                   "archive_sha256": sha256_file(os.path.join(bundle, "app-repo.tar"))},
     "schema": "rag-assistant-release/1",
     "commit": env["RELEASE_COMMIT"],
     "commit_date": env["RELEASE_STAMP"],
@@ -472,10 +484,10 @@ with open(os.path.join(bundle, "release-manifest.json"), "w", encoding="utf-8") 
     handle.write("\n")
 
 with open(os.path.join(bundle, "SHA256SUMS"), "w", encoding="utf-8") as handle:
-    for path in sorted(["images.tar", "release-manifest.json", *files]):
+    for path in sorted(["images.tar", "app-repo.tar", "release-manifest.json", *files]):
         handle.write(f"{sha256_file(os.path.join(bundle, path))}  {path}\n")
 PY
-RELEASE_BUNDLE="$partial" RELEASE_SOURCE="$src" RELEASE_DOCKER="$DOCKER" \
+RELEASE_BUNDLE="$partial" RELEASE_SOURCE="$src" RELEASE_DOCKER="$DOCKER" RELEASE_APP_SOURCE="$work/app-repo/SOURCE-REVISION.json" \
   RELEASE_VERSION="$release_version" RELEASE_PLATFORM="$platform" RELEASE_VENDOR="$vendor" RELEASE_COMMIT="$commit" \
   RELEASE_STAMP="$stamp" RELEASE_CREATED_AT="$created_at" RELEASE_ALEMBIC_HEAD="$alembic_head" \
   RELEASE_APP_REF="$app_ref" RELEASE_APP_ID="$app_image_id" \

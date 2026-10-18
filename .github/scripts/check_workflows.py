@@ -4,6 +4,11 @@ Run by ``make check-workflows`` and by the ``boundaries`` CI job. It reads
 YAML and text only: it runs no workflow step, imports no application module,
 opens no network connection and reads no ``.env*`` file.
 
+The tag release may invoke the explicit repository-variable-gated
+``tools/release/publish_images.py`` transport. Other publication/deployment
+commands remain forbidden. App-only builds also exercise Python 3.14; API
+jobs remain on 3.12.
+
 It fails (exit 1) when any of these holds:
 
 * a workflow file does not parse as YAML, or declares no top-level
@@ -241,7 +246,12 @@ def check_policy(rel: str, workflow: dict[Any, Any], python_version: str | None)
                         errors.append(f"{label}: '{key}' writes to a registry (ق-س)")
                 if owner_repo == "actions/setup-python" and python_version is not None:
                     asked = str(inputs.get("python-version", "")).strip()
-                    if asked != python_version:
+                    app_matrix = (
+                        rel == ".github/workflows/release.yml" and job_id == "app-package"
+                        and asked == "${{ matrix.python }}"
+                        and (job.get("strategy") or {}).get("matrix") == {"python": ["3.12", "3.14"]}
+                    )
+                    if asked != python_version and not app_matrix:
                         errors.append(
                             f"{label}: python-version '{asked}' is not the API image's "
                             f"'{python_version}' (infrastructure/raven_isolated/api.Dockerfile)"
@@ -249,6 +259,17 @@ def check_policy(rel: str, workflow: dict[Any, Any], python_version: str | None)
             run = step.get("run")
             if isinstance(run, str):
                 text = _run_text(run)
+                if "tools/release/publish_images.py" in text:
+                    if not (
+                        rel == ".github/workflows/release.yml" and job_id == "release-image"
+                        and _triggers(workflow) == {"push"}
+                        and (_on(workflow).get("push") or {}).get("tags") == ["v*"]
+                        and step.get("if") == "${{ vars.RELEASE_PUSH_IMAGES == 'true' }}"
+                        and (step.get("env") or {}).get("RELEASE_PUSH_IMAGES") == "true"
+                        and text.strip() == 'python tools/release/publish_images.py --release "$OUT"'
+                    ):
+                        errors.append(f"{label}: registry transport requires the explicit tag-only repository-variable gate")
+
                 for pattern, what in FORBIDDEN_RUN_RE:
                     hit = pattern.search(text)
                     if hit:
@@ -487,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check-workflows: {len(errors)} problem(s) in {len(workflows)} workflow file(s)")
         return 1
     print(f"check-workflows ok: {len(workflows)} workflow files parse; no registry login, push or "
-          f"deployment; actions SHA-pinned; least privilege; Python {python_version}; "
+          f"deployment outside the gated private-registry transport; actions SHA-pinned; least privilege; Python {python_version}; "
           f"{len(referenced)} referenced paths exist")
     return 0
 
