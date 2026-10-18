@@ -170,6 +170,7 @@ _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
+    "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1", "raven-library-query-rewrite-v1", "raven-native-summary-v1", "raven-native-title-v1",
 })
 _MODEL_NAMES = frozenset({"bge-m3", "bge-reranker-v2-m3", "medmo", "medmo-8b", "medmo-8b-fp8", "rag-query-medmo"})
@@ -329,6 +330,8 @@ IDENTIFIER_FIELDS: Mapping[str, _FieldKind] = MappingProxyType({
     "usage_source": "enum:usage_source",
     "answer_outcome": "enum:answer_outcome",
     "citation_status": "enum:citation_status",
+    "response_kind": "enum:image_response_kind",
+    "service_grounding_outcome": "enum:image_grounding_outcome",
     "prompt_version": "enum:prompt_version",
     "configured_model": "enum:model_name",
     "returned_model": "enum:model_name",
@@ -385,6 +388,8 @@ _ENUMS: Mapping[str, frozenset[str]] = MappingProxyType({
     "feedback": VALID_MESSAGE_FEEDBACK_VALUES,
     "answer_outcome": _ANSWER_OUTCOMES,
     "citation_status": _CITATION_STATUSES,
+    "image_grounding_outcome": frozenset({"material_rejected"}),
+    "image_response_kind": frozenset({"image_interpretation", "answer", "clarification"}),
     "prompt_version": _PROMPT_VERSIONS,
     "model_name": _MODEL_NAMES,
     "library_scope": _LIBRARY_SCOPES,

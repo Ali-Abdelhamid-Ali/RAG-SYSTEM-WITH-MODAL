@@ -506,7 +506,7 @@ def test_evaluator_image_reserve_always_blocks_oversized_prompt(monkeypatch, ena
     assert chat.calls == []
 
 
-@pytest.mark.parametrize('kind', ['clarification', 'insufficient_sources', 'visual_observation'])
+@pytest.mark.parametrize('kind', ['image_interpretation', 'clarification', 'insufficient_sources', 'visual_observation'])
 def test_structured_visual_only_keeps_parsed_kind_and_no_citations(monkeypatch, kind):
     from scr.integrations.raven_job_service import _structured_answer_instruction, _structured_answer_response_format
     monkeypatch.setenv('RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED', 'true')
@@ -521,9 +521,9 @@ def test_structured_visual_only_keeps_parsed_kind_and_no_citations(monkeypatch, 
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1
-    assert _structured_answer_instruction(has_image=True, image_only=True) in calls[0]['messages'][0].content
-    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=True)
-    if kind in ('visual_observation', 'clarification'):
+    assert _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True) in calls[0]['messages'][0].content
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=True, educational_image_v3=True)
+    if kind in ('visual_observation', 'insufficient_sources'):
         assert result.status == 'failed' and result.failure_code == 'invalid_structured_answer_output'
         return
     assert result.status == 'completed' and result.hits == ()
@@ -551,7 +551,7 @@ def test_verified_image_is_bound_to_selection_before_retrieval(monkeypatch):
     runtime, assembler, chat = _runtime(prepared=_prepared(no_context=True))
     runtime._images = _Images()
     async def generate(**kwargs):
-        return ModelAnswer(text='{"kind":"insufficient_sources","text":"Uncertain image interpretation.","citations":[]}')
+        return ModelAnswer(text='{"kind":"image_interpretation","text":"Uncertain image interpretation.","citations":[]}')
     chat.generate = generate
     case = _case(media_asset_id='public-eye-diagram')
     asyncio.run(runtime.evaluate_case(case))
@@ -856,7 +856,7 @@ def test_educational_evaluation_checks_material_literals_but_not_image_numbers(m
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1
-    assert result.generation.prompt_version == 'raven-native-image-educational-mixed-v1'
+    assert result.generation.prompt_version == 'raven-native-image-interpretation-mixed-v3'
     assert result.status == ('failed' if unsupported_material else 'completed')
     assert result.failure_code == ('unsupported_cited_literal' if unsupported_material else None)
 
@@ -871,12 +871,12 @@ def test_evaluation_image_schema_uses_actual_prepared_prompt_boundary(monkeypatc
     calls = []
     async def generate(**kwargs):
         calls.append(kwargs)
-        return ModelAnswer(text='{"kind":"insufficient_sources","text":"A red circle is visible; meaning is uncertain.","citations":[]}')
+        return ModelAnswer(text='{"kind":"image_interpretation","text":"A red circle is visible; meaning is uncertain.","citations":[]}')
     chat.generate = generate
     result = asyncio.run(runtime.evaluate_case(_case(media_asset_id='public-eye-diagram')))
     assert len(calls) == 1 and result.status == 'completed'
-    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=no_context)
-    assert result.generation.prompt_version == ('raven-native-image-educational-v2' if no_context else 'raven-native-image-educational-mixed-v1')
+    assert calls[0]['response_format'] == _structured_answer_response_format(image_only=no_context, educational_image_v3=True)
+    assert result.generation.prompt_version == ('raven-native-image-interpretation-v3' if no_context else 'raven-native-image-interpretation-mixed-v3')
 
 
 def test_actual_illegal_answer_kind_remains_failed_in_no_context_image_evaluation(monkeypatch):

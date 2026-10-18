@@ -218,8 +218,8 @@ def run(argv: Sequence[str] | None, out: TextIO) -> int:
         print(f"REFUSED {error if isinstance(error, FixtureRefused) else 'fixture_unreadable'}", file=out)
         return EXIT_REFUSED
     evidence = source_grounded_prompt_contract_evidence()
-    version = "raven-native-image-educational-mixed-v1" if args.image else evidence['prompt_version']
-    profile = "rc2-image-educational-source-v1" if args.image else "source-v8"
+    version = "raven-native-image-interpretation-mixed-v3" if args.image else evidence['prompt_version']
+    profile = "rc2-image-interpretation-source-v3" if args.image else "source-v8"
     print(f"prompt_version={version} contract_sha256={evidence['prompt_contract_sha256']} preview_profile={profile}", file=out)
     print(f"fixture={fixture.id} questions={len(fixture.questions)} max_total_tokens={args.max_total_tokens}"
           f" max_answer_tokens={args.max_answer_tokens} image={str(args.image).lower()}"

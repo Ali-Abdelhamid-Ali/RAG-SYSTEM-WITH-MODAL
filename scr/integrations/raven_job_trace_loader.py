@@ -110,6 +110,8 @@ class SqlAlchemyJobTraceLoader:
                 failure_kind=job.failure_kind,
                 answer_outcome=decision.outcome if decision is not None else job.answer_reason,
                 citation_status=decision.citation_status if decision is not None else None,
+                response_kind=decision.response_kind if decision is not None else None,
+                service_grounding_outcome=decision.service_grounding_outcome if decision is not None else None,
                 valid_citation_count=decision.valid_citation_count if decision is not None else None,
                 unknown_citation_count=decision.unknown_citation_count if decision is not None else None,
                 source_count=decision.source_count if decision is not None else None,

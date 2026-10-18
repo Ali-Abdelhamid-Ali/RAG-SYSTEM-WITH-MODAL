@@ -40,10 +40,12 @@ _POST_PROCESSING_STATUSES = frozenset({
 })
 _QUERY_STATUSES = frozenset({"deterministic_baseline", "rewrite_used", "rewrite_unavailable_fallback", "rewrite_fallback", "not_applicable"})
 _FALLBACK_STATUSES = VALID_ANSWER_FALLBACK_STATUSES
+_IMAGE_V3_PROMPT_VERSIONS = frozenset({"raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3"})
 _PROMPT_VERSIONS = frozenset({
     "raven-native-answer-v1", "raven-native-library-answer-v1", "raven-native-library-answer-v2",
     "raven-native-library-answer-v3", "raven-native-library-answer-v4", "raven-native-library-answer-v5",
     "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
+    "raven-native-image-interpretation-v3", "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-observation-v1", "raven-native-image-educational-v1", "raven-native-image-educational-v2", "raven-native-image-educational-mixed-v1",
 })
 # ``outside_sources`` (M5.3) exists only from the v5 contract on, whose
@@ -54,6 +56,7 @@ _PROMPT_VERSIONS = frozenset({
 # before each excerpt) and how the citation rule is worded; every v5 rule
 # holds.  v5 and v6 stay here so rows stored before v7 keep validating.
 _OUTSIDE_SOURCES_PROMPT_VERSIONS = frozenset({
+    "raven-native-image-interpretation-mixed-v3",
     "raven-native-image-educational-mixed-v1",
     "raven-native-library-answer-v5", "raven-native-library-answer-v6", "raven-native-library-answer-v7", "raven-native-library-answer-v8",
 })
@@ -495,6 +498,9 @@ class NativeAnswerDecision:
     # output in the verified image-only branch, classifies it as a limited
     # observation.  It is never a browser or model metadata field.
     observation_kind: str | None = None
+    # Backend-only v3 projection; never added to bridge callback/terminal fields.
+    response_kind: str | None = None
+    service_grounding_outcome: str | None = None
 
     def __post_init__(self) -> None:
         if self.outcome not in _ANSWER_OUTCOMES:
@@ -532,6 +538,25 @@ class NativeAnswerDecision:
             not isinstance(self.observation_kind, str) or self.observation_kind not in _OBSERVATION_KINDS
         ):
             raise ValueError("native answer observation kind is invalid")
+        if self.prompt_version in _IMAGE_V3_PROMPT_VERSIONS:
+            if not isinstance(self.response_kind, str) or self.response_kind not in {"image_interpretation", "clarification", "answer"} or self.observation_kind is not None:
+                raise ValueError("v3 image response kind is invalid")
+            if self.response_kind == "answer":
+                if self.service_grounding_outcome == "material_rejected":
+                    if self.outcome != "outside_sources" or self.source_count < 1 or self.valid_citation_count or self.cited_sentence_count:
+                        raise ValueError("v3 rejected material decision is invalid")
+                elif self.valid_citation_count < 1 or self.source_count < 1 or self.outcome != "model":
+                    raise ValueError("v3 source answer requires cited material")
+            elif self.valid_citation_count or self.cited_sentence_count:
+                raise ValueError("v3 image interpretation or clarification cannot cite")
+            if self.prompt_version == "raven-native-image-interpretation-v3" and self.source_count:
+                raise ValueError("v3 image-only decision cannot have material")
+            if self.prompt_version == "raven-native-image-interpretation-mixed-v3" and not self.source_count:
+                raise ValueError("v3 mixed decision requires sent material")
+            if self.service_grounding_outcome is not None and (self.service_grounding_outcome != "material_rejected" or self.response_kind != "answer"):
+                raise ValueError("v3 service grounding outcome is invalid")
+        elif self.response_kind is not None or self.service_grounding_outcome is not None:
+            raise ValueError("response kind is reserved for v3 image decisions")
         if self.cited_sentence_count > self.answer_sentence_count:
             raise ValueError("native answer cited sentence count exceeds answer sentence count")
         if self.outcome in {"no_context", "clarification"} and (
@@ -629,6 +654,10 @@ class NativeAnswerDecision:
         }
         if self.observation_kind is not None:
             value["observation_kind"] = self.observation_kind
+        if self.response_kind is not None:
+            value["response_kind"] = self.response_kind
+        if self.service_grounding_outcome is not None:
+            value["service_grounding_outcome"] = self.service_grounding_outcome
         return json.dumps(
             value,
             ensure_ascii=True, separators=(",", ":"), sort_keys=True,
@@ -647,7 +676,7 @@ class NativeAnswerDecision:
             "threshold_status", "post_processing_status", "query_status", "fallback_status", "prompt_version",
             "cited_sentence_count", "answer_sentence_count", "sentence_count_overflow",
         }
-        if not isinstance(payload, dict) or set(payload) not in (expected, expected | {"observation_kind"}):
+        if not isinstance(payload, dict) or set(payload) not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
             raise ValueError("native answer decision JSON has an invalid shape")
         try:
             decision = cls(**payload)

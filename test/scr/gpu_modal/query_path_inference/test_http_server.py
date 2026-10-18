@@ -1074,7 +1074,8 @@ def test_modal_http_forwards_image_only_probe_schema_byte_equivalent_without_ima
 
 
 @pytest.mark.parametrize('stream', [False, True])
-def test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response(stream, caplog):
+@pytest.mark.parametrize('educational_image_v3', [False, True])
+def test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response(stream, caplog, educational_image_v3):
     import base64
     from io import BytesIO
     from PIL import Image
@@ -1103,7 +1104,7 @@ def test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response(stream,
                 body = {'request_id':rid, 'stream':stream, 'messages':[
                     {'role':'system','content':'GLOBAL_SECRET'}, {'role':'system','content':'POLICY_SECRET'},
                     {'role':'user','content':[{'type':'text','text':'QUESTION_SECRET'}, {'type':'image_url','image_url':{'url':uri}}]}],
-                    'response_format':_structured_answer_response_format(image_only=True)}
+                    'response_format':_structured_answer_response_format(image_only=True, educational_image_v3=educational_image_v3)}
                 # Repeated matching requests can proceed; observation itself must occur once only.
                 for _ in range(2):
                     response = await _request(app, 'POST', '/v1/chat/completions', json=body)
@@ -1139,3 +1140,33 @@ def test_wire_diagnostic_collection_failure_does_not_fail_model_request(monkeypa
             assert app.state.vision_wire_diagnostic.consumed is True
     asyncio.run(scenario())
     assert 'capture_failed' in caplog.text and 'PRIVATE_DIAGNOSTIC_ERROR' not in caplog.text
+
+@pytest.mark.parametrize('image_only',[False,True])
+def test_v3_educational_schema_crosses_exact_local_boundary_only_with_one_image(image_only):
+    from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
+    value = _structured_answer_response_format(image_only=image_only, educational_image_v3=True)
+    original = json.dumps(value,sort_keys=True)
+    assert http_server._validate_structured_response_format(value,image_count=1) is value
+    assert _validated_structured_answer_response_format(value,image_count=1) == value
+    assert json.dumps(value,sort_keys=True) == original
+    for count in (0,2):
+        with pytest.raises(HTTPException):
+            http_server._validate_structured_response_format(value,image_count=count)
+        with pytest.raises(ValueError):
+            _validated_structured_answer_response_format(value,image_count=count)
+
+
+@pytest.mark.parametrize('mutation',['kinds','citations','extra','name','required'])
+def test_v3_schema_nearby_mutations_are_not_accepted_by_either_transport(mutation):
+    from scr.integrations.raven_chat_service import _validated_structured_answer_response_format
+    value = _structured_answer_response_format(image_only=True, educational_image_v3=True)
+    schema = value['json_schema']['schema']
+    if mutation == 'kinds': schema['properties']['kind']['enum'].append('answer')
+    elif mutation == 'citations': schema['properties']['citations']['maxItems'] = 1
+    elif mutation == 'extra': schema['additionalProperties'] = True
+    elif mutation == 'name': value['json_schema']['name'] = 'raven_library_answer_v1'
+    else: schema['required'] = ['kind','text']
+    with pytest.raises(HTTPException):
+        http_server._validate_structured_response_format(value,image_count=1)
+    with pytest.raises(ValueError):
+        _validated_structured_answer_response_format(value,image_count=1)

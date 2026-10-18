@@ -961,7 +961,7 @@ async def _validate_chat_payload(body: dict[str, Any], *, max_new_tokens: int) -
 
 
 def _validate_structured_response_format(value: object, *, image_count: int) -> dict[str, object]:
-    """Pass only the three reviewed JSON-schema envelopes to SGLang.
+    """Pass only the five reviewed JSON-schema envelopes to SGLang.
 
     The narrowed v1 envelope is a strict subset of base v1 and is also valid
     for text-only transport probes. Image/source authority stays with the
@@ -982,15 +982,16 @@ def _validate_structured_response_format(value: object, *, image_count: int) -> 
     expected = {
         "raven_library_answer_v1": (_structured_answer_schema(), _structured_answer_schema(image_only=True)),
         "raven_library_answer_v2": (_structured_answer_schema(allow_visual_observation=True),),
+        "raven_library_image_educational_v3": tuple(_structured_answer_schema(educational_image_v3=True, image_only=only) for only in (False, True)),
     }
     if not isinstance(name, str) or name not in expected or envelope.get("strict") is not True or envelope.get("schema") not in expected[name]:
         raise HTTPException(status_code=400, detail="structured response format is invalid")
-    if name == "raven_library_answer_v2" and image_count != 1:
+    if name in {"raven_library_answer_v2", "raven_library_image_educational_v3"} and image_count != 1:
         raise HTTPException(status_code=400, detail="visual structured response format requires one verified image")
     return value
 
 
-def _structured_answer_schema(*, allow_visual_observation: bool = False, image_only: bool = False) -> dict[str, object]:
+def _structured_answer_schema(*, allow_visual_observation: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> dict[str, object]:
     """Local copy of the reviewed provider-facing schema, with no service data."""
 
     return {
@@ -998,7 +999,7 @@ def _structured_answer_schema(*, allow_visual_observation: bool = False, image_o
         "additionalProperties": False,
         "required": ["kind", "text", "citations"],
         "properties": {
-            "kind": {"type": "string", "enum": ["insufficient_sources"] if image_only else ["answer", "clarification", "insufficient_sources"] + (["visual_observation"] if allow_visual_observation else [])},
+            "kind": {"type": "string", "enum": (["clarification", "image_interpretation"] if image_only else ["answer", "clarification", "image_interpretation"]) if educational_image_v3 else ["insufficient_sources"] if image_only else ["answer", "clarification", "insufficient_sources"] + (["visual_observation"] if allow_visual_observation else [])},
             "text": {"type": "string", "minLength": 1, "maxLength": 60_000},
             "citations": {
                 "type": "array",

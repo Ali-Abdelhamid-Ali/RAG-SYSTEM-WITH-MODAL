@@ -197,18 +197,40 @@ def _structured_answer_profile_enabled() -> bool:
     return enabled
 
 
-def _structured_answer_response_format(*, allow_visual_observation: bool = False, image_only: bool = False) -> dict[str, object]:
+def _structured_answer_response_format(*, allow_visual_observation: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> dict[str, object]:
     return {
         "type": "json_schema",
         "json_schema": {
-            "name": "raven_library_answer_v2" if allow_visual_observation else "raven_library_answer_v1",
+            "name": "raven_library_image_educational_v3" if educational_image_v3 else "raven_library_answer_v2" if allow_visual_observation else "raven_library_answer_v1",
             "strict": True,
-            "schema": structured_answer_json_schema(allow_visual_observation=allow_visual_observation, image_only=image_only),
+            "schema": structured_answer_json_schema(allow_visual_observation=allow_visual_observation, image_only=image_only, educational_image_v3=educational_image_v3),
         },
     }
 
 
-def _structured_answer_instruction(*, allow_visual_observation: bool = False, has_image: bool = False, legacy_image_reserve: bool = False, image_only: bool = False) -> str:
+def _structured_answer_instruction(*, allow_visual_observation: bool = False, has_image: bool = False, legacy_image_reserve: bool = False, image_only: bool = False, educational_image_v3: bool = False) -> str:
+    if educational_image_v3:
+        if not has_image or allow_visual_observation:
+            raise ValueError("v3 image contract requires one verified image and no legacy observation mode")
+        common = (
+            "Return exactly one JSON object with only kind, text, and citations. "
+            "Use image_interpretation to explain the visible image for medical education: visible findings, "
+            "a possible diagnosis or meaning when justified, and uncertainty. Do not claim certainty or invent invisible findings. "
+            "If the image cannot be interpreted, use clarification, ask for a clearer image, and invent no diagnosis. "
+            "image_interpretation and clarification require citations [] and no source labels or material section. "
+            "Answer in the current question language. Do not write a source disclaimer or metadata. "
+        )
+        if image_only:
+            return common + "No textual material is supplied. kind must be image_interpretation or clarification. Describe the image itself; absence of textbook citations does not prevent interpretation."
+        return common + (
+            "Use answer only when the selected material actually supports statements you use; it requires citations. "
+            "For answer use exactly two standalone headings: Arabic التفسير التعليمي للصورة then ما تدعمه المادة المختارة; "
+            "English Educational interpretation of the image then What the selected material supports. "
+            "The image section has no source labels; the material section alone contains source-backed facts with inline [S#] labels. "
+            "Cite only labels sent with the excerpts, declare every used label in citations, and use every declared label inline. "
+            "Quoted values and identifiers must occur in the cited material. If the material does not support the image question, "
+            "use image_interpretation instead and discuss only the image, with citations []."
+        )
     kinds = "answer, clarification, or insufficient_sources"
     citation_rule = "answer requires one or more and the other kinds require []"
     # M5.3: a library answer the sources do not support is answered from
@@ -287,14 +309,13 @@ _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION = (
     "selected textual sources are insufficient."
 )
 
-NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = "raven-native-image-educational-v2"
+NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION = "raven-native-image-interpretation-v3"
 
 _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION = (
-    "Interpret the verified image for medical education. Give a possible diagnosis when justified, "
-    "the visible basis, and uncertainty. Do not claim certainty or invent invisible findings. "
-    "If unusable ask for a clearer image without inventing a diagnosis. No textual material is supplied: "
-    "use kind insufficient_sources only and citations []; do not write source labels or a source disclaimer. "
-    "Answer in the language of the current question."
+    "Interpret the verified image for medical education. Explain visible findings, a possible diagnosis or meaning "
+    "when justified, and uncertainty. Never invent invisible findings or claim certainty. "
+    "Use image_interpretation for an educational interpretation; if unusable use clarification and ask for a clearer image. "
+    "No textual material is supplied, so citations must be []. Answer in the current question language."
 )
 
 
@@ -315,7 +336,9 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
             "visual_only_instruction": _NATIVE_IMAGE_VISUAL_ONLY_INSTRUCTION,
             "educational_instruction": _NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION,
             "educational_prompt_version": NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION,
-            "mixed_prompt_version": "raven-native-image-educational-mixed-v1",
+            "mixed_prompt_version": "raven-native-image-interpretation-mixed-v3",
+            "image_only_response_format": _structured_answer_response_format(image_only=True, educational_image_v3=True),
+            "mixed_response_format": _structured_answer_response_format(educational_image_v3=True),
             "media_types": ["image/jpeg", "image/png", "image/webp"],
             "max_image_bytes": MedMoVisionContextPolicy().max_image_bytes,
             "max_pixels": MEDMO_QWEN_MAX_PIXELS,
@@ -334,7 +357,7 @@ def native_image_prompt_contract_evidence() -> dict[str, str]:
 def _native_library_additional_instruction(*, structured: bool, has_image: bool, legacy_image_reserve: bool = False) -> str | None:
     instructions = []
     if structured:
-        instructions.append(_structured_answer_instruction(has_image=has_image, legacy_image_reserve=legacy_image_reserve))
+        instructions.append(_structured_answer_instruction(has_image=has_image, legacy_image_reserve=legacy_image_reserve, educational_image_v3=has_image and not legacy_image_reserve))
     if has_image:
         instructions.append(_NATIVE_IMAGE_INSTRUCTION)
     return "\n\n".join(instructions) or None
@@ -358,7 +381,7 @@ def _native_memory_policy_byte_budget(selection_json: str | None) -> int:
     ) or "").encode("utf-8")) for structured in (False, True) for image in (False, True)]
     if has_image:
         headers.append(len((_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + "\n\n" +
-            _structured_answer_instruction(has_image=True, image_only=True)).encode("utf-8")))
+            _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)).encode("utf-8")))
     return 4000 - 2 - max(headers)
 
 
@@ -1464,8 +1487,8 @@ class NativeRavenJobGenerationHandler:
                         # budgeted additional instruction cannot reach the
                         # model. Install the same reviewed contract here
                         # before the final image-aware budget check.
-                        visual_only_instruction += "\n\n" + _structured_answer_instruction(has_image=True, image_only=True)
-                        structured_response_format = _structured_answer_response_format(image_only=True)
+                        visual_only_instruction += "\n\n" + _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)
+                        structured_response_format = _structured_answer_response_format(image_only=True, educational_image_v3=True)
                     model_messages = [
                         ChatMessage(role="system", content=visual_only_instruction),
                     ]
@@ -1498,8 +1521,10 @@ class NativeRavenJobGenerationHandler:
                 else:
                     raise LibraryRetrievalUnavailable("library retrieval returned no prompt")
                 if selected_image is not None:
+                    if structured_answer_enabled:
+                        structured_response_format = _structured_answer_response_format(educational_image_v3=True, image_only=library_context.prompt is None)
                     if library_context.prompt is not None:
-                        prompt_version = "raven-native-image-educational-mixed-v1"
+                        prompt_version = "raven-native-image-interpretation-mixed-v3"
                     if library_context.prompt is None:
                         # The visual-only branch has no selected text source.
                         model_messages.append(ChatMessage(role="user", content=source.content, image=selected_image))
@@ -1625,6 +1650,7 @@ class NativeRavenJobGenerationHandler:
             _stage_timing(job.id, stage, stage_started, run_id=run_id)
             answer, _ = _answer_fields(outcome)
             observation_kind: str | None = None
+            response_kind: str | None = None
             literal_grounding_rejected = False
             material_section = None
             image_language = "ar" if re.search(r"[\u0600-\u06ff]", source.content) else "en"
@@ -1640,6 +1666,7 @@ class NativeRavenJobGenerationHandler:
                         ),
                         allow_visual_observation=False,
                         image_only=(selected_image is not None and library_context.prompt is None),
+                        educational_image_v3=selected_image is not None,
                     )
                     if selected_image is not None:
                         material_section = educational_image_material_section(
@@ -1662,6 +1689,8 @@ class NativeRavenJobGenerationHandler:
                     self._preview(job, "failed", state="failed")
                     return
                 answer = structured.text
+                if selected_image is not None:
+                    response_kind = structured.kind
                 # The parser permits this kind only when this exact worker
                 # branch supplied one verified image and no textual prompt.
                 # Persist a service-owned projection; never trust a raw model
@@ -1876,7 +1905,8 @@ class NativeRavenJobGenerationHandler:
                 citation_valid_labels=citation_valid_labels,
                 answer_text=model_text,
                 finish_reason=_native_finish_reason(getattr(outcome, "finish_reason", None)),
-                observation_kind=observation_kind,
+                observation_kind=observation_kind, response_kind=response_kind,
+                service_grounding_outcome="material_rejected" if selected_image is not None and literal_grounding_rejected else None,
             )
             # Delivery can observe persistence before this coroutine resumes.
             # Bind the chosen generation now; durable/readback gates stay separate.
@@ -3923,6 +3953,8 @@ def _native_answer_decision(
     citation_valid_labels: tuple[str, ...] = (),
     answer_text: str | None = None,
     observation_kind: str | None = None,
+    response_kind: str | None = None,
+    service_grounding_outcome: str | None = None,
 ):
     """Build a bounded terminal snapshot from server-derived worker state."""
 
@@ -3971,7 +4003,7 @@ def _native_answer_decision(
             cited_sentence_count=0,
             answer_sentence_count=answer_sentence_count,
             sentence_count_overflow=sentence_count_overflow,
-            observation_kind=None,
+            observation_kind=None, response_kind=response_kind, service_grounding_outcome=service_grounding_outcome,
         )
     cited_sentence_count, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(
         answer_text, citation_valid_labels,
@@ -3992,7 +4024,7 @@ def _native_answer_decision(
         cited_sentence_count=cited_sentence_count,
         answer_sentence_count=answer_sentence_count,
         sentence_count_overflow=sentence_count_overflow,
-        observation_kind=observation_kind,
+        observation_kind=observation_kind, response_kind=response_kind,
     )
 
 
@@ -4969,10 +5001,10 @@ def native_library_runtime_policy_evidence() -> dict[str, Any]:
                  "source_grounded_instruction": _structured_answer_instruction(),
                  "visual_only_response_format": _structured_answer_response_format(allow_visual_observation=True),
                  "visual_only_instruction": _structured_answer_instruction(allow_visual_observation=True),
-                 "educational_response_format": _structured_answer_response_format(),
-                 "educational_instruction": _structured_answer_instruction(has_image=True),
-                 "image_only_response_format": _structured_answer_response_format(image_only=True),
-                 "image_only_instruction": _structured_answer_instruction(has_image=True, image_only=True)},
+                 "educational_response_format": _structured_answer_response_format(educational_image_v3=True),
+                 "educational_instruction": _structured_answer_instruction(has_image=True, educational_image_v3=True),
+                 "image_only_response_format": _structured_answer_response_format(image_only=True, educational_image_v3=True),
+                 "image_only_instruction": _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True)},
                 sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             ).encode("utf-8")).hexdigest()}
             if structured_enabled else {"enabled": False}

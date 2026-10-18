@@ -297,3 +297,39 @@ def test_actual_correct_red_circle_but_illegal_answer_kind_stays_terminally_inva
     with pytest.raises(AnswerContractError):
         parse_structured_answer('{"kind":"clarification","text":"Please provide a clearer image.","citations":[]}',
             sent_source_labels=(),image_only=True)
+
+@pytest.mark.parametrize('kind', ['image_interpretation', 'clarification'])
+def test_v3_image_outcomes_are_explicit_and_never_reinterpret_historical_contracts(kind):
+    raw = json.dumps({'kind':kind, 'text':'A red circular lesion may represent inflammation; the red boundary is visible, but diagnosis is uncertain.' if kind == 'image_interpretation' else 'Please provide a clearer image.', 'citations':[]})
+    parsed = parse_structured_answer(raw, sent_source_labels=(), image_only=True, educational_image_v3=True)
+    assert parsed.kind == kind and parsed.text == json.loads(raw)['text']
+    if kind == 'image_interpretation':
+        for flags in ({}, {'image_only':True}, {'allow_visual_observation':True}):
+            with pytest.raises(AnswerContractError):
+                parse_structured_answer(raw, sent_source_labels=(), **flags)
+    with pytest.raises(AnswerContractError):
+        parse_structured_answer('{"kind":"answer","text":"A red circle.","citations":[]}',
+            sent_source_labels=(), image_only=True, educational_image_v3=True)
+
+
+@pytest.mark.parametrize('text,citations', [
+    ('A red circle [S1].', ['S1']), ('A red circle S1.', []),
+    ('Educational interpretation of the image\nRed.\nWhat the selected material supports\nUnsupported.', []),
+])
+def test_v3_uncited_image_cannot_borrow_material_labels_or_sections(text,citations):
+    from scr.stores.library.answer_contract import educational_image_material_section
+    with pytest.raises(AnswerContractError):
+        result = parse_structured_answer(json.dumps({'kind':'image_interpretation','text':text,'citations':citations}),
+            sent_source_labels=('S1',), educational_image_v3=True)
+        educational_image_material_section(result, language='en', has_sources=True)
+
+
+def test_v3_schema_retains_wire_shape_and_old_schema_bytes():
+    for only, kinds in [(True,['clarification','image_interpretation']), (False,['answer','clarification','image_interpretation'])]:
+        schema = structured_answer_json_schema(image_only=only, educational_image_v3=True)
+        assert schema['required'] == ['kind','text','citations']
+        assert schema['additionalProperties'] is False
+        assert schema['properties']['kind']['enum'] == kinds
+        assert schema['properties']['citations']['maxItems'] == (0 if only else 20)
+    assert structured_answer_json_schema(image_only=True)['properties']['kind']['enum'] == ['insufficient_sources']
+    assert 'image_interpretation' not in structured_answer_json_schema(allow_visual_observation=True)['properties']['kind']['enum']

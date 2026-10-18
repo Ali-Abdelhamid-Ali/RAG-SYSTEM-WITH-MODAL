@@ -2372,7 +2372,7 @@ def test_educational_image_requires_structured_and_persists_honest_evidence(monk
     text = "The red circular region may be a marker; the visible red boundary is the basis, but diagnosis is uncertain."
     import json
     run = _run_m53_library_answer(monkeypatch,
-        raw=json.dumps({"kind": "insufficient_sources", "text": text, "citations": []}),
+        raw=json.dumps({"kind": "image_interpretation", "text": text, "citations": []}),
         mode=mode, structured=structured)
     if not structured:
         assert not run.generated and not run.persisted
@@ -2380,9 +2380,9 @@ def test_educational_image_requires_structured_and_persists_honest_evidence(monk
         return
     assert len(run.generated) == 1
     generation = run.generated[0]
-    version = "raven-native-image-educational-v2" if mode == "image" else "raven-native-image-educational-mixed-v1"
+    version = "raven-native-image-interpretation-v3" if mode == "image" else "raven-native-image-interpretation-mixed-v3"
     assert generation["invocation"].prompt_version == version
-    assert generation["response_format"]["json_schema"]["name"] == "raven_library_answer_v1"
+    assert generation["response_format"]["json_schema"]["name"] == "raven_library_image_educational_v3"
     assert generation["messages"][-1].image is not None
     [(_method, payload)] = run.persisted
     assert payload["content"] == IMAGE_EDUCATIONAL_DECLARATIONS["en"] + "\n\n" + text
@@ -2398,7 +2398,7 @@ def test_educational_image_contract_keeps_diagnosis_and_source_basis_separate():
     import scr.integrations.raven_job_service as jobs
     instruction = jobs._native_library_additional_instruction(structured=True, has_image=True)
     assert "possible diagnosis" in instruction and "uncertainty" in instruction
-    assert "Only material section can cite" in instruction
+    assert "material section alone" in instruction
     # Actual rendered/tokenized budget checks replace the old byte-length assumption.
     assert len(instruction.encode("utf-8")) < 4000
 
@@ -3608,7 +3608,7 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
 
     async def fake_generate(_llm, **kwargs):
         generated.append(kwargs)
-        return ModelAnswer(text='{"kind":"insufficient_sources","text":"A circular bright area is visible.","citations":[]}')
+        return ModelAnswer(text='{"kind":"image_interpretation","text":"A circular bright area is visible.","citations":[]}')
 
     monkeypatch.setattr(jobs, "_generate_with_telemetry", fake_generate)
     native_memory = None
@@ -3675,7 +3675,7 @@ def test_structured_image_only_observation_uses_budgeted_json_contract(monkeypat
         assert budgeted[0][-1].content == source.content
         return
     assert generated[0]["response_format"]["type"] == "json_schema"
-    assert generated[0]["response_format"]["json_schema"]["name"] == "raven_library_answer_v1"
+    assert generated[0]["response_format"]["json_schema"]["name"] == "raven_library_image_educational_v3"
     assert "visual_observation" not in generated[0]["response_format"]["json_schema"]["schema"]["properties"]["kind"]["enum"]
     assert "Return exactly one JSON object" in generated[0]["messages"][0].content
     assert "possible diagnosis" in generated[0]["messages"][0].content
@@ -6053,7 +6053,7 @@ def test_educational_mixed_image_grounding_checks_only_used_material(monkeypatch
     decision = payload['answer_decision']
     assert (decision.outcome, decision.valid_citation_count, decision.source_count) == ('model', 1, 1)
     assert decision.observation_kind is None
-    assert decision.prompt_version == 'raven-native-image-educational-mixed-v1'
+    assert decision.prompt_version == 'raven-native-image-interpretation-mixed-v3'
     assert run.recorded[0]['cited_labels'] == ('S1',)
 
 
@@ -6068,6 +6068,8 @@ def test_educational_mixed_unsupported_pdf_value_keeps_image_and_removes_false_c
     assert 'A red circle is visible' in payload['content']
     assert '999' not in payload['content'] and '[S1]' not in payload['content']
     assert payload['answer_decision'].outcome == 'outside_sources'
+    assert payload['answer_decision'].response_kind == 'answer'
+    assert payload['answer_decision'].service_grounding_outcome == 'material_rejected'
     assert payload['answer_decision'].valid_citation_count == 0
     assert run.recorded[0]['cited_labels'] == ()
 
@@ -6089,9 +6091,9 @@ def test_educational_mixed_bad_sections_and_false_labels_fail_terminally_once(mo
 
 
 @pytest.mark.parametrize('raw', [
-    '{"kind":"insufficient_sources","text":"A red circle is visible.","citations":[],"text":"Green"}',
-    '{"kind":"insufficient_sources","text":"A red circle [S1].","citations":[]}',
-    '{"kind":"insufficient_sources","text":"A red circle with S1.","citations":[]}',
+    '{"kind":"image_interpretation","text":"A red circle is visible.","citations":[],"text":"Green"}',
+    '{"kind":"image_interpretation","text":"A red circle [S1].","citations":[]}',
+    '{"kind":"image_interpretation","text":"A red circle with S1.","citations":[]}',
     'not JSON',
 ])
 def test_educational_image_only_rejects_bad_json_and_pdf_labels_without_retry(monkeypatch, raw):
@@ -6104,7 +6106,7 @@ def test_unusable_educational_image_can_request_clarification_without_diagnosis(
     import json
     text = 'The image is too blurred to interpret; please provide a clearer image.'
     run = _run_m53_library_answer(monkeypatch, mode='image', structured=True,
-        raw=json.dumps({'kind':'insufficient_sources','text':text,'citations':[]}))
+        raw=json.dumps({'kind':'clarification','text':text,'citations':[]}))
     assert len(run.generated) == 1
     assert run.persisted[0][1]['content'].endswith(text)
     assert run.persisted[0][1]['answer_decision'].observation_kind is None
@@ -6154,17 +6156,17 @@ def test_actual_no_citation_answer_raw_fails_once_without_reinterpretation(monke
 def test_native_image_grammar_tracks_actual_prompt_none_not_no_context_marker(monkeypatch,mode):
     import json
     run = _run_m53_library_answer(monkeypatch,
-        raw=json.dumps({'kind':'insufficient_sources','text':'A red circle is visible; meaning is uncertain.','citations':[]}),
+        raw=json.dumps({'kind':'image_interpretation','text':'A red circle is visible; meaning is uncertain.','citations':[]}),
         mode=mode,structured=True)
     [request] = run.generated
     schema = request['response_format']['json_schema']
-    assert schema['name'] == 'raven_library_answer_v1'
+    assert schema['name'] == 'raven_library_image_educational_v3'
     assert schema['schema']['properties']['kind']['enum'] == (
-        ['insufficient_sources'] if mode == 'image' else ['answer','clarification','insufficient_sources'])
+        ['clarification','image_interpretation'] if mode == 'image' else ['answer','clarification','image_interpretation'])
     assert schema['schema']['properties']['citations']['maxItems'] == (0 if mode == 'image' else 20)
     if mode == 'image':
-        assert request['invocation'].prompt_version == 'raven-native-image-educational-v2'
-        assert 'Never use kind answer or clarification' in request['messages'][0].content
+        assert request['invocation'].prompt_version == 'raven-native-image-interpretation-v3'
+        assert 'kind must be image_interpretation or clarification' in request['messages'][0].content
     else:
-        assert request['invocation'].prompt_version == 'raven-native-image-educational-mixed-v1'
+        assert request['invocation'].prompt_version == 'raven-native-image-interpretation-mixed-v3'
     assert len(run.persisted) == 1

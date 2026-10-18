@@ -77,8 +77,8 @@ def test_show_prints_the_messages_and_image_selects_the_image_instructions() -> 
     assert code == EXIT_OK
     assert "image=true" in output
     assert "----- system -----" in output and "----- user -----" in output
-    assert "prompt_version=raven-native-image-educational-mixed-v1" in output
-    assert "preview_profile=rc2-image-educational-source-v1" in output
+    assert "prompt_version=raven-native-image-interpretation-mixed-v3" in output
+    assert "preview_profile=rc2-image-interpretation-source-v3" in output
     assert "Provide an educational image interpretation and possible diagnosis" in output
     assert "Educational interpretation of the image" in output
     assert "What the selected material supports" in output

@@ -928,7 +928,7 @@ class MedMoHttpChatClient:
             # a bounded cancellation can target only this exact generation.
             payload["request_id"] = str(invocation.run_id)
         if response_format is not None:
-            payload["response_format"] = _validated_structured_answer_response_format(response_format)
+            payload["response_format"] = _validated_structured_answer_response_format(response_format, image_count=sum(item.image is not None for item in messages))
         if on_delta is not None:
             payload["stream"] = True
             # SGLang/OpenAI-compatible servers send the final provider usage
@@ -1867,7 +1867,7 @@ async def _generate_with_telemetry(
     return await llm.generate(user_id=user_id, chat_id=chat_id, messages=messages)
 
 
-def _validated_structured_answer_response_format(value: object) -> dict[str, Any]:
+def _validated_structured_answer_response_format(value: object, *, image_count: int = 0) -> dict[str, Any]:
     """Allow only the closed set of reviewed provider JSON-schema envelopes.
 
     The environment capability gate chooses whether this is sent; this
@@ -1900,6 +1900,14 @@ def _validated_structured_answer_response_format(value: object) -> dict[str, Any
             "schema": structured_answer_json_schema(image_only=True),
         },
     }
+    image_v3_expected = tuple({"type": "json_schema", "json_schema": {
+        "name": "raven_library_image_educational_v3", "strict": True,
+        "schema": structured_answer_json_schema(educational_image_v3=True, image_only=only),
+    }} for only in (False, True))
+    if value in image_v3_expected:
+        if image_count != 1:
+            raise ValueError("v3 educational response format requires one verified image")
+        return value
     if value not in (expected, visual_only_expected, image_only_expected):
         raise ValueError("structured answer response format is invalid")
     return value

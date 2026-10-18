@@ -292,7 +292,7 @@ def test_the_current_prompt_version_is_one_the_decision_accepts() -> None:
 
     assert SOURCE_GROUNDED_PROMPT_VERSION == "raven-native-library-answer-v8"
     assert SOURCE_GROUNDED_PROMPT_VERSION in _PROMPT_VERSIONS
-    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset((*_OUTSIDE_SOURCES_VERSIONS, "raven-native-image-educational-mixed-v1"))
+    assert _OUTSIDE_SOURCES_PROMPT_VERSIONS == frozenset((*_OUTSIDE_SOURCES_VERSIONS, "raven-native-image-educational-mixed-v1", "raven-native-image-interpretation-mixed-v3"))
     assert _OUTSIDE_SOURCES_PROMPT_VERSIONS <= _PROMPT_VERSIONS
 
 
@@ -418,3 +418,28 @@ def test_the_cited_sources_block_is_removed_only_in_its_exact_closing_shape() ->
     declared = OUTSIDE_SOURCES_DECLARATIONS["en"] + "\n\n" + body
     assert outside_sources_declared(declared)
     assert not outside_sources_declared(declared + block)
+
+@pytest.mark.parametrize('kind', ['image_interpretation','clarification'])
+def test_v3_backend_decision_preserves_raw_kind_without_extending_bridge(kind):
+    from scr.integrations.raven_metadata_service import _public_terminal_answer_metadata
+    values = dict(_OUTSIDE_SOURCES_BASE, prompt_version='raven-native-image-interpretation-v3',
+        outcome='model', citation_status='not_applicable', source_count=0, response_kind=kind)
+    decision = NativeAnswerDecision(**values)
+    assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
+    assert 'response_kind' not in _public_terminal_answer_metadata(decision)
+    assert 'service_grounding_outcome' not in _public_terminal_answer_metadata(decision)
+    with pytest.raises(ValueError):
+        NativeAnswerDecision(**(values | {'prompt_version':'raven-native-image-educational-v2'}))
+
+
+def test_v3_raw_answer_requires_citations_except_explicit_service_grounding_rejection():
+    values = dict(_OUTSIDE_SOURCES_BASE, prompt_version='raven-native-image-interpretation-mixed-v3',
+        response_kind='answer', service_grounding_outcome='material_rejected')
+    decision = NativeAnswerDecision(**values)
+    assert decision.response_kind == 'answer' and decision.outcome == 'outside_sources'
+    assert NativeAnswerDecision.from_canonical_json(decision.canonical_json) == decision
+    for mutation in [{'service_grounding_outcome':None}, {'source_count':0},
+                     {'response_kind':'image_interpretation'}, {'valid_citation_count':1},
+                     {'prompt_version':'raven-native-image-educational-mixed-v1'}]:
+        with pytest.raises(ValueError):
+            NativeAnswerDecision(**(values | mutation))

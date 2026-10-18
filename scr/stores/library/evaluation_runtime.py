@@ -442,7 +442,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 ChatMessage(
                     role="system",
                     content=_NATIVE_IMAGE_EDUCATIONAL_INSTRUCTION + (
-                        "\n\n" + _structured_answer_instruction(has_image=True, image_only=True) if structured_enabled else ""
+                        "\n\n" + _structured_answer_instruction(has_image=True, image_only=True, educational_image_v3=True) if structured_enabled else ""
                     ),
                 ),
                 ChatMessage(role="user", content=case.prompt, image=selected_image),
@@ -454,7 +454,7 @@ class IsolatedNativeLibraryEvaluationRuntime:
         if selected_image is not None and not structured_enabled:
             raise EvaluationContractError("educational image structured-output capability is unavailable")
         if selected_image is not None and prepared.prompt is not None:
-            generation_prompt_version = "raven-native-image-educational-mixed-v1"
+            generation_prompt_version = "raven-native-image-interpretation-mixed-v3"
             if not messages or messages[-1].role != "user":
                 raise EvaluationContractError("evaluation image prompt boundary is invalid")
             last = messages[-1]
@@ -470,7 +470,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
         if structured_enabled:
             generation_arguments["response_format"] = _structured_answer_response_format(
                 allow_visual_observation=False,
-                image_only=(selected_image is not None and prepared.prompt is None))
+                image_only=(selected_image is not None and prepared.prompt is None),
+                educational_image_v3=selected_image is not None)
         if selected_image is not None:
             _validate_native_image_prompt_budget(messages, serving_context_tokens=context_limit,
                 answer_tokens=answer_limit, token_counter=counter)
@@ -495,7 +496,8 @@ class IsolatedNativeLibraryEvaluationRuntime:
                 parsed = parse_structured_answer(answer.text,
                     sent_source_labels=tuple(source.label for source in (() if prepared.prompt is None else prepared.prompt.sources)),
                     allow_visual_observation=False,
-                    image_only=(selected_image is not None and prepared.prompt is None))
+                    image_only=(selected_image is not None and prepared.prompt is None),
+                    educational_image_v3=selected_image is not None)
                 if selected_image is not None:
                     material = educational_image_material_section(parsed,
                         language="ar" if re.search(r"[\u0600-\u06ff]", case.prompt) else "en",

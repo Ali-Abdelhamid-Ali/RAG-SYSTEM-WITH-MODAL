@@ -305,13 +305,13 @@ def record_actual_dispatch(arguments, manifest_path, evidence_dir):
     invocation = arguments['invocation']
     run = str(invocation.run_id)
     UUID(run)
-    expected_version = ('raven-native-image-educational-mixed-v1' if item['selected_irrelevant_pdf'] else
+    expected_version = ('raven-native-image-interpretation-mixed-v3' if item['selected_irrelevant_pdf'] else
                         jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION)
     # Retrieval can exclude irrelevant PDF: preserve NO_CONTEXT rather than forge mixed evidence.
     require(invocation.prompt_version in (expected_version, jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
     schema = arguments.get('response_format')
     require(schema == jobs._structured_answer_response_format(
-        image_only=invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION))
+        image_only=invocation.prompt_version == jobs.NATIVE_IMAGE_EDUCATIONAL_PROMPT_VERSION, educational_image_v3=True))
     evidence_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = dict(case=item['case'], run_id=run, logical_request_id=invocation.logical_request_id,
         prompt_version=invocation.prompt_version, actual_image_sha256=digest(image.content),

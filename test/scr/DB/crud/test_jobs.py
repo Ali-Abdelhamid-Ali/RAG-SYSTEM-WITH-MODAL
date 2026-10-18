@@ -1208,6 +1208,52 @@ def test_native_visual_observation_decision_survives_durable_reopen(migrated_nat
         assert stored.answer_decision == decision
         assert stored.answer_decision.observation_kind == "visual_observation"
 
+@pytest.mark.non_rag_mariadb
+@pytest.mark.parametrize("kind", ["image_interpretation", "clarification"])
+def test_v3_image_decision_survives_durable_reopen_and_owner_boundary(migrated_native_schema, kind) -> None:
+    """A service-owned image observation remains distinguishable after reopen."""
+    access = StudentAccessContext("synthetic.student@example.invalid", "student", ())
+    job_id = uuid4()
+    question = "What is visible?"
+    decision = NativeAnswerDecision(
+        outcome="model", finish_reason="stop", citation_status="not_applicable",
+        valid_citation_count=0, unknown_citation_count=0, source_count=0,
+        threshold_status="not_configured", post_processing_status="vector_baseline",
+        query_status="deterministic_baseline", fallback_status="none",
+        prompt_version="raven-native-image-interpretation-v3",
+        response_kind=kind,
+    )
+    site, channel = "synthetic-visual.test", f"thread-{job_id.hex}"
+    with Session(migrated_native_schema) as session:
+        repository = RagChatJobRepository(session)
+        repository.accept_native_answer_in_transaction(
+            access=access, job_id=job_id, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+            question=question, question_digest=sha256(question.encode()).hexdigest(),
+            raven_reply_message_id=None, global_queue_limit=100, owner_queue_limit=100,
+        )
+        claim = repository.claim_next_generation(lease_seconds=30, native_only=True)
+        assert claim is not None
+        repository.mark_generation_started(job_id=job_id, lease_fence=claim.lease_fence)
+        repository.persist_native_answer_if_fenced(
+            job_id=job_id, lease_fence=claim.lease_fence, access=access,
+            content="A circular bright area is visible.", answer_decision=decision,
+        )
+        session.commit()
+    with Session(migrated_native_schema) as session:
+        stored = RagChatJobRepository(session).get_owned_answer_job(
+            access=access, site=site, channel_id=channel,
+            question_message_id=f"source-{job_id.hex}", source_revision=1,
+        )
+        assert stored is not None
+        assert stored.answer_decision == decision
+        assert stored.answer_decision.response_kind == kind
+        assert stored.answer_decision.observation_kind is None
+        assert RagChatJobRepository(session).get_owned_answer_job(
+            access=StudentAccessContext("foreign.synthetic@example.invalid", "student", ()),
+            site=site, channel_id=channel, question_message_id=f"source-{job_id.hex}", source_revision=1,
+        ) is None
+
 
 def _outside_sources_decision(**override) -> NativeAnswerDecision:
     """M5.3: a library answer that displays no citation (here: no context)."""

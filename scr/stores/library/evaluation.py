@@ -931,7 +931,7 @@ def _row_for_execution(
         row["quality_status"] = "unassessed"
     generation = execution.generation
     if generation is not None:
-        if generation.structured_kind is not None and (not isinstance(generation.structured_kind, str) or generation.structured_kind not in {"answer", "clarification", "insufficient_sources", "visual_observation"}):
+        if generation.structured_kind is not None and (not isinstance(generation.structured_kind, str) or generation.structured_kind not in {"answer", "clarification", "insufficient_sources", "visual_observation", "image_interpretation"}):
             raise EvaluationContractError("evaluation structured answer kind is invalid")
         if generation.gateway_request_id is not None and (
             not isinstance(generation.gateway_request_id, str)
@@ -943,7 +943,7 @@ def _row_for_execution(
         citation_labels = sorted({int(value) for value in _CITATION.findall(generation.answer)})
         citation_valid = (
             set(citation_labels) <= supplied_labels
-            and ((not citation_labels) if generation.structured_kind in {"clarification", "insufficient_sources", "visual_observation"}
+            and ((not citation_labels) if generation.structured_kind in {"clarification", "insufficient_sources", "visual_observation", "image_interpretation"}
                  else (not serialized_hits or bool(citation_labels)))
         )
         row["generation"] = {

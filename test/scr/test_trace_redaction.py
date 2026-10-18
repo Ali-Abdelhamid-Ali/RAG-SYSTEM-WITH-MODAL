@@ -854,3 +854,20 @@ def test_the_new_mirrored_vocabularies_cover_their_sources() -> None:
     assert DocumentExtractionRejected._SAFE_CODES <= redaction._INGESTION_FAILURE_CODES
     worker_source = (Path(__file__).parents[2] / "scr" / "stores" / "library" / "worker.py").read_text(encoding="utf-8")
     assert set(re.findall(r'failure_code="([a-z_]+)"', worker_source)) <= redaction._INGESTION_FAILURE_CODES
+
+@pytest.mark.parametrize('mode', [IDENTIFIERS_ONLY,FULL])
+def test_v3_raw_kind_and_service_grounding_outcome_are_independent_closed_metadata(mode):
+    trace = redactor(mode=mode).redact_trace(RawTrace(TRACE_ID, (
+        RawSpan('job','1'*16,None,None,None,{
+            'response_kind':'answer','answer_outcome':'outside_sources',
+            'service_grounding_outcome':'material_rejected',
+            'prompt_version':'raven-native-image-interpretation-mixed-v3',
+        }),
+        RawSpan('model_run','2'*16,'1'*16,None,None,{
+            'response_kind':QUESTION,'service_grounding_outcome':ANSWER,
+        }),
+    )))
+    assert trace.spans[0].attributes['response_kind'] == 'answer'
+    assert trace.spans[0].attributes['service_grounding_outcome'] == 'material_rejected'
+    assert 'response_kind' not in trace.spans[1].attributes
+    assert 'service_grounding_outcome' not in trace.spans[1].attributes

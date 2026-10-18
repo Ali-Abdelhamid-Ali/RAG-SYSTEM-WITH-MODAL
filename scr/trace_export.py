@@ -330,6 +330,8 @@ class JobTraceRecord:
     # From ``rag_chat_jobs.answer_decision_json`` (``NativeAnswerDecision``).
     answer_outcome: str | None = None
     citation_status: str | None = None
+    response_kind: str | None = None
+    service_grounding_outcome: str | None = None
     valid_citation_count: int | None = None
     unknown_citation_count: int | None = None
     source_count: int | None = None
@@ -399,6 +401,8 @@ def build_job_trace(record: JobTraceRecord) -> RawTrace:
                     record.answer_outcome in {"no_context", "clarification"} if record.answer_outcome else None
                 ),
                 "citation_status": record.citation_status,
+                "response_kind": record.response_kind,
+                "service_grounding_outcome": record.service_grounding_outcome,
                 "valid_citation_count": record.valid_citation_count,
                 "unknown_citation_count": record.unknown_citation_count,
                 "evidence_selected": record.source_count,
