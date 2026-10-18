@@ -69,10 +69,7 @@ already covers the transport (decision, B1 review).
 
 from __future__ import annotations
 
-from . import lms_placement, pilot_scope
-
 import hashlib
-import hmac
 import json
 import os
 import re
@@ -84,8 +81,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import frappe
 
-from .events import _require_callback_request
-from .service_auth import service_purpose
+from . import lms_placement, pilot_scope
 
 # --- copies of scr/integrations/lms_contract.py (pinned by test_lms_read) ---
 LMS_READ_CONTRACT_VERSION = "lms-read-v1"
@@ -150,94 +146,10 @@ _HTML_BODY = re.compile(r"^\s*<(?:p|div|h[1-6]|ul|ol|table|section|article|span|
 # --- the three whitelisted methods ----------------------------------------
 
 
-@frappe.whitelist(allow_guest=True, methods=["POST"])
-@pilot_scope.request_boundary
-def lms_catalog(*, owner_user_id: str, cursor: str | None = None, limit: int | None = None) -> dict:
-    """Return one page of the published LMS tree (``LmsCatalogPage``).
-
-    Courses come first, then chapters, then lessons, each in ``name`` order,
-    read with a keyset on ``name`` so a write between two pages cannot shift
-    a row past the cursor.  ``limit`` only narrows the page (operators and
-    tests); the API's contract body never sends it.
-    """
-
-    _require_lms_principal(owner_user_id)
-    page_size = _page_size(limit)
-    rank, after = _parse_cursor(cursor)
-    context = _Tree()
-    items: list[dict] = []
-    while rank < len(_KINDS):
-        doctype, kind = _KINDS[rank]
-        rows = _scan(doctype, after)
-        if not rows:
-            rank, after = rank + 1, None
-            continue
-        context.prepare(kind, rows)
-        for row in rows:
-            after = _name(row.get("name"))
-            node = context.node(kind, row)
-            if node is not None:
-                items.append(node)
-                if len(items) == page_size:
-                    return _catalog_page(items, _encode_cursor(rank, after))
-        if len(rows) < MAX_CATALOG_PAGE_ITEMS:
-            rank, after = rank + 1, None
-    return _catalog_page(items, None)
 
 
-@frappe.whitelist(allow_guest=True, methods=["POST"])
-@pilot_scope.request_boundary
-def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
-    """Return one lesson's student body and indexable attachments (``LmsLessonContent``)."""
-
-    _require_lms_principal(owner_user_id)
-    row, chapter, course = _readable_lesson(_request_name(lesson))
-    body_format, body = _lesson_body(row)
-    encoded = body.encode("utf-8")
-    if len(encoded) > MAX_LESSON_BODY_BYTES:
-        raise frappe.ValidationError("Raven LMS lesson body exceeds its bound")
-    attachments = [public for public, _path in _lesson_attachments(row, digests=True)]
-    return {
-        "contract_version": LMS_READ_CONTRACT_VERSION,
-        "lesson": row["name"],
-        "course": course,
-        "chapter": chapter,
-        "modified": _rfc3339(_utc(row.get("modified"))),
-        "body_html": body,
-        "body_format": body_format,
-        "body_digest": hashlib.sha256(encoded).hexdigest(),
-        "attachments": attachments,
-    }
 
 
-@frappe.whitelist(allow_guest=True, methods=["POST"])
-@pilot_scope.request_boundary
-def lms_file(*, owner_user_id: str, file: str, offset: int, length: int) -> None:
-    """Answer ``[offset, offset + length)`` of one listed attachment as raw bytes.
-
-    The file must be a listed attachment of a lesson a student can open,
-    checked by building that lesson's attachment list exactly as
-    ``lms_lesson_content`` does.  The bytes are read from disk with a seek and
-    one bounded read; the range is clipped at the end of the file and an
-    offset at or past the end is refused.
-    """
-
-    _require_lms_principal(owner_user_id)
-    name = _request_name(file)
-    start, size = _range(offset, length)
-    path = _authorized_file_path(name)
-    with open(path, "rb") as handle:
-        total = os.fstat(handle.fileno()).st_size
-        if not 1 <= total <= _file_cap() or start >= total:
-            raise frappe.ValidationError("Raven LMS file range is invalid")
-        handle.seek(start)
-        data = handle.read(min(size, total - start))
-    response = frappe.local.response
-    response["type"] = "download"
-    # A fixed name: the File's own name never reaches a response header.
-    response["filename"] = "lms-file.bin"
-    response["content_type"] = "application/octet-stream"
-    response["filecontent"] = data
 
 
 # --- the identity extension (T5) ------------------------------------------
@@ -293,37 +205,6 @@ def enrolled_live_lms_courses(owner: str, *, limit: int) -> tuple[list[str], int
 # --- authorization --------------------------------------------------------
 
 
-def _require_lms_principal(owner_user_id) -> str:
-    configured = frappe.conf.get(LMS_SYNC_PRINCIPAL_CONF)
-    # Both sides are checked against the ASCII-only pattern before any
-    # encoding, so a lone surrogate or any other odd claim is the same denial
-    # rather than a ``UnicodeEncodeError``.
-    if (
-        not _is_principal(configured)
-        or not _is_principal(owner_user_id)
-        or not hmac.compare_digest(owner_user_id.encode("ascii"), configured.encode("ascii"))
-    ):
-        _deny()
-    _require_callback_request(
-        purpose=service_purpose("native-read"),
-        owner_user_id=owner_user_id,
-        channel_id=None,
-        # No channel and no student: the owner claim is the service principal.
-        require_channel_claim=False,
-    )
-    # A real user with the principal's name would make one string two
-    # identities.  The lookup runs in SQL, so the site collation's case and
-    # PAD SPACE rules apply exactly as they would to that user.
-    if frappe.db.exists("User", configured):
-        try:
-            frappe.log_error(
-                title="Raven LMS sync principal collision",
-                message="A User conflicts with the configured service principal; LMS sync is refused.",
-            )
-        except Exception:  # noqa: BLE001 -- logging must never weaken the denial
-            pass
-        _deny()
-    return configured
 
 
 def _is_principal(value) -> bool:

@@ -1,0 +1,63 @@
+"""Only worker-initiated bounded HTTPS. No fallback, redirect or body logging."""
+import secrets
+
+import requests
+
+from . import config, service_auth, storage
+from .transport_tls import bridge_tls_verify
+from .v2_models import ControlRequest, FileResponse, Refusal
+from .v2_rules import parse_json, sha256, validate_response_binding, validate_response_bytes
+
+
+def _request(method, url, body, purpose, owner, channel, *, content_type):
+    headers = service_auth.signed_headers(method=method, url=url, purpose=service_auth.service_purpose(purpose),
+        site=config.site(), owner_user_id=owner, channel_id=channel, body=body)
+    headers['Content-Type'] = content_type
+    # Every caller's snapshot/lease is committed and native DB released BEFORE
+    # touching HTTP. Response verification opens a new short transaction.
+    storage.release_connection()
+    with requests.request(method, url, data=body, headers=headers, timeout=(3, 8),
+                          verify=bridge_tls_verify(), allow_redirects=False, stream=True) as response:
+        data = bytearray()
+        for chunk in response.iter_content(chunk_size=65536):
+            data.extend(chunk)
+            if len(data) > 1_048_576:
+                raise ValueError('size_limit')
+        raw = bytes(data)
+        response_headers, status = dict(response.headers), response.status_code
+    storage.begin_fresh()
+    service_auth.verify_response(method=method, url=url, body=raw, headers=response_headers,
+        site=config.site(), owner=owner, channel=channel)
+    if status != 200:
+        Refusal.model_validate(parse_json(raw))
+        raise ValueError('unavailable')
+    return raw, headers
+
+
+def exchange(*, purpose, events, owner=None, channel=None, cursor=None):
+    request = ControlRequest(contract='assistant-v2', site=config.site(), purpose=purpose,
+        poll_nonce=secrets.token_urlsafe(24), cursor=cursor, wait_ms=0 if purpose == 'library-admin' else 250, events=events)
+    body = service_auth.json_bytes(request.model_dump(mode='json'))
+    if len(body) > 1_048_576:
+        raise ValueError('size_limit')
+    raw, _ = _request('POST', config.backend_url() + '/v2/bridge/control', body, purpose, owner, channel,
+                      content_type='application/json')
+    response = validate_response_bytes(raw)
+    validate_response_binding(response, request=request, request_body=body, owner=owner, channel=channel)
+    return response
+
+
+def put_part(part, content):
+    if len(content) != part.byte_length or sha256(content) != part.digest:
+        raise ValueError('dependency_mismatch')
+    url = config.backend_url() + f'/v2/bridge/files/{part.upload_id}/parts/{part.part_no}?catalog_version={part.catalog_version}&generation={part.generation}'
+    raw, headers = _request('PUT', url, content, 'library-admin', None, None, content_type='application/octet-stream')
+    response = FileResponse.model_validate(parse_json(raw))
+    # The auth parser supplies the exact structured nonce, no hand-parsed sfv.
+    core = service_auth._core()
+    signature = core.http_sfv.Dictionary()
+    signature.parse({key.lower(): value for key, value in headers.items()}['signature-input'].encode())
+    nonce = next(iter(signature.values())).params['nonce']
+    if response.site != config.site() or response.request_digest != sha256(content) or response.poll_nonce != nonce or response.receipt.part != part:
+        raise ValueError('response_mismatch')
+    return response.receipt

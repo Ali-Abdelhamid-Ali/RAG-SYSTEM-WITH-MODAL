@@ -1,206 +1,202 @@
 {
-  "version": 1,
+  "profile": "assistant-v2/a0",
   "module_groups": {
     "foundation": [
+      "config",
       "pilot_scope",
-      "service_auth",
+      "storage",
+      "v2_models",
+      "v2_rules",
       "transport_tls",
-      "timing",
-      "notice_manifest",
-      "notice_scope"
+      "service_auth"
     ],
-    "identity": [
-      "provisioning",
-      "identity_retirement"
-    ],
-    "chat": [
-      "events",
-      "native_reader",
-      "overrides",
-      "ui_actions",
-      "native_feedback"
-    ],
-    "lms": [
-      "lms_entry",
-      "lms_read",
-      "lms_sync_notify",
-      "lms_placement",
-      "lms_access",
-      "lms_compatibility"
-    ],
-    "library": [
-      "library_selection",
-      "library_actions"
-    ],
-    "stream": [
-      "stream_adapter",
-      "stream_relay"
-    ],
-    "browser": [
-      "browser_auth",
+    "native": [
       "api",
-      "browser_handoff",
-      "browser_submit",
-      "browser_library"
-    ],
-    "integration": [
-      "hooks",
-      "wsgi_s2s_guard",
-      "raven_message_guard",
-      "managed_visibility"
-    ],
-    "fixtures": [
-      "lms_fixture",
-      "library_fixture"
-    ]
-  },
-  "allowed_internal_dependencies": {
-    "browser_auth": [
-      "events",
-      "pilot_scope",
-      "provisioning",
-      "service_auth",
-      "lms_read",
-      "browser_handoff"
-    ],
-    "events": [
-      "library_selection",
-      "pilot_scope",
-      "provisioning",
-      "service_auth",
-      "stream_relay",
-      "timing",
-      "transport_tls",
+      "browser_auth",
       "browser_handoff",
       "browser_library",
-      "lms_access"
+      "browser_submit",
+      "commissioning",
+      "control",
+      "doctype_guard",
+      "events",
+      "files",
+      "hooks",
+      "identity_retirement",
+      "library_actions",
+      "library_fixture",
+      "library_selection",
+      "lms_access",
+      "lms_compatibility",
+      "lms_entry",
+      "lms_fixture",
+      "lms_placement",
+      "lms_read",
+      "lms_sync_notify",
+      "managed_visibility",
+      "native_feedback",
+      "native_reader",
+      "notice_manifest",
+      "notice_scope",
+      "overrides",
+      "policy",
+      "provisioning",
+      "raven_message_guard",
+      "stream_adapter",
+      "stream_relay",
+      "timing",
+      "transport",
+      "ui_actions",
+      "vault",
+      "wsgi_s2s_guard"
+    ]
+  },
+  "doctype_modules": [
+    "raven_chat_bridge/doctype/__init__.py",
+    "raven_chat_bridge/doctype/assistant_answer_vault/__init__.py",
+    "raven_chat_bridge/doctype/assistant_answer_vault/assistant_answer_vault.py",
+    "raven_chat_bridge/doctype/assistant_inbox_receipt/__init__.py",
+    "raven_chat_bridge/doctype/assistant_inbox_receipt/assistant_inbox_receipt.py",
+    "raven_chat_bridge/doctype/assistant_outbox/__init__.py",
+    "raven_chat_bridge/doctype/assistant_outbox/assistant_outbox.py",
+    "raven_chat_bridge/doctype/assistant_policy_lock/__init__.py",
+    "raven_chat_bridge/doctype/assistant_policy_lock/assistant_policy_lock.py",
+    "raven_chat_bridge/doctype/assistant_tombstone/__init__.py",
+    "raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py"
+  ],
+  "allowed_internal_dependencies": {
+    "api": [],
+    "browser_auth": [],
+    "browser_handoff": [],
+    "browser_library": [],
+    "browser_submit": [],
+    "commissioning": [
+      "config",
+      "provisioning"
+    ],
+    "config": [],
+    "control": [
+      "config",
+      "policy",
+      "storage",
+      "transport",
+      "v2_models",
+      "v2_rules",
+      "vault"
+    ],
+    "doctype_guard": [
+      "storage"
+    ],
+    "events": [
+      "config",
+      "provisioning",
+      "storage",
+      "v2_rules"
+    ],
+    "files": [
+      "config",
+      "control",
+      "lms_read",
+      "policy",
+      "storage",
+      "transport",
+      "v2_models",
+      "v2_rules"
     ],
     "hooks": [],
-    "identity_retirement": [
-      "events",
-      "pilot_scope",
-      "service_auth",
-      "transport_tls"
-    ],
+    "identity_retirement": [],
     "library_actions": [
+      "config",
       "events",
-      "library_selection",
-      "pilot_scope",
-      "service_auth",
-      "transport_tls"
+      "lms_access",
+      "policy",
+      "storage"
     ],
-    "library_fixture": [
-      "provisioning"
-    ],
-    "library_selection": [
-      "events",
-      "pilot_scope",
-      "provisioning"
-    ],
-    "lms_entry": [
-      "browser_auth",
-      "events",
+    "library_fixture": [],
+    "library_selection": [],
+    "lms_access": [
       "lms_read",
       "pilot_scope",
       "provisioning"
     ],
-    "lms_fixture": [],
-    "lms_read": [
-      "events",
-      "pilot_scope",
-      "service_auth",
-      "lms_placement"
-    ],
-    "lms_sync_notify": [
-      "events",
-      "lms_read",
-      "pilot_scope",
-      "service_auth",
-      "transport_tls",
-      "notice_scope"
-    ],
-    "native_reader": [
-      "events",
-      "lms_read",
-      "pilot_scope",
-      "service_auth",
-      "lms_access"
-    ],
-    "overrides": [
-      "events"
-    ],
-    "pilot_scope": [],
-    "provisioning": [
-      "pilot_scope",
-      "browser_handoff",
-      "lms_compatibility"
-    ],
-    "service_auth": [],
-    "stream_adapter": [
-      "events",
-      "pilot_scope",
-      "provisioning",
-      "service_auth",
-      "stream_relay"
-    ],
-    "stream_relay": [
-      "stream_adapter",
-      "timing"
-    ],
-    "timing": [],
-    "transport_tls": [],
-    "ui_actions": [
-      "events"
-    ],
-    "wsgi_s2s_guard": [],
-    "raven_message_guard": [
-      "events",
-      "pilot_scope"
-    ],
-    "managed_visibility": [
-      "events",
-      "pilot_scope"
-    ],
-    "notice_manifest": [],
-    "notice_scope": [
-      "notice_manifest",
-      "pilot_scope"
-    ],
-    "api": [
-      "browser_auth",
-      "browser_submit",
-      "browser_library"
-    ],
-    "browser_handoff": [],
-    "browser_submit": [
-      "events",
-      "browser_handoff",
-      "library_selection",
-      "provisioning",
-      "service_auth"
-    ],
-    "browser_library": [
-      "events",
-      "pilot_scope",
-      "browser_handoff",
-      "library_actions",
-      "library_selection",
-      "provisioning",
-      "service_auth"
-    ],
-    "native_feedback": [
-      "events"
-    ],
-    "lms_placement": [],
     "lms_compatibility": [
       "pilot_scope"
     ],
-    "lms_access": [
+    "lms_entry": [
+      "config",
+      "provisioning"
+    ],
+    "lms_fixture": [],
+    "lms_placement": [],
+    "lms_read": [
+      "lms_placement",
+      "pilot_scope"
+    ],
+    "lms_sync_notify": [
+      "config",
+      "storage",
+      "v2_rules"
+    ],
+    "managed_visibility": [],
+    "native_feedback": [],
+    "native_reader": [],
+    "notice_manifest": [],
+    "notice_scope": [],
+    "overrides": [],
+    "pilot_scope": [],
+    "policy": [
+      "config",
+      "events",
+      "lms_access",
+      "storage",
+      "v2_models",
+      "v2_rules"
+    ],
+    "provisioning": [
+      "config",
+      "events",
+      "lms_compatibility",
       "pilot_scope",
-      "lms_read",
+      "policy",
+      "storage"
+    ],
+    "raven_message_guard": [
+      "config",
+      "events",
       "provisioning",
+      "storage"
+    ],
+    "service_auth": [
+      "config",
+      "storage"
+    ],
+    "storage": [],
+    "stream_adapter": [],
+    "stream_relay": [],
+    "timing": [],
+    "transport": [
+      "config",
       "service_auth",
-      "events"
-    ]
+      "storage",
+      "transport_tls",
+      "v2_models",
+      "v2_rules"
+    ],
+    "transport_tls": [],
+    "ui_actions": [],
+    "v2_models": [],
+    "v2_rules": [
+      "v2_models"
+    ],
+    "vault": [
+      "config",
+      "events",
+      "policy",
+      "service_auth",
+      "storage",
+      "v2_models",
+      "v2_rules"
+    ],
+    "wsgi_s2s_guard": []
   }
 }

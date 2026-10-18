@@ -1,21 +1,23 @@
-"""Failure isolation for the bridge's low-volume timing records."""
+"""A0 replacement: legacy surface is refused by absence, including all guest RPCs.
 
-from __future__ import annotations
-
-import importlib
-import sys
+Old scenario names are retained in retired_test_cases.json for review. Shared
+A0 runtime tests cover owner/revoke/transaction/TLS behavior on replacements.
+"""
+import ast
 from pathlib import Path
 
-import pytest
 
-
-BRIDGE = Path(__file__).resolve().parents[4] / "infrastructure/frappe_raven_chat_bridge"
-
-
-def test_timing_sink_failure_does_not_break_the_caller(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.syspath_prepend(str(BRIDGE))
-    sys.modules.pop("raven_chat_bridge.timing", None)
-    timing = importlib.import_module("raven_chat_bridge.timing")
-    monkeypatch.setattr(timing, "_emit", lambda _payload: (_ for _ in ()).throw(OSError("log unavailable")))
-
-    timing.BridgeTiming.start(source_id="source-1").record(stage="source_revision", status="stale_source")
+def test_legacy_rpc_surface_is_absent():
+    root = next(parent for parent in Path(__file__).resolve().parents if (parent / 'bridge/raven_chat_bridge').is_dir())
+    package = root / 'bridge/raven_chat_bridge'
+    allowed = {'lms_entry.open_assistant', 'vault.view_answer', 'library_actions.library_tree',
+               'library_actions.save_library_selection', 'commissioning.linkage_status'}
+    actual = set()
+    for path in package.rglob('*.py'):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for decorator in node.decorator_list:
+                    if isinstance(decorator, ast.Call) and ast.unparse(decorator.func) == 'frappe.whitelist':
+                        assert not any(item.arg == 'allow_guest' and ast.literal_eval(item.value) for item in decorator.keywords)
+                        actual.add(path.stem + '.' + node.name)
+    assert actual == allowed

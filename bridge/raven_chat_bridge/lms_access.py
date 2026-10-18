@@ -1,13 +1,10 @@
 """Fresh student lesson authorization, separate from service-principal indexing."""
 from contextlib import contextmanager
-from datetime import datetime, timezone
 
 import frappe
 
-from . import pilot_scope
+from . import pilot_scope, provisioning
 from .lms_read import _is_name, _Tree
-from .provisioning import require_student_eligibility
-from .service_auth import service_purpose
 
 CONTRACT_VERSION = 'lms-access-v1'
 _REQUIRED = 'raven_chat_bridge_lms_access_required'
@@ -57,7 +54,7 @@ def _eligible_student(owner):
     if owner == frappe.conf.get('raven_chat_bridge_lms_sync_principal'):
         _deny()
     pilot_scope.require_identity(owner)
-    require_student_eligibility(owner)
+    provisioning.require_student_eligibility(owner)
 
 
 def allowed_lms_lessons(owner, course, lessons):
@@ -67,8 +64,8 @@ def allowed_lms_lessons(owner, course, lessons):
     if not pilot_scope.course_allowed(course):
         _deny()
     try:
-        from lms.lms.permissions import get_lesson_gate
-        from lms.lms.utils import get_membership
+        from lms.lms.permissions import get_lesson_gate  # noqa: PLC0415 - native bench integration
+        from lms.lms.utils import get_membership  # noqa: PLC0415 - native bench integration
 
         with _student_context(owner):
             # Enrollment is required even if native previews/authors could read it.
@@ -95,25 +92,10 @@ def allowed_lms_lessons(owner, course, lessons):
             return [name for name in requested if name in by_name and name not in locked and tree.lesson_place(by_name[name]) is not None]
     except frappe.PermissionError:
         raise
-    except Exception:
+    except Exception:  # noqa: BLE001 - native failure must deny
         _deny()
 
 
-@frappe.whitelist(allow_guest=True, methods=['POST'])
-@pilot_scope.request_boundary
-def authorize_lms_lessons(*, owner_user_id: str, course: str, lessons: list,
-                          contract_version: str | None = None) -> dict:
-    from .events import _require_callback_request
-
-    if frappe.conf.get('raven_service_auth_mode') != 'signed':
-        _deny()
-    _require_callback_request(purpose=service_purpose('native-read'), owner_user_id=owner_user_id,
-                              channel_id=None, require_channel_claim=False)
-    if contract_version != CONTRACT_VERSION:
-        _deny()
-    allowed = allowed_lms_lessons(owner_user_id, course, lessons)
-    return {'contract_version': CONTRACT_VERSION, 'owner_user_id': owner_user_id, 'course': course,
-            'allowed_lessons': allowed, 'checked_at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}
 
 
 def require_delivery_access(owner, contract, source_lessons):

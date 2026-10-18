@@ -1,0 +1,166 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Tombstone",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "tombstone_id",
+    "scope_kind",
+    "scope_id",
+    "resource_version",
+    "catalog_version",
+    "generation",
+    "reason",
+    "occurred_at",
+    "state",
+    "drained_at",
+    "purged_at",
+    "journal_sequence",
+    "journal_digest"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 255
+    },
+    {
+      "fieldname": "tombstone_id",
+      "label": "Tombstone Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "scope_kind",
+      "label": "Scope Kind",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "scope_id",
+      "label": "Scope Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "resource_version",
+      "label": "Resource Version",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "catalog_version",
+      "label": "Catalog Version",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "generation",
+      "label": "Generation",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "reason",
+      "label": "Reason",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "occurred_at",
+      "label": "Occurred At",
+      "fieldtype": "Datetime",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "drained_at",
+      "label": "Drained At",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "purged_at",
+      "label": "Purged At",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "journal_sequence",
+      "label": "Journal Sequence",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "journal_digest",
+      "label": "Journal Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 64
+    }
+  ]
+}
