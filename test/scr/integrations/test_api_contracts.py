@@ -298,49 +298,11 @@ def _accepts(build) -> bool:
     return True
 
 
-def _job_contracts():
-    from scr.integrations.raven_chat_service import RavenJobStatusRequest, RavenReplyCitationsRequest
-    from scr.integrations.raven_job_contract import RavenJobRequest
-
-    return {
-        "status": lambda owner, channel, message: RavenJobStatusRequest(
-            owner_user_id=owner, channel_id=channel, question_message_id=message),
-        "reply": lambda owner, channel, message: RavenReplyCitationsRequest(
-            owner_user_id=owner, channel_id=channel, reply_message_id=message),
-        "accept": lambda owner, channel, message: RavenJobRequest(
-            owner_user_id=owner, channel_id=channel, question_message_id=message, question="q"),
-    }
-
-
-@pytest.mark.parametrize("contract", ["status", "reply", "accept"])
-def test_a_job_contract_accepts_exactly_the_owners_the_repository_accepts(contract) -> None:
-    from scr.DB.validation import validate_access_user_id
-
-    build = _job_contracts()[contract]
-    by_contract = {owner for owner in _LOCATOR_CANDIDATES if _accepts(lambda: build(owner, "c-1", "m-1"))}
-    by_repository = {owner for owner in _LOCATOR_CANDIDATES if _accepts(lambda: validate_access_user_id(owner))}
-    assert by_contract == by_repository
-    assert "student-a@example.invalid" in by_contract and ARABIC_3 * 140 in by_contract  # not vacuous
-    assert "student a@example.invalid" not in by_contract
-
-
-@pytest.mark.parametrize("contract", ["status", "reply", "accept"])
-@pytest.mark.parametrize("field", ["channel", "message"])
-def test_a_job_contract_accepts_exactly_the_identifiers_the_provenance_schema_accepts(contract, field) -> None:
-    from scr.DB.schemas.raven_provenance import RavenMessageRef
-
-    build = _job_contracts()[contract]
-
-    def contract_accepts(value: str) -> bool:
-        return _accepts(lambda: build("student-a", value, "m-1") if field == "channel" else build("student-a", "c-1", value))
-
-    def schema_accepts(value: str) -> bool:
-        return _accepts(lambda: RavenMessageRef(owner_user_id="student-a", site="raven.localhost",
-                                                channel_id=value if field == "channel" else "c-1",
-                                                message_id=value if field == "message" else "m-1"))
-
-    by_contract = {value for value in _IDENTIFIER_CANDIDATES if contract_accepts(value)}
-    by_schema = {value for value in _IDENTIFIER_CANDIDATES if schema_accepts(value)}
-    assert by_contract == by_schema
-    assert {"m-1", ARABIC_3 * 86, ARABIC_3 * 255} <= by_contract  # bytes never bound these
-    assert "m\x01" not in by_contract and ARABIC_3 * 256 not in by_contract
+@pytest.mark.parametrize("field", ["owner_pseudonym", "channel_id", "source_id", "job_id"])
+def test_v2_identifiers_accept_only_bounded_pseudonyms(field):
+    from test.scr.v2_support import binding
+    for valid in ("opaque-a", "a.b:c_1", "a" * 128):
+        assert getattr(binding(**{field: valid}), field) == valid
+    for invalid in ("student-a@example.invalid", "student name", "عربي", "", "a" * 129):
+        with pytest.raises(ValueError):
+            binding(**{field: invalid})

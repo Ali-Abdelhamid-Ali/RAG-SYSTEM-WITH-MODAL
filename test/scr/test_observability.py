@@ -116,7 +116,7 @@ def test_log_metric_keeps_only_allowlisted_scalar_metadata(monkeypatch: pytest.M
         nested={"response": "private"},
     )
 
-    assert emitted == [{"duration_ms": 42, "event": "medmo_gateway", "model": "medmo-8b", "prompt_tokens": 12}]
+    assert emitted == [{"duration_ms": 42, "event": "medmo_gateway", "model": "medmo-8b"}]
 
 
 def test_library_and_bge_metric_values_are_allowlisted_without_document_content(monkeypatch: pytest.MonkeyPatch) -> None:

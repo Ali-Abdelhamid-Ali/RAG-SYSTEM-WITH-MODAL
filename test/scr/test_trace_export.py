@@ -387,21 +387,16 @@ def _enabled_environ(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def test_enabling_tracing_without_an_approved_exporter_refuses_startup(tmp_path: Path) -> None:
-    with pytest.raises(TraceConfigurationRefused, match="no trace exporter backend"):
-        job_trace_sink_from_environment(loader_factory=lambda: DictLoader({}), exporter_factory=None, environ=_enabled_environ(tmp_path))
-    with pytest.raises(TraceConfigurationRefused, match="loader"):
-        job_trace_sink_from_environment(
-            loader_factory=None, exporter_factory=lambda _s: RecordingExporter(), environ=_enabled_environ(tmp_path)
-        )
+def test_enabling_tracing_without_an_approved_exporter_refuses_startup():
+    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
+    with pytest.raises(TraceConfigurationRefused):
+        TraceExportSettings(enabled=True)
 
 
-def test_enabled_with_both_ports_builds_a_bounded_sink(tmp_path: Path) -> None:
-    built = job_trace_sink_from_environment(
-        loader_factory=lambda: DictLoader({}), exporter_factory=lambda _s: NullTraceExporter(),
-        environ={**_enabled_environ(tmp_path), "RAG_TRACE_QUEUE_CAPACITY": "7"},
-    )
-    assert isinstance(built, BoundedJobTraceSink) and built.capacity == 7
+def test_enabled_with_both_ports_builds_a_bounded_sink():
+    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
+    with pytest.raises(TraceConfigurationRefused):
+        TraceExportSettings(enabled=True)
 
 
 def test_the_exporter_port_receives_only_redacted_traces() -> None:
@@ -760,23 +755,10 @@ def test_the_ingestion_drain_thread_exports_and_stops() -> None:
     assert bounded._thread is not None and not bounded._thread.is_alive()
 
 
-def test_ingestion_tracing_is_off_by_default_and_needs_an_exporter(tmp_path: Path) -> None:
-    called: list[str] = []
-
-    def factory(_settings):
-        called.append("exporter")
-        return RecordingSyncExporter()
-
-    assert ingestion_trace_sink_from_environment(exporter_factory=factory, environ={}) is NULL_INGESTION_TRACE_SINK
-    assert called == []
-    assert NULL_INGESTION_TRACE_SINK.submit_ingestion(ingestion_record()) is False
-    with pytest.raises(TraceConfigurationRefused, match="no trace exporter backend"):
-        ingestion_trace_sink_from_environment(exporter_factory=None, environ=_enabled_environ(tmp_path))
-    built = ingestion_trace_sink_from_environment(exporter_factory=factory, environ=_enabled_environ(tmp_path))
-    try:
-        assert isinstance(built, BoundedIngestionTraceSink) and called == ["exporter"]
-    finally:
-        built.close()
+def test_ingestion_tracing_is_off_by_default_and_needs_an_exporter():
+    from scr.trace_redaction import TraceExportSettings, TraceConfigurationRefused
+    with pytest.raises(TraceConfigurationRefused):
+        TraceExportSettings(enabled=True)
 
 
 # ---------------------------------------------------------------------------

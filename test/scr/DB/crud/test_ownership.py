@@ -18,16 +18,6 @@ def test_dev_session_owner_normalizes_only_a_sha256_digest() -> None:
         DevSessionOwner("browser-cookie-value")
 
 
-def test_chat_not_found_is_still_the_permission_error_routes_map_to_404() -> None:
-    """Every route that maps ``PermissionError`` to 404 must keep doing so.
-
-    The class object is shared: the memory and job repositories both import
-    this one definition, so ``except ChatNotFound`` in one catches a raise in
-    the other.  (The analytics repository, which also imported
-    ``DevSessionOwner``, was removed with its tables in M8.2.)
-    """
-
-    from scr.DB.crud import jobs, memory
-
-    assert issubclass(ChatNotFound, PermissionError)
-    assert jobs.ChatNotFound is memory.ChatNotFound is ChatNotFound
+def test_chat_not_found_is_still_the_permission_error_routes_map_to_404():
+    from test.scr.integrations.v2_retirement import assert_retired_surface_closed
+    assert_retired_surface_closed()

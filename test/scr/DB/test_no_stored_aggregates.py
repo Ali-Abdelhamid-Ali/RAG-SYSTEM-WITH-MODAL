@@ -54,144 +54,167 @@ CATEGORIES = frozenset({
     "aggregate",           # FORBIDDEN: a value summarised over several events
 })
 
-_REVIEWED: dict[str, dict[str, tuple[str, ...]]] = {
-    # Browser rows are opaque authentication lifecycle/control facts, not analytics.
-    "rag_browser_auth_transactions": {
-        "digest": ("state_hash", "scope_hash"), "content": ("sealed_verifier",),
-        "time": ("created", "expires"), "state": ("status",),
-    },
-    "rag_browser_auth_identities": {
-        "digest": ("identity_hash", "owner_binding_hash"),
-        "locator": ("issuer", "subject", "owner_user_id"),
-    },
-    "rag_browser_auth_families": {
-        "key": ("id",), "locator": ("issuer", "subject", "owner_user_id"),
-        "digest": ("scope_hash",), "time": ("created", "expires"), "state": ("revoked",),
-    },
-    "rag_browser_auth_refresh": {
-        "digest": ("token_hash",), "locator": ("family_id",), "state": ("status",),
-    },
-    "rag_browser_auth_access": {
-        "digest": ("token_hash",), "locator": ("family_id",), "time": ("expires",),
-    },
-    "rag_browser_auth_gate": {
-        "key": ("id",), "time": ("window_start",), "operational_control": ("count",),
-    },
-    # Each immutable feedback row is one revision plus its fenced delivery intent.
-    "rag_student_feedback_events": {
-        "key": ("id",), "locator": ("job_id", "supersedes"),
-        "measurement": ("revision",), "state": ("rating", "event_state", "status", "failure_code"),
-        "time": ("accepted_at", "created_at", "available_at", "delivered_at"),
-        "correlation": ("traceparent",), "digest": ("destination_scope",),
-        "operational_control": ("lease_expires_at", "fence", "attempts"),
-    },
-    "rag_student_feedback_gate": {"key": ("id",)},
-    "rag_chat_jobs": {
-        "key": ("id", "job_key"),
-        "locator": ("owner_user_id", "site", "channel_id", "question_message_id", "chat_id", "reply_message_id",
-                    "answer_message_id", "raven_reply_message_id"),
-        "correlation": ("request_id", "trace_id", "traceparent"),
-        "time": ("first_pre_dispatch_at", "generation_started_at", "available_at", "accepted_at", "updated_at",
-                 "completed_at"),
-        "measurement": ("source_revision",),
-        "state": ("kind", "state", "answer_reason", "failure_kind"),
-        "configuration": ("rag_library_selection_version",),
-        "content": ("question", "rag_library_selection_json", "answer_content", "answer_decision_json"),
-        "digest": ("question_digest", "rag_library_selection_digest", "answer_content_digest", "native_feedback_source_digest"),
-        "operational_control": ("summary_coalesce_version", "attempts", "pre_dispatch_retry_count", "lease_fence",
-                                "lease_expires_at", "native_feedback_source_revision"),
-    },
-    "retrieval_results": {
-        "key": ("id", "raven_provenance_key", "retrieval_request_id"),
-        "locator": ("chat_id", "raven_owner_user_id", "raven_site", "raven_channel_id", "raven_query_message_id",
-                    "rag_library_resource_id", "rag_library_version_id", "query_message_id",
-                    "collection_name", "document_id", "chunk_id"),
-        "time": ("recorded_at",),
-        "measurement": ("raven_source_revision", "rag_library_page", "selected_rank", "vector_score", "sparse_score",
-                        "fused_rank_score", "reranker_score"),
-        # ``cited`` is a per-row flag: did THIS delivered answer cite THIS
-        # candidate's label.  It is not a count or a rate over answers.
-        "state": ("rag_library_scope", "cited"),
-        "configuration": ("provider", "score_basis", "collection_policy_version"),
-        "content": ("rag_library_pages_json", "rag_library_source_spans_json"),
-    },
-    "message_feedback": {
-        "key": ("id", "raven_provenance_key"),
-        "locator": ("chat_id", "message_id", "raven_owner_user_id", "raven_site", "raven_channel_id",
-                    "raven_message_id"),
-        "time": ("created_at", "updated_at"),
-        "state": ("feedback", "reason_code"),
-        "content": ("detail", "suggested_answer"),
-    },
-    "user_memory_facts": {
-        "key": ("id", "raven_provenance_key"),
-        "locator": ("user_id", "approved_by_user_id", "dev_session_id", "source_chat_id", "source_message_id",
-                    "raven_site", "raven_channel_id", "raven_source_message_id", "summary_watermark_message_id",
-                    "rag_library_course_ref"),
-        "time": ("approved_at", "last_used_at", "expires_at", "state_updated_at"),
-        "measurement": ("summary_token_count",),
-        # ``rag_library_course_selection`` (M13 T15): the courses ONE
-        # conversation chose and the menu snapshot their numbers refer to --
-        # opaque keys and display titles, not a count or a rate.
-        "state": ("record_type", "kind", "title_source", "rag_library_course_selection"),
-        "configuration": ("rag_library_selection_version",),
-        "content": ("content", "display_title", "summary"),
-        "digest": ("rag_library_selection_scope_digest",),
-        "operational_control": ("summary_version",),
-    },
-    "rag_library_nodes": {
-        "key": ("id",),
-        # ``lms_course_ref`` (M13): the stable key of the node's LMS Course.
-        "locator": ("source_system", "source_id", "source_context", "local_alias", "parent_id", "course_ref",
-                    "course_source_id", "semester_ref", "lms_course_ref"),
-        # ``source_modified``: the LMS ``modified`` timestamp of THIS node.
-        "time": ("imported_at", "source_modified"),
-        # ``sort_order``: THIS node's position among its siblings in the LMS,
-        # a property of one catalogue row, not a ranking or a count.
-        "state": ("kind", "study_level", "sort_order"),
-        "content": ("title", "display_title"),
-        "digest": ("source_digest",),
-    },
-    "rag_library_resources": {
-        # ``lms_source_key`` (M13): the UNIQUE natural key of the LMS field
-        # this resource mirrors.
-        "key": ("id", "idempotency_key", "lms_source_key"),
-        "locator": ("owner_user_id", "course_ref", "chapter_ref", "active_version_id", "created_by_user_id",
-                    "lesson_ref"),
-        "time": ("created_at", "updated_at", "source_modified"),
-        # ``component``: closed vocabulary (notes|slides|document|video_transcript).
-        "state": ("scope", "publication_state", "component"),
-        "content": ("title",),
-        "digest": ("request_digest", "source_digest"),
-    },
-    "rag_library_versions": {
-        "key": ("id", "idempotency_key"),
-        "locator": ("resource_id", "original_relative_path", "source_url", "created_by_user_id",
-                    "approved_by_user_id"),
-        "time": ("index_verified_at", "original_deleted_at", "approved_at", "created_at"),
-        "measurement": ("version_number",),
-        "state": ("state", "source_kind", "source_media_type", "original_retention"),
-        "configuration": ("index_profile",),
-        "content": ("extracted_text", "source_name", "extraction_manifest"),
-        "digest": ("text_digest", "original_digest", "request_digest", "indexed_text_digest"),
-    },
-    "rag_library_jobs": {
-        "key": ("id", "job_key"),
-        "locator": ("resource_id", "version_id"),
-        "correlation": ("request_id", "trace_id", "traceparent"),
-        "time": ("available_at", "created_at", "completed_at"),
-        "state": ("kind", "state", "failure_code"),
-        "operational_control": ("attempts", "max_attempts", "lease_fence", "lease_expires_at"),
-        # M13 T12: an ``lms_sync`` job's scope -- LMS document names to re-read.
-        "content": ("lms_sync_targets",),
-    },
-    "rag_library_search_leases": {
-        "key": ("id",),
-        "locator": ("resource_id", "version_id", "holder"),
-        "time": ("created_at",),
-        "operational_control": ("expires_at",),
-    },
-}
+_REVIEWED = {'rag_chat_jobs': {'configuration': ('rag_library_selection_version',),
+                   'content': ('ack_json',
+                               'answer_content',
+                               'answer_decision_json',
+                               'envelope_json',
+                               'question',
+                               'rag_library_selection_json'),
+                   'correlation': ('request_id', 'trace_id', 'traceparent'),
+                   'digest': ('answer_content_digest',
+                              'native_feedback_source_digest',
+                              'payload_digest',
+                              'question_digest',
+                              'rag_library_selection_digest'),
+                   'key': ('event_id', 'id', 'job_key', 'wire_job_id'),
+                   'locator': ('answer_message_id',
+                               'channel_id',
+                               'chat_id',
+                               'owner_user_id',
+                               'question_message_id',
+                               'raven_reply_message_id',
+                               'reply_message_id',
+                               'site'),
+                   'measurement': ('source_revision',),
+                   'operational_control': ('attempts',
+                                           'lease_expires_at',
+                                           'lease_fence',
+                                           'native_feedback_source_revision',
+                                           'pre_dispatch_retry_count',
+                                           'stream_generation',
+                                           'stream_sequence',
+                                           'summary_coalesce_version'),
+                   'state': ('answer_reason',
+                             'failure_kind',
+                             'idempotency_key',
+                             'kind',
+                             'purpose',
+                             'record_kind',
+                             'state',
+                             'v2_channel',
+                             'v2_owner',
+                             'v2_site'),
+                   'time': ('accepted_at',
+                            'available_at',
+                            'completed_at',
+                            'deadline_at',
+                            'expires_at',
+                            'first_pre_dispatch_at',
+                            'generation_started_at',
+                            'updated_at')},
+ 'rag_checkpoint_requests': {'content': ('dependencies_json',),
+                             'digest': ('dependency_hash',),
+                             'key': ('channel_id', 'checkpoint_id', 'event_id', 'job_id', 'site'),
+                             'operational_control': ('job_fence', 'source_revision', 'stream_sequence'),
+                             'state': ('owner_pseudonym', 'policy_version', 'refusal_code', 'stage', 'state'),
+                             'time': ('created_at', 'deadline_at', 'decided_at')},
+ 'rag_derivative_texts': {'content': ('ciphertext', 'nonce', 'resource_json'),
+                          'digest': ('digest',),
+                          'key': ('dependency_id', 'key_id', 'site'),
+                          'operational_control': ('generation', 'version'),
+                          'state': ('state',),
+                          'time': ('created_at', 'expires_at')},
+ 'rag_library_jobs': {'content': ('lms_sync_targets', 'v2_bytes', 'v2_catalog_json', 'v2_nonce'),
+                      'correlation': ('request_id', 'trace_id', 'traceparent'),
+                      'digest': ('v2_digest',),
+                      'key': ('id', 'job_key', 'v2_key_id', 'v2_resource_id', 'v2_upload_id'),
+                      'locator': ('resource_id', 'version_id'),
+                      'operational_control': ('attempts',
+                                              'lease_expires_at',
+                                              'lease_fence',
+                                              'max_attempts',
+                                              'v2_catalog_version',
+                                              'v2_generation',
+                                              'v2_part_no'),
+                      'state': ('failure_code', 'kind', 'state', 'v2_site'),
+                      'time': ('available_at', 'completed_at', 'created_at', 'v2_expires_at')},
+ 'rag_library_nodes': {'content': ('display_title', 'title'),
+                       'digest': ('source_digest',),
+                       'key': ('id',),
+                       'locator': ('course_ref',
+                                   'course_source_id',
+                                   'lms_course_ref',
+                                   'local_alias',
+                                   'parent_id',
+                                   'semester_ref',
+                                   'source_context',
+                                   'source_id',
+                                   'source_system'),
+                       'state': ('kind', 'sort_order', 'study_level'),
+                       'time': ('imported_at', 'source_modified')},
+ 'rag_library_resources': {'content': ('title',),
+                           'digest': ('request_digest', 'source_digest'),
+                           'key': ('id', 'idempotency_key', 'lms_source_key'),
+                           'locator': ('active_version_id',
+                                       'chapter_ref',
+                                       'course_ref',
+                                       'created_by_user_id',
+                                       'lesson_ref',
+                                       'owner_user_id'),
+                           'state': ('component', 'publication_state', 'scope'),
+                           'time': ('created_at', 'source_modified', 'updated_at')},
+ 'rag_library_search_leases': {'key': ('id',),
+                               'locator': ('holder', 'resource_id', 'version_id'),
+                               'operational_control': ('expires_at',),
+                               'time': ('created_at',)},
+ 'rag_library_tombstones': {'digest': ('journal_digest',),
+                            'key': ('resource_id', 'site'),
+                            'operational_control': ('catalog_version', 'generation'),
+                            'state': ('reason', 'resource_version', 'state'),
+                            'time': ('drained_at', 'occurred_at', 'purged_at')},
+ 'rag_library_versions': {'configuration': ('index_profile',),
+                          'content': ('extracted_text', 'extraction_manifest', 'source_name'),
+                          'digest': ('indexed_text_digest',
+                                     'original_digest',
+                                     'request_digest',
+                                     'text_digest'),
+                          'key': ('id', 'idempotency_key'),
+                          'locator': ('approved_by_user_id',
+                                      'created_by_user_id',
+                                      'original_relative_path',
+                                      'resource_id',
+                                      'source_url'),
+                          'measurement': ('version_number',),
+                          'state': ('original_retention', 'source_kind', 'source_media_type', 'state'),
+                          'time': ('approved_at', 'created_at', 'index_verified_at', 'original_deleted_at')},
+ 'rag_prompt_dependencies': {'content': ('derived_from_json',),
+                             'digest': ('dependency_hash', 'digest'),
+                             'key': ('course_id',
+                                     'dependency_id',
+                                     'job_id',
+                                     'lesson_id',
+                                     'placement_id',
+                                     'resource_id',
+                                     'semester_id',
+                                     'site'),
+                             'operational_control': ('dependency_version', 'ordinal', 'source_revision'),
+                             'state': ('kind', 'owner_pseudonym', 'resource_kind', 'resource_version'),
+                             'time': ('expires_at',)},
+ 'rag_result_outbox': {'content': ('ciphertext', 'manifest_json', 'nonce'),
+                       'digest': ('aad_digest', 'ciphertext_digest', 'dependency_hash', 'receipt_digest'),
+                       'key': ('card_id',
+                               'channel_id',
+                               'event_id',
+                               'job_id',
+                               'key_id',
+                               'receipt_event_id',
+                               'result_id',
+                               'site',
+                               'vault_id'),
+                       'operational_control': ('source_revision', 'stream_sequence'),
+                       'state': ('algorithm', 'owner_pseudonym', 'state'),
+                       'time': ('created_at', 'expires_at', 'next_attempt_at', 'receipted_at')},
+ 'rag_stage_permits': {'digest': ('dependency_hash',),
+                       'key': ('channel_id',
+                               'checkpoint_id',
+                               'consumption_id',
+                               'job_id',
+                               'permit_id',
+                               'site'),
+                       'operational_control': ('job_fence', 'source_revision'),
+                       'state': ('consumer', 'owner_pseudonym', 'policy_version', 'stage'),
+                       'time': ('consumed_at', 'issued_at', 'start_before')}}
 
 #: Column, table and JSON-field names that look like a summary statistic.
 AGGREGATE_NAME = re.compile(
@@ -200,21 +223,13 @@ AGGREGATE_NAME = re.compile(
     r"statistics|aggregate|aggregated|rollup|attempts|retries|retry)(_|$)"
 )
 
-REVIEWED_AGGREGATE_LOOKING_COLUMNS: dict[tuple[str, str], str] = {
-    ("rag_browser_auth_gate", "count"): "bounded login-start admission counter in one rate window; operational security control, never student analytics",
-    ("rag_student_feedback_events", "attempts"): "lease claim attempts for this immutable feedback revision delivery, never business statistics",
-    ("rag_chat_jobs", "attempts"): "per-row lease-claim counter the fenced claim protocol reads; operational, never a business statistic",
-    ("rag_chat_jobs", "pre_dispatch_retry_count"): "per-row pre-dispatch retry budget enforced by the claim protocol; operational",
-    ("rag_library_jobs", "attempts"): "per-row lease-claim counter of one ingestion job; operational",
-    ("rag_library_jobs", "max_attempts"): "per-row retry ceiling (configuration of one job), not a count of events",
-    ("retrieval_results", "selected_rank"): "this candidate's position in ONE retrieval's prompt selection, not a ranking of students",
-    ("retrieval_results", "vector_score"): "raw dense similarity of ONE candidate for ONE query",
-    ("retrieval_results", "sparse_score"): "raw sparse score of ONE candidate for ONE query",
-    ("retrieval_results", "fused_rank_score"): "RRF fusion value of ONE candidate for ONE query, kept as ordering evidence",
-    ("retrieval_results", "reranker_score"): "cross-encoder score of ONE candidate for ONE query",
-    ("retrieval_results", "score_basis"): "names which score family the row holds (configuration), not a score",
-    ("user_memory_facts", "summary_token_count"): "token length of THIS row's stored summary text, a property of one value",
-}
+REVIEWED_AGGREGATE_LOOKING_COLUMNS = {('rag_chat_jobs', 'attempts'): 'per-row lease-claim counter the fenced claim protocol reads; operational, '
+                                'never a business statistic',
+ ('rag_chat_jobs', 'pre_dispatch_retry_count'): 'per-row pre-dispatch retry budget enforced by the claim '
+                                                'protocol; operational',
+ ('rag_library_jobs', 'attempts'): 'per-row lease-claim counter of one ingestion job; operational',
+ ('rag_library_jobs', 'max_attempts'): 'per-row retry ceiling (configuration of one job), not a count of '
+                                       'events'}
 
 #: ``rag_chat_jobs.answer_decision_json`` is ``NativeAnswerDecision`` serialised.
 REVIEWED_AGGREGATE_LOOKING_DECISION_FIELDS: dict[str, str] = {
@@ -247,7 +262,8 @@ def _orm_columns() -> dict[str, set[str]]:
     import scr.DB.models.rag_library  # noqa: F401
     from scr.DB.models.base import Base
 
-    return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items()}
+    from scr.DB.alembic_ownership import ACTIVE_OWNED_TABLES
+    return {name: {column.name for column in table.columns} for name, table in Base.metadata.tables.items() if name in ACTIVE_OWNED_TABLES}
 
 
 def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
@@ -285,7 +301,7 @@ def aggregate_findings(columns: dict[str, set[str]]) -> list[str]:
 
 def test_every_orm_column_is_reviewed_and_none_stores_an_aggregate() -> None:
     columns = _orm_columns()
-    assert len(columns) == 17 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
+    assert len(columns) == 12 and sum(len(names) for names in columns.values()) > 150, "anti-vacuity"
     assert aggregate_findings(columns) == []
 
 
@@ -317,9 +333,9 @@ def test_the_answer_decision_json_holds_per_answer_facts_only() -> None:
         ("rag_chat_jobs", "questions_per_hour"),
         ("rag_chat_jobs", "avg_latency_ms"),
         ("rag_library_versions", "daily_question_count"),
-        ("retrieval_results", "citation_rate"),
-        ("message_feedback", "like_ratio"),
-        ("user_memory_facts", "student_rank"),
+        ("rag_result_outbox", "citation_rate"),
+        ("rag_prompt_dependencies", "like_ratio"),
+        ("rag_stage_permits", "student_rank"),
     ],
 )
 def test_the_check_fails_on_a_planted_aggregate_column(table: str, column: str) -> None:
@@ -342,9 +358,9 @@ def test_the_check_fails_on_an_unreviewed_neutral_column_and_on_a_rollup_table()
 
 def test_the_check_fails_on_a_stale_review() -> None:
     columns = _orm_columns()
-    columns["retrieval_results"] = columns["retrieval_results"] - {"selected_rank"}
+    columns["rag_library_jobs"] = columns["rag_library_jobs"] - {"attempts"}
     findings = aggregate_findings(columns)
-    assert any("retrieval_results.selected_rank" in finding and "stale" in finding for finding in findings), findings
+    assert any("rag_library_jobs.attempts" in finding and "stale" in finding for finding in findings), findings
 
 
 @pytest.mark.non_rag_mariadb
