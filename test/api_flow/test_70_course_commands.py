@@ -312,13 +312,23 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_ANSWER_ENABLED", "true")
     monkeypatch.setenv("RAVEN_LIBRARY_STRUCTURED_OUTPUT_TRANSPORT_VERIFIED", "true")
     original_answer = ctx.gateway._answer_text
+    image_payloads = []
     def educational_answer(payload):
         has_image = any(isinstance(m.get("content"), list) and
             any(p.get("type") == "image_url" for p in m["content"]) for m in payload.get("messages", []))
         if has_image:
             from scr.integrations.raven_job_service import _structured_answer_response_format
-            assert payload["response_format"] == _structured_answer_response_format()
-            return json.dumps({"kind":"insufficient_sources",
+            assert payload["response_format"] == _structured_answer_response_format(educational_image_v3=True)
+            import base64
+            from hashlib import sha256
+            image_parts = [part for message in payload["messages"] if isinstance(message.get("content"), list)
+                           for part in message["content"] if part.get("type") == "image_url"]
+            assert len(image_parts) == 1
+            uri = image_parts[0]["image_url"]["url"]
+            assert uri.startswith("data:image/png;base64,")
+            assert sha256(base64.b64decode(uri.split(",", 1)[1], validate=True)).digest() == sha256(_png()).digest()
+            image_payloads.append(payload)
+            return json.dumps({"kind":"image_interpretation",
                 "text":"The visible red diagram needs clearer detail for a certain interpretation.","citations":[]})
         return original_answer(payload)
     monkeypatch.setattr(ctx.gateway, "_answer_text", educational_answer)
@@ -329,6 +339,7 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     unscoped = _send_image(ctx, images, "What does this diagram show?")
     assert unscoped["reply"] == commands.IMAGE_NEEDS_COURSE
     assert _calls(ctx) == before, "an image with no chosen course must not reach the model"
+    assert image_payloads == []
     row = _job(ctx, unscoped["job_id"])
     assert row["answer_reason"] == "assistant_command" and row["rag_library_selection_json"] is None
 
@@ -343,6 +354,18 @@ def test_an_image_is_read_inside_the_chosen_course_and_never_dropped_without_one
     assert _selected_course_refs(row) == {h.COURSE_REF}
     assert [image["attachment_id"] for image in selection["images"]] == [scoped["attachment_id"]]
     assert _calls(ctx)[0] > before[0], "the scoped image question never reached the model"
+    assert len(image_payloads) == 1
+    with ctx.api.app.state.raven_chat_session_factory() as session:
+        raw_decision = session.execute(text(
+            "SELECT answer_decision_json FROM rag_chat_jobs WHERE id = :id"
+        ), {"id": scoped["job_id"]}).scalar_one()
+    decision = json.loads(raw_decision)
+    assert decision["prompt_version"] == "raven-native-image-interpretation-mixed-v3"
+    assert decision["response_kind"] == "image_interpretation"
+    assert decision["outcome"] == "outside_sources" and decision["source_count"] > 0
+    assert decision["valid_citation_count"] == decision["unknown_citation_count"] == 0
+    assert "observation_kind" not in decision and "service_grounding_outcome" not in decision
+    assert "visible red diagram" in scoped["reply"]
     # The fixed reply to the first image is not conversation content.
     prompt = json.dumps(ctx.gateway.chat_requests[before[0]:], ensure_ascii=False)
     assert commands.IMAGE_NEEDS_COURSE not in prompt
