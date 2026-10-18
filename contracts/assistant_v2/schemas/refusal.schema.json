@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:refusal",
+  "$defs": {
+    "ErrorCode": {
+      "enum": [
+        "invalid_contract",
+        "client_owner_forbidden",
+        "auth_invalid",
+        "purpose_denied",
+        "replay",
+        "replay_unavailable",
+        "response_mismatch",
+        "size_limit",
+        "idempotency_conflict",
+        "stale_revision",
+        "cursor_invalid",
+        "not_authorized",
+        "dependency_mismatch",
+        "permit_expired",
+        "permit_used",
+        "permit_not_yet_valid",
+        "tombstoned",
+        "catalog_stale",
+        "part_conflict",
+        "upload_incomplete",
+        "profile_disabled",
+        "cloud_class_denied",
+        "deployment_mismatch",
+        "budget_exceeded",
+        "deadline_exceeded",
+        "unavailable",
+        "retired_route"
+      ],
+      "title": "ErrorCode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "contract": {
+      "const": "assistant-v2",
+      "title": "Contract",
+      "type": "string"
+    },
+    "code": {
+      "$ref": "#/$defs/ErrorCode"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "retryable": {
+      "title": "Retryable",
+      "type": "boolean"
+    },
+    "retry_after_ms": {
+      "anyOf": [
+        {
+          "maximum": 60000,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Retry After Ms"
+    }
+  },
+  "required": [
+    "contract",
+    "code",
+    "request_id",
+    "retryable"
+  ],
+  "title": "Refusal",
+  "type": "object"
+}

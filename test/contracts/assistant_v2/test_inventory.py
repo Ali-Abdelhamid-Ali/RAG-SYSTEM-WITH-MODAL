@@ -1,0 +1,26 @@
+from __future__ import annotations
+
+import json
+
+from test.contracts.assistant_v2.inventory import ROOT, exposures
+
+
+def test_all_baseline_routes_and_bridge_whitelists_have_explicit_dispositions():
+    records = json.loads((ROOT / "contracts/assistant_v2/retired_routes.json").read_text())["exposures"]
+    declared = {(r["source"],r["method"],r["route"]):r for r in records}
+    assert len(declared) == len(records)
+    for exposure in exposures():
+        key = (exposure["source"],exposure["method"],exposure["route"])
+        assert key in declared, f"Unclassified surface: {key}"
+    for record in records:
+        assert record["status"] in {"kept","replaced-by","removed"}
+        assert record["replacement"]
+        assert record["owner"] in {"WP2","WP3","WP4","WP5"}
+        assert "404/410" in record["replacement_test"]
+
+
+def test_no_s2s_bridge_whitelist_is_kept_by_the_target_contract():
+    records = json.loads((ROOT / "contracts/assistant_v2/retired_routes.json").read_text())["exposures"]
+    rpc = [r for r in records if r["method"] == "RPC"]
+    assert len(rpc) == 52  # frozen baseline; removed source may shrink independently
+    assert all(r["status"] != "kept" for r in rpc)

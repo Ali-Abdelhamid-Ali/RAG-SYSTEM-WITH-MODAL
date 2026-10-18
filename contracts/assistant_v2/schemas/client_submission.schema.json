@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:client_submission",
+  "additionalProperties": false,
+  "description": "Native session input only: identity/revision are derived by Frappe.",
+  "properties": {
+    "question": {
+      "maxLength": 16000,
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "course_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "title": "Course Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "question",
+    "course_id"
+  ],
+  "title": "ClientSubmission",
+  "type": "object"
+}
