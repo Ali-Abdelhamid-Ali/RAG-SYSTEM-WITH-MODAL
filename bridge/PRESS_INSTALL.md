@@ -1,20 +1,37 @@
-# تغليف raven_chat_bridge المستقل لـPress
+# تثبيت raven_chat_bridge عبر Press — A₀
 
-الهدف `Ali-Abdelhamid-Ali/raven_chat_bridge` يحمل الحزمة الحقيقية في الجذر، دون روابط إلى monorepo. يجب أن تتطابق project.name وtool.bench.app_name وhooks.app_name مع raven_chat_bridge. المسار المقصود `/home/frappe/frappe-bench/apps/raven_chat_bridge`، ومتطلب Python>=3.12 في pyproject وsetup معًا. يسجل `REHEARSAL_PROVENANCE.json` أصل الملفات وبصماتها؛ هذه الوثيقة لا تمنح إذن نشر.
+المسار التشغيلي الملزم هو [RUNBOOK](../infrastructure/production/RUNBOOK.md)، §§1–7:
+export WP7 → App Source → App Release full pin → group الجامعة وحدها → candidate/build-only
+بعد disk gate → rehearsal → backup-site → deploy → install-app → migrate داخل agent → postflight.
+نجاح build لا يعني site-installed. التطبيق فقط يدخل bench؛ backend وretrieval على host3،
+والتوليد على Modal الجامعة. لا backend في Press ولا source overlay في الحاوية الحية.
 
-توجد wheel الرسمية `vendor/raven_service_auth-0.1.2-py3-none-any.whl` بالبصمة SHA256 `0f39184cfbeee3c60f23083c7327221f2a44841690a15ec1a695352ad65e72d9`. يستخدم root metadata رابط file في مسار Bench أعلاه عمدًا؛ resolver install من مسار آخر غير مدعوم حاليًا. اختبار `--no-deps` يفحص packing فقط، ولا يثبت تثبيت Press. لا fallback إلى PyPI ولا تغيير لإصدارات Frappe القائمة.
+WP7 تسلّم مستودع تطبيق ماديًا مُصدّرًا، root pyproject وraven_chat_bridge/ وDocTypes/assets/
+patches وSDK wheel مثبتة بالبصمة وlicense/provenance/SBOM. تستخدم Press **artifact WP7** بعد
+مراجعة اسم المستودع ومسار manifest الناتجين؛ لا تستخدم رابط monorepo أو commit الإصدار القديم.
+مرجع app name في project/tool.bench/hooks هو raven_chat_bridge. جميع الملفات مادية، بلا
+symlinks إلى monorepo أو `scr/` أو weights. Python>=3.12، واختبار صورة الجامعة Python3.14.8
+مع Frappe16.34.0/Raven3.0.0/LMS2.63.0؛ اختبار --no-deps أو wheel وحده ليس بروفة Press.
 
-يشمل root package ملفات hooks.py وmodules.txt وpatches.txt وraven_chat_bridge/__init__.py وpublic/js/browser_auth.js كملفات مادية. يشحن sdist أيضًا vendor والوثائق والعقود. يجب أن يحمل wheel وحده modules وpatches وJS؛ يفحص محتواه بعد البناء، لا شجرة Git فقط. ملف `deploy/ai_chat_worker.conf` نموذج خاص بالطابور ai_chat والمسار المقصود؛ وجوده لا يفعل worker تلقائيًا في Press.
+تحقق من wheel/sdist ومطابقة hashes مع export manifest قبل إنشاء App Source. الـvendored SDK
+تأتي pin من WP7؛ لا تنسخ بصمة قديمة من هذه الوثيقة ولا fallback إلى PyPI. root links لا تزال
+حتى يغير المشغّل App Source إلى export ويتحقق من rebuild، ثم يزيلها WP7.
 
-يلزم rehearsal فعلي لـPress وDocker باستخدام إصدارات Bench وFrappe وRaven وLMS وPython المراجعة، وcheckout صحيح قبل pip، ثم dependency graph قبل وبعد وpip check. تثبيت التطبيق وmigrate يحتاجان نافذة G2 وrollback؛ لا ينفذان من portable tests. قبول صورة المحاكي الخارجية لا يثبت صورة Bench.
+الإعدادات تبدأ AI-off؛ لا browser-auth أو callbacks أو native-reader inbound أو stream/cache/
+LangSmith. Answer Vault مشفرة وRaven بطاقة ID/status فقط؛ فحص الإذن الحي لا يستبدل بعضوية DM.
+مفاتيح purpose منفصلة في RO mounts دائمة عبر Press؛ لا token في set-config أو image أو logs.
+ربط bot/DM وعزل motc_web_chat من WP9، ودليل محرك الجامعة الفعلي من WP10 قبل pilot.
 
-العقود والتقسيم في ARCHITECTURE.md وmodule_boundaries.json وendpoint_contracts.json وENDPOINTS.ar.md. يحافظ التشغيل على feature gates وحدود pilot ومنع قراءة محادثات الآخرين. browser auth خدمة خارجية منفصلة؛ JS البريدج لا يصدر tokens. يحتاج proxy وOAuthClient وTLS والكوكيز ومنافذ الجامعة إلى review مستقل قبل الربط.
+`deploy/ai_chat_worker.conf` و`deploy/assistant_files_worker.conf` نماذج rehearsal فقط، لا تنسخ
+إلى live supervisor: Press تولد العاملين وإعداداتهما من group/agent. راجع RUNBOOK §3: قالب
+agent الحالي يقرأ typo `no_of_wokers`؛ لا تصلح JSON وحدها. يلزم قارئ `no_of_workers` مصحح
+ومختبر أولًا ثم ai_chat×1/timeout45 وassistant_files×1/timeout120، وتحقق بعد rebuild ثانية.
+ارفع gunicorn إلى2 وحدد3vCPU/6GiB من group bench_config عبر workflow Press الإداري، لا default
+agent أو Bench.background_workers. caps على الورق أو Agent Job Success لا تثبت enforcement.
 
-قد تصف IMPLEMENTATION_PLAN.ar.md مسارات monorepo لأغراض التطوير وprovenance؛ ليست runtime imports. اختبارات standalone subset منقولة بتبديلات مسارات موثقة، وليست suite الـ760+ الكاملة. لا يثبت fake ORM أوAST تشغيل Frappe. تثبت مراجعة مصدر LMS أسماء الحقول فقط؛ لا تثبت بيانات الجامعة أو صلاحيات runtime. مصفوفة القبول وخطة النقل ودليل LMS توجد في وثائق rehearsal المرافقة قبل إصدار release.
+راجع [أدوات rollout](../tools/press_rollout/README.md) للـdry-run وplan digest وread-before-write
+وjournal؛ لا تتضمن fixture أدلة حيّة أو IDs جاهزة للتشغيل. بوابة البناء used≤75% وfree≥100GiB
+وأيضًا≥2×build peak+20GiB، وتشمل ERP/registry وbuilder. الوضع84% بعد التحصين ما زال مرفوضًا.
 
-
-## تحديث محدد: إشعار trigger تجريبي
-
-أضيفت capability metadata-only محددة بـmanifest من المشغل، وافتراضيها off. يلتقط البريدج parent tuple قبلالحذف، وينتظرcommit ثم يعيد scope/principal/hash checks قبلالإرسال؛ المحاكي يعيدreceipt وdedup فقط، دون استيعاب PDF أوفهرسة أوجواب تعليمي. لا تتغير صلاحيات قراءةالطالب أوالمحادثة، ولا تُقبل إشعارات عامة. راجع [CONTENT_TRIGGER.ar.md](CONTENT_TRIGGER.ar.md) و[notice-contract.json](notice-contract.json) والمثال الصناعي [notice-manifest.example.json](notice-manifest.example.json).
-
-هذا لا يثبت التقاط كل محتوى جديد تلقائيًا: unknown autogenerated IDs وعمليات LMS التي تتجاوز doc_events وdetach/direct-disk writes لها gaps موثقة. الاختبار الحي يتطلب نافذة G2 منفصلة لمحتوى معتمد؛ read-only PDF لا يأذن بالتعديل. اختبارات الحزمة standalone لا تحتاج monorepo أوsimulator checkout، وتُفصل عن اختبارات HTTP/Redis والصورة وFrappe الفعلية. إعداداتmetadata/vendor/license والتحويلات السابقة محفوظة؛ لا تغير هذا تحديث التطبيق بدلاًمنها.
+rollback تعيد candidate السابقة مع AI-off وschema متوافقة وVault/tombstones محفوظة؛ إذا تعذر
+التوافق أبقِ AI-off وأصلح للأمام. لا uninstall ولا drop ولا استرجاع DB قديمة فوق بيانات الجامعة.
