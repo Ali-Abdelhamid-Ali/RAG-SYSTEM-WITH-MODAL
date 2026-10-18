@@ -31,6 +31,29 @@ umask 077
 
 # shellcheck source=tools/production/backup-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/backup-lib.sh"
+# The legacy library remains read-only to this WP; override its obsolete writer set.
+DR_TOOL=${RAG_DR_TOOL:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../infrastructure/production" && pwd)/dr.py}
+py() {
+  local result
+  if result=$(python3 -c "$PY_HELPER" "$@" 2>/dev/null); then
+    printf '%s\n' "$result"
+  else
+    die "content validation refused ($1)"
+  fi
+}
+
+RAG_BACKUP_KEY_FILE=${RAG_BACKUP_KEY_FILE:?separate escrowed backup key file required}
+RAG_DR_SCRATCH_DIR=${RAG_DR_SCRATCH_DIR:-/dev/shm}
+[[ -d "$RAG_DR_SCRATCH_DIR" && ! -L "$RAG_DR_SCRATCH_DIR" ]] || die "private encrypted/tmpfs scratch required"
+running_writers() {
+  local running service result=""
+  running=$(running_services) || die "cannot list RAG services"
+  for service in api dispatcher library-worker mediated-writer; do
+    if grep -qx -- "$service" <<<"$running"; then result+="$service "; fi
+  done
+  printf '%s' "${result% }"
+}
+
 
 usage() { sed -n '4,6p' "${BASH_SOURCE[0]}" | sed 's/^# *//' >&2; exit 2; }
 
@@ -62,13 +85,20 @@ require_commands python3 gzip
 backup=$(cd "$backup" && pwd -P)
 [[ "${backup##*/}" =~ $BACKUP_NAME_RE ]] || die "$backup is not a complete backup (name must be <YYYYmmddTHHMMSSZ>)"
 manifest="$backup/manifest.json"
-work=$(mktemp -d "${TMPDIR:-/tmp}/rag-restore.XXXXXX")
+work=$(mktemp -d "$RAG_DR_SCRATCH_DIR/rag-restore.XXXXXX")
+backup_source=$backup
+backup="$work/${backup_source##*/}"
+manifest="$backup/manifest.json"
 writing=""        # the part being written, once step 3 has begun
 restored=""       # the parts written and verified
 on_exit() {
   local status=$? p rest="" flags=""
   rm -rf -- "$work"
   ((status != 0)) && [[ -n "$writing" ]] || return 0
+  if [[ "$writing" == tombstones ]]; then
+    printf 'Data restored; readers remain fenced. Retry the --restore-reconcile and dr.py approve commands in infrastructure/production/README.md step 8. Never replace the external journal.\n' >&2
+    return 0
+  fi
   for p in mariadb qdrant volumes; do
     if want "$p" && [[ ",$restored," != *",$p,"* ]]; then rest+="${rest:+,}$p"; fi
   done
@@ -77,7 +107,7 @@ on_exit() {
   printf 'ERROR: the restore stopped while writing %s; restored and verified so far: %s.\n' \
     "$writing" "${restored:-nothing}" >&2
   printf 'To finish, keep the writers stopped and run:\n  %s --only %s%s %s\n' \
-    "$0" "$rest" "$flags" "$backup" >&2
+    "$0" "$rest" "$flags" "$backup_source" >&2
   if [[ ",$rest," == *",volumes,"* ]]; then
     printf 'A volume that already holds exactly the backup'"'"'s files is skipped; one holding only some of them\nis refused and must be emptied by hand first (RUNBOOK.md §5.0).\n' >&2
   fi
@@ -85,6 +115,8 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' HUP INT TERM
 QDRANT_RAW="$work/qdrant-response"
+
+python3 "$DR_TOOL" unseal "$backup_source" "$backup" "$RAG_BACKUP_KEY_FILE"
 
 # ---- 1. the backup itself ------------------------------------------------------
 log "checking SHA256SUMS of $backup"
@@ -158,6 +190,17 @@ if want volumes; then
   done
 fi
 
+# Fence BEFORE any restored byte is visible; journal must be outside every rollback path.
+RAG_DR_STATE_DIR=${RAG_DR_STATE_DIR:?external tombstone state directory required}
+python3 - "$RAG_DR_STATE_DIR" "$backup_source" "$RAG_BACKUP_DIR" <<'PY_CHECK'
+from pathlib import Path
+import sys
+journal, backup, root = (Path(p).resolve() for p in sys.argv[1:])
+if journal == root or root in journal.parents or journal == backup or backup in journal.parents:
+    raise SystemExit('tombstones must stay outside rollback storage')
+PY_CHECK
+python3 "$DR_TOOL" fence "$RAG_DR_STATE_DIR"
+
 # ---- 3 + 4. restore, then verify -------------------------------------------------
 if want mariadb; then
   writing=mariadb
@@ -227,6 +270,12 @@ if want volumes; then
   done
   restored+="${restored:+,}volumes"
 fi
+# This command must drain producers, apply all external tombstones to SQL/text/Qdrant,
+# reconcile and verify readback. A missing implementation fails with readers fenced.
+writing=tombstones
+dc run --rm --no-deps mediated-writer python -m scr.stores.library.mediated_writer \
+  --restore-reconcile --journal /run/rag-dr/tombstones.jsonl > "$work/replay-receipt.json"
+python3 "$DR_TOOL" approve "$RAG_DR_STATE_DIR" "$work/replay-receipt.json"
 writing=""
 
-log "restore complete and verified by content markers: $backup"
+log "restore complete and verified by content markers: $backup_source"

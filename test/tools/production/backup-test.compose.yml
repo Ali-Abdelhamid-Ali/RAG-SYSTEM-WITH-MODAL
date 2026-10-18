@@ -74,12 +74,32 @@ services:
     network_mode: none
     command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
 
-  # Stands in for the only Qdrant writer: backup.sh pauses it around the dump
-  # and the snapshots even without --stop-writers, and starts it again.
+  # Networkless extraction stand-in; never a Qdrant writer.
   library-worker:
     image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     network_mode: none
     command: ["sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"]
+
+  # Trusted writer/recovery implementation supplied by WP4. Required for a
+  # LIVE drill; fake_docker.py exercises the same contract without Docker.
+  mediated-writer:
+    image: ${RAG_APP_IMAGE:?reviewed WP4 application image required for live drill}
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=64m"]
+    command: ["python", "-m", "scr.stores.library.mediated_writer"]
+    env_file:
+      - path: ${RAG_SECRETS_DIR:?}/runtime/mediated-writer/database.env
+        required: true
+    environment:
+      RAVEN_LIBRARY_QDRANT_URL: http://qdrant:6333
+      RAVEN_LIBRARY_QDRANT_API_KEY_FILE: /run/secrets/qdrant-write.key
+    volumes:
+      - ${RAG_DR_STATE_DIR:?external tombstone state directory}:/run/rag-dr:ro
+      - ${RAG_SECRETS_DIR:?}/runtime/mediated-writer/qdrant-write.key:/run/secrets/qdrant-write.key:ro
+      - library-originals:/var/lib/raven-library/originals
+    networks: [backend]
 
   # Creates (and labels) the two file volumes, like originals-init does.
   volumes-init:
