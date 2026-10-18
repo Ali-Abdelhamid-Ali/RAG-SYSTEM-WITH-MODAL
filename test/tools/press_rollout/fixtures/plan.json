@@ -1,0 +1,644 @@
+{
+  "bench": "bench-0004-000030-erp",
+  "direction": "forward",
+  "export_branch": "release-a0",
+  "export_commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "export_manifest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "export_repository": "https://github.com/example/university-bridge-export",
+  "group": "bench-0004",
+  "owned_documents": [
+    "fixture-export-source",
+    "fixture-export-release",
+    "fixture-build-a0"
+  ],
+  "press_commit": "0b13540b847efbb9fa671b846832e20ea9c628d4",
+  "previous_build": "fixture-current-build",
+  "previous_candidate": "fixture-current-candidate",
+  "reads": {
+    "bench": {
+      "method": "GET",
+      "params": {
+        "fields": [
+          "name",
+          "group",
+          "candidate"
+        ],
+        "filters": {
+          "name": "bench-0004-000030-erp"
+        },
+        "limit_page_length": 25,
+        "order_by": "name"
+      },
+      "path": "/api/resource/Bench"
+    },
+    "site": {
+      "method": "GET",
+      "params": {
+        "fields": [
+          "name",
+          "bench"
+        ],
+        "filters": {
+          "name": "motc.albasarcamp.org"
+        },
+        "limit_page_length": 25,
+        "order_by": "name"
+      },
+      "path": "/api/resource/Site"
+    },
+    "sources": {
+      "method": "GET",
+      "params": {
+        "fields": [
+          "name",
+          "app",
+          "repository_url",
+          "branch",
+          "enabled"
+        ],
+        "filters": {
+          "app": "raven_chat_bridge"
+        },
+        "limit_page_length": 25,
+        "order_by": "name"
+      },
+      "path": "/api/resource/App%20Source"
+    },
+    "workers": {
+      "method": "GET",
+      "params": {
+        "fields": [
+          "name",
+          "common_site_config"
+        ],
+        "filters": {
+          "name": "bench-0004"
+        },
+        "limit_page_length": 25,
+        "order_by": "name"
+      },
+      "path": "/api/resource/Release%20Group"
+    }
+  },
+  "server": "erp.taile7a930.ts.net",
+  "site": "motc.albasarcamp.org",
+  "steps": [
+    {
+      "action": "Create and verify an encrypted university site backup including files, configuration and keys; prove off-host copy and isolated restore before configuration changes.",
+      "id": "backup-baseline",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "key": "raven_chat_bridge_enabled",
+                "value": "false"
+              },
+              {
+                "key": "assistant_generation_enabled",
+                "value": "false"
+              },
+              {
+                "key": "assistant_library_push_enabled",
+                "value": "false"
+              },
+              {
+                "key": "assistant_view_enabled",
+                "value": "false"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "key",
+                "value"
+              ],
+              "filters": {
+                "key": [
+                  "in",
+                  [
+                    "raven_chat_bridge_enabled",
+                    "assistant_generation_enabled",
+                    "assistant_library_push_enabled",
+                    "assistant_view_enabled"
+                  ]
+                ],
+                "parent": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Site%20Config"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "key",
+                "value"
+              ],
+              "filters": {
+                "key": [
+                  "in",
+                  [
+                    "raven_chat_bridge_enabled",
+                    "assistant_generation_enabled",
+                    "assistant_library_push_enabled",
+                    "assistant_view_enabled"
+                  ]
+                ],
+                "parent": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Site%20Config"
+          }
+        }
+      ],
+      "id": "ai-off",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "config": [
+            {
+              "key": "raven_chat_bridge_enabled",
+              "type": "Boolean",
+              "value": false
+            },
+            {
+              "key": "assistant_generation_enabled",
+              "type": "Boolean",
+              "value": false
+            },
+            {
+              "key": "assistant_library_push_enabled",
+              "type": "Boolean",
+              "value": false
+            },
+            {
+              "key": "assistant_view_enabled",
+              "type": "Boolean",
+              "value": false
+            }
+          ],
+          "name": "motc.albasarcamp.org"
+        },
+        "method": "POST",
+        "path": "/api/method/press.api.site.update_config"
+      }
+    },
+    {
+      "action": "Disable motc_web_chat public entry and AI dispatch using its inventoried settings; preserve its data and prove legacy requests are refused.",
+      "id": "isolate-legacy",
+      "kind": "gate"
+    },
+    {
+      "action": "Use Press university group configuration to persist gunicorn=2, vcpu=3, memory=6GiB, swap=0 extra, ai_chat=1 timeout45 and assistant_files=1 timeout120; fix the agent worker-key reader first.",
+      "id": "configure-bench",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "app": "raven_chat_bridge",
+                "branch": "release-a0",
+                "enabled": 0,
+                "name": "fixture-export-source"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "app",
+                "branch",
+                "enabled",
+                "name"
+              ],
+              "filters": {
+                "name": "fixture-export-source"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/App%20Source"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "app",
+                "branch",
+                "enabled",
+                "name"
+              ],
+              "filters": {
+                "name": "fixture-export-source"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/App%20Source"
+          }
+        }
+      ],
+      "id": "app-source",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "app": "raven_chat_bridge",
+          "branch": "release-a0",
+          "enabled": 0,
+          "repository_url": "https://github.com/example/university-bridge-export"
+        },
+        "method": "POST",
+        "path": "/api/resource/App%20Source"
+      }
+    },
+    {
+      "action": "Use native Press App Source.create_release with the exported app full commit; verify App Release app/source/hash/status without dashboard run_doc_method.",
+      "id": "app-release",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "app": "raven_chat_bridge",
+                "source": "fixture-export-source"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "app",
+                "source"
+              ],
+              "filters": {
+                "app": "raven_chat_bridge",
+                "parent": "bench-0004"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Release%20Group%20App"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "app",
+                "source"
+              ],
+              "filters": {
+                "app": "raven_chat_bridge",
+                "parent": "bench-0004"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Release%20Group%20App"
+          }
+        }
+      ],
+      "id": "group-app",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "app": "raven_chat_bridge",
+          "name": "bench-0004",
+          "source": "fixture-export-source"
+        },
+        "method": "POST",
+        "path": "/api/method/press.api.bench.add_app"
+      }
+    },
+    {
+      "action": "Create a build-only Deploy Candidate in the university group with all existing app/source/release/hash tuples unchanged plus the pinned exported bridge release.",
+      "id": "candidate",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "deploy_candidate": "fixture-candidate-a0",
+                "group": "bench-0004",
+                "name": "fixture-build-a0",
+                "status": "Success"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "deploy_candidate",
+                "group",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-build-a0"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Deploy%20Candidate%20Build"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "deploy_candidate",
+                "group",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-build-a0"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Deploy%20Candidate%20Build"
+          }
+        }
+      ],
+      "id": "build",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "build_server": "erp.taile7a930.ts.net",
+          "deploy_after_build": false,
+          "deploy_candidate": "fixture-candidate-a0",
+          "group": "bench-0004",
+          "patch_build": false,
+          "platform": "x86_64",
+          "run_build": true
+        },
+        "method": "POST",
+        "path": "/api/resource/Deploy%20Candidate%20Build"
+      }
+    },
+    {
+      "action": "Use isolated Press staging with digest-pinned rag-rehearsal/bench-base pattern; verify install, migration, dependency graph, Vault/revoke and worker/caps persistence after a second rebuild.",
+      "id": "rehearsal",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "name": "fixture-predeploy-backup",
+                "status": "Success",
+                "with_files": true
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "name",
+                "status",
+                "with_files"
+              ],
+              "filters": {
+                "name": "fixture-predeploy-backup",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Site%20Backup"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "name",
+                "status",
+                "with_files"
+              ],
+              "filters": {
+                "name": "fixture-predeploy-backup",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Site%20Backup"
+          }
+        }
+      ],
+      "id": "backup-site",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "with_files": true
+        },
+        "method": "POST",
+        "path": "/api/method/press.api.site.backup"
+      }
+    },
+    {
+      "action": "Deploy the rehearsed candidate in Press and move only motc.albasarcamp.org to its bench; verify image digest, site binding and successful agent jobs; keep AI off.",
+      "id": "deploy",
+      "kind": "gate"
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "job_type": "Install App on Site",
+                "name": "fixture-install-job",
+                "status": "Success"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "job_type",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-install-job",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Agent%20Job"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "job_type",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-install-job",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Agent%20Job"
+          }
+        }
+      ],
+      "id": "install-app",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "app": "raven_chat_bridge",
+          "name": "motc.albasarcamp.org"
+        },
+        "method": "POST",
+        "path": "/api/method/press.api.site.install_app"
+      }
+    },
+    {
+      "after": [
+        {
+          "expect": {
+            "data": [
+              {
+                "job_type": "Migrate Site",
+                "name": "fixture-migrate-job",
+                "status": "Success"
+              }
+            ]
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "job_type",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-migrate-job",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Agent%20Job"
+          }
+        }
+      ],
+      "before": [
+        {
+          "expect": {
+            "data": []
+          },
+          "request": {
+            "method": "GET",
+            "params": {
+              "fields": [
+                "job_type",
+                "name",
+                "status"
+              ],
+              "filters": {
+                "name": "fixture-migrate-job",
+                "site": "motc.albasarcamp.org"
+              },
+              "limit_page_length": 25,
+              "order_by": "name"
+            },
+            "path": "/api/resource/Agent%20Job"
+          }
+        }
+      ],
+      "id": "migrate",
+      "kind": "rest",
+      "request": {
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "skip_failing_patches": false
+        },
+        "method": "POST",
+        "path": "/api/method/press.api.site.migrate"
+      }
+    },
+    {
+      "action": "Verify site app/schema, effective gunicorn/workers/cgroups after rebuild, all other benches unchanged, live authorization and Vault card checks; leave AI off for WP9/WP10.",
+      "id": "postflight",
+      "kind": "gate"
+    }
+  ],
+  "target_candidate": "fixture-candidate-a0",
+  "version": 1
+}

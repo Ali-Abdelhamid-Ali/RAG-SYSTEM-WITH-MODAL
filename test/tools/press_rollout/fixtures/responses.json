@@ -1,0 +1,54 @@
+{
+  "provenance": "Synthetic recordings using preserved Press response shapes; NOT live production evidence. Bindings and discovered IDs must be verified before execution.",
+  "responses": {
+    "088c7b1cdac2415c925b9918e736d7307690ba2e7a98d2c9eeccd2eb182fe31c": {
+      "data": []
+    },
+    "246b6fdffa0711debb686b13e9bfb9caa2c6677860f1d937f3266715a8d13b13": {
+      "data": []
+    },
+    "26e108be4c177c16f319eb2c131ac03aff20cf7ffd87171bc0c518666cbd7752": {
+      "data": []
+    },
+    "3225cd0e495e067ef174ff35a1e1ef6ba7fc6b14419274661514fefff4abd41d": {
+      "data": []
+    },
+    "455e7c61e0dbca345f6d05725b89b47aed8348f1187cfbf5cb2bc9ebe8be3840": {
+      "data": []
+    },
+    "567127e853dff601811f248f5fd82d6ad581fa0fe5d7149213ec00dd72c03cb8": {
+      "data": []
+    },
+    "584c1aaa6d9f301c14032b8b4be74437b99b05c5af392361705ab7b8747231e9": {
+      "data": [
+        {
+          "bench": "bench-0004-000030-erp",
+          "name": "motc.albasarcamp.org"
+        }
+      ]
+    },
+    "d858dd2e97cc3ab2e5835a0910aa9638f02f4066616eb4d8d9bafd0200921067": {
+      "data": []
+    },
+    "e29456ebcf04f34b5f4c05057eb4bcfe723a6c644d9439fe9f1c9e86ef4d1cf0": {
+      "data": [
+        {
+          "candidate": "fixture-current-candidate",
+          "group": "bench-0004",
+          "name": "bench-0004-000030-erp"
+        }
+      ]
+    },
+    "e64cf2ab6a95003eb16d69437fcf45b7242ca48dc4aa19628ef7b5a92491e050": {
+      "data": []
+    },
+    "e9caed007a8e9d6ecc22c5a8d7882a0b527a5b7daf0f58117763763eb74054b6": {
+      "data": [
+        {
+          "common_site_config": "{\"workers\": {\"ai_chat\": {\"no_of_wokers\": 1, \"timeout\": 360}}}",
+          "name": "bench-0004"
+        }
+      ]
+    }
+  }
+}

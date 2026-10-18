@@ -334,6 +334,9 @@ def main(argv=None):
     parser.add_argument('--source-receipt')
     parser.add_argument('--prepared-receipt')
     args = parser.parse_args(argv)
+    if args.phase not in ('plan', 'audit'):
+        print(json.dumps({'status': 'RETIRED_NO_EXECUTION', 'replacement': 'tools.press_rollout', 'retry': False}))
+        return 2
     if args.phase == 'plan':
         print(json.dumps(plan(), sort_keys=True))
         return 0
