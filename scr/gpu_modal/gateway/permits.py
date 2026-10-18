@@ -1,0 +1,124 @@
+"""assistant-v2 generation boundary; consume authority at actual dispatch.
+
+assistant_v2.py mirrors WP1's wire models to keep this image independently
+packaged. No schema validation is treated as a native authorization grant.
+The injected WP3 consumer must atomically check time, binding and single use.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import inspect
+import json
+import time
+from typing import Protocol
+
+from fastapi import HTTPException, Request
+from pydantic import ValidationError
+
+from scr.gpu_modal.gateway.assistant_v2 import EncryptedResult, InferenceRequest, StagePermit
+from scr.gpu_modal.manifest import load_manifest
+
+
+class PermitConsumer(Protocol):
+    async def consume(self, permit: StagePermit, *, binding, stage: str, dependency_hash: str, now_ms: int) -> None: ...
+
+
+def validate_envelope(request: Request, body: dict) -> dict:
+    try:
+        if body.get('contract') != 'assistant-v2':
+            raise ValueError
+        envelope = InferenceRequest.model_validate(body)
+        digest = hashlib.sha256(json.dumps(envelope.manifest.model_dump(mode='json'), sort_keys=True,
+                                          ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
+        if digest != envelope.dependency_hash or hashlib.sha256(envelope.prompt.encode()).hexdigest() != envelope.prompt_digest or envelope.prompt_digest != envelope.manifest.assembled_prompt_digest:
+            raise ValueError
+        policy = load_manifest()
+        policy.require_ready()
+        deployment = envelope.manifest.deployment
+        pins = envelope.manifest.pins
+        if (deployment.workspace_id, deployment.app_id, deployment.deployment_id,
+                deployment.compute_region, deployment.routing_region, deployment.approval_version) != (
+                policy.workspace, policy.app_name, policy.deployment_id, policy.compute_region, policy.routing_region, policy.approval_version):
+            raise ValueError
+        if (deployment.min_containers, deployment.max_containers, deployment.buffer_containers,
+                deployment.target_concurrency, deployment.max_concurrency) != (policy.min_containers,
+                policy.max_containers, policy.buffer_containers, policy.target_concurrency, policy.max_concurrency):
+            raise ValueError
+        if deployment.data_class not in policy.approved_data_classes:
+            raise ValueError
+        if (pins.model_id, pins.model_digest, pins.tokenizer_digest, pins.policy_version, pins.policy_digest,
+                pins.image_digest, pins.template_digest) != (policy.model_id, policy.content_manifest_sha256,
+                policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.image_digest, policy.template_digest):
+            raise ValueError
+        site = request.app.state.settings.service_auth_site
+        if site and envelope.manifest.binding.site != site:
+            raise ValueError
+        if envelope.stream or policy.profile != 'production' or envelope.manifest.profile != 'a0':
+            raise ValueError
+    except (ValidationError, ValueError, TypeError):
+        raise HTTPException(403, detail={'error': {'message': 'Generation permit or dependencies refused', 'type': 'authorization_error'}}) from None
+    request.state.generation_envelope = envelope
+    return {'model': policy.model_id, 'messages': [{'role': 'user', 'content': envelope.prompt}],
+            'max_tokens': envelope.max_output_tokens, 'request_id': envelope.request_id, 'stream': False}
+
+
+async def consume_at_dispatch(request: Request) -> None:
+    envelope: InferenceRequest | None = getattr(request.state, 'generation_envelope', None)
+    if envelope is None:
+        raise HTTPException(403, 'Generation permit is required')
+    now = int(time.time() * 1000)
+    permit = envelope.permit
+    if not permit.issued_at_ms <= now < min(permit.start_before_ms, envelope.deadline_ms):
+        raise HTTPException(403, 'Generation permit expired or not yet valid')
+    if request.app.state.result_sealer is None:
+        raise HTTPException(503, 'Encrypted result sealer unavailable')
+    consumer = request.app.state.permit_consumer
+    if consumer is None:
+        raise HTTPException(503, 'Durable generation permit consumer unavailable')
+    try:
+        consumed = consumer.consume(permit, binding=envelope.manifest.binding, stage='generation',
+                                    dependency_hash=envelope.dependency_hash, now_ms=now)
+        if inspect.isawaitable(consumed):
+            await consumed
+    except Exception:  # noqa: BLE001 - untrusted adapter errors must never reveal request/SQL content
+        # Authority failures never reveal SQL, request or prompt contents.
+        raise HTTPException(403, 'Generation permit refused') from None
+
+
+async def seal_result(request: Request, plaintext: bytes) -> dict:
+    """Return only a contract-valid ciphertext result; never queue plaintext."""
+    envelope = request.state.generation_envelope
+    try:
+        sealed = request.app.state.result_sealer.seal(result_id=envelope.request_id,
+            manifest=envelope.manifest, plaintext=plaintext, now_ms=int(time.time()*1000))
+        if inspect.isawaitable(sealed):
+            sealed = await sealed
+        raw = sealed.model_dump(mode='json') if hasattr(sealed, 'model_dump') else sealed
+        result = EncryptedResult.model_validate(raw)
+        aad = {key: getattr(result, key) for key in ('contract', 'result_id', 'dependency_hash', 'algorithm',
+               'key_id', 'created_at_ms', 'expires_at_ms')}
+        aad['binding'] = result.binding.model_dump(mode='json')
+        aad_bytes = json.dumps(aad, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+        if (result.manifest != envelope.manifest or result.binding != envelope.manifest.binding
+                or result.result_id != envelope.request_id or result.dependency_hash != envelope.dependency_hash
+                or hashlib.sha256(aad_bytes).hexdigest() != result.aad_digest
+                or hashlib.sha256(base64.b64decode(result.ciphertext_b64, validate=True)).hexdigest() != result.ciphertext_digest):
+            raise ValueError
+        return result.model_dump(mode='json')
+    except Exception:  # noqa: BLE001 - sealer failures must never expose model output or key material
+        raise HTTPException(503, 'Encrypted result unavailable') from None
+
+
+def parse_inference_json(body: bytes) -> dict:
+    def object_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError('duplicate inference field')
+            value[key] = item
+        return value
+    def reject_number(_value):
+        raise ValueError('non-integer inference value')
+    return json.loads(body.decode('utf-8'), object_pairs_hook=object_pairs,
+                      parse_float=reject_number, parse_constant=reject_number)

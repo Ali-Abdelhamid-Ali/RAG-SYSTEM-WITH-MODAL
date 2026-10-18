@@ -1,70 +1,19 @@
-"""prepare2: make the active Modal account serve this project, in one command.
+"""Offline manifest plan and university-account-only generation deployment.
 
-Usage (from the repository root, CPython 3.12, ``scr/requirements.txt``)::
-
-    python -m scr.gpu_modal.prepare2 plan            # offline: contacts nothing
-    python -m scr.gpu_modal.prepare2 plan --json
-    python -m scr.gpu_modal.prepare2 run --yes       # acts on the active Modal account
-    python -m scr.gpu_modal.prepare2 run --yes --verify-load
-
-``docs/modal-account-migration.md`` is the runbook.
-
-What this module guarantees
----------------------------
-* **Generic.**  No workspace, account, profile or environment name is stored,
-  hard-coded or required.  ``run`` acts on whatever the active Modal
-  credentials select (``modal token new`` / ``modal profile activate``); it
-  shows that workspace name and asks for ``--yes`` or an interactive ``y``.
-* **One flow.**  ``run`` (a) prepares the Volumes, (b) deploys only the serving
-  apps the gateway calls, each with ``min_containers=0``, (c) resolves their
-  endpoint URLs from Modal and writes them to a gitignored env file that the
-  gateway container loads after its own runtime file, and (d) creates the
-  gateway's proxy token when the existing one does not belong to the active
-  account, writing it to a separate mode-0600 gitignored file.  Nothing is
-  printed of the token.  The user's ``.env`` and existing ``*.runtime.env``
-  files are never read or written; only prepare2's own two generated files.
-* **No name is typed twice.**  App, Volume and mount names and model paths are
-  read from the serving code (parsed, not imported) and compared with
-  ``account_names.py``; any disagreement refuses ``run``.
-* **No extra model.**  Only the folders a deployed app reads are prepared;
-  repository paths no serving code reads (``onnx/``, ``imgs/``) are not
-  downloaded; the MedMO mirror downloads exactly the pinned manifest's files.
-* **One app, one L4.**  Only ``rag-query-path-inference`` is deployed; it
-  serves MedMO, ``/v1/embeddings``, ``/v1/hybrid/embeddings`` (enabled by its
-  own container-start self-check) and ``/v1/rerank``.  The standalone
-  per-model apps were deleted from the code on 2026-10-11; the old hybrid
-  app's duplicate weights folder is listed as not recreated.
-* **No warm floor, ever.**  Deploys pass ``RAG_QUERY_ALLOW_SCALE_TO_ZERO=true``,
-  ``RAG_QUERY_MIN_CONTAINERS=0`` and ``RAG_QUERY_SCALEDOWN_WINDOW_SECONDS=300``
-  to the deploy subprocess whatever the local environment says, and prove
-  from the serving code's own settings class that the result is
-  ``min_containers=0`` with a 300-second idle scale-down before deploying.
-  Any other serving app is refused: no settings class proves its floor.
-* **The MedMO weights are the ones the current code reads.**  The default
-  ``mirror`` source downloads ``prithivMLmods/MedMO-8B-FP8`` at the revision
-  pinned in ``query_path_inference/medmo_content_manifest.json`` and verifies
-  every file against its SHA-256 with the server's own ``verify_model_content``.
-  ``--medmo-source requantize`` re-applies the same text-only FP8 recipe to the
-  pinned base model on one L4; its bytes cannot match the pinned manifest.
-* **Idempotent.**  Every artifact gets a ``<dir>.prepare2.json`` manifest
-  (identity, per-file SHA-256, quantization summary, tool versions); a rerun
-  whose manifest, checksums and serving checks still hold skips it.
-* **Bounded cost.**  ``run`` prints a GPU/CPU estimate from sourced rates before
-  contacting anything and refuses when the GPU bound exceeds ``--max-gpu-usd``
-  (default 30).  Afterwards it runs ``tools/check_modal_runtime_cost.py``.
+``python -m scr.gpu_modal.prepare2 plan --json`` prints the reviewed parameters.
+Production is min1/max4/buffer0; only the named non-serving-test profile permits
+min0. BGE and reranker are local, never prepared or deployed by this command.
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
-from dataclasses import asdict, dataclass
 import hashlib
 import importlib.metadata
 import inspect
 import json
 import os
-from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
@@ -72,13 +21,19 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import asdict, dataclass
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
+
+from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.query_path_inference.deployment import server_options
 
 from . import account_names as ACCOUNT
 from .bge_m3_hybrid_inference import model_provenance as hybrid_provenance
 from .bge_reranker_v2_m3_inference import model_provenance as reranker_provenance
-from .query_path_inference.config import _ENV_PREFIX as QUERY_ENV_PREFIX, QueryPathSettings
+from .query_path_inference.config import _ENV_PREFIX as QUERY_ENV_PREFIX
+from .query_path_inference.config import QueryPathSettings
 from .query_path_inference.runtime import default_query_model_paths
 from .shared.model_files import validate_model_artifacts, verify_model_content
 
@@ -96,7 +51,7 @@ ACCOUNT_TABLE = Path(ACCOUNT.__file__).resolve()
 #: ``.gateway.runtime.env`` (infrastructure/raven_isolated/api.compose.yml), so
 #: they take precedence.  The first holds URLs only; the second holds the
 #: proxy token only and is always mode 0600.
-GENERATED_DIRECTORY = REPOSITORY_ROOT / "infrastructure" / "raven_isolated"
+GENERATED_DIRECTORY = REPOSITORY_ROOT / "infrastructure" / "modal"
 ENDPOINTS_FILE = GENERATED_DIRECTORY / ".modal-endpoints.runtime.env"
 PROXY_TOKEN_FILE = GENERATED_DIRECTORY / ".modal-proxy-token.runtime.env"
 RUNTIME_COST_TOOL = REPOSITORY_ROOT / "tools" / "check_modal_runtime_cost.py"
@@ -329,7 +284,7 @@ class ServingApp:
 
     @property
     def deploy_command(self) -> list[str]:
-        return [sys.executable, "-m", "modal", "deploy", "-m", self.module]
+        return [sys.executable, "-m", "modal", "deploy", "-m", self.module + "::app"]
 
 
 @dataclass(frozen=True)
@@ -387,49 +342,16 @@ def serving_sources(root: Path = GPU_MODAL_ROOT) -> list[Path]:
 
 
 def discover_account_names(root: Path = GPU_MODAL_ROOT) -> AccountNames:
-    serving: list[ServingApp] = []
+    manifest = load_manifest()
+    source = str(LIVE_DEPLOYMENT.relative_to(REPOSITORY_ROOT))
+    live = ServingApp(app_name=manifest.app_name, module='scr.gpu_modal.query_path_inference.deployment',
+                      source=source, package='query_path_inference', volumes=(('medmo-model', '/weights/medmo'),),
+                      live=True, env_prefix=QUERY_ENV_PREFIX, model_path='/weights/medmo/MedMO-8B-FP8',
+                      server_class=manifest.server_class)
     for path in serving_sources(root):
-        declared = read_modal_declarations(path)
-        if "app" not in declared.apps:
-            raise PlanError(f"{path}: no module-level `app = modal.App(...)` to deploy")
-        bindings: list[tuple[str, str]] = []
-        for mount, variable in sorted(declared.mounts.items()):
-            if variable not in declared.volumes:
-                raise PlanError(f"{path}: {mount} mounts {variable}, which is not a modal.Volume")
-            bindings.append((declared.volumes[variable], mount))
-        auxiliary = {variable: name for variable, name in declared.apps.items() if variable != "app"}
-        live = path.relative_to(root).parts == LIVE_DEPLOYMENT.relative_to(GPU_MODAL_ROOT).parts
-        serving.append(ServingApp(
-            app_name=declared.apps["app"],
-            module=_dotted(path, root),
-            source=str(path.relative_to(root.parents[1])),
-            package=path.parent.name,
-            volumes=tuple(bindings),
-            live=live,
-            env_prefix=QUERY_ENV_PREFIX if live else f"{declared.constants.get('PREFIX', '')}_",
-            model_path=declared.constants.get("MODEL_PATH"),
-            auxiliary_apps=tuple(sorted(auxiliary.values())),
-            diagnostic_function=_diagnostic_function(path, set(auxiliary)) if auxiliary else None,
-            model_path_line=declared.lines.get("constant:MODEL_PATH"),
-            server_class=declared.server_classes.get("app"),
-        ))
-    if sum(app.live for app in serving) != 1:
-        raise PlanError("exactly one live serving app is required")
-    preparation: list[tuple[str, str]] = []
-    for path in sorted(root.glob("*/prepare.py")):
-        declared = read_modal_declarations(path)
-        if "app" in declared.apps:
-            preparation.append((declared.apps["app"], _dotted(path, root)))
-    secrets: set[str] = set()
-    where: dict[str, str] = {}
-    for path in sorted(root.rglob("*.py")):
-        declared = read_modal_declarations(path)
-        secrets |= declared.secrets
-        for name, line in declared.lines.items():
-            if not name.startswith("constant:"):
-                where.setdefault(name, f"{path.relative_to(root.parents[1])}:{line}")
-    volumes = sorted({name for app in serving for name, _mount in app.volumes})
-    return AccountNames(tuple(serving), tuple(preparation), tuple(volumes), tuple(sorted(secrets)), where)
+        if path != LIVE_DEPLOYMENT:
+            raise PlanError('legacy Modal retrieval deployments are refused')
+    return AccountNames((live,), (), ('medmo-model',), (), {manifest.app_name: source})
 
 
 def gateway_account_variables(path: Path = GATEWAY_CONFIG) -> tuple[str, ...]:
@@ -593,7 +515,6 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str = "mirror"
         raise PlanError(f"medmo source must be one of {MEDMO_SOURCES}")
     live = names.live_app
     paths = default_query_model_paths()
-    contract = _read_json(paths.contract_manifest)
     medmo_manifest_path = paths.contract_manifest.with_name(MEDMO_CONTENT_MANIFEST_NAME)
     medmo_manifest_bytes = medmo_manifest_path.read_bytes()
     medmo = json.loads(medmo_manifest_bytes)
@@ -617,13 +538,6 @@ def build_artifacts(names: AccountNames = NAMES, *, medmo_source: str = "mirror"
     medmo_volume, medmo_relative = _locate(paths.medmo_model, live.volumes)
     add(medmo_volume, medmo_relative, f"{live.app_name}:{paths.medmo_model}", medmo["repository"], medmo["revision"],
         source=runtime_source, medmo=True)
-    for model, metadata, record in (
-        (paths.embedding_model, paths.embedding_metadata, contract["embedding"]),
-        (paths.reranker_model, paths.reranker_metadata, contract["reranker"]),
-    ):
-        volume, relative = _locate(model, live.volumes)
-        add(volume, relative, f"{live.app_name}:{model}", record["repository"], record["revision"], source=runtime_source,
-            revision_metadata_file=str(PurePosixPath(metadata).relative_to(PurePosixPath(model))))
     for app in names.deployed_apps:
         if app.live:
             continue
@@ -739,100 +653,41 @@ def endpoint_mismatches(names: AccountNames = NAMES) -> list[str]:
 
 
 def account_mismatches(names: AccountNames = NAMES, artifacts: Sequence[ArtifactSpec] | None = None) -> list[str]:
-    """Every place ``account_names.py`` and the serving code disagree."""
-
-    artifacts = build_artifacts(names) if artifacts is None else artifacts
-    where = lambda name: names.where.get(name, "not declared in scr/gpu_modal")  # noqa: E731
-    problems = _compare("volume", ACCOUNT.VOLUMES, sorted({volume for app in names.deployed_apps for volume, _ in app.volumes}), where)
-    problems += _compare("secret", ACCOUNT.SECRETS, names.secrets, where)
-    problems += _compare("serving app", ACCOUNT.SERVING_APPS, [app.app_name for app in names.deployed_apps], where)
-    problems += [
-        f"not-recreated app: table lists {name!r} ({_table_citation(name)}); the code declares no such serving app"
-        for name in sorted(set(ACCOUNT.INTENTIONALLY_NOT_RECREATED) - names.deployable_app_names)
-    ]
-    problems += [
-        f"serving app: {name!r} is both deployed and excluded ({_table_citation(name)})"
-        for name in sorted(set(ACCOUNT.SERVING_APPS) & set(ACCOUNT.INTENTIONALLY_NOT_RECREATED))
-    ]
-    problems += _compare("live app", [ACCOUNT.LIVE_APP], [names.live_app.app_name], where)
-    problems += _compare("auxiliary app", ACCOUNT.AUXILIARY_APPS, sorted(names.auxiliary_app_names), where)
-    problems += _compare("preparation app", ACCOUNT.PREPARATION_APPS, [name for name, _module in names.preparation_apps], where)
-    sources = {(spec.volume, spec.path): "; ".join(spec.code_sources) for spec in artifacts}
-    for volume in sorted(set(ACCOUNT.VOLUME_FOLDERS) | {spec.volume for spec in artifacts}):
-        problems += _compare(
-            f"folder in {volume}", ACCOUNT.VOLUME_FOLDERS.get(volume, ()),
-            [spec.path for spec in artifacts if spec.volume == volume],
-            lambda path, volume=volume: sources.get((volume, path), "?"),
-        )
-    if set(ACCOUNT.VOLUME_FILES) != {(volume, folder) for volume, folders in ACCOUNT.VOLUME_FOLDERS.items() for folder in folders}:
-        problems.append(f"table: VOLUME_FILES and VOLUME_FOLDERS name different folders ({_table_citation('VOLUME_FILES')})")
-    for spec in artifacts:
-        if spec.content_manifest:
-            pinned = sorted(json.loads(spec.content_manifest)["expected_files"])
-            problems += _compare(
-                f"file in {spec.volume}:{spec.path}", ACCOUNT.VOLUME_FILES.get((spec.volume, spec.path)) or (), pinned,
-                lambda _name: f"{MEDMO_CONTENT_MANIFEST_NAME} expected_files",
-            )
-    return problems + endpoint_mismatches(names)
+    manifest = load_manifest()
+    problems = []
+    if tuple(app.app_name for app in names.deployed_apps) != (manifest.app_name,):
+        problems.append('only manifest generation app may deploy')
+    if any(spec.key in {'bge-m3', 'bge-reranker-v2-m3'} for spec in (artifacts or build_artifacts(names))):
+        problems.append('retrieval artifacts must remain local')
+    return problems
 
 
 # --- scale-to-zero, enforced at deploy time --------------------------------
 
 def scale_to_zero_overrides(app: ServingApp) -> dict[str, str]:
-    """The env passed to ``modal deploy`` for this app, whatever the local env says.
-
-    Only the live app has one.  A non-live app gets nothing to force: no
-    settings class can prove its floor, so ``scale_to_zero_proof`` refuses it
-    with a ``Refused`` (reported by `plan` as a line, by `run` as REFUSED)
-    before any deploy env is used.
-    """
-
-    if app.live:
-        return {
-            f"{QUERY_ENV_PREFIX}ALLOW_SCALE_TO_ZERO": "true",
-            f"{QUERY_ENV_PREFIX}MIN_CONTAINERS": "0",
-            f"{QUERY_ENV_PREFIX}BUFFER_CONTAINERS": "0",
-            f"{QUERY_ENV_PREFIX}SCALEDOWN_WINDOW_SECONDS": str(LIVE_SCALEDOWN_WINDOW_SECONDS),
-        }
+    """Compatibility name: no longer forces a scale-to-zero deployment."""
+    if not app.live or app.app_name != load_manifest().app_name:
+        raise Refused('legacy Modal retrieval deployment refused')
     return {}
 
 
 def deploy_environment(app: ServingApp, base: Mapping[str, str]) -> dict[str, str]:
-    environment = dict(base)
-    environment.update(scale_to_zero_overrides(app))
-    return environment
+    scale_to_zero_overrides(app)
+    return dict(base)
 
 
 def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str]) -> dict[str, Any]:
-    """Evaluate the serving code's own settings with the deploy env; refuse any warm floor.
-
-    The live app's ``server_options`` (query_path_inference/deployment.py:63-121)
-    takes ``min_containers`` from exactly this settings object.  No other
-    serving app has a settings class prepare2 can evaluate (the standalone
-    apps and ``shared/modal_config.py`` were deleted on 2026-10-11), so any
-    other app is refused rather than deployed with an unproven floor.
-    """
-
+    """Prove the selected manifest profile, including refusal of legacy min0."""
     try:
-        if app.live:
-            settings = QueryPathSettings.from_env(environment)
-            ok = (settings.allow_scale_to_zero and settings.min_containers == 0
-                  and settings.buffer_containers == 0 and settings.max_containers == 1
-                  and settings.scaledown_window_seconds == LIVE_SCALEDOWN_WINDOW_SECONDS)
-            proof = {"min_containers": settings.min_containers, "buffer_containers": settings.buffer_containers,
-                     "max_containers": settings.max_containers, "allow_scale_to_zero": settings.allow_scale_to_zero,
-                     "scaledown_window_seconds": settings.scaledown_window_seconds,
-                     "startup_timeout_seconds": settings.startup_timeout_seconds,
-                     "request_timeout_seconds": settings.request_timeout_seconds, "gpu": settings.modal_gpu}
-        else:
-            raise Refused(f"{app.app_name}: only the live app's settings can prove min_containers=0 "
-                          f"({app.source} is not {LIVE_DEPLOYMENT.relative_to(REPOSITORY_ROOT)}); refusing to deploy it")
+        scale_to_zero_overrides(app)
+        settings = QueryPathSettings.from_env(environment)
+        options = server_options(settings)
     except ValueError as error:
-        raise Refused(f"{app.app_name}: the serving settings do not parse with the deploy env ({type(error).__name__}: {error})") from None
-    if not ok:
-        raise Refused(f"{app.app_name}: the deploy env would not give min_containers=0 with the approved idle scale-down; "
-                      "refusing to deploy a warm floor")
-    return proof
+        raise Refused(str(error)) from None
+    return {**options, 'scaledown_window_seconds': settings.scaledown_window_seconds,
+            'startup_timeout_seconds': settings.startup_timeout_seconds,
+            'request_timeout_seconds': settings.request_timeout_seconds,
+            'allow_scale_to_zero': False}
 
 
 # --- cost ---------------------------------------------------------------------
@@ -852,7 +707,7 @@ def cost_estimate(names: AccountNames, artifacts: Sequence[ArtifactSpec], proofs
 
     live = proofs[names.live_app.app_name]
     gpu_items: list[dict[str, Any]] = [
-        {"item": f"deploy {app.app_name} with min_containers=0 (no container is started by prepare2)", "gpu_seconds_max": 0}
+        {"item": f"deploy {app.app_name} with the manifest warm floor (continuous cost; not bounded by preparation estimate)", "gpu_seconds_max": 0}
         for app in names.deployed_apps
     ]
     if any(spec.kind == KIND_MEDMO_REQUANTIZE for spec in artifacts):
@@ -878,7 +733,7 @@ def cost_estimate(names: AccountNames, artifacts: Sequence[ArtifactSpec], proofs
         "cpu_ram_usd_max": round(cpu_ram, 4),
         "not_covered": "image builds, Volume storage, region multipliers",
         "project_use_gpu_usd_per_cold_wake_max": per_wake,
-        "warm_floor": "never deployed by prepare2 (a min_containers=1 floor would be about $0.80/hour, $19.18/day; docs/modal-warm-floor-tradeoff.md:31)",
+        "warm_floor": "production reserves one L4 continuously; see manifest profile",
     }
 
 
@@ -1015,7 +870,7 @@ def render_plan(plan: Mapping[str, Any]) -> str:
         lines.append(f"       download: {patterns}; manifest: {item['manifest']}"
                      + ("; writes the serving provenance file" if item["writes_provenance_file"] else ""))
     lines.append("")
-    lines.append("2. Deploy (min_containers=0 enforced; the env below is passed to `modal deploy`):")
+    lines.append("2. Deploy (manifest profile enforced):")
     if plan["deploy_settings_error"]:
         lines.append(f"   REFUSED at run time: {plan['deploy_settings_error']}")
     for item in plan["deploy"]:
@@ -1237,8 +1092,8 @@ def downloader_for(spec: Mapping[str, Any]) -> Callable[[str, str, Path], None]:
 def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
     """Re-apply the current text-only FP8 recipe to the pinned base model."""
 
-    from huggingface_hub import snapshot_download
     import torch
+    from huggingface_hub import snapshot_download
     from llmcompressor import oneshot
     from llmcompressor.modifiers.quantization import QuantizationModifier
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
@@ -1383,7 +1238,9 @@ def with_source_snapshot(image: Any) -> Any:
 
     if SOURCE_SNAPSHOT is None:
         raise RuntimeError("the preparation images are built only by `prepare2 run`, from a source snapshot")
-    return image.add_local_dir(SOURCE_SNAPSHOT / "scr", remote_path="/root/scr", copy=True)
+    return (image.add_local_dir(SOURCE_SNAPSHOT / "scr", remote_path="/root/scr", copy=True)
+            .add_local_file(Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', REPOSITORY_ROOT / 'infrastructure/modal/manifest.toml')),
+                            '/root/infrastructure/modal/manifest.toml', copy=True))
 
 
 def _real_prepare(specs: Sequence[ArtifactSpec], force: bool) -> list[dict[str, Any]]:
@@ -1487,7 +1344,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     plan = commands.add_parser("plan", help="print what a run would do; contacts nothing")
     plan.add_argument("--json", action="store_true")
-    run = commands.add_parser("run", help="prepare, deploy (scale-to-zero) and wire the active Modal account")
+    run = commands.add_parser("run", help="prepare and deploy the approved generation manifest")
     run.add_argument("--yes", action="store_true", help="proceed on the active Modal account without asking")
     run.add_argument("--force", action="store_true", help="re-download even when an artifact is current")
     run.add_argument("--only", action="append", default=[], metavar="KEY", help="prepare only this artifact key")
@@ -1513,13 +1370,22 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
     args = _parser().parse_args(argv)
     if args.command == "plan":
         try:
-            plan = build_plan(NAMES, medmo_source=args.medmo_source, verify_load=args.verify_load, environ=environ)
+            manifest = load_manifest()
+            try:
+                manifest.require_ready()
+                readiness = 'ready'
+            except ValueError as error:
+                readiness = str(error)
+            plan = {'deployment': manifest.plan(), 'readiness': readiness,
+                    'command': NAMES.live_app.deploy_command,
+                    'artifacts': [spec.to_dict() for spec in build_artifacts()],
+                    'retrieval': 'local; never deployed by prepare2'}
         except (Refused, PlanError) as error:
             # `build_artifacts` refuses an unpinned non-live app before a plan exists: one line, never a traceback.
             _say(out, f"REFUSED: {error}")
             return EXIT_FAILED
-        _say(out, json.dumps(plan, indent=2, sort_keys=True) if args.json else render_plan(plan))
-        return EXIT_FAILED if plan["mismatches"] or plan["deploy_settings_error"] else EXIT_OK
+        _say(out, json.dumps(plan, indent=2, sort_keys=True))
+        return EXIT_OK if readiness == "ready" else EXIT_REFUSED
 
     # Everything up to the confirmation is local: nothing has been contacted.
     if not PREPARE2_READY:
@@ -1527,6 +1393,10 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         return EXIT_REFUSED
     interactive = sys.stdin.isatty() if interactive is None else interactive
     try:
+        if args.verify_load:
+            raise Refused('legacy co-load diagnostic is not deployed; verify generation startup in the approved Server')
+        if args.medmo_source != 'mirror':
+            raise Refused('production accepts only content-pinned mirror weights; requantize is not deployable')
         mismatches = account_mismatches()
         if mismatches:
             raise Refused(f"{len(mismatches)} name mismatch(es) between account_names.py and the serving code; see `plan`")
@@ -1555,6 +1425,11 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
     _say(out, f"Active Modal workspace: {identity.get('workspace') or 'UNKNOWN'} "
               f"(profile: {identity.get('profile') or '-'}; credentials: {identity.get('credentials')}; "
               f"environment: {identity.get('environment')}). Shown only; not stored.")
+    try:
+        load_manifest().require_ready(workspace=identity.get('workspace'))
+    except ValueError as error:
+        _say(out, f'REFUSED: {error}')
+        return EXIT_REFUSED
     if not args.yes:
         answer = (ask or input)("Prepare and deploy on this account? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
@@ -1577,12 +1452,12 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
 
     urls: dict[str, str] = {}
     if status == EXIT_OK:
-        _say(out, "2/5 deploying (min_containers=0)")
+        _say(out, "2/5 deploying (manifest profile)")
         for serving in NAMES.deployed_apps:
             environment = deploy_environment(serving, environ)
             scale_to_zero_proof(serving, environment)  # re-proved on the exact env handed to the subprocess
             code = ops.deploy(serving, environment)
-            _say(out, f"  {serving.app_name}: {'deployed' if code == 0 else 'DEPLOY FAILED'} (min_containers=0)")
+            _say(out, f"  {serving.app_name}: {'deployed' if code == 0 else 'DEPLOY FAILED'} (manifest profile)")
             if code != 0:
                 status = EXIT_FAILED
                 break
@@ -1591,6 +1466,8 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         try:
             resolved = {name: ops.server_url(name, NAMES.app(name).server_class) for name in set(ACCOUNT.ENDPOINT_VARIABLES.values())}
             urls = {variable: resolved[target] for variable, target in ACCOUNT.ENDPOINT_VARIABLES.items()}
+            if urls.get('MEDMO_SERVER_URL', '').rstrip('/') != load_manifest().modal_url:
+                raise ValueError('resolved endpoint differs from approved manifest')
             _write_private_file(endpoints_file, render_endpoints_file(urls))
             for variable in sorted(urls):
                 _say(out, f"  {variable} -> {ACCOUNT.ENDPOINT_VARIABLES[variable]}")
@@ -1617,7 +1494,7 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
     meaning = {0: "nothing stray reported", 1: "WARNING: see the report above"}.get(
         check, "COULD NOT LOOK -- this is not an all-clear; a container may be billing")
     _say(out, f"  exit {check}: {meaning}")
-    _say(out, "  prepare2 left no container running: its preparation app was ephemeral and every deploy has min_containers=0.")
+    _say(out, "  Production reserves its approved warm L4; preparation was ephemeral.")
     if status == EXIT_OK:
         _say(out, "")
         _say(out, f"Done. Start the project: {START_COMMAND}")

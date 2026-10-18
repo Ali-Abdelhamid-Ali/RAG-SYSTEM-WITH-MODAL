@@ -38,8 +38,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from scr.gpu_modal.gateway.app import COLD_START_CHARGE, DISPATCH_CHARGE, create_app
+from scr.gpu_modal.gateway.app import COLD_START_CHARGE, DISPATCH_CHARGE
 from scr.gpu_modal.gateway.config import GatewaySettings
+from test.scr.gpu_modal.gateway.wire_helpers import create_app_with_permits, inference_body
 
 GATEWAY_KEY = "a" * 32
 #: ``_authenticated_api_key_id`` derives this; it is not a secret.
@@ -103,10 +104,10 @@ def _settings(**overrides: object) -> GatewaySettings:
         api_key=GATEWAY_KEY,
         api_keys=(GATEWAY_KEY,),
         modal_proxy_token="modal-proxy-token",
-        medmo_url="https://medmo.example.invalid",
-        embedding_url="https://embedding.example.invalid",
-        reranker_url="https://reranker.example.invalid",
-        hybrid_embedding_url="https://hybrid.example.invalid",
+        medmo_url="https://university--generation.modal.run",
+        embedding_url="http://127.0.0.2:8080",
+        reranker_url="http://127.0.0.3:8080",
+        hybrid_embedding_url="http://127.0.0.4:8080",
         cold_start_retry_budget_seconds=60,
         cold_start_retry_max_attempts=12,
     )
@@ -183,7 +184,7 @@ def test_one_retried_call_commits_exactly_two_units_however_many_attempts_it_mak
     cold = [httpx.Response(503, json={"status": "warming"}) for _ in range(8)]
     transport = _Transport([*cold, httpx.Response(200, json={"ok": True})])
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(route, headers=_headers(), json={"model": model, "input": ["x"]})
 
     assert response.status_code == 200
@@ -200,7 +201,7 @@ def test_a_warm_embedding_call_still_commits_exactly_one_unit(
     allocation = _allocation(tmp_path, monkeypatch, limits={"embedding": 50})
     transport = _Transport([httpx.Response(200, json={"ok": True})])
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]}
         )
@@ -222,7 +223,7 @@ def test_the_number_of_units_does_not_grow_with_the_number_of_retries(
             [httpx.Response(503, json={}) for _ in range(attempts - 1)]
             + [httpx.Response(200, json={"ok": True})]
         )
-        with TestClient(create_app(_settings(), transport=transport)) as client:
+        with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
             assert client.post(
                 "/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]}
             ).status_code == 200
@@ -251,11 +252,11 @@ def test_the_readiness_probe_charges_dispatch_then_one_cold_start_not_nothing(
         + [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"ok": True})]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}]},
+            json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
         )
 
     assert response.status_code == 200
@@ -271,11 +272,11 @@ def test_a_warm_chat_completion_commits_one_unit_shared_by_probe_and_generation(
         [httpx.Response(200, json={"status": "ready"}), httpx.Response(200, json={"ok": True})]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}]},
+            json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
         )
 
     assert response.status_code == 200
@@ -296,11 +297,11 @@ def test_a_retryable_probe_transport_failure_also_charges_the_cold_start_once(
         ]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}]},
+            json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
         )
 
     assert response.status_code == 200
@@ -327,11 +328,12 @@ def test_every_route_refuses_and_dispatches_nothing_when_the_allocation_is_exhau
     allocation = _allocation(tmp_path, monkeypatch, limits={})
     transport = _Transport([])
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
-        response = client.post(route, headers=_headers(), json=body)
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
+        response = client.post(route, headers=_headers(), json=inference_body(legacy=body) if route == '/v1/chat/completions' else body)
 
-    assert response.status_code == 503
-    assert response.json()["detail"]["error"]["type"] == "service_unavailable"
+    assert response.status_code == (403 if body.get('stream') else 503)
+    if not body.get('stream'):
+        assert response.json()['detail']['error']['type'] == 'service_unavailable'
     assert transport.requests == []
     assert _committed(allocation) == []
 
@@ -350,7 +352,7 @@ def test_a_refused_cold_start_surcharge_stops_the_retry_instead_of_dispatching_i
         [httpx.Response(503, json={}), httpx.Response(200, json={"never": "dispatched"})]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]}
         )
@@ -375,11 +377,11 @@ def test_a_refused_probe_cold_start_surcharge_never_reaches_a_generation_post(
         ]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}]},
+            json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
         )
 
     assert response.status_code == 503
@@ -411,7 +413,7 @@ def test_an_allocation_that_stops_being_approvable_mid_retry_stops_the_retries(
 
     transport = _RevokingTransport(outcomes)
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]}
         )
@@ -435,11 +437,11 @@ def test_non_streaming_generation_is_still_never_retried_after_an_upstream_503(
         ]
     )
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/chat/completions",
             headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}]},
+            json=inference_body(legacy={"messages": [{"role": "user", "content": "q"}]}),
         )
 
     assert response.status_code == 503
@@ -451,25 +453,11 @@ def test_non_streaming_generation_is_still_never_retried_after_an_upstream_503(
 def test_streaming_generation_is_still_never_retried_after_an_upstream_503(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    allocation = _allocation(tmp_path, monkeypatch, limits={"answer": 50})
-    transport = _Transport(
-        [
-            httpx.Response(200, json={"status": "ready"}),
-            httpx.Response(503, json={"error": "generation uncertain"}),
-            httpx.Response(200, json={"must": "not be dispatched"}),
-        ]
-    )
-
-    with TestClient(create_app(_settings(), transport=transport)) as client:
-        response = client.post(
-            "/v1/chat/completions",
-            headers=_headers(),
-            json={"messages": [{"role": "user", "content": "q"}], "stream": True},
-        )
-
-    assert response.status_code == 503
-    assert transport.requests == [("GET", "/readyz"), ("POST", "/v1/chat/completions")]
-    assert _committed(allocation) == [("answer", DISPATCH_CHARGE)]
+    transport = _Transport([])
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
+        response = client.post('/v1/chat/completions', headers=_headers(), json=inference_body(stream=True))
+    assert response.status_code == 403
+    assert transport.requests == []
 
 
 def test_a_committed_unit_is_never_removed_when_the_call_fails(
@@ -479,7 +467,7 @@ def test_a_committed_unit_is_never_removed_when_the_call_fails(
     allocation = _allocation(tmp_path, monkeypatch, limits={"embedding": 50})
     transport = _Transport([httpx.ConnectError("synthetic upstream failure")])
 
-    with TestClient(create_app(_settings(), transport=transport)) as client:
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
         response = client.post(
             "/v1/embeddings", headers=_headers(), json={"model": "bge-m3", "input": ["x"]}
         )
