@@ -1,6 +1,7 @@
 """Offline, digest-verified BGE inference. No model code or pickle is trusted."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import math
@@ -75,18 +76,20 @@ class Engine:
         # Verification and offline settings precede all optional ML imports.
         import torch  # noqa: PLC0415 - verified offline runtime is optional
         from safetensors.torch import load_file  # noqa: PLC0415 - optional runtime
-        from transformers import AutoModelForSequenceClassification, AutoTokenizer, XLMRobertaModel  # noqa: PLC0415 - optional runtime
+        from transformers import AutoTokenizer, XLMRobertaModel  # noqa: PLC0415 - optional runtime
 
         self.torch, self.device = torch, device
-        torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '3')))
+        torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '1')))
         embedding_dir, reranker_dir = root / 'bge-m3', root / 'bge-reranker-v2-m3'
         safe = {'use_safetensors': True, 'trust_remote_code': False, 'local_files_only': True, 'output_loading_info': True}
         self.embedding, embedding_info = XLMRobertaModel.from_pretrained(str(embedding_dir), **safe)
-        self.reranker, reranker_info = AutoModelForSequenceClassification.from_pretrained(str(reranker_dir), **safe)
-        if any(info.get(key) for info in (embedding_info, reranker_info) for key in ('missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs')):
+        if any(embedding_info.get(key) for key in ('missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs')):
             raise ValueError('incomplete model weights')
-        if self.reranker.config.num_labels != 1:
-            raise ValueError('invalid reranker configuration')
+        self._reranker = None
+        self._reranker_dir, self._safe, self._dtype = reranker_dir, safe, dtype
+        self.rerank_max_length = int(os.getenv('RETRIEVAL_RERANK_MAX_LENGTH', '256'))
+        if not 16 <= self.rerank_max_length <= 512:
+            raise ValueError('reranker max length must be 16..512')
         self.dimension = self.embedding.config.hidden_size
         self.tokenizer = AutoTokenizer.from_pretrained(str(embedding_dir), local_files_only=True, trust_remote_code=False)
         self.rerank_tokenizer = AutoTokenizer.from_pretrained(str(reranker_dir), local_files_only=True, trust_remote_code=False)
@@ -104,13 +107,59 @@ class Engine:
         self.sparse_linear = head('sparse_linear.safetensors', 1)
         self.colbert_linear = head('colbert_linear.safetensors', self.dimension) if enable_colbert else None
         self.embedding.float().eval()
-        self.reranker.float().eval()
         if dtype == 'int8':
             self.embedding = torch.ao.quantization.quantize_dynamic(self.embedding, {torch.nn.Linear}, dtype=torch.qint8)
-            self.reranker = torch.ao.quantization.quantize_dynamic(self.reranker, {torch.nn.Linear}, dtype=torch.qint8)
-        for model in (self.embedding, self.reranker, self.sparse_linear, self.colbert_linear):
+        for model in (self.embedding, self.sparse_linear, self.colbert_linear):
             if model is not None:
                 model.to(device)
+        gc.collect()
+
+    @property
+    def reranker(self):
+        if self._reranker is None:
+            from transformers import AutoModelForSequenceClassification  # noqa: PLC0415 - lazy offline runtime
+
+            model, info = AutoModelForSequenceClassification.from_pretrained(str(self._reranker_dir), **self._safe)
+            if any(info.get(key) for key in ('missing_keys', 'unexpected_keys', 'mismatched_keys', 'error_msgs')):
+                raise ValueError('incomplete model weights')
+            if model.config.num_labels != 1:
+                raise ValueError('invalid reranker configuration')
+            model.float().eval()
+            if self._dtype == 'int8':
+                model = self.torch.ao.quantization.quantize_dynamic(model, {self.torch.nn.Linear}, dtype=self.torch.qint8)
+            self._reranker = model.to(self.device)
+            gc.collect()
+        return self._reranker
+
+    def _rerank_tokens(self, query, documents):
+        tokenizer = self.rerank_tokenizer
+        budget = self.rerank_max_length - tokenizer.num_special_tokens_to_add(pair=True)
+        query_ids = tokenizer.encode(query, add_special_tokens=False)
+        # Reserve passage space, keeping both ends of long queries/passages.
+        def head_tail(ids, size):
+            if len(ids) <= size:
+                return ids
+            head = (size + 1) // 2
+            return ids[:head] + ids[-(size - head):] if size > head else ids[:head]
+        pairs = []
+        for document in documents:
+            passage = tokenizer.encode(document, add_special_tokens=False)
+            query_budget = min(len(query_ids), max(budget - len(passage), budget // 4))
+            first = head_tail(query_ids, query_budget)
+            second = head_tail(passage, budget - len(first))
+            # Use the pinned fast tokenizer's postprocessor template, including
+            # XLM-R's double separator (generic Fast tokenizers need this too).
+            template = tokenizer('x', 'x', add_special_tokens=True)
+            ids = []
+            inserted = set()
+            for token, sequence in zip(template['input_ids'], template.sequence_ids(), strict=True):
+                if sequence is None:
+                    ids.append(token)
+                elif sequence not in inserted:
+                    ids.extend(first if sequence == 0 else second)
+                    inserted.add(sequence)
+            pairs.append({'input_ids': ids, 'attention_mask': [1] * len(ids)})
+        return tokenizer.pad(pairs, padding=True, return_tensors='pt').to(self.device)
 
     def infer(self, operation: str, inputs: list[str], query: str = '', *, return_colbert: bool = False) -> list[dict]:
         if operation not in {'embedding', 'rerank'}:
@@ -120,11 +169,19 @@ class Engine:
         torch = self.torch
         with torch.inference_mode():
             if operation == 'rerank':
-                tokens = self.rerank_tokenizer([[query, text] for text in inputs], padding=True, truncation=True, max_length=512, return_tensors='pt').to(self.device)
-                logits = self.reranker(**tokens).logits.reshape(-1).float()
-                if logits.numel() != len(inputs) or not torch.isfinite(logits).all():
-                    raise ValueError('invalid reranker output')
-                return [{'index': i, 'relevance_score': float(v)} for i, v in enumerate(torch.sigmoid(logits).cpu().tolist())]
+                rows = []
+                model = self.reranker
+                for offset in range(0, len(inputs), 8):
+                    batch = inputs[offset:offset + 8]
+                    tokens = self._rerank_tokens(query, batch)
+                    logits = model(**tokens).logits.reshape(-1).float()
+                    if logits.numel() != len(batch) or not torch.isfinite(logits).all():
+                        raise ValueError('invalid reranker output')
+                    rows.extend({'index': offset + i, 'relevance_score': float(v)} for i, v in enumerate(torch.sigmoid(logits).cpu().tolist()))
+                    del tokens, logits
+                if self.device != 'cpu':
+                    torch.cuda.empty_cache()
+                return rows
             rows = []
             # Keep document activation memory bounded independently of request size.
             for index, text in enumerate(inputs):
@@ -150,4 +207,5 @@ class Engine:
                         raise ValueError('invalid colbert output')
                     row['colbert_vectors'] = vectors[0].cpu().tolist()
                 rows.append(row)
+                del tokens, hidden, token_weights
             return rows

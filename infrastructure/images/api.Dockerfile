@@ -10,7 +10,8 @@ WORKDIR /app
 
 COPY requirements-api.txt requirements-chat.txt /tmp/
 COPY scr/shared /tmp/raven-service-auth
-RUN apt-get update \
+RUN sed -i s,http://deb.debian.org,https://deb.debian.org,g /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
     && apt-get install --no-install-recommends -y poppler-utils tesseract-ocr tesseract-ocr-eng tesseract-ocr-ara \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r /tmp/requirements-api.txt -r /tmp/requirements-chat.txt /tmp/raven-service-auth \

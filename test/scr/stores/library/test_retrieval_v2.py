@@ -136,3 +136,38 @@ def test_model_or_tokenizer_pin_mismatch_refuses_pipeline_and_context_before_any
         RetrievalContextBuilder(boundary=boundary, embeddings=embeddings, permits=Permits())
     with pytest.raises(RetrievalRefused, match="embedding_pins_incompatible"):
         TupleIndexPipeline(schema=SCHEMA, embeddings=embeddings, text_store=None, writer=None)
+
+
+@pytest.mark.parametrize('cap,expected', [(None, 10), ('1', 1), ('20', 20)])
+def test_runner_caps_candidates_before_text_checkpoint(monkeypatch, cap, expected):
+    from scr.stores.library.retrieval_v2 import RunnerRetrieval
+
+    if cap is None:
+        monkeypatch.delenv('RETRIEVAL_RERANK_CAP', raising=False)
+    else:
+        monkeypatch.setenv('RETRIEVAL_RERANK_CAP', cap)
+    boundary, _ = index()
+    boundary.upsert_readback(collection=SCHEMA.collection('academic'), scope=scope(), points=[point(index=i) for i in range(25)])
+    runner = RunnerRetrieval(boundary=boundary, embeddings=Embeddings(), reranker=None)
+    found = runner.search(question='query', scope=scope())
+    assert len(found) == expected
+
+
+@pytest.mark.parametrize('cap', ['0', '21', 'wrong'])
+def test_invalid_cap_fails_closed(monkeypatch, cap):
+    from scr.stores.library.retrieval_v2 import rerank_cap
+
+    monkeypatch.setenv('RETRIEVAL_RERANK_CAP', cap)
+    with pytest.raises(RetrievalRefused, match='rerank_cap_invalid'): rerank_cap()
+
+
+def test_oversized_rerank_refused_before_text_or_model():
+    from scr.stores.library.retrieval_v2 import RunnerRetrieval
+
+    fake = SimpleNamespace(read=lambda **_: pytest.fail('text read'), score=lambda *_args, **_kw: pytest.fail('model called'))
+    with pytest.raises(RetrievalRefused, match='rerank_cap_exceeded'):
+        materialize_and_rerank(text_store=fake, permit=None, manifest=manifest(), scope=scope(),
+                              candidates=[None]*11, query='query', reranker=fake)
+    runner = RunnerRetrieval(boundary=None, embeddings=None, reranker=fake)
+    with pytest.raises(RetrievalRefused, match='rerank_cap_exceeded'):
+        runner.rerank(question='query', texts={str(i): b'synthetic' for i in range(11)})

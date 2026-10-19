@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import secrets
+import ssl
 import struct
 import time
 import uuid
@@ -75,6 +76,7 @@ from .config import (
     plan_admission,
 )
 from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_envelope
+from .retrieval_policy import validate_cloud_request
 
 LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
@@ -1124,6 +1126,7 @@ def _service_map(settings: GatewaySettings) -> dict[str, str]:
 def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None, permit_consumer=None, result_sealer=None) -> FastAPI:
     configured = settings
     retrieval_token = ''
+    retrieval_proxy_token = ''
 
     async def _check_egress(outbound: httpx.Request) -> None:
         active = configured or GatewaySettings.from_env()
@@ -1144,7 +1147,15 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             raise httpx.RequestError('egress destination refused')
         # Proxy credentials never leave toward local retrieval, even if a
         # disabled deployment's placeholder MEDMO_SERVER_URL is a local URL.
-        if str(outbound.url) not in generation_destinations:
+        cloud_retrieval = {base + suffix for backend, base, route in (
+            (active.embedding_backend, active.embedding_url, '/v1/embeddings'),
+            (active.reranker_backend, active.reranker_url, '/v1/rerank')) if backend == 'modal'
+            for suffix in (route, active.retrieval_readiness_path)}
+        if str(outbound.url) in cloud_retrieval:
+            outbound.headers['authorization'] = 'Bearer ' + retrieval_proxy_token
+            outbound.headers.pop('traceparent', None)
+            outbound.headers.pop('tracestate', None)
+        elif str(outbound.url) not in generation_destinations:
             outbound.headers.pop('authorization', None)
             if retrieval_token:
                 outbound.headers['authorization'] = 'Bearer ' + retrieval_token
@@ -1157,7 +1168,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal retrieval_token
+        nonlocal retrieval_token, retrieval_proxy_token
         for flag in ('RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_TRACING'):
             if os.getenv(flag, '').strip().lower() in {'true', '1', 'yes', 'on'}:
                 raise RuntimeError('profile_disabled')
@@ -1169,6 +1180,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             environment=active_settings.environment,
         )
         active_settings.validate_egress()
+        if 'modal' in {active_settings.reranker_backend, active_settings.embedding_backend}:
+            retrieval_proxy_token = Path(os.environ['GATEWAY_RETRIEVAL_PROXY_TOKEN_FILE']).read_text().strip()
+            if len(retrieval_proxy_token) < 32 or not retrieval_proxy_token.isascii() or any(c.isspace() for c in retrieval_proxy_token):
+                raise RuntimeError('retrieval proxy credential unavailable')
         app.state.retrieval_configuration = None
         if os.getenv('RETRIEVAL_TOKEN_FILE') or os.getenv('ASSISTANT_RETRIEVAL_MANIFEST_FILE'):
             try:
@@ -1197,7 +1212,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         if app.state.evaluation_budget_enabled:
             from scr.stores.library.evaluation_budget import require_configured_v2_budget  # noqa: PLC0415 -- optional budget adapter
             require_configured_v2_budget()
-        app.state.http = httpx.AsyncClient(timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport, trust_env=False, event_hooks={"request": [_check_egress]})
+        app.state.http = httpx.AsyncClient(verify=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE")), timeout=httpx.Timeout(active_settings.request_timeout_seconds, connect=active_settings.connect_timeout_seconds), follow_redirects=False, transport=transport, trust_env=False, event_hooks={"request": [_check_egress]})
         # Raises ValueError for any budget the replicas could jointly exceed.
         plan = plan_admission(active_settings)
         app.state.admission_plan = plan
@@ -1403,6 +1418,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         require_medmo_readiness: bool = False,
     ) -> Response:
         configuration = request.app.state.retrieval_configuration
+        role = 'reranker' if service == RERANKER_MODEL else 'embedding'
+        backend = request.app.state.settings.reranker_backend if role == 'reranker' else request.app.state.settings.embedding_backend
+        if service != MEDMO_MODEL and (backend == 'modal' or 'cloud_approval' in body):
+            body = validate_cloud_request(request, body, role)
         if service != MEDMO_MODEL and configuration is not None:
             pin = configuration['reranker' if service == RERANKER_MODEL else 'embedding']
             body = {**body, **pin, 'model': body['model'], 'priority': _priority(request)}

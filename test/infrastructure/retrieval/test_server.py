@@ -354,3 +354,37 @@ def test_readiness_fingerprints_the_loaded_configuration_bytes(monkeypatch, tmp_
         manifest_file.write_bytes(b'replaced-after-loading')
         assert client.get('/readyz').json()['manifest_sha256'] == hashlib.sha256(raw).hexdigest()
     assert app.state.ready is False
+
+
+def test_cpu_startup_defaults_to_one_shared_model_worker_and_all_assigned_cores(tmp_path, monkeypatch):
+    from infrastructure.retrieval import server
+
+    digest = manifest(tmp_path)
+    artifacts = json.loads((tmp_path / 'manifest.json').read_bytes())
+    configuration = {}
+    for role, name in [('embedding', 'bge-m3'), ('reranker', 'bge-reranker-v2-m3')]:
+        files = artifacts['models'][name]['files']
+        configuration[role] = {'model': name, 'model_digest': hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+                               'tokenizer_digest': files['tokenizer.json']}
+    config_path = tmp_path / 'configuration.json'
+    config_path.write_text(json.dumps(configuration))
+    token_path = tmp_path / 'token'
+    token_path.write_text('synthetic-token-' + 'x'*32)
+    values = {'RETRIEVAL_DEVICE': 'cpu', 'RETRIEVAL_TOKEN_FILE': str(token_path), 'ASSISTANT_RETRIEVAL_MANIFEST_FILE': str(config_path),
+              'RETRIEVAL_MODELS_ROOT': str(tmp_path), 'RETRIEVAL_MANIFEST_SHA256': digest, 'OMP_NUM_THREADS': '2'}
+    for name, value in values.items(): monkeypatch.setenv(name, value)
+    monkeypatch.delenv('RETRIEVAL_SINGLE_PROCESS', raising=False)
+    monkeypatch.delenv('RETRIEVAL_INTERACTIVE_CONCURRENCY', raising=False)
+    monkeypatch.setattr(server, 'cpu_cores', lambda: 6)
+    monkeypatch.setattr(server, 'verify_models', lambda *_args: artifacts)
+    lanes = []
+    class Lane:
+        def __init__(self, *_args): lanes.append(self)
+        async def receive(self, **_kwargs): return None
+        def close(self): pass
+        def pause(self): pytest.fail('shared worker paused')
+    monkeypatch.setattr(server, 'ProcessLane', Lane)
+    with TestClient(create_app()) as client:
+        assert client.get('/readyz').status_code == 200
+        assert len(lanes) == 1
+        assert server.os.environ['OMP_NUM_THREADS'] == '6'

@@ -168,6 +168,7 @@ MANIFESTS = frozenset(
         "infrastructure/images/api.Dockerfile",
         "infrastructure/retrieval/Dockerfile",
         "infrastructure/retrieval/requirements-input.txt",
+        "infrastructure/retrieval/requirements-lock.txt",
         "requirements-test.txt",
         "scr/requirements.txt",
         "scr/gpu_modal/gateway/requirements.txt",

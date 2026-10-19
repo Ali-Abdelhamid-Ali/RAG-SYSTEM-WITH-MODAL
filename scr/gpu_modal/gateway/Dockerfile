@@ -6,19 +6,21 @@ COPY scr/shared /tmp/raven-service-auth
 RUN pip install --no-cache-dir -r /tmp/requirements.txt /tmp/raven-service-auth \
     && useradd --create-home --uid 10001 appuser
 COPY --chown=appuser:appuser scr/gpu_modal/gateway /app/scr/gpu_modal/gateway
+COPY --chown=appuser:appuser scr/gpu_modal/__init__.py /app/scr/gpu_modal/__init__.py
 COPY --chown=appuser:appuser contracts /app/contracts
 COPY --chown=appuser:appuser scr/DB /app/scr/DB
 COPY --chown=appuser:appuser scr/exchange /app/scr/exchange
 COPY --chown=appuser:appuser scr/permits /app/scr/permits
-COPY --chown=appuser:appuser scr/runner /app/scr/runner
+COPY --chown=appuser:appuser scr/runner/gateway_app.py /app/scr/runner/gateway_app.py
+COPY --chown=appuser:appuser scr/runner/__init__.py /app/scr/runner/__init__.py
 COPY --chown=appuser:appuser scr/shared /app/scr/shared
-COPY --chown=appuser:appuser scr/trace_export.py /app/scr/trace_export.py
-COPY --chown=appuser:appuser scr/trace_langsmith.py /app/scr/trace_langsmith.py
 # The Gateway uses the same narrow UTC logger as the API, without importing
 # the application runtime or its database dependencies.
 COPY --chown=appuser:appuser scr/observability.py /app/scr/observability.py
 COPY --chown=appuser:appuser scr/operational_metrics.py /app/scr/operational_metrics.py
-COPY --chown=appuser:appuser scr/stores/library/evaluation_budget.py /app/scr/stores/library/evaluation_budget.py
+# Importing the optional budget adapter executes the library package facade.
+COPY --chown=appuser:appuser scr/stores/library /app/scr/stores/library
+COPY --chown=appuser:appuser scr/library_errors.py /app/scr/library_errors.py
 COPY --chown=appuser:appuser scr/gpu_modal/manifest.py /app/scr/gpu_modal/manifest.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/medmo_content_manifest.json /app/scr/gpu_modal/query_path_inference/medmo_content_manifest.json
 COPY --chown=appuser:appuser infrastructure/modal/manifest.toml /app/infrastructure/modal/manifest.toml

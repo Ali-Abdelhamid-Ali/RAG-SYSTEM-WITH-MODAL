@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import time
 from dataclasses import replace
 
@@ -12,6 +13,16 @@ from contracts.assistant_v2.rules import canonical_json, validate_start
 
 from .qdrant_boundary import Candidate
 from .tuple_schema import RetrievalRefused, check_embedding_pins, checked_scope, tuple_tag
+
+
+def rerank_cap():
+    try:
+        value = int(os.getenv('RETRIEVAL_RERANK_CAP', '10'))
+    except ValueError:
+        raise RetrievalRefused('rerank_cap_invalid') from None
+    if not 1 <= value <= 20:
+        raise RetrievalRefused('rerank_cap_invalid')
+    return value
 
 
 def scope_digest(scope: TupleFilter) -> str:
@@ -35,7 +46,7 @@ class RetrievalContextBuilder:
         self._cache, self._now = vector_cache, now_ms
         check_embedding_pins(embeddings, boundary.schema)
 
-    def candidates(self, *, permit: StagePermit, binding: Binding, scope: TupleFilter, query: str, limit=20, neighbors=False, hybrid=False) -> tuple[Candidate, ...]:
+    def candidates(self, *, permit: StagePermit, binding: Binding, scope: TupleFilter, query: str, limit=None, neighbors=False, hybrid=False) -> tuple[Candidate, ...]:
         scope = checked_scope(scope)
         if not isinstance(permit, StagePermit) or not isinstance(binding, Binding):
             raise RetrievalRefused("scope_permit_required")
@@ -44,8 +55,10 @@ class RetrievalContextBuilder:
             raise RetrievalRefused("dependency_mismatch")
         if not isinstance(query, str) or not query.strip() or len(query) > 16000:
             raise RetrievalRefused("query_invalid")
+        limit = rerank_cap() if limit is None else limit
         if type(limit) is not int or not 1 <= limit <= 32:
             raise RetrievalRefused("candidate_limit_invalid")
+        limit = min(limit, rerank_cap())
         check_embedding_pins(self._embeddings, self._index.schema)
         now = self._now()
         expected_hash = scope_digest(scope)
@@ -101,13 +114,17 @@ class RetrievalContextBuilder:
                     if candidate.chunk_id not in seen:
                         seeds.append(candidate)
                         seen.add(candidate.chunk_id)
-        return tuple(seeds)
+        return tuple(seeds[:rerank_cap()])
 
 
 def materialize_and_rerank(*, text_store, permit, manifest, scope, candidates, query, reranker, cache=None):
     """One text/rerank operation, including cache hits, always consumes a permit."""
     if not isinstance(manifest, PromptManifest) or not isinstance(query, str):
         raise RetrievalRefused("dependency_mismatch")
+    # Refuse oversized manifests before text access. Silently dropping already
+    # declared dependencies would change the authorization/cache contract.
+    if len(candidates) > rerank_cap():
+        raise RetrievalRefused('rerank_cap_exceeded')
     wanted = [candidate_dependency(c) for c in candidates]
     declared = [d for d in manifest.dependencies if d.kind in {"chunk", "neighbor"}]
     if len({c.chunk_id for c in candidates}) != len(candidates) or {(d.dependency_id, d.digest, tuple_tag(d.resource)) for d in wanted} != {
@@ -150,6 +167,7 @@ class RunnerRetrieval:
 
     def search(self, *, question, scope):
         scope = checked_scope(scope)
+        cap = rerank_cap()
         vector = self.embeddings.embed_texts([question], priority="interactive")[0]
         self.boundary.schema.vector(vector)
         found = []
@@ -157,10 +175,14 @@ class RunnerRetrieval:
             resources = [resource for resource in scope.any_of if resource.kind == kind]
             if resources:
                 subset = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources)
-                found.extend(self.boundary.search(collection=self.boundary.schema.collection(kind), scope=subset, dense=vector, limit=20))
-        return [candidate_dependency(item) for item in sorted(found, key=lambda c: (-c.score, c.chunk_id))[:20]]
+                found.extend(self.boundary.search(collection=self.boundary.schema.collection(kind), scope=subset, dense=vector, limit=cap))
+        return [candidate_dependency(item) for item in sorted(found, key=lambda c: (-c.score, c.chunk_id))[:cap]]
 
     def rerank(self, *, question, texts):
+        if len(texts) > rerank_cap():
+            raise RetrievalRefused('rerank_cap_exceeded')
         ids = sorted(texts)
         scores = self.reranker.score(question, [texts[key].decode("utf-8") for key in ids], priority="interactive")
+        if len(scores) != len(ids) or any(type(score) not in {int, float} or not math.isfinite(score) for score in scores):
+            raise RetrievalRefused('rerank_scores_invalid')
         return [ids[index] for index in sorted(range(len(ids)), key=lambda index: (-scores[index], ids[index]))]

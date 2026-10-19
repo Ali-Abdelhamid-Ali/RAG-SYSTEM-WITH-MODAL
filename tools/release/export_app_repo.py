@@ -22,8 +22,8 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-SDK = 'raven_service_auth-0.2.0-py3-none-any.whl'
-SDK_SHA256 = 'db0afc09a8600f854e2ce15782d70cb0eb0512d82d9b7470b5d059af4d4c6fc5'
+SDK = 'raven_service_auth-0.2.1-py3-none-any.whl'
+SDK_SHA256 = '205d31a1467332418666ae4d165a44981bbe8c083b2ea841e7026bf7d7461d1a'
 PROVENANCE = 'SOURCE-REVISION.json'
 SECRET_PATTERNS = (
     rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----',
@@ -168,7 +168,7 @@ def sbom(dependencies: list[str]) -> bytes:
         name = re.split(r'[<>=!~ @\[]', dep, maxsplit=1)[0]
         item = {'type': 'library', 'name': name, 'properties': [{'name': 'declared-requirement', 'value': dep}]}
         if name == 'raven-service-auth':
-            item.update(version='0.2.0', hashes=[{'alg': 'SHA-256', 'content': SDK_SHA256}])
+            item.update(version='0.2.1', hashes=[{'alg': 'SHA-256', 'content': SDK_SHA256}])
         elif match := re.fullmatch(r'[^=]+==([\w.+-]+)', dep):
             item['version'] = match[1]
         components.append(item)

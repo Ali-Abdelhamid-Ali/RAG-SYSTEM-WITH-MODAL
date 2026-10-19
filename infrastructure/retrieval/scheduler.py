@@ -162,7 +162,7 @@ class Scheduler:
         self.queues[priority == 'batch'].append(job)
         self.stats['accepted'] += 1
         self.wake.set()
-        if priority == 'interactive':
+        if priority == 'interactive' and self.batch is not self.interactive[0]:
             self.batch.pause()
         try:
             # Bound waiting for a slot separately from active inference. Once
@@ -197,6 +197,9 @@ class Scheduler:
                 future.set_exception(RuntimeError('inference unavailable'))
 
     async def _run(self):
+        if self.batch is self.interactive[0]:
+            await self._run_shared()
+            return
         active = {}
         batch_task = None
         waking = None
@@ -239,6 +242,21 @@ class Scheduler:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _run_shared(self):
+        """One model resident process, priority at bounded operation boundaries.
+
+        Never SIGSTOP this lane: both classes share it. Batch HTTP requests
+        already submit one document per operation, so interactive waits for at
+        most the current document, rather than an entire indexing request.
+        """
+        while True:
+            self.wake.clear()
+            queue = self.queues[0] or self.queues[1]
+            if queue:
+                await self._serve(self.batch, queue.popleft())
+            else:
+                await self.wake.wait()
+
     async def close(self):
         self.closed = True
         if self.task:
@@ -249,7 +267,7 @@ class Scheduler:
                 started.set()
                 if not future.done():
                     future.set_exception(RuntimeError('inference unavailable'))
-        for lane in (*self.interactive, self.batch):
+        for lane in dict.fromkeys((*self.interactive, self.batch)):
             lane.close()
 
 
@@ -272,7 +290,14 @@ def cpu_cores():
 
 
 def interactive_concurrency():
-    value = int(os.environ.get('RETRIEVAL_INTERACTIVE_CONCURRENCY') or max(1, cpu_cores() // 2))
+    value = int(os.environ.get('RETRIEVAL_INTERACTIVE_CONCURRENCY') or 1)
     if not 1 <= value <= 32:
         raise ValueError('interactive concurrency must be 1..32')
     return value
+
+
+def single_process():
+    value = os.getenv('RETRIEVAL_SINGLE_PROCESS', '1' if os.getenv('RETRIEVAL_DEVICE', 'cpu') == 'cpu' else '0')
+    if value not in {'0', '1'}:
+        raise ValueError('RETRIEVAL_SINGLE_PROCESS must be 0 or 1')
+    return value == '1'

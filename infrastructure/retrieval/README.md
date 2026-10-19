@@ -40,25 +40,31 @@ and gateway. Do not publish this service to browsers or untrusted containers.
 
 Query clients omit `X-Retrieval-Priority` (interactive); indexing explicitly sends
 `batch`. A bounded queue admits at most32 waiting jobs and returns429 when full.
-Each batch document becomes a separate task. Two independently spawned model
-processes avoid holding interactive model locks behind batch BLAS work. On
-Linux, SIGSTOP pauses **all CPU threads** of the batch process at priority
-checks every50ms (maximum configured100ms) and immediately on query arrival;
-SIGCONT resumes only when no interactive work is waiting. This is OS process
-suspension, so it also bounds a long CPU forward pass; cancelling a Python
-Future alone would not. Responses are read from separate IPC pipes.
+Each batch document becomes a separate task. On CPU, `RETRIEVAL_SINGLE_PROCESS=1`
+(default) shares one spawned model process between both queues: BGE-M3 loads at
+startup and the reranker loads once on first use. No second model copy exists for
+batch. Interactive work takes priority between batch documents; the current
+forward pass is non-preemptible. This trades sub-document preemption for bounded
+RSS. Overload can starve indexing; alert on an 8h backlog and reduce admission.
 
-The 6vCPU/12GiB container cap covers **both copies** of BGE/reranker, scheduler,
-activations and tmpfs. The engine/service default is fp32; explicitly selecting
-int8 dynamically quantizes backbone/reranker Linear layers on CPU. The tiny
-sparse/ColBERT heads remain fp32. Production must set `RAG_RETRIEVAL_DTYPE=fp32`
-until the compose/env owner updates the previous int8 defaults. A 50ms
-scheduling quantum is a control interval, not proof of
-<=100ms on an oversubscribed/unresponsive kernel; measure it on the actual VM.
-OOM/model failures must fail closed. Two fp32 lanes may exceed12GiB: reduce
-measured workload or obtain a reviewed capacity change rather than raising
-limits silently. Interactive priority can starve batch under overload; alert on
-8h indexing backlog and reduce admission or provision capacity.
+The service's 6-core budget goes to this one worker's torch intra-op threads.
+`RETRIEVAL_SINGLE_PROCESS=0` explicitly restores separate interactive/batch
+processes and Linux SIGSTOP/SIGCONT preemption (50ms control quantum, not a kernel
+latency guarantee). Each process owns BGE-M3 and lazily loads its own reranker.
+`RETRIEVAL_INTERACTIVE_CONCURRENCY=1` is the safe default in that mode too; raising
+it multiplies model RSS. CUDA defaults to separate lanes, with one GPU interactive
+worker and an int8 CPU batch worker.
+
+Memory is resident models + current forward-pass activations + allocator caches
++ IPC/HTTP buffers. The original int8 live measurement was about 5.7GiB **per
+worker**, so two lanes consume about 11.4GiB before safety margin; the operator's
+18GiB slice of a 20GiB VM cannot safely run four copies. Shared mode should retain
+one model pair, but actual RSS and peak lazy-load/quantization memory must be
+remeasured. Models stay loaded; temporary tensors are released between batches
+and conversion garbage is collected. Python/torch allocators may retain arenas;
+this is not a promise that RSS returns to its initial value. Dynamic int8 is the
+CPU default; fp32 is an explicit diagnostic setting. OOM/model failures fail
+readiness closed. Do not raise container limits or replica counts silently.
 
 The optional `production/retrieval-gpu.compose.yml` replaces the CPU service
 under explicit `--profile gpu`; it does not start a second service. It requires
@@ -159,8 +165,13 @@ python -m infrastructure.retrieval.benchmark --models /models --manifest-sha256 
 python -m infrastructure.retrieval.benchmark --models /models --manifest-sha256 "$RAG_MODEL_MANIFEST_SHA256" --dtype fp32 --iterations 50 --with-batch --output fp32-batch.json
 ```
 
-Acceptance targets are query embedding p95<=150ms and rerank20x512 tokens
-p95<=1000ms under concurrent indexing. JSON records dtype, manifest digest,
+Acceptance targets are query embedding p95<=150ms and rerank p95<=1000ms under
+concurrent indexing. The benchmark defaults to the CPU pilot shape, 10 pairs at
+the configured max length (default256). Its report records pair count and local
+max length; HTTP mode labels worker settings as service-controlled. For the
+original long-term 20x512 target, use `--rerank-pairs 20` and set
+`RETRIEVAL_RERANK_MAX_LENGTH=512` in the measured worker/service. A pass at10x256
+does not establish the original20x512 target. JSON records dtype, manifest digest,
 sample count, batch mode and p95; it never records inputs/vectors. Nonzero exit
 means failed acceptance. Also measure cold load/RSS, queue wait, kernel slice
 latency, recall/nDCG/int8-vs-fp32 quality and8h ingestion backlog separately.
@@ -172,18 +183,18 @@ numbers are thresholds, not results from the offline contract test suite.
 
 CPU defaults to dynamic `int8`; `RAG_RETRIEVAL_DTYPE=fp32` in compose (or
 `RETRIEVAL_DTYPE=fp32` directly) explicitly selects the slower diagnostic path.
-`RETRIEVAL_INTERACTIVE_CONCURRENCY` defaults to half the affinity/cgroup CPU
-budget, minimum one (three workers for six cores). Each worker owns its model
-copy; measure aggregate RSS within the 12GiB cap before increasing concurrency.
-The optional CUDA profile retains one interactive worker. `OMP_NUM_THREADS`
-defaults to CPU budget / interactive workers; an explicit operator value wins.
+`RETRIEVAL_INTERACTIVE_CONCURRENCY=1` applies in separate-process mode; shared
+CPU mode always starts one worker. The service sets `OMP_NUM_THREADS` to the
+affinity/cgroup CPU budget divided by interactive workers, and torch uses that
+value. In shared mode the default is all six assigned cores; external BLAS
+thread settings should match this budget.
 
 `RETRIEVAL_QUEUE_LIMIT=32` bounds pending jobs, with an independent
 `RETRIEVAL_QUEUE_TIMEOUT_SECONDS=30` admission deadline. Full/expired admission
 returns 429; model unavailability returns 503. Both include `Retry-After: 1`.
 `RETRIEVAL_INFERENCE_TIMEOUT_SECONDS=120` counts runnable inference time only:
-batch time under SIGSTOP does not consume its watchdog. Interactive arrivals
-suspend batch immediately, and batch residency slices remain <=50ms. Dead
+in separate-process mode, time under SIGSTOP does not consume its watchdog.
+In shared mode, interactive work waits for the current batch document to finish. Dead
 workers still fail readiness closed. The original live fp32 reranker took ~45s;
 wall-clock batch timeout could kill a correctly suspended worker after several
 pairs. This change fixes that failure mechanism; it does not establish the SLO.
@@ -210,3 +221,90 @@ and the runner persists a failed job. No upstream or fallback runs. Withdraw
 this temporary mode only after approved Modal configuration is installed.
 Gateway local relays use the retrieval token/pins mounts and priority contract;
 Modal proxy credentials never authenticate retrieval.
+
+
+## Drift port and CPU pilot tuning (2026-10-19)
+
+The deployment patch's signing override is now `http-message-signatures==2.0.1`
+in API/chat/test requirements, app metadata and the shared auth SDK metadata.
+SDK 0.2.1 is rebuilt offline, vendored and SHA256-bound in the app/release exporter
+and sdist manifest. There is no second pip layer that overrides package metadata.
+The API apt mirror uses HTTPS. Gateway HTTPX loads `SSL_CERT_FILE` explicitly
+while retaining `trust_env=False`, TLS verification and disabled redirects.
+
+The gateway's stale Docker ignore allowlist is replaced with artifact exclusions.
+Dead trace-export COPY lines are removed: its entrypoint no longer imports them.
+The optional evaluation-budget import executes the library facade, so that source
+closure and qdrant-client are included. `python -m tools.release.image_imports`
+checks all three image entrypoints' transitive/relative/conditional local imports
+against Docker COPY destinations and ignore patterns, without importing app code.
+The deployment's hash-locked retrieval dependency inventory is preserved; binary
+wheelhouse inputs remain builder-owned and are not copied from private server
+paths. Host-specific ops files, secrets, safe.directory changes and resource
+limits in the patch are not source defaults.
+
+`RETRIEVAL_RERANK_MAX_LENGTH=256` bounds the **combined query + passage**, including
+special tokens; 16..512 is allowed. Long inputs retain head and tail, reserving
+at least a quarter of the content budget for a long query, with remaining space
+for the passage. Short pairs keep their original token IDs. Rerank uses fixed
+micro-batches of 8 (20 becomes 8/8/4), returning the same sigmoid scores in input
+order. `RETRIEVAL_RERANK_CAP=10` limits candidates in retrieval_v2 before the text
+checkpoint; 1..20 is configurable. Neighbors share the cap. A predeclared manifest
+exceeding the cap is refused before reading text rather than silently rewritten.
+Changing truncation changes long-passage evidence: remeasure retrieval quality.
+
+The old 20x512 p95<=1s target remains a long-term target, **not** a measured result.
+The previous CPU p95 was 14.66s. Fake-model tests establish short-input equivalence,
+head/tail bounds and 8/8/4 calls; they do not prove latency or real-model quality.
+Benchmark the CPU pilot at 10x256 under indexing and compare recall/nDCG before
+claiming its end-to-end p95. Use synthetic inputs and metadata-only output.
+
+## Explicit university Modal retrieval option
+
+Caller defaults: `RETRIEVAL_RERANK_BACKEND=local` and
+`RETRIEVAL_EMBEDDING_BACKEND=local`. Set either to `gateway` to use signed private
+gateway relay requests. There is no automatic fallback. Native scope and
+text-rerank permits remain mandatory in the runner. The old legacy providers
+remain retired. A dataset class is assigned by the operator, never a browser;
+only use this service configuration for that approved dataset class.
+
+Gateway defaults: `GATEWAY_RERANK_BACKEND=local` and
+`GATEWAY_EMBEDDING_BACKEND=local`; set the chosen route to `modal`. Cloud retrieval
+requires strict generation policy readiness and signed service authentication,
+even if only retrieval is requested. Embeddings remain local unless explicitly
+selected; the cloud hybrid route is disabled pending a separate pinned contract.
+
+On both caller and gateway, mount the same `ASSISTANT_RETRIEVAL_MANIFEST_FILE` and
+set `ASSISTANT_RETRIEVAL_MANIFEST_SHA256` to its reviewed SHA256. Retain existing
+`embedding`, `reranker` and local `approved_origin` fields. Add:
+
+```json
+{
+  "gateway": {"base_url": "https://gateway.internal.invalid", "approved_origin": "https://gateway.internal.invalid"},
+  "cloud": {
+    "workspace_id": "university", "compute_region": "APPROVED_REGION", "routing_region": "APPROVED_REGION",
+    "data_class": "academic", "approval_version": "APPROVED_VERSION", "policy_digest": "REVIEWED_SHA256",
+    "deployment_id": "PINNED_RETRIEVAL_DEPLOYMENT", "image_digest": "REVIEWED_IMAGE_SHA256",
+    "reranker_url": "https://university--rerank.modal.run",
+    "embedding_url": "https://university--embedding.modal.run"
+  }
+}
+```
+
+Placeholders deliberately fail validation. Cloud class, workspace, regions,
+approval version and policy digest must match the approved production generation
+manifest. Retrieval deployment/image and each model/tokenizer are independently
+pinned by the reviewed retrieval manifest. URLs must belong to that university
+workspace, with HTTPS, no path, credentials, query or fragment. Provision the
+retrieval Servers with the same pinned-response wire contract; this change does
+not deploy GPU services or establish their retention/residency compliance.
+
+The caller's `RETRIEVAL_GATEWAY_KEYRING_FILE` is a dedicated purpose=gateway
+signing keyring; configure `RAVEN_SERVICE_AUTH_ENVIRONMENT` and the existing
+`RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL`. Provision its verifier key on the gateway.
+The gateway's `GATEWAY_RETRIEVAL_PROXY_TOKEN_FILE` is a separate retrieval upstream
+credential, never the MedMo credential. Keep the local retrieval token separate.
+Internal CA verification uses `SSL_CERT_FILE`; proxies and redirects stay disabled.
+Unknown classes, missing approvals, origin/pin mismatches and malformed responses
+fail closed. No prompts or passages enter traces/logs. Recommission gateway egress,
+Modal readiness/retention, quotas and real latency before enabling this option.

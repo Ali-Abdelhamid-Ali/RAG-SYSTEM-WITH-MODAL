@@ -14,3 +14,5 @@ PyMySQL>=1.1,<2
 python-dotenv>=1.2,<2
 pydantic>=2,<3
 cryptography>=46,<51
+# Optional evaluation budget imports the library facade (including tuple filters).
+qdrant-client>=1.13,<1.15

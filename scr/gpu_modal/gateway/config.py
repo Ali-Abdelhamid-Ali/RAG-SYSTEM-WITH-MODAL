@@ -62,6 +62,8 @@ from urllib.parse import urlparse
 
 from scr.gpu_modal.manifest import load_manifest
 
+from .retrieval_policy import cloud_configuration
+
 # The model client permits one image of at most 10 MiB. Base64 plus the small
 # OpenAI-compatible JSON envelope stays below this hard 14 MiB transport cap.
 MAX_CHAT_IMAGE_BYTES = 10 * 1024 * 1024
@@ -162,6 +164,8 @@ class GatewaySettings:
     embedding_url: str = field(repr=False)
     reranker_url: str = field(repr=False)
     generation_mode: str = "strict"
+    reranker_backend: str = 'local'
+    embedding_backend: str = 'local'
     # The co-resident query service's ``/health`` proves only that its HTTP
     # process is alive; its ``/readyz`` requires SGLang, BGE-M3 and the
     # reranker loaded.  ``/readyz`` is therefore the default.  ``/health``
@@ -254,16 +258,23 @@ class GatewaySettings:
         if mode not in {'strict', 'disabled'}:
             raise ValueError('GATEWAY_GENERATION_MODE must be strict or disabled')
         manifest = load_manifest()
+        reranker_backend = os.getenv('GATEWAY_RERANK_BACKEND', 'local')
+        embedding_backend = os.getenv('GATEWAY_EMBEDDING_BACKEND', 'local')
+        cloud = {}
+        if 'modal' in {reranker_backend, embedding_backend}:
+            cloud = cloud_configuration()['cloud']
         settings = cls(
             generation_mode=mode,
+            reranker_backend=reranker_backend,
+            embedding_backend=embedding_backend,
             api_key=legacy_key or (keys[0] if keys else ""),
             api_keys=keys,
             modal_proxy_token=_proxy_token() if mode == 'strict' else '',
             medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url).strip().rstrip("/"),
-            embedding_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
-            reranker_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
+            embedding_url=cloud['embedding_url'] if embedding_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
+            reranker_url=cloud['reranker_url'] if reranker_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
             medmo_readiness_path=os.getenv("GATEWAY_MEDMO_READINESS_PATH", "/readyz").strip(),
-            hybrid_embedding_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("HYBRID_BGE_SERVER_URL", "")).strip().rstrip("/"),
+            hybrid_embedding_url='' if embedding_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("HYBRID_BGE_SERVER_URL", "")).strip().rstrip("/"),
             request_timeout_seconds=_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "660"),
             connect_timeout_seconds=_positive_float("GATEWAY_CONNECT_TIMEOUT_SECONDS", "10"),
             max_request_bytes=_positive_int("GATEWAY_MAX_REQUEST_BYTES", str(256 * 1024)),
@@ -334,9 +345,19 @@ class GatewaySettings:
             manifest.require_ready()
             if self.medmo_url != manifest.modal_url:
                 raise ValueError('MEDMO_SERVER_URL must equal the manifest Modal URL')
+        if self.reranker_backend not in {'local', 'modal'} or self.embedding_backend not in {'local', 'modal'}:
+            raise ValueError('gateway retrieval backends must be local or modal')
         for name, url in (('BGE_SERVER_URL', self.embedding_url), ('RERANKER_SERVER_URL', self.reranker_url),
                           ('HYBRID_BGE_SERVER_URL', self.hybrid_embedding_url)):
             if not url and name == 'HYBRID_BGE_SERVER_URL':
+                continue
+            role = 'reranker' if name == 'RERANKER_SERVER_URL' else 'embedding'
+            backend = self.reranker_backend if role == 'reranker' else self.embedding_backend
+            if backend == 'modal':
+                if self.service_auth_mode != 'signed' or self.generation_mode != 'strict':
+                    raise ValueError('cloud retrieval requires signed production approval')
+                if url != cloud_configuration()['cloud'].get(role + '_url'):
+                    raise ValueError('unapproved retrieval cloud destination')
                 continue
             parsed = urlparse(url)
             # Local retrieval is private host3 traffic; never a Modal/public fallback.

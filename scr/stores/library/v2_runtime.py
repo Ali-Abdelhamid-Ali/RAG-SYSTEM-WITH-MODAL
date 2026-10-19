@@ -4,12 +4,15 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from qdrant_client import QdrantClient
 
 from contracts.assistant_v2.rules import parse_json
 from scr.shared.assistant_v2 import stage_hash
 from scr.shared.secret_keys import load_keys
+from scr.shared.service_auth import ServiceAuthSettings, ServicePurpose
+from scr.stores.embeddings.gateway_retrieval import GatewayRetrievalClient
 from scr.stores.embeddings.local_retrieval import LocalPins, LocalRetrievalClient
 
 from .encrypted_text import EncryptedTextStore, SQLChunkRepository
@@ -28,8 +31,27 @@ def build_ports(*, session_factory, permit_consumer, pins, writable=False, regis
         raise RetrievalRefused("retrieval_pin_mismatch")
     endpoint = os.environ["RETRIEVAL_BASE_URL"]
     credential = Path(os.environ["RETRIEVAL_TOKEN_FILE"]).read_text().strip()
-    embeddings = LocalRetrievalClient(base_url=endpoint, approved_origin=configuration["approved_origin"], credential=credential, pins=embedding)
-    reranker = LocalRetrievalClient(base_url=endpoint, approved_origin=configuration["approved_origin"], credential=credential, pins=reranking)
+    def client(role, model_pins):
+        backend = os.getenv('RETRIEVAL_RERANK_BACKEND' if role == 'reranker' else 'RETRIEVAL_EMBEDDING_BACKEND', 'local')
+        if backend == 'local':
+            return LocalRetrievalClient(base_url=endpoint, approved_origin=configuration['approved_origin'], credential=credential, pins=model_pins)
+        if backend != 'gateway':
+            raise RetrievalRefused('retrieval_backend_invalid')
+        if hashlib.sha256(configuration_bytes).hexdigest() != os.getenv('ASSISTANT_RETRIEVAL_MANIFEST_SHA256'):
+            raise RetrievalRefused('retrieval_manifest_pin_required')
+        gateway = configuration['gateway']
+        auth = ServiceAuthSettings.from_keyring_file(
+            environment=os.getenv('RAVEN_SERVICE_AUTH_ENVIRONMENT', 'production'),
+            authority=urlsplit(gateway['base_url']).netloc,
+            keyring_file=os.environ['RETRIEVAL_GATEWAY_KEYRING_FILE'],
+            replay_redis_url=os.environ['RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL'])
+        if any(key.purpose != ServicePurpose.GATEWAY for key in auth.keys):
+            raise RetrievalRefused('retrieval_gateway_keyring_scope_invalid')
+        return GatewayRetrievalClient(base_url=gateway['base_url'], approved_origin=gateway['approved_origin'],
+            credential=credential, pins=model_pins, auth_settings=auth,
+            site=os.environ['RAVEN_CHAT_SITE'], cloud_approval=configuration['cloud'])
+    embeddings = client('embedding', embedding)
+    reranker = client('reranker', reranking)
     qdrant_key = Path(os.environ["RAVEN_LIBRARY_QDRANT_API_KEY_FILE"]).read_text().strip()
     boundary = QdrantBoundary(client=QdrantClient(url=os.environ["RAVEN_LIBRARY_QDRANT_URL"], api_key=qdrant_key),
                               schema=EmbeddingSchema(embedding.model_digest, embedding.tokenizer_digest, embedding.normalization, embedding.dimension), writable=writable)

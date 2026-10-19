@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from infrastructure.retrieval.models import PINS, verify_models
-from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler, cpu_cores, interactive_concurrency
+from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler, cpu_cores, interactive_concurrency, single_process
 
 MODELS = {'embeddings': 'bge-m3', 'hybrid/embeddings': 'bge-m3-hybrid-v1', 'rerank': 'bge-reranker-v2-m3'}
 MAX_BYTES = 256 * 1024
@@ -41,9 +41,12 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
                         raise ValueError('retrieval artifact pins mismatch')
                 # The CPU pool can run several independent jobs. Preserve one
                 # GPU model copy when the optional CUDA profile is selected.
-                concurrency = interactive_concurrency() if os.getenv('RETRIEVAL_DEVICE', 'cpu') == 'cpu' else 1
-                os.environ.setdefault('OMP_NUM_THREADS', str(max(1, cpu_cores() // concurrency)))
-                for index in range(concurrency + 1):
+                shared = single_process()
+                concurrency = 1 if shared else interactive_concurrency() if os.getenv('RETRIEVAL_DEVICE', 'cpu') == 'cpu' else 1
+                # Match torch intra-op threads to cores available per active
+                # interactive worker, respecting container quota/affinity.
+                os.environ['OMP_NUM_THREADS'] = str(max(1, cpu_cores() // concurrency))
+                for index in range(1 if shared else concurrency + 1):
                     device = os.environ.get('RETRIEVAL_DEVICE', 'cpu') if index < concurrency else 'cpu'
                     dtype = os.environ.get('RAG_RETRIEVAL_DTYPE') or os.environ.get('RETRIEVAL_DTYPE', 'int8')
                     if index == concurrency and os.environ.get('RETRIEVAL_DEVICE') == 'cuda:0':
@@ -51,7 +54,7 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
                     lane = ProcessLane(os.environ['RETRIEVAL_MODELS_ROOT'], os.environ['RETRIEVAL_MANIFEST_SHA256'], dtype, device)
                     lanes.append(lane)
                     await lane.receive(timeout=900)
-                scheduler = Scheduler(lanes[:-1], lanes[-1],
+                scheduler = Scheduler(lanes if shared else lanes[:-1], lanes[-1],
                     limit=int(os.getenv('RETRIEVAL_QUEUE_LIMIT', '32')),
                     queue_timeout=float(os.getenv('RETRIEVAL_QUEUE_TIMEOUT_SECONDS', '30')))
             await scheduler.start()

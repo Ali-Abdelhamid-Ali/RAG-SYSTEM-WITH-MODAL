@@ -20,7 +20,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
-from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler, cpu_cores, interactive_concurrency
+from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler, cpu_cores, interactive_concurrency, single_process
 
 
 def percentile(values, quantile=.95):
@@ -69,6 +69,10 @@ async def admitted(submit, priority, operation, texts, query, *, stats, max_retr
 async def benchmark(args):
     lanes, scheduler = [], None
     concurrency = getattr(args, 'concurrency', None) or interactive_concurrency()
+    shared = single_process()
+    pairs = getattr(args, 'rerank_pairs', 10)
+    if shared:
+        concurrency = 1
     stats = Counter()
     timings = {'query_ms': [], 'rerank_ms': []}
     complete = True
@@ -108,12 +112,12 @@ async def benchmark(args):
                     headers['authorization'] = 'Bearer ' + credential
                 return await asyncio.to_thread(post, route, body, headers)
         else:
-            os.environ.setdefault('OMP_NUM_THREADS', str(max(1, cpu_cores() // concurrency)))
-            for _ in range(concurrency + 1):
+            os.environ['OMP_NUM_THREADS'] = str(max(1, cpu_cores() // concurrency))
+            for _ in range(1 if shared else concurrency + 1):
                 lane = ProcessLane(args.models, args.manifest_sha256, args.dtype, 'cpu')
                 lanes.append(lane)
                 await lane.receive(timeout=900)
-            scheduler = Scheduler(lanes[:-1], lanes[-1])
+            scheduler = Scheduler(lanes if shared else lanes[:-1], lanes[-1])
             await scheduler.start()
             submit = scheduler.submit
         async def dispatch(priority, operation, texts, query=''):
@@ -136,7 +140,7 @@ async def benchmark(args):
                     return
         try:
             await dispatch('interactive', 'embedding', [query])
-            await dispatch('interactive', 'rerank', [document] * 20, query)
+            await dispatch('interactive', 'rerank', [document] * pairs, query)
         except AdmissionExhausted:
             complete = False
         if args.with_batch:
@@ -145,7 +149,7 @@ async def benchmark(args):
             for _ in range(args.iterations):
                 if not complete:
                     break
-                for key, operation, texts in (('query_ms', 'embedding', [query]), ('rerank_ms', 'rerank', [document] * 20)):
+                for key, operation, texts in (('query_ms', 'embedding', [query]), ('rerank_ms', 'rerank', [document] * pairs)):
                     start = time.perf_counter()
                     try:
                         await dispatch('interactive', operation, texts, query)
@@ -162,6 +166,8 @@ async def benchmark(args):
                 'iterations': args.iterations, 'completed_samples': {key: len(value) for key, value in timings.items()},
                 'complete': complete, 'with_batch': args.with_batch, 'batch_quantum_ms': 50,
                 'interactive_concurrency': concurrency, 'model_manifest_sha256': args.manifest_sha256,
+                'worker_mode': 'service-controlled' if getattr(args, 'url', None) else 'shared' if shared else 'separate',
+                'rerank_pairs': pairs, 'rerank_max_length': 'service-controlled' if getattr(args, 'url', None) else int(os.getenv('RETRIEVAL_RERANK_MAX_LENGTH', '256')),
                 'p95': p95, 'latency_includes_admission_backoff': True, 'admission': dict(stats),
                 'threshold_ms': {'query_ms': 150, 'rerank_ms': 1000},
                 'passed': complete and not stats['batch_exhausted'] and p95['query_ms'] is not None and p95['rerank_ms'] is not None
@@ -187,6 +193,7 @@ def main():
     parser.add_argument('--ca-file', type=Path)
     parser.add_argument('--retrieval-manifest', type=Path)
     parser.add_argument('--concurrency', type=int)
+    parser.add_argument('--rerank-pairs', type=int, default=10)
     parser.add_argument('--max-retries', type=int, default=8)
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
@@ -198,6 +205,8 @@ def main():
             parser.error('--url must be a private HTTPS origin')
     if args.concurrency is not None and not 1 <= args.concurrency <= 32:
         parser.error('--concurrency must be 1..32')
+    if not 1 <= args.rerank_pairs <= 20:
+        parser.error('--rerank-pairs must be 1..20')
     if not 0 <= args.max_retries <= 20:
         parser.error('--max-retries must be 0..20')
     os.umask(0o077)

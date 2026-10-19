@@ -107,7 +107,7 @@ class LocalRetrievalClient:
             response = self._http.post(
                 self._url + path,
                 content=body,
-                headers={"authorization": "Bearer " + self._credential, "content-type": "application/json", "x-raven-priority": priority, "x-retrieval-priority": priority},
+                headers=self._headers(path, body, priority),
                 follow_redirects=False,
                 timeout=60,
             )
@@ -136,6 +136,9 @@ class LocalRetrievalClient:
             raise LocalRetrievalUnavailable("local_retrieval_response_invalid") from None
         finally:
             response.close()
+
+    def _headers(self, _path, _body, priority):
+        return {"authorization": "Bearer " + self._credential, "content-type": "application/json", "x-raven-priority": priority, "x-retrieval-priority": priority}
 
     def _text_tokens(self, value):
         if not isinstance(value, str) or not value.strip():

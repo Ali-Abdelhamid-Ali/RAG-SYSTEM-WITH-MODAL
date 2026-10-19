@@ -97,5 +97,5 @@ def test_sbom_is_honest_about_unresolved_ranges(release):
     assert sbom['bomFormat'] == 'CycloneDX'
     components = sbom['components']
     sdk = next(c for c in components if c['name'] == 'raven-service-auth')
-    assert sdk['version'] == '0.2.0' and sdk['hashes']
+    assert sdk['version'] == '0.2.1' and sdk['hashes']
     assert any('version' not in c and c['properties'] for c in components)

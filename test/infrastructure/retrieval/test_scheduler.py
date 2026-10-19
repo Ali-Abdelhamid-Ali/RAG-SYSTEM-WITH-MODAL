@@ -115,10 +115,10 @@ def test_paused_worker_does_not_expire_during_real_receive():
     asyncio.run(scenario())
 
 
-def test_cpu_concurrency_defaults_to_half_cores_and_is_configurable(monkeypatch):
+def test_cpu_concurrency_defaults_to_one_and_is_configurable(monkeypatch):
     monkeypatch.setattr(scheduling, 'cpu_cores', lambda: 6)
     monkeypatch.delenv('RETRIEVAL_INTERACTIVE_CONCURRENCY', raising=False)
-    assert scheduling.interactive_concurrency() == 3
+    assert scheduling.interactive_concurrency() == 1
     monkeypatch.setenv('RETRIEVAL_INTERACTIVE_CONCURRENCY', '1')
     assert scheduling.interactive_concurrency() == 1
     monkeypatch.setenv('RETRIEVAL_INTERACTIVE_CONCURRENCY', '0')
@@ -199,3 +199,7 @@ def test_benchmark_emits_latency_and_admission_counts_after_transient_refusals(m
     assert result['admission']['interactive_retries'] == 2
     assert all(value >= 0 for value in result['p95'].values())
     assert result['latency_includes_admission_backoff'] is True
+    assert result['rerank_pairs'] == 10
+    assert result['rerank_max_length'] == 256
+    assert result['worker_mode'] == 'shared'
+    assert result['interactive_concurrency'] == 1
