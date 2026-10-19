@@ -129,6 +129,10 @@ def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):
         assert 'raven_chat_bridge/patches.txt' in names
         assert 'raven_chat_bridge/full_file_transport.py' in names
         assert 'raven_chat_bridge/full_academic_outbox.py' in names
+        for module in ('full_turns','full_files','full_checkpoints','full_native_control','full_academic_sync'):
+            assert 'raven_chat_bridge/'+module+'.py' in names
+        for doctype in ('assistant_full_turn','assistant_full_decision','assistant_full_private_resource','assistant_full_academic_dirty'):
+            assert 'raven_chat_bridge/raven_chat_bridge/doctype/'+doctype+'/'+doctype+'.json' in names
         assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_academic_event/assistant_full_academic_event.json' in names
         assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_academic_transfer/assistant_full_academic_transfer.json' in names
         assert 'raven_chat_bridge/full_sources.py' in names

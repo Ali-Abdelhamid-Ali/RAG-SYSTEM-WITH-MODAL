@@ -74,7 +74,12 @@
       "full_sources",
       "full_academic",
       "full_file_transport",
-      "full_academic_outbox"
+      "full_academic_outbox",
+      "full_turns",
+      "full_files",
+      "full_checkpoints",
+      "full_native_control",
+      "full_academic_sync"
     ]
   },
   "allowed_internal_dependencies": {
@@ -156,6 +161,7 @@
     ],
     "lms_sync_notify": [
       "config",
+      "full_academic_sync",
       "storage",
       "v2_rules"
     ],
@@ -383,6 +389,56 @@
       "storage",
       "v21_models",
       "v21_rules"
+    ],
+    "full_turns": [
+      "config",
+      "full_academic",
+      "full_checkpoints",
+      "full_files",
+      "full_native_control",
+      "full_sessions",
+      "full_sources",
+      "personal_conversations",
+      "personal_files",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_files": [
+      "config",
+      "full_native_control",
+      "full_sessions",
+      "personal_conversations",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_checkpoints": [
+      "full_files",
+      "full_native_control",
+      "full_sessions",
+      "full_turns",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_native_control": [
+      "config",
+      "full_file_transport",
+      "service_auth",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_academic_sync": [
+      "config",
+      "full_academic",
+      "full_academic_outbox",
+      "full_native_control",
+      "full_sources",
+      "storage",
+      "v21_models",
+      "v21_rules"
     ]
   },
   "doctype_modules": [
@@ -414,6 +470,14 @@
     "raven_chat_bridge/doctype/assistant_full_academic_event/__init__.py",
     "raven_chat_bridge/doctype/assistant_full_academic_event/assistant_full_academic_event.py",
     "raven_chat_bridge/doctype/assistant_full_academic_transfer/__init__.py",
-    "raven_chat_bridge/doctype/assistant_full_academic_transfer/assistant_full_academic_transfer.py"
+    "raven_chat_bridge/doctype/assistant_full_academic_transfer/assistant_full_academic_transfer.py",
+    "raven_chat_bridge/doctype/assistant_full_turn/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_turn/assistant_full_turn.py",
+    "raven_chat_bridge/doctype/assistant_full_decision/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_decision/assistant_full_decision.py",
+    "raven_chat_bridge/doctype/assistant_full_private_resource/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_private_resource/assistant_full_private_resource.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_dirty/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_dirty/assistant_full_academic_dirty.py"
   ]
 }

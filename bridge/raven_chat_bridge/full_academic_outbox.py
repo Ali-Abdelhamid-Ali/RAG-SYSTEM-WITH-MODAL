@@ -457,3 +457,61 @@ def validate_ledger(doc, *, transfer):
         generation=value.payload.generation if isinstance(value.payload,models.AcademicTombstone) else resource.catalog_generation
         if ((resource.site,resource.resource_id,resource.resource_version,generation)!=(doc.site,doc.source_alias,doc.resource_version,doc.catalog_generation)
                 or (value.event_id,rules.wire_digest(value),value.idempotency_key)!=(doc.event_id,doc.event_digest,rules.event_key(value.payload))):deny()
+
+
+def apply_automatic(scope,prepared,plan_digest,*,lease=None,notice=None):
+    """Internal service application, NOT an admin RPC or student authority.
+
+    The caller supplied a complete bounded forecast. All graph/content/Source
+    checks precede every withdrawal. Dirty is checked LAST under its durable fence
+    before commit; a concurrent notice rolls back the whole own-ledger batch.
+    """
+    if not config.full_academic_sync_enabled():deny()
+    if not prepared or len(prepared)>MAX_SOURCES or len(prepared)!=len(scope):deny()
+    if sum(0 if item['missing'] else item['resource']['byte_length'] for item in prepared)>MAX_BATCH_BYTES:deny()
+    # No import cycle and no body-derived assertion: rederive the exact forecast
+    # policy from the trusted notice and known own-source set before transaction.
+    if any(item['withdrawal'] for item in prepared):
+        if (lease is None or type(notice) is not dict or notice.get('origin')!='native-hook'
+                or notice.get('event') not in {'after_insert','on_update','on_trash'}
+                or len({item['selector']['lesson'] for item in prepared})!=1):deny()
+    started=time.monotonic()
+    storage.begin_fresh()
+    try:
+        _anchor_courses(scope)
+        for item in prepared:
+            if time.monotonic()-started>=APPLY_SECONDS:deny()
+            if item['missing']:
+                absent=False
+                try:
+                    graph=sources.graph(item['selector']['course'],item['selector']['lesson'])
+                    public=academic._public_row(graph)
+                    if 'file' in item['selector']:
+                        _,path=academic._file(graph,item['selector']['file'],public)
+                        try:path.lstat()
+                        except FileNotFoundError:absent=True
+                    else:academic.canonical_public(public)
+                except sources.SourceDenied:absent=True
+                if not absent:deny()
+            else:academic._validate_content(item['content'])
+        for item in sorted(prepared,key=lambda value:value['alias']):
+            if _before(sources.source_row(item['alias'],optional=True))!=item['before']:deny()
+        if time.monotonic()-started>=APPLY_SECONDS:deny()
+        existing=rows(EVENT,{'site':config.site(),'plan_id':plan_digest},['scope_digest'],MAX_SOURCES)
+        if existing:
+            if len(existing)!=len(prepared) or any(row['scope_digest']!=rules.digest(scope) for row in existing):deny()
+        else:
+            for item in sorted(prepared,key=lambda value:value['alias']):
+                payload=(sources.withdraw(item['alias'],reason=item['reason']) if item['missing'] else academic.publish(item['content']))
+                _enqueue(plan_digest,rules.digest(scope),payload,item['selector'])
+        # Source -> Event -> Transfer -> Dirty. No HTTP or native writer mutation.
+        if lease:
+            dirty=frappe.get_doc('Assistant Full Academic Dirty',lease[0],for_update=True)
+            if (dirty.fence,dirty.revision,dirty.state)!=(lease[1],lease[2],'claimed') or storage.now_ms()>=dirty.lease_until_ms:deny()
+            if any(item['withdrawal'] for item in prepared):
+                if dirty.record_kind!='target' or rules.parse_json(dirty.notice_json.encode())!=notice:deny()
+            save(dirty,state='clean',lease_until_ms=0,safe_code='')
+        if time.monotonic()-started>=APPLY_SECONDS:deny()
+    except BaseException:
+        frappe.db.rollback();raise
+    storage.release_connection()

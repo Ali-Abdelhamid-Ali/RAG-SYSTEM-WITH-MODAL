@@ -137,3 +137,20 @@ def full_contract_set_digest():
     if type(value) is not str or len(value)!=64 or any(c not in '0123456789abcdef' for c in value):
         raise frappe.ValidationError('Full contract manifest unavailable')
     return value
+
+
+def full_native_adapters_enabled():
+    return full_auth_enabled() and full_sources_enabled() and enabled('assistant_full_native_adapters_enabled')
+
+
+def full_academic_sync_enabled():
+    return full_academic_transport_enabled() and enabled('assistant_full_academic_sync_enabled')
+
+
+def full_native_extension_digest():
+    """Root-pinned metadata negotiation, not an authority or automatic handshake."""
+    expected=full_contract_set_digest()
+    negotiated=frappe.conf.get('assistant_full_native_negotiated_contract_set_digest')
+    if type(negotiated) is not str or negotiated!=expected:
+        raise frappe.ValidationError('Full native extension not negotiated')
+    return negotiated

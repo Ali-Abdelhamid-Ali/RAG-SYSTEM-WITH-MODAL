@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 69,
+  "endpoint_count": 76,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -902,6 +902,104 @@
       "output_contract": "bounded transport state counts; never vector/native ACK proof",
       "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
       "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.library_tree",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, course_alias=None, cursor=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "bounded taxonomy/resource IDs/cursor; observation only",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.prepare",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, native_message_id, academic_ids, private_ids, image_file_ids, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "immutable BrowserJobSubmit IDs and transport state; never API admission",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.poll",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, job_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "bounded JobStatus metadata and current typed checkpoints; no answer plaintext",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_intent",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, expected_sha256, expected_bytes, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "PrivateUploadIntent after verified native registration transport ACK; not stored/indexed",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_reuse",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "fixed {state,authority}; authority only ready PrivateReuseAuthority, otherwise null",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_read",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "FileReadAuthority for owner original; no native file copy",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_forget",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "ResourceTombstone and cleanup pending; no deletion-complete claim",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
     }
   ],
   "native_aliases": [
@@ -1237,6 +1335,12 @@
     "assistant-full-r1/academic-transport": [
       "Assistant Full Academic Event",
       "Assistant Full Academic Transfer"
+    ],
+    "assistant-full-r1/native-adapters": [
+      "Assistant Full Turn",
+      "Assistant Full Decision",
+      "Assistant Full Private Resource",
+      "Assistant Full Academic Dirty"
     ]
   },
   "native_extensions": {

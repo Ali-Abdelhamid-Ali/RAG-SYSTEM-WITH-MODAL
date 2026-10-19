@@ -18,8 +18,8 @@ def test_exact_profiles_signatures_aliases_and_a0_dispositions_remain_distinct()
     census.assert_classified(current_exposures())
     assert census.A0_NAMES.isdisjoint(census.FULL_NAMES)
     assert len(census.A0_NAMES)==len(census.FULL_NAMES)==7
-    assert len(census.C3B_NAMES)==49 and len(census.AUTH_NAMES)==3 and len(census.ACADEMIC_NAMES)==3
-    groups=[census.A0_NAMES,census.FULL_NAMES,census.C3B_NAMES,census.AUTH_NAMES,census.ACADEMIC_NAMES]
+    assert len(census.C3B_NAMES)==49 and len(census.AUTH_NAMES)==3 and len(census.ACADEMIC_NAMES)==3 and len(census.ADAPTER_NAMES)==7
+    groups=[census.A0_NAMES,census.FULL_NAMES,census.C3B_NAMES,census.AUTH_NAMES,census.ACADEMIC_NAMES,census.ADAPTER_NAMES]
     assert all(left.isdisjoint(right) for index,left in enumerate(groups) for right in groups[index+1:])
 
 

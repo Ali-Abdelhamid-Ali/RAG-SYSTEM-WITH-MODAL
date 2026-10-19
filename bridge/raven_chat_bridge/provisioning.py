@@ -351,7 +351,7 @@ def ensure_assistant():
 
 def provision_lifecycle_schema():
     personal_generic.activation_preflight()
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled() or config.full_native_adapters_enabled() or config.full_academic_sync_enabled():
         raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
@@ -400,11 +400,23 @@ def provision_lifecycle_schema():
     frappe.db.add_index('Assistant Full Academic Event',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_academic_due')
     frappe.db.add_index('Assistant Full Academic Transfer',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_transfer_due')
     frappe.db.add_index('Assistant Full Academic Transfer',['event_name'],'assistant_full_transfer_event')
+    for doctype, columns in {
+        'Assistant Full Turn': [('site','request_id','owner_digest'),('site','job_id')],
+        'Assistant Full Decision': [('site','record_kind','event_id')],
+        'Assistant Full Private Resource': [('site','request_key'),('site','upload_id')],
+        'Assistant Full Academic Dirty': [('site','record_kind','native_doctype','native_name')],
+    }.items():
+        for fields in columns:
+            frappe.db.add_unique(doctype,list(fields),'u_'+storage.identity(doctype,*fields)[:20])
+    frappe.db.add_index('Assistant Full Turn',['site','owner_digest','conversation_id','job_id'],'assistant_full_turn_owner')
+    frappe.db.add_index('Assistant Full Decision',['site','parent_kind','parent_id','state'],'assistant_full_decision_due')
+    frappe.db.add_index('Assistant Full Private Resource',['site','owner_digest','state'],'assistant_full_private_owner')
+    frappe.db.add_index('Assistant Full Academic Dirty',['site','record_kind','state','lease_until_ms'],'assistant_full_dirty_due')
     policy.provision_site_lock()
 
 
 def before_install():
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled() or config.full_native_adapters_enabled() or config.full_academic_sync_enabled():
         raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 

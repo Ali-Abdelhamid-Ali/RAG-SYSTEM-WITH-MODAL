@@ -122,6 +122,7 @@ def put_part(part, *, contract_set_digest):
     # Dedicated receipts use the actual library purpose. The signed request is
     # also self-verified above; neither principal is copied from expected claims.
     actual = _verify('PUT', url, raw, response_headers, purpose, owner_bound=owner is not None)
+    storage.release_connection()  # SDK nonce is durable even when typed receipt/CAS is later refused.
     model = models.AcademicPartReceipt if purpose == 'library-admin' else models.NativeImagePartReceipt
     receipt = model.model_validate(rules.parse_json(raw, maximum_bytes=RECEIPT_CAP))
     # Request claims were constructed from these server-owned part bindings and
@@ -155,6 +156,7 @@ def control(request):
         storage.begin_fresh()
     service_auth.verify_response(method='POST', url=url, body=raw, headers=response_headers,
         site=request.site, owner=None, channel=None)
+    storage.release_connection()  # Commit nonce only; no ACK/source/grant transition here.
     response = models.FullResponse.model_validate(rules.parse_json(raw))
     rules.validate_response(response, request, body)
     if status != 200 or response.events:

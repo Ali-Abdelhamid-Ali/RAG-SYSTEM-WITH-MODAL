@@ -16,7 +16,7 @@ def test_exact_spa_loader_without_raven_class_rpc_overrides():
     assert hooks['override_whitelisted_methods']=={row['route']:row['target'] for row in registry['native_aliases']}
     assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
-    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick', 'raven_chat_bridge.full_academic_outbox.tick']}}
+    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick', 'raven_chat_bridge.full_academic_outbox.tick', 'raven_chat_bridge.full_academic_sync.tick']}}
 
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
@@ -54,3 +54,14 @@ def test_python_314_has_no_removed_stdlib_or_deprecated_aio_loop_policy():
         for node in ast.walk(tree):
             if isinstance(node, ast.Import): assert not {n.name.split('.')[0] for n in node.names} & removed
             elif isinstance(node, ast.ImportFrom): assert (node.module or '').split('.')[0] not in removed
+
+
+def test_native_adapter_private_ledgers_have_exact_generic_denial_hooks():
+    hooks=runpy.run_path(str(ROOT/'hooks.py'))
+    for name in ('Assistant Full Turn','Assistant Full Decision','Assistant Full Private Resource','Assistant Full Academic Dirty'):
+        assert hooks['has_permission'][name]=='raven_chat_bridge.doctype_guard.permission'
+        assert hooks['permission_query_conditions'][name]=='raven_chat_bridge.doctype_guard.query_conditions'
+    tree=ast.parse((ROOT/'full_academic_sync.py').read_text())
+    notify=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='notify')
+    calls={node.func.attr for node in ast.walk(notify) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)}
+    assert not calls & {'commit','close','exchange','read_pdf','read_lesson','publish','withdraw','put_part'}

@@ -103,3 +103,48 @@ Full auth native نصف مستقل بعقد assistant-v2.1/full-r1، مع master
 تأخذ preparation native Course وgraph قبل Source. تأخذ confirm جميع Course anchors الموجودة بترتيب ثابت قبل فحص native النهائي وSource CAS وEvent وTransfer. تكرار native checks داخل C4a يحدث تحت anchors المحجوزة نفسها؛ لا انتظار Course جديدة بعد Source. غياب Course ملاحظة محدودة، لا range lock أو phantom-proof grant. هذه orchestration لا تغيّر native writers أوعزل الجامعة، ولا تدّعي linearizability. تُحرر المعاملة قبل كل HTTP.
 
 اختبارات هذه الدلتا تستخدم actual SDK0.2.1 بمفاتيح synthetic وHTTP fake فقط، وتثبت الوصول إلى HTTP وpeer verify وresponse signing والرفض المحدد لكل mutation. slow headers وdrip body وTLS handshake وsocket cleanup تُختبر عبر TLS loopback صناعية داخل Compose المعزولة، لا ضد الجامعة. fixtures تستعمل site متسقة دون تعديل goldens أو تخفيف binding. المصدر غير مفعّل، ولم ينفذ المؤلف هذه الاختبارات أو قبولًا native.
+
+## C4b2: Native adapters لـ Full، مصدر غير مفعّل
+
+هذه الإضافة تربط C2 و C3 و C4a بنقل Full، ولا تمثل تفعيل backend أو GPU أو قبولًا على الجامعة. مفاتيح `assistant_full_native_adapters_enabled` و `assistant_full_academic_sync_enabled` افتراضيًا OFF. لا تكفي flag لتخطي C5: طلب ingest مدفوع يعيد قرار `profile-disabled`، و `PrivateReady` الموقعة وحدها لا تغيّر حالة المصدر إلى Ready. لا تحول transport ACK إلى job admission أو cleanup أو index readiness. مسار result writer وواجهة Full وقراءة نص الإجابات خارج هذه الدفعة.
+
+الـ RPC الجديدة سبع فقط، POST أصلي مع Origin و CSRF و User/Sessions حالية و C3 ownership/conversation فعلية:
+
+| RPC | inputs | output |
+|---|---|---|
+| `full_turns.library_tree` | `conversation_id, course_alias=None, cursor=None` | aliases و taxonomy محدودة، `content_grant=False` |
+| `full_turns.prepare` | `conversation_id, native_message_id, academic_ids, private_ids, image_file_ids, request_id` | IDs-only `BrowserJobSubmit`، حالة handoff، `api_admission=False` |
+| `full_turns.poll` | `conversation_id, job_id` | حالة موقعة إن وجدت و typed checkpoint processing، بلا answer plaintext |
+| `full_files.private_intent` | `conversation_id, expected_sha256, expected_bytes, request_id` | intent ثابتة بعد ACK تسجيلها فقط؛ الأصل المشفر عند ownRAG |
+| `full_files.private_reuse` | `resource_id, version` | `{state, authority:null}` أثناء الانتظار؛ `PrivateReuseAuthority` بعد Ready موثوقة فقط |
+| `full_files.private_read` | `resource_id, version` | `FileReadAuthority` حديثة للأصل بعد storage و ownership ACK، مستقلة عن نجاح الفهرسة |
+| `full_files.private_forget` | `resource_id, version, request_id` | tombstone ثابتة و cleanup pending، مع fencing محلي فوري |
+
+`prepare` تعيد قراءة Raven Message داخل ordinary thread الخاصة بـ C3؛ browser لا يرسل question أو Owner أو native grant. دفتر Turn يحتفظ بـ question SHA/bytes/revision و immutable binding فقط، ويعاد بناء `NativeJobEnvelope` من السؤال الأصلي عند النقل. لا نسخة plaintext في outbox. المكتبة الخاصة دائمة لنفس Owner بعد login جديد؛ logout يمنع pending starts ولا يحذف الأصل. foreground polling لا يجدد deadline ولا remints grant ولا يعيد embedding لمورد Ready. لا توجد هوية SID محفوظة تُستعمل كصلاحية.
+
+فترة native observation تبدأ قبل أول query و lock wait، وتُراجع عند الإصدار وقبل النقل وبعده، بحد إصدار ≤ 1s. هذه ليست hard HTTP deadline أو linearizability تجاه native writers. صلاحية `NativeTurnAuthority` مستقلة ≤ 30s؛ deadline الأصلية للـ job خمس دقائق، و HTTP لها deadline تعاونية 12s مع connect sub-budget 3s، دون retries داخل HTTP. توجد residual DNS/cleanup races معلنة. لا HTTP أثناء احتفاظ Bridge بأقفال native؛ لا تغييرات isolation أو native writers.
+
+### بروتوكول Full native و nonces
+
+SDK الموردة `0.2.1` لا تتغير. المسار POST `/v2/bridge/control`، و native image PUT `/v2/bridge/files/full-r1/images/{transfer_id}/parts/{part_index}`. الجديد `full_native_control` فقط يراجع **same-purpose** response عبر SDK الفعلية، مع profile/contract-set negotiation صريحة؛ jobs/library/library-admin/chat-metadata حسب الطلب، ولا fallback إلى result-write أو إسقاط purpose في principal. A0 و C2 و control القديمة تبقى كما هي.
+
+التزام producer: signature nonce للطلب تساوي `FullControl.poll_nonce`. تُوقَّع الاستجابة بـ signature nonce **جديدة مستقلة**، بينما `FullResponse.poll_nonce` تعيد correlation nonce الطلب. وبالمثل `NativeImagePartReceipt.request_nonce` تعيد nonce الطلب، ولا تكون nonce توقيع الاستجابة. request self-verification تستهلك nonce الطلب؛ إعادة استخدامها لتوقيع الرد تفشل replay. كل محاولة جديدة توقع envelope/nonce جديدة، لكن ControlEvent payload و idempotency و deadline تبقى ثابتة.
+
+بعد crypto verification ناجحة تُحفظ response nonce بـ commit و close **قبل** typed JSON validation أو fresh native checks أو Source CAS. هذه transaction تخص replay فقط: لا ACK أو permit أو ready فيها. لذلك signed malformed body أو stale local fence لا تحرر nonce لإعادة الاستعمال. Unknown/duplicate JSON و case-duplicate headers و wrong scope و replay تبقى fail-closed. الاختبارات الجديدة تنفذ SDK sign/verify الحقيقية عبر HTTP port synthetic، ولا تمثل اتصالًا بالخدمة المنشورة.
+
+### private ingest correlation
+
+`ingest_id = storage.reference_id('full-private-ingest', site, upload_id, resource_id, resource_version)`.
+الصيغة الدقيقة: `tuple_sha = SHA256(UTF8(JSON(parts, ensure_ascii=False, separators=(',', ':'))))`، ثم `UUIDv5(NAMESPACE_URL, 'assistant-v2:' + tuple_sha)`، دون normalization أو joining مبهم. vector synthetic ثابتة:
+
+- parts: `["full-private-ingest","synthetic.invalid","10000000-0000-4000-8000-000000000001","20000000-0000-4000-8000-000000000002",1]`
+- tuple SHA: `8dbbab2c5719e8c07e0b4d764e673cdf69ba9750a55722faefa5e532b50890dc`
+- ingest UUID: `b5550b92-743e-5b48-8bd9-b8cd4291d3e7`
+
+original deadline = `intent.issued_at_ms + 300000`، لا يغيرها poll أو login أو محاولة HTTP. upload authority لا تتجاوز هذه المدة أو session expiry. `PrivateFilePart` تبقى بين browser و ownRAG حسب C1، ولا تمر عبر academic put_part أو NativeImagePart. request الخاصة بالـ ingest لا تحتوي Job/Binding/question، وتطلب embedding فقط؛ C5 تحتاج actual trusted storage/deployment/readiness facts قبل أي allow.
+
+### LMS automatic dirty ledger
+
+Full sync ON تكتب native hooks سجلات IDs-only في `Assistant Full Academic Dirty` داخل transaction الأصلية، ثم enqueue بعد commit؛ OFF تحفظ A0 notice كما كانت. لا parsing أو bytes أو HTTP داخل hook. targeted/discovery/reconcile حصص مستقلة محدودة؛ صفحة 20+sentinel، دفعة ≤ 8 موارد و 50MiB و CPU preparation 30s. Discovery ليست إذن سحب: destructive auto-forecast لدرس واحد فقط، مرتبط بـ native notice موثوقة وكل known sources؛ broad/missing/ambiguous/cross-course/overflow ينتقل إلى needs-confirmation دون partial withdrawal. `Source → Event → Transfer → Dirty` تأتي بعد sorted native Course/graph checks، ولا أقفال عبر HTTP.
+
+تغير source ينسحب قبل restage. بقاء Source withdrawn/pending حتى C5 أمر مقصود؛ transport ACK لا يستدعي `acknowledge_withdrawal` أو `record_index_ready`. يلزم receipt مع actual trusted producer facts و Source/event/version/generation/operation CAS قبل تفعيل ذلك لاحقًا. لا ادعاء atomic DB+Qdrant أو عدم إعادة embedding أثناء انتقال المحتوى. لا توسعة DOCX/video/OCR أو semester مصطنعة أو instructor fields.

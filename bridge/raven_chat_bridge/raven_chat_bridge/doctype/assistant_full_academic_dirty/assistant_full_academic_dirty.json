@@ -1,0 +1,159 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Academic Dirty",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "record_kind",
+    "native_doctype",
+    "native_name",
+    "notice_json",
+    "revision",
+    "state",
+    "fence",
+    "attempts",
+    "lease_until_ms",
+    "next_eligible_ms",
+    "expires_at_ms",
+    "cursor",
+    "safe_code"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "record_kind",
+      "label": "Record Kind",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_doctype",
+      "label": "Native Doctype",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_name",
+      "label": "Native Name",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "notice_json",
+      "label": "Notice Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "revision",
+      "label": "Revision",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "attempts",
+      "label": "Attempts",
+      "fieldtype": "Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "lease_until_ms",
+      "label": "Lease Until Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "next_eligible_ms",
+      "label": "Next Eligible Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "cursor",
+      "label": "Cursor",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "safe_code",
+      "label": "Safe Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

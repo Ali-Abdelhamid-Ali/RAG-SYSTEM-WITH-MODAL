@@ -99,3 +99,10 @@ for _doctype in ('Assistant Full Academic Event','Assistant Full Academic Transf
     has_permission[_doctype]='raven_chat_bridge.doctype_guard.permission'
     permission_query_conditions[_doctype]='raven_chat_bridge.doctype_guard.query_conditions'
 scheduler_events['cron']['* * * * *'].append('raven_chat_bridge.full_academic_outbox.tick')
+
+
+# Native adapters own metadata only. Generic REST/list/Admin never exposes it.
+for _doctype in ('Assistant Full Turn','Assistant Full Decision','Assistant Full Private Resource','Assistant Full Academic Dirty'):
+    has_permission[_doctype]='raven_chat_bridge.doctype_guard.permission'
+    permission_query_conditions[_doctype]='raven_chat_bridge.doctype_guard.query_conditions'
+scheduler_events['cron']['* * * * *'].append('raven_chat_bridge.full_academic_sync.tick')
