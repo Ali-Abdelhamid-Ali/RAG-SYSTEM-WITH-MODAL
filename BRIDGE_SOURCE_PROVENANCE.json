@@ -129,8 +129,8 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "dc6f8465118f178267cfa8cab9a065710293b0b1df964120f08ed08f864956d8",
-      "bytes": 1019,
+      "sha256": "ce66fb4d4cc4be76a1a58025b927e61521c07b9b9e82280c94fe25a682dce268",
+      "bytes": 1134,
       "mode": "0o644"
     },
     {
@@ -393,8 +393,8 @@
     },
     {
       "path": "setup.py",
-      "sha256": "ff40a1815f141610e6985fa75458ce3875c81e89552c8ba1eb785b437ac57f9a",
-      "bytes": 728,
+      "sha256": "88804e6974b559b6ac80e744a20ab36a0d13218f829f49037e7ba23bb757c64a",
+      "bytes": 861,
       "mode": "0o644"
     },
     {
@@ -727,5 +727,13 @@
       "bytes": 12905,
       "mode": "0o644"
     }
-  ]
+  ],
+  "canonical_delta": {
+    "base_commit": "06b2753c2b3d9f57b95d670c2f1c6e1619ae7f9c",
+    "changed_paths": [
+      "pyproject.toml",
+      "setup.py"
+    ],
+    "reason": "Own bench compatibility metadata pins after run-15 import; original runtime source unchanged"
+  }
 }
