@@ -1,0 +1,4 @@
+# Local focused validation against the same R3 image and default pytest config.
+services:
+  tests:
+    image: rag-mvp-validation-tests:20261017-r3

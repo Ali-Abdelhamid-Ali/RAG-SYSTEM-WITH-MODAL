@@ -1,0 +1,17 @@
+# The existing initialized Bench runs without background handoff/schedule workers.
+services:
+  bench:
+    environment:
+      RAVEN_ISOLATED_OFFLINE_ACCEPTANCE: "1"
+    volumes:
+      - ../../.cache/raven-offline-wheels:/workspace/offline-auth-wheels:ro
+    depends_on: !override {}
+    ports: !override []
+    extra_hosts: !override []
+    networks: !override
+      raven-isolated:
+        aliases: [raven-bridge]
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated-offline

@@ -1,0 +1,1200 @@
+{
+  "baseline_commit": "06b2753c",
+  "exposures": [
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.acknowledge_browser_acceptance",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.native_browser_context",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.native_browser_library_preference",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.native_browser_pdf_attachments",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.native_browser_pending_handoffs",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.native_browser_submit_envelope",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.read_browser_private_pdf",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/api.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.api.save_browser_library_selection",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.answer_completion_for_reply",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.approve_memory_fact",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.cancel_uncertain_handoff",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.deliver_job_result",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native worker local gate/build + outbound /v2/bridge/control; no whitelisted S2S replacement",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.forget_memory_fact",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.get_assistant_panel",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.get_chat_history",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.handoff_status",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native ID/status viewer from durable inbox, no synchronous backend wait",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.library_citation_capability",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.library_citations",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.library_citations_for_reply",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.library_relevance_for_reply",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.record_chat_event",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.rename_chat",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/events.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.events.set_message_feedback",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.delete_private_library_file",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.library_job_status",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.library_private_files",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.library_tree",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only fresh native selection tree",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.stage_private_library_file",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_selection.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_selection.prepare_library_selection",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_selection.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_selection.save_library_selection",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "raven_chat_bridge.library_actions.save_library_selection (session-only)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/lms_access.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.lms_access.authorize_lms_lessons",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native worker local gate/build + outbound /v2/bridge/control; no whitelisted S2S replacement",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/lms_entry.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.lms_entry.open_assistant",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only native DM entry",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/lms_read.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.lms_read.lms_catalog",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native worker local gate/build + outbound /v2/bridge/control; no whitelisted S2S replacement",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/lms_read.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.lms_read.lms_file",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native local worker reads under current policy gate; outbound catalog/files or submit; no inbound whitelisted reader",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/lms_read.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.lms_read.lms_lesson_content",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native local worker reads under current policy gate; outbound catalog/files or submit; no inbound whitelisted reader",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/managed_visibility.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.managed_visibility.create_direct_message_channel",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/managed_visibility.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.managed_visibility.get_all_channels",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/managed_visibility.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.managed_visibility.get_channels",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/managed_visibility.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.managed_visibility.get_user_list",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.library_identity",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.native_conversation",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.native_history_page",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.native_history_window",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.read_native_image",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.resolve_native_image_reference",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/native_reader.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.native_reader.resolve_native_source",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "native local worker reads under current policy gate; outbound catalog/files or submit; no inbound whitelisted reader",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/provisioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.provisioning.ensure_assistant",
+      "owner": "WP2",
+      "status": "replaced-by",
+      "replacement": "session-authenticated native assistant entry; no S2S inbound",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/raven_message_guard.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.raven_message_guard.send_message_with_attachments",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/stream_adapter.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.stream_adapter.subscribe_active_streams",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/ui_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.ui_actions.approve_memory_fact_from_action",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/ui_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.ui_actions.handoff_status_from_action",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/ui_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.ui_actions.set_message_feedback_from_action",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/gateway/app.py",
+      "method": "POST",
+      "route": "/v1/chat/completions",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "same internal path; v2 manifest + live generation permit; no browser/Bearer bypass",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/gateway/app.py",
+      "method": "POST",
+      "route": "/v1/embeddings",
+      "owner": "WP5",
+      "status": "replaced-by",
+      "replacement": "local BGE/rerank service on Host3 (WP4/WP6)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/gateway/app.py",
+      "method": "POST",
+      "route": "/v1/hybrid/embeddings",
+      "owner": "WP5",
+      "status": "replaced-by",
+      "replacement": "local BGE/rerank service on Host3 (WP4/WP6)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/gateway/app.py",
+      "method": "GET",
+      "route": "/v1/models",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "same route, metadata only, private/ops access",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/gateway/app.py",
+      "method": "POST",
+      "route": "/v1/rerank",
+      "owner": "WP5",
+      "status": "replaced-by",
+      "replacement": "local BGE/rerank service on Host3 (WP4/WP6)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/http_server.py",
+      "method": "POST",
+      "route": "/v1/chat/completions",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "same internal path; v2 manifest + live generation permit; no browser/Bearer bypass",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/http_server.py",
+      "method": "POST",
+      "route": "/v1/embeddings",
+      "owner": "WP5",
+      "status": "removed",
+      "replacement": "local BGE/rerank service (WP6); Modal generation server must refuse this path",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/http_server.py",
+      "method": "POST",
+      "route": "/v1/hybrid/embeddings",
+      "owner": "WP5",
+      "status": "removed",
+      "replacement": "local BGE/rerank service (WP6); Modal generation server must refuse this path",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/http_server.py",
+      "method": "POST",
+      "route": "/v1/rerank",
+      "owner": "WP5",
+      "status": "removed",
+      "replacement": "local BGE/rerank service (WP6); Modal generation server must refuse this path",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP5 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "GET",
+      "route": "/v1/context",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/jobs",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/jobs/pending",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/jobs/status",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/attachments",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/pdf",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/private-files",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/selection",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/status",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/browser_auth/http.py",
+      "method": "POST",
+      "route": "/v1/library/tree",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_api.py",
+      "method": "GET",
+      "route": "/v1/chats/{chat_id}",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_api.py",
+      "method": "PATCH",
+      "route": "/v1/chats/{chat_id}",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_api.py",
+      "method": "GET",
+      "route": "/v1/chats/{chat_id}/messages",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_memory_api.py",
+      "method": "GET",
+      "route": "/v1/chats/{chat_id}/memory/facts",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_memory_api.py",
+      "method": "POST",
+      "route": "/v1/chats/{chat_id}/memory/facts",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_memory_api.py",
+      "method": "DELETE",
+      "route": "/v1/chats/{chat_id}/memory/facts/{fact_id}",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_metadata_api.py",
+      "method": "POST",
+      "route": "/v1/chats/{chat_id}/events",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/chat_metadata_api.py",
+      "method": "PATCH",
+      "route": "/v1/chats/{chat_id}/messages/{message_id}/feedback",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/lms_sync_api.py",
+      "method": "POST",
+      "route": "/v1/admin/lms-sync/notify",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "DELETE",
+      "route": "/v1/chats/{chat_id}/library-selection",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "PUT",
+      "route": "/v1/chats/{chat_id}/library-selection",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "GET",
+      "route": "/v1/health/chat/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "same route, metadata only, private/ops access",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "GET",
+      "route": "/v1/health/chat/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "same route, metadata only, private/ops access",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control submit/status/receipt (Frappe-initiated only)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/cancel-uncertain",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/citations",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/citations/reply",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/relevance/reply",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/status",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control submit/status/receipt (Frappe-initiated only)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/raven_chat_service.py",
+      "method": "POST",
+      "route": "/v1/raven/jobs/terminal/reply",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control submit/status/receipt (Frappe-initiated only)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/integrations/streaming/websocket_api.py",
+      "method": "WEBSOCKET",
+      "route": "/v1/raven/stream",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/base.py",
+      "method": "GET",
+      "route": "/v1/health/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "same route, metadata only, private/ops access",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/base.py",
+      "method": "GET",
+      "route": "/v1/health/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "same route, metadata only, private/ops access",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/data.py",
+      "method": "POST",
+      "route": "/v1/data/documents",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/data.py",
+      "method": "GET",
+      "route": "/v1/data/library/tree",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/data.py",
+      "method": "GET",
+      "route": "/v1/data/my-files",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/data.py",
+      "method": "DELETE",
+      "route": "/v1/data/my-files/{file_id}",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/process.py",
+      "method": "GET",
+      "route": "/v1/processes/{job_id}",
+      "owner": "WP3",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "GET",
+      "route": "/v1/admin/academic-resources",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "POST",
+      "route": "/v1/admin/academic-resources",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "POST",
+      "route": "/v1/admin/academic-resources/chapters",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "DELETE",
+      "route": "/v1/admin/academic-resources/nodes/{node_id}",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "PATCH",
+      "route": "/v1/admin/academic-resources/nodes/{node_id}",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "GET",
+      "route": "/v1/admin/academic-resources/tree",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "POST",
+      "route": "/v1/admin/academic-resources/web",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "DELETE",
+      "route": "/v1/admin/academic-resources/{resource_id}",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "PATCH",
+      "route": "/v1/admin/academic-resources/{resource_id}/publication",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "POST",
+      "route": "/v1/admin/academic-resources/{resource_id}/reindex",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "GET",
+      "route": "/v1/admin/academic-resources/{resource_id}/versions",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/routes/project.py",
+      "method": "GET",
+      "route": "/v1/admin/academic-resources/{resource_id}/versions/{version_id}/preview",
+      "owner": "WP3",
+      "status": "replaced-by",
+      "replacement": "POST /v2/bridge/control catalog/tombstone/upload-complete + PUT /v2/bridge/files/{upload_id}/parts/{part_no}",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP3 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "scr/stores/access/identity_retirement.py",
+      "method": "POST",
+      "route": "/v1/admin/identity-retirements",
+      "owner": "WP4",
+      "status": "removed",
+      "replacement": "none (A0 disabled)",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP4 must assert removed paths return 404/410 (or cannot import deleted RPC), kept paths enforce the new gate"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/hooks.py",
+      "method": "RPC-ALIAS",
+      "route": "raven.api.raven_channel.create_direct_message_channel",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/hooks.py",
+      "method": "RPC-ALIAS",
+      "route": "raven.api.raven_channel.get_all_channels",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/hooks.py",
+      "method": "RPC-ALIAS",
+      "route": "raven.api.raven_channel.get_channels",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/hooks.py",
+      "method": "RPC-ALIAS",
+      "route": "raven.api.raven_message.send_message_with_attachments",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/hooks.py",
+      "method": "RPC-ALIAS",
+      "route": "raven.api.raven_users.get_list",
+      "owner": "WP2",
+      "status": "removed",
+      "replacement": "remove bridge override after native isolation/double-dispatch/data migration proven; core Raven route remains native",
+      "replacement_test": "test/contracts/assistant_v2/test_inventory.py; WP2 must assert 404/410 or absent bridge override; retain native cross-owner/DM security tests"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/vault.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.vault.view_answer",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only native current authorization; no S2S",
+      "replacement_test": "bridge/tests/test_v2_runtime.py; removed paths 404/410, kept session methods enforce native gates"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.linkage_status",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only native current authorization; no S2S",
+      "replacement_test": "test/end_to_end/test_a0_linkage.py; operator-only GET/POST no-store evidence; removed paths 404/410"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/library_actions.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.library_actions.save_library_selection",
+      "owner": "WP2",
+      "status": "kept",
+      "replacement": "session-only fresh native selection",
+      "replacement_test": "bridge/tests/test_v2_runtime.py; removed paths 404/410"
+    },
+    {
+      "source": "scr/gpu_modal/query_path_inference/generation_http.py",
+      "method": "POST",
+      "route": "/v1/chat/completions",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "university Modal generation-only internal authenticated route",
+      "replacement_test": "test/scr/gpu_modal/query_path_inference/test_generation_http.py; removed retrieval 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/chat/live",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v1/health/chat/ready",
+      "owner": "WP3",
+      "status": "kept",
+      "replacement": "private health metadata only; live schema/replay readiness",
+      "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.acceptance_chain",
+      "owner": "WP2",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "System Manager read-only evidence",
+      "replacement_test": "bridge/tests/test_evidence_hooks.py; legacy paths remain 404/410 or absent"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.acceptance_revocation_state",
+      "owner": "WP2",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "System Manager read-only evidence",
+      "replacement_test": "bridge/tests/test_evidence_hooks.py; legacy paths remain 404/410 or absent"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/capabilities",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/negative",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/jobs/{job_id}",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/library/{resource_id}",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    }
+  ]
+}

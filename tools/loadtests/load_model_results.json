@@ -1,0 +1,2737 @@
+{
+  "assumptions": {
+    "ai_external_capacity_shared_across_models": 6,
+    "arrival_horizon_seconds": 120.0,
+    "arrival_process": "deterministic periodic arrivals beginning at virtual time zero",
+    "completed_only_bias": "Latency percentiles exclude rejected and unfinished jobs and can understate overload harm.",
+    "drain_seconds": 120.0,
+    "erp_rate_per_second": 1.0,
+    "erp_service_seconds": 0.05,
+    "no_network_or_real_services": true,
+    "queue_limits": {
+      "isolated_or_async_ai": 384,
+      "isolated_or_async_erp": 128,
+      "shared_total": 512
+    },
+    "scheduling": "eligible-FCFS; jobs blocked only by AI external cap do not prevent eligible ERP work",
+    "tie_break": "completion, then ERP arrival, then AI arrival at the same timestamp",
+    "virtual_time_only": true
+  },
+  "models": [
+    {
+      "description": "One work-conserving shared queue/pool of eight workers. AI is also limited to six concurrent external calls, matching the other models.",
+      "name": "shared_8_workers"
+    },
+    {
+      "description": "Six AI workers and two ERP workers, with separate bounded queues. AI external concurrency is six.",
+      "name": "isolated_6_ai_2_erp"
+    },
+    {
+      "description": "A zero-cost asynchronous dispatcher with the same six AI workers, two ERP workers, queue limits, and six-call external cap as isolated. It is included to show that async dispatch alone adds no model capacity.",
+      "name": "async_orchestrator_6_ai_2_erp"
+    }
+  ],
+  "results": [
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 24,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 24,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 24,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 58,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 2
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 58,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 2
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 58,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 5.0,
+            "p50": 5.0,
+            "p95": 5.0,
+            "p99": 5.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 2
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 656,
+          "arrivals": 700,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 91.679657,
+            "p50": 91.342857,
+            "p95": 174.742857,
+            "p99": 182.685714
+          },
+          "rejected": 44,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 96.679657,
+            "p50": 96.342857,
+            "p95": 179.742857,
+            "p99": 187.685714
+          },
+          "unfinished_after_drain": 373,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 112,
+          "arrivals": 120,
+          "completed_by_drain": 112,
+          "completed_by_horizon": 112,
+          "completed_throughput_per_second_by_drain": 0.466667,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 112,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 8,
+          "response_seconds_completed_only": {
+            "count": 112,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 700,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 91.679657,
+            "p50": 91.342857,
+            "p95": 174.742857,
+            "p99": 182.685714
+          },
+          "rejected": 172,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 96.679657,
+            "p50": 96.342857,
+            "p95": 179.742857,
+            "p99": 187.685714
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 700,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 91.679657,
+            "p50": 91.342857,
+            "p95": 174.742857,
+            "p99": 182.685714
+          },
+          "rejected": 172,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 96.679657,
+            "p50": 96.342857,
+            "p95": 179.742857,
+            "p99": 187.685714
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 656,
+          "arrivals": 1400,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 103.551843,
+            "p50": 103.171429,
+            "p95": 197.371429,
+            "p99": 206.342857
+          },
+          "rejected": 744,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 108.551843,
+            "p50": 108.171429,
+            "p95": 202.371429,
+            "p99": 211.342857
+          },
+          "unfinished_after_drain": 373,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 49,
+          "arrivals": 120,
+          "completed_by_drain": 49,
+          "completed_by_horizon": 49,
+          "completed_throughput_per_second_by_drain": 0.204167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 49,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 71,
+          "response_seconds_completed_only": {
+            "count": 49,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 1400,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 103.551843,
+            "p50": 103.171429,
+            "p95": 197.371429,
+            "p99": 206.342857
+          },
+          "rejected": 872,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 108.551843,
+            "p50": 108.171429,
+            "p95": 202.371429,
+            "p99": 211.342857
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 1400,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 103.551843,
+            "p50": 103.171429,
+            "p95": 197.371429,
+            "p99": 206.342857
+          },
+          "rejected": 872,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 108.551843,
+            "p50": 108.171429,
+            "p95": 202.371429,
+            "p99": 211.342857
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 656,
+          "arrivals": 7000,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 113.049591,
+            "p50": 112.634286,
+            "p95": 215.474286,
+            "p99": 225.268571
+          },
+          "rejected": 6344,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 118.049591,
+            "p50": 117.634286,
+            "p95": 220.474286,
+            "p99": 230.268571
+          },
+          "unfinished_after_drain": 373,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 9,
+          "arrivals": 120,
+          "completed_by_drain": 9,
+          "completed_by_horizon": 9,
+          "completed_throughput_per_second_by_drain": 0.0375,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 111,
+          "response_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 7000,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 113.049591,
+            "p50": 112.634286,
+            "p95": 215.474286,
+            "p99": 225.268571
+          },
+          "rejected": 6472,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 118.049591,
+            "p50": 117.634286,
+            "p95": 220.474286,
+            "p99": 230.268571
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 5.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 528,
+          "arrivals": 7000,
+          "completed_by_drain": 283,
+          "completed_by_horizon": 139,
+          "completed_throughput_per_second_by_drain": 1.179167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 283,
+            "mean": 113.049591,
+            "p50": 112.634286,
+            "p95": 215.474286,
+            "p99": 225.268571
+          },
+          "rejected": 6472,
+          "response_seconds_completed_only": {
+            "count": 283,
+            "mean": 118.049591,
+            "p50": 117.634286,
+            "p95": 220.474286,
+            "p99": 230.268571
+          },
+          "unfinished_after_drain": 245,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 21,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 20.0,
+            "p50": 20.0,
+            "p95": 20.0,
+            "p99": 20.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 3
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 2,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 21,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 20.0,
+            "p50": 20.0,
+            "p95": 20.0,
+            "p99": 20.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 3
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 24,
+          "completed_by_horizon": 21,
+          "completed_throughput_per_second_by_drain": 0.1,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 24,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 24,
+            "mean": 20.0,
+            "p50": 20.0,
+            "p95": 20.0,
+            "p99": 20.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 3
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 25,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 36.0,
+            "p50": 32.0,
+            "p95": 72.0,
+            "p99": 72.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 56.0,
+            "p50": 52.0,
+            "p95": 92.0,
+            "p99": 92.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 29
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 25,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 24,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 36.0,
+            "p50": 32.0,
+            "p95": 72.0,
+            "p99": 72.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 56.0,
+            "p50": 52.0,
+            "p95": 92.0,
+            "p99": 92.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 29
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 60,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.25,
+          "max_queued": 24,
+          "queue_wait_seconds_completed_only": {
+            "count": 60,
+            "mean": 36.0,
+            "p50": 32.0,
+            "p95": 72.0,
+            "p99": 72.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 60,
+            "mean": 56.0,
+            "p50": 52.0,
+            "p95": 92.0,
+            "p99": 92.0
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 29
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 548,
+          "arrivals": 700,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 96.556077,
+            "p50": 94.857143,
+            "p95": 189.714286,
+            "p99": 208.685714
+          },
+          "rejected": 152,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 116.556077,
+            "p50": 114.857143,
+            "p95": 209.714286,
+            "p99": 228.685714
+          },
+          "unfinished_after_drain": 481,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 93,
+          "arrivals": 120,
+          "completed_by_drain": 93,
+          "completed_by_horizon": 93,
+          "completed_throughput_per_second_by_drain": 0.3875,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 93,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 27,
+          "response_seconds_completed_only": {
+            "count": 93,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 700,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 96.556077,
+            "p50": 94.857143,
+            "p95": 189.714286,
+            "p99": 208.685714
+          },
+          "rejected": 280,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 116.556077,
+            "p50": 114.857143,
+            "p95": 209.714286,
+            "p99": 228.685714
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 700,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 96.556077,
+            "p50": 94.857143,
+            "p95": 189.714286,
+            "p99": 208.685714
+          },
+          "rejected": 280,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 116.556077,
+            "p50": 114.857143,
+            "p95": 209.714286,
+            "p99": 228.685714
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 548,
+          "arrivals": 1400,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 99.173561,
+            "p50": 97.428571,
+            "p95": 194.857143,
+            "p99": 214.342857
+          },
+          "rejected": 852,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 119.173561,
+            "p50": 117.428571,
+            "p95": 214.857143,
+            "p99": 234.342857
+          },
+          "unfinished_after_drain": 481,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 46,
+          "arrivals": 120,
+          "completed_by_drain": 46,
+          "completed_by_horizon": 46,
+          "completed_throughput_per_second_by_drain": 0.191667,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 46,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 74,
+          "response_seconds_completed_only": {
+            "count": 46,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 1400,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 99.173561,
+            "p50": 97.428571,
+            "p95": 194.857143,
+            "p99": 214.342857
+          },
+          "rejected": 980,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 119.173561,
+            "p50": 117.428571,
+            "p95": 214.857143,
+            "p99": 234.342857
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 1400,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 99.173561,
+            "p50": 97.428571,
+            "p95": 194.857143,
+            "p99": 214.342857
+          },
+          "rejected": 980,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 119.173561,
+            "p50": 117.428571,
+            "p95": 214.857143,
+            "p99": 234.342857
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 548,
+          "arrivals": 7000,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 101.267548,
+            "p50": 99.485714,
+            "p95": 198.971429,
+            "p99": 218.868571
+          },
+          "rejected": 6452,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 121.267548,
+            "p50": 119.485714,
+            "p95": 218.971429,
+            "p99": 238.868571
+          },
+          "unfinished_after_drain": 481,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 9,
+          "arrivals": 120,
+          "completed_by_drain": 9,
+          "completed_by_horizon": 9,
+          "completed_throughput_per_second_by_drain": 0.0375,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 111,
+          "response_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 7000,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 101.267548,
+            "p50": 99.485714,
+            "p95": 198.971429,
+            "p99": 218.868571
+          },
+          "rejected": 6580,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 121.267548,
+            "p50": 119.485714,
+            "p95": 218.971429,
+            "p99": 238.868571
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 20.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 420,
+          "arrivals": 7000,
+          "completed_by_drain": 67,
+          "completed_by_horizon": 31,
+          "completed_throughput_per_second_by_drain": 0.279167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 67,
+            "mean": 101.267548,
+            "p50": 99.485714,
+            "p95": 198.971429,
+            "p99": 218.868571
+          },
+          "rejected": 6580,
+          "response_seconds_completed_only": {
+            "count": 67,
+            "mean": 121.267548,
+            "p50": 119.485714,
+            "p95": 218.971429,
+            "p99": 238.868571
+          },
+          "unfinished_after_drain": 353,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 13,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 33.157895,
+            "p50": 30.0,
+            "p95": 90.0,
+            "p99": 90.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 93.157895,
+            "p50": 90.0,
+            "p95": 150.0,
+            "p99": 150.0
+          },
+          "unfinished_after_drain": 5,
+          "unfinished_at_horizon": 17
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 13,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 12,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 33.157895,
+            "p50": 30.0,
+            "p95": 90.0,
+            "p99": 90.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 93.157895,
+            "p50": 90.0,
+            "p95": 150.0,
+            "p99": 150.0
+          },
+          "unfinished_after_drain": 5,
+          "unfinished_at_horizon": 17
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.2,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 24,
+          "arrivals": 24,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 12,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 33.157895,
+            "p50": 30.0,
+            "p95": 90.0,
+            "p99": 90.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 93.157895,
+            "p50": 90.0,
+            "p95": 150.0,
+            "p99": 150.0
+          },
+          "unfinished_after_drain": 5,
+          "unfinished_at_horizon": 17
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 49,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 53.052632,
+            "p50": 48.0,
+            "p95": 144.0,
+            "p99": 144.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 113.052632,
+            "p50": 108.0,
+            "p95": 204.0,
+            "p99": 204.0
+          },
+          "unfinished_after_drain": 41,
+          "unfinished_at_horizon": 53
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 49,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 48,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 53.052632,
+            "p50": 48.0,
+            "p95": 144.0,
+            "p99": 144.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 113.052632,
+            "p50": 108.0,
+            "p95": 204.0,
+            "p99": 204.0
+          },
+          "unfinished_after_drain": 41,
+          "unfinished_at_horizon": 53
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 0.5,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 60,
+          "arrivals": 60,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 48,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 53.052632,
+            "p50": 48.0,
+            "p95": 144.0,
+            "p99": 144.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 113.052632,
+            "p50": 108.0,
+            "p95": 204.0,
+            "p99": 204.0
+          },
+          "unfinished_after_drain": 41,
+          "unfinished_at_horizon": 53
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 524,
+          "arrivals": 700,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.178947,
+            "p50": 58.971429,
+            "p95": 176.914286,
+            "p99": 176.914286
+          },
+          "rejected": 176,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.178947,
+            "p50": 118.971429,
+            "p95": 236.914286,
+            "p99": 236.914286
+          },
+          "unfinished_after_drain": 505,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 90,
+          "arrivals": 120,
+          "completed_by_drain": 90,
+          "completed_by_horizon": 90,
+          "completed_throughput_per_second_by_drain": 0.375,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 90,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 30,
+          "response_seconds_completed_only": {
+            "count": 90,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 700,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.178947,
+            "p50": 58.971429,
+            "p95": 176.914286,
+            "p99": 176.914286
+          },
+          "rejected": 304,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.178947,
+            "p50": 118.971429,
+            "p95": 236.914286,
+            "p99": 236.914286
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 5.833333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 700,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.178947,
+            "p50": 58.971429,
+            "p95": 176.914286,
+            "p99": 176.914286
+          },
+          "rejected": 304,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.178947,
+            "p50": 118.971429,
+            "p95": 236.914286,
+            "p99": 236.914286
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 524,
+          "arrivals": 1400,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.747368,
+            "p50": 59.485714,
+            "p95": 178.457143,
+            "p99": 178.457143
+          },
+          "rejected": 876,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.747368,
+            "p50": 119.485714,
+            "p95": 238.457143,
+            "p99": 238.457143
+          },
+          "unfinished_after_drain": 505,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 45,
+          "arrivals": 120,
+          "completed_by_drain": 45,
+          "completed_by_horizon": 45,
+          "completed_throughput_per_second_by_drain": 0.1875,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 45,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 75,
+          "response_seconds_completed_only": {
+            "count": 45,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 1400,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.747368,
+            "p50": 59.485714,
+            "p95": 178.457143,
+            "p99": 178.457143
+          },
+          "rejected": 1004,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.747368,
+            "p50": 119.485714,
+            "p95": 238.457143,
+            "p99": 238.457143
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 11.666667,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 1400,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 65.747368,
+            "p50": 59.485714,
+            "p95": 178.457143,
+            "p99": 178.457143
+          },
+          "rejected": 1004,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 125.747368,
+            "p50": 119.485714,
+            "p95": 238.457143,
+            "p99": 238.457143
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 524,
+          "arrivals": 7000,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 66.202105,
+            "p50": 59.897143,
+            "p95": 179.691429,
+            "p99": 179.691429
+          },
+          "rejected": 6476,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 126.202105,
+            "p50": 119.897143,
+            "p95": 239.691429,
+            "p99": 239.691429
+          },
+          "unfinished_after_drain": 505,
+          "unfinished_at_horizon": 517
+        },
+        "ERP": {
+          "admitted": 9,
+          "arrivals": 120,
+          "completed_by_drain": 9,
+          "completed_by_horizon": 9,
+          "completed_throughput_per_second_by_drain": 0.0375,
+          "max_queued": 512,
+          "queue_wait_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 111,
+          "response_seconds_completed_only": {
+            "count": 9,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "shared_8_workers"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 7000,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 66.202105,
+            "p50": 59.897143,
+            "p95": 179.691429,
+            "p99": 179.691429
+          },
+          "rejected": 6604,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 126.202105,
+            "p50": 119.897143,
+            "p95": 239.691429,
+            "p99": 239.691429
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "isolated_6_ai_2_erp"
+    },
+    {
+      "ai_rate_per_second": 58.333333,
+      "ai_service_seconds": 60.0,
+      "arrival_horizon_seconds": 120.0,
+      "drain_deadline_seconds": 240.0,
+      "drain_seconds": 120.0,
+      "metrics": {
+        "AI": {
+          "admitted": 396,
+          "arrivals": 7000,
+          "completed_by_drain": 19,
+          "completed_by_horizon": 7,
+          "completed_throughput_per_second_by_drain": 0.079167,
+          "max_queued": 384,
+          "queue_wait_seconds_completed_only": {
+            "count": 19,
+            "mean": 66.202105,
+            "p50": 59.897143,
+            "p95": 179.691429,
+            "p99": 179.691429
+          },
+          "rejected": 6604,
+          "response_seconds_completed_only": {
+            "count": 19,
+            "mean": 126.202105,
+            "p50": 119.897143,
+            "p95": 239.691429,
+            "p99": 239.691429
+          },
+          "unfinished_after_drain": 377,
+          "unfinished_at_horizon": 389
+        },
+        "ERP": {
+          "admitted": 120,
+          "arrivals": 120,
+          "completed_by_drain": 120,
+          "completed_by_horizon": 120,
+          "completed_throughput_per_second_by_drain": 0.5,
+          "max_queued": 1,
+          "queue_wait_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.0,
+            "p50": 0.0,
+            "p95": 0.0,
+            "p99": 0.0
+          },
+          "rejected": 0,
+          "response_seconds_completed_only": {
+            "count": 120,
+            "mean": 0.05,
+            "p50": 0.05,
+            "p95": 0.05,
+            "p99": 0.05
+          },
+          "unfinished_after_drain": 0,
+          "unfinished_at_horizon": 0
+        }
+      },
+      "model": "async_orchestrator_6_ai_2_erp"
+    }
+  ],
+  "title": "Synthetic discrete-event load model (not a production benchmark)"
+}

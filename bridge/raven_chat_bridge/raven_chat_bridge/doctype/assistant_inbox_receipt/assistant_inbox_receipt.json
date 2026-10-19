@@ -1,0 +1,278 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Inbox Receipt",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "record_kind",
+    "stream_owner",
+    "stream_channel",
+    "event_id",
+    "job_id",
+    "source_revision",
+    "payload_digest",
+    "checkpoint_id",
+    "stage",
+    "dependency_hash",
+    "permit_id",
+    "permit_consumed_at",
+    "result_id",
+    "vault_id",
+    "card_id",
+    "outcome",
+    "refusal_code",
+    "committed_at",
+    "cursor",
+    "poll_nonce",
+    "leadership_owner",
+    "leadership_until",
+    "fence"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 255
+    },
+    {
+      "fieldname": "record_kind",
+      "label": "Record Kind",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "stream_owner",
+      "label": "Stream Owner",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "stream_channel",
+      "label": "Stream Channel",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "event_id",
+      "label": "Event Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "job_id",
+      "label": "Job Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "source_revision",
+      "label": "Source Revision",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "payload_digest",
+      "label": "Payload Digest",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 64
+    },
+    {
+      "fieldname": "checkpoint_id",
+      "label": "Checkpoint Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "stage",
+      "label": "Stage",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "dependency_hash",
+      "label": "Dependency Hash",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "permit_id",
+      "label": "Permit Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "permit_consumed_at",
+      "label": "Permit Consumed At",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "result_id",
+      "label": "Result Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "vault_id",
+      "label": "Vault Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "card_id",
+      "label": "Card Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "outcome",
+      "label": "Outcome",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "refusal_code",
+      "label": "Refusal Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "committed_at",
+      "label": "Committed At",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "cursor",
+      "label": "Cursor",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "poll_nonce",
+      "label": "Poll Nonce",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "leadership_owner",
+      "label": "Leadership Owner",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "leadership_until",
+      "label": "Leadership Until",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    }
+  ]
+}

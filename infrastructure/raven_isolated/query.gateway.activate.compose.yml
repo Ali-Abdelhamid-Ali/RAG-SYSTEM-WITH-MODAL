@@ -1,0 +1,119 @@
+# Explicit query-serving overlay for the synthetic Raven environment.
+#
+# It introduces a second *internal* signed Gateway.  The local backend still
+# owns course/owner authorization, SQL leases, Qdrant filters, revisions, and
+# Raven persistence; this Gateway only relays model-shaped requests to the
+# co-resident service.  The indexing worker deliberately does not inherit this
+# overlay and continues to use the established ingestion Gateway.
+services:
+  raven-isolated-query-gateway:
+    image: raven-isolated-gateway:latest
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    profiles: ["local-query"]
+    # Two stateless replicas behind one service name.  Admission state is per
+    # process, so each replica admits floor(global / replicas) of every budget
+    # below (see scr/gpu_modal/gateway/config.py).  deploy.replicas and
+    # GATEWAY_REPLICAS read the SAME variable so the divisor can never drift
+    # from the real replica count.  Never use `docker compose --scale` on this
+    # service: it changes the count without changing the divisor, and N
+    # replicas would then jointly admit N/2 times the intended GPU load.
+    # Shared Redis replay protection keeps signed-request replay refusal
+    # global across replicas.  SGLang's own bounded queue (max_queue_depth,
+    # 503 + Retry-After) remains the backstop behind both replicas.
+    deploy:
+      replicas: ${RAVEN_ISOLATED_QUERY_GATEWAY_REPLICAS:-2}
+    environment:
+      GATEWAY_REPLICAS: ${RAVEN_ISOLATED_QUERY_GATEWAY_REPLICAS:-2}
+      # Phase 1: all four model URLs below are the same co-resident L4, so the
+      # gateway forms ONE pool "chat+embedding+hybrid+rerank" automatically.
+      # These are GLOBAL numbers for that one GPU.  With 2 replicas each admits
+      # 4 (2 reserved for interactive, batch only below 2), chat <= 3 of them.
+      # Phase 2 (embedding/rerank on their own GPU) is a URL change only; add
+      # GATEWAY_POOL_OVERRIDES=embedding+hybrid+rerank=<capacity>/<reserve>
+      # to size the new pool differently.
+      GATEWAY_POOL_MAX_INFLIGHT: ${RAVEN_ISOLATED_QUERY_GATEWAY_POOL_MAX_INFLIGHT:-8}
+      GATEWAY_POOL_INTERACTIVE_RESERVE: ${RAVEN_ISOLATED_QUERY_GATEWAY_POOL_INTERACTIVE_RESERVE:-4}
+      GATEWAY_MAX_INFLIGHT_CHAT: ${RAVEN_ISOLATED_QUERY_GATEWAY_MAX_INFLIGHT_CHAT:-6}
+      GATEWAY_MAX_INFLIGHT_EMBEDDING: ${RAVEN_ISOLATED_QUERY_GATEWAY_MAX_INFLIGHT_EMBEDDING:-8}
+      GATEWAY_MAX_INFLIGHT_RERANK: ${RAVEN_ISOLATED_QUERY_GATEWAY_MAX_INFLIGHT_RERANK:-8}
+      GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in the private isolated runtime file}
+      GATEWAY_API_KEYS: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in the private isolated runtime file}
+      MODAL_PROXY_TOKEN: ${RAVEN_ISOLATED_QUERY_MODAL_PROXY_TOKEN:?set only in the private query runtime file}
+      MEDMO_SERVER_URL: ${RAVEN_ISOLATED_QUERY_MODEL_URL:?set only in the private query runtime file}
+      # The co-resident service's /health is liveness only. Probe readiness
+      # before a generation POST so this Gateway can prove a 503 was pre-dispatch.
+      GATEWAY_MEDMO_READINESS_PATH: /readyz
+      BGE_SERVER_URL: ${RAVEN_ISOLATED_QUERY_MODEL_URL:?set only in the private query runtime file}
+      RERANKER_SERVER_URL: ${RAVEN_ISOLATED_QUERY_MODEL_URL:?set only in the private query runtime file}
+      HYBRID_BGE_SERVER_URL: ${RAVEN_ISOLATED_QUERY_MODEL_URL:?set only after hybrid parity is proven}
+      # The native request window is 600 seconds.  The Modal service keeps its
+      # own 660-second input limit; this Gateway never grants an extra window.
+      GATEWAY_REQUEST_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_QUERY_GATEWAY_REQUEST_TIMEOUT_SECONDS:-600}
+      GATEWAY_CONNECT_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_CONNECT_TIMEOUT_SECONDS:-10}
+      GATEWAY_SERVICE_AUTH_MODE: signed
+      GATEWAY_ENVIRONMENT: isolated
+      GATEWAY_SERVICE_AUTH_SITE: raven.localhost
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: raven-isolated-query-gateway:8000
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/gateway-inbound.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+    volumes:
+      - raven-isolated-gateway-auth-keys:/run/service-auth:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: "no"
+    networks: [raven-isolated]
+
+  raven-isolated-api:
+    environment: &local-query-backend
+      RAVEN_LIBRARY_LOCAL_QUERY_ENABLED: "true"
+      RAVEN_LIBRARY_QUERY_MODEL_URL: http://raven-isolated-query-gateway:8000
+      RAG_QUERY_RETRIEVAL_TIMEOUT_SECONDS: "60"
+      RAG_QUERY_END_TO_END_TIMEOUT_SECONDS: "600"
+      RAG_QUERY_LLM_TIMEOUT_SECONDS: "600"
+      RAG_QUERY_LEASE_SECONDS: "720"
+      RAG_QUERY_MAX_NEW_TOKENS: "512"
+      # Native synchronous API paths use the same internal signed Gateway as
+      # the durable dispatcher.  Indexing remains outside this overlay.
+      MODEL_GATEWAY_URL: http://raven-isolated-query-gateway:8000
+      # Reranking reserves 20 seconds from the 60-second retrieval envelope.
+      # Keep the one signed BGE request at 30 seconds or less so the remaining
+      # vector window still has ten seconds for local Qdrant reads.
+      RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS: "30"
+      RAG_QUERY_QDRANT_TIMEOUT_SECONDS: "3"
+    depends_on:
+      raven-isolated-query-gateway:
+        condition: service_healthy
+
+  rag-chat-native-dispatcher:
+    environment:
+      <<: *local-query-backend
+      # Final Raven SSE answer generation is also relayed through the internal
+      # signed query Gateway.  The durable dispatcher retains all job and
+      # callback state; no model endpoint sees browser identity or Qdrant.
+      MODEL_GATEWAY_URL: http://raven-isolated-query-gateway:8000
+      RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "600"
+      RAVEN_CHAT_LOCK_LEASE_SECONDS: "720"
+      RAVEN_JOB_GENERATION_LEASE_SECONDS: "720"
+      RAVEN_CHAT_MAX_NEW_TOKENS: "512"
+    depends_on:
+      raven-isolated-query-gateway:
+        condition: service_healthy
+
+volumes:
+  raven-isolated-gateway-auth-keys:
+    external: true
+    name: raven-isolated-api_raven-isolated-gateway-auth-keys
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated

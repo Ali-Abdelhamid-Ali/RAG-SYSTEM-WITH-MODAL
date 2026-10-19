@@ -1,0 +1,35 @@
+name: rag-system-mvp-uni-qdrant
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    container_name: rag-system-mvp-uni-qdrant
+    restart: unless-stopped
+    ports:
+      # Keep the vector database private to this machine. The library runtime
+      # reaches it through RAVEN_LIBRARY_QDRANT_URL=http://localhost:6333
+      # (scr/stores/library/qdrant.py; docs/env-contract.md §5.14). QDRANT_URL
+      # is no longer read by anything (docs/env-contract.md §7).
+      - "127.0.0.1:${QDRANT_HTTP_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - rag-system-mvp-uni-qdrant-data:/qdrant/storage
+    healthcheck:
+      # The image does not include curl or wget. Bash is available, so use its
+      # TCP socket support and require a real 200 response from Qdrant's API.
+      test:
+        - CMD-SHELL
+        - >-
+          bash -c 'exec 3<>/dev/tcp/127.0.0.1/6333;
+          printf "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3;
+          IFS= read -r status <&3;
+          status=$$(printf "%s" "$$status" | tr -d "\\r");
+          test "$$status" = "HTTP/1.1 200 OK"'
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+volumes:
+  rag-system-mvp-uni-qdrant-data:
+    name: rag-system-mvp-uni-qdrant-data

@@ -1,0 +1,1 @@
+../bridge/raven_chat_bridge/v2_rules.py

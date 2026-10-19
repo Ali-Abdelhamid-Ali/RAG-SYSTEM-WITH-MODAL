@@ -1,0 +1,407 @@
+diff --git a/apps/web/src/components/features/message/ChatStream.tsx b/apps/web/src/components/features/message/ChatStream.tsx
+index 51a217c..5546b2e 100644
+--- a/apps/web/src/components/features/message/ChatStream.tsx
++++ b/apps/web/src/components/features/message/ChatStream.tsx
+@@ -27,6 +27,7 @@ import { cn } from "@lib/utils"
+ import _ from "@lib/translate"
+ import { useIsMobile } from "@hooks/use-mobile"
+ import { RavenAssistantStreamBubbles } from "@components/features/rag-chat/RavenAssistantStreamBubbles"
++import { RavenAnswerCompletionNotice } from "@components/features/rag-chat/RavenAnswerCompletionNotice"
+ import { RavenLibraryCitations } from "@components/features/rag-chat/RavenLibraryCitations"
+ import type { DurableAssistantReply } from "@components/features/rag-chat/ravenAssistantStreamState"
+ 
+@@ -353,6 +354,9 @@ export default function ChatStream({ channelID, pinnedMessagesString, initialMes
+                                                     )}
+                                                 >
+                                                     <MessageItem message={block} onInView={onMessageInView} />
++                                                    {libraryCitationEnabled && Boolean(block.is_bot_message) ? (
++                                                        <RavenAnswerCompletionNotice channelID={channelID} replyMessageID={block.name} />
++                                                    ) : null}
+                                                     {libraryCitationEnabled && Boolean(block.is_bot_message) ? (
+                                                         <RavenLibraryCitations channelID={channelID} replyMessageID={block.name} />
+                                                     ) : null}
+diff --git a/apps/web/src/components/features/rag-chat/RagChatThreadPanel.tsx b/apps/web/src/components/features/rag-chat/RagChatThreadPanel.tsx
+index 8436094..bddc498 100644
+--- a/apps/web/src/components/features/rag-chat/RagChatThreadPanel.tsx
++++ b/apps/web/src/components/features/rag-chat/RagChatThreadPanel.tsx
+@@ -5,7 +5,7 @@ import { Input } from "@components/ui/input"
+ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@components/ui/popover"
+ import { errorResponseToast } from "@components/ui/error-banner"
+ import _ from "@lib/translate"
+-import { setNextRavenLibrarySelection } from "./ravenLibrarySelectionState"
++import { nextRavenLibrarySelection, setNextRavenLibrarySelection } from "./ravenLibrarySelectionState"
+ 
+ type AssistantChat = {
+     chat_id: string
+@@ -148,11 +148,13 @@ export const RagChatThreadPanel = ({ channelID }: { channelID: string }) => {
+         setPanel(response.message)
+         setTitle(response.message.chat?.title ?? "")
+         const boundCourse = response.message.library_course_ref ?? null
+-        setLibraryCourse(boundCourse)
+-        setLibraryChapters(new Set())
+-        setLibraryPrivateIDs(new Set())
++        const pending = nextRavenLibrarySelection(channelID)
++        const pendingMatchesBoundCourse = pending && (!boundCourse || pending.courseRef === boundCourse)
++        setLibraryCourse(boundCourse ?? (pendingMatchesBoundCourse ? pending.courseRef : null))
++        setLibraryChapters(new Set(pendingMatchesBoundCourse ? pending.chapterRefs : []))
++        setLibraryPrivateIDs(new Set(pendingMatchesBoundCourse ? pending.privateResourceIDs : []))
+         setLibraryPrivateFiles([])
+-    }, [])
++    }, [channelID])
+ 
+     const refreshPanel = useCallback(() => {
+         loadPanel({ channel_id: channelID })
+@@ -309,6 +311,15 @@ export const RagChatThreadPanel = ({ channelID }: { channelID: string }) => {
+             .finally(() => setCancellingMessageID(null))
+     }
+ 
++    const selectedCourseTitle = libraryTree.find((node) => node.kind === "course" && node.course_ref === libraryCourse)
++    const selectedSourceSummary = libraryCourse
++        ? [
++            selectedCourseTitle?.display_title || selectedCourseTitle?.title || _("Selected course"),
++            libraryChapters.size ? _("{0} chapter(s)", [String(libraryChapters.size)]) : null,
++            libraryPrivateIDs.size ? _("{0} private file(s)", [String(libraryPrivateIDs.size)]) : null,
++        ].filter(Boolean).join(" · ")
++        : _("No sources selected for the next question.")
++
+     return (
+         <Popover open={open} onOpenChange={(nextOpen) => {
+             setOpen(nextOpen)
+@@ -383,6 +394,7 @@ export const RagChatThreadPanel = ({ channelID }: { channelID: string }) => {
+                             )}
+                         </div>
+                     )}
++                    <p className="text-p-sm text-ink-gray-5">{selectedSourceSummary}</p>
+                     <p className="text-p-sm text-ink-gray-5">{_("Your selected sources are checked again when you send the next question.")}</p>
+                 </section>
+ 
+diff --git a/apps/web/src/components/features/rag-chat/RavenAnswerCompletionNotice.tsx b/apps/web/src/components/features/rag-chat/RavenAnswerCompletionNotice.tsx
+new file mode 100644
+index 0000000..70855a0
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/RavenAnswerCompletionNotice.tsx
+@@ -0,0 +1,91 @@
++import { useEffect, useState } from "react"
++import { useFrappePostCall } from "frappe-react-sdk"
++import _ from "@lib/translate"
++import { asSafeTerminalAnswer, receiptRetryDelay, type RavenTerminalAnswer } from "./ravenAnswerCompletionDisplay"
++
++type FrappeResponse<T> = { message: T }
++type CompletionResponse = { state?: "pending" | "available" | "none"; terminal?: unknown }
++
++/**
++ * Displays the one user-actionable completion caveat underneath its matching
++ * durable reply. A receipt race may be retried briefly; this never asks the
++ * model to continue or regenerate an answer.
++ */
++export const RavenAnswerCompletionNotice = ({ channelID, replyMessageID }: { channelID: string; replyMessageID: string }) => {
++    const [terminal, setTerminal] = useState<RavenTerminalAnswer | null>(null)
++    const [attempt, setAttempt] = useState(0)
++    const [requestCycle, setRequestCycle] = useState(0)
++    const [pendingAfterRetries, setPendingAfterRetries] = useState(false)
++    const [metadataUnavailable, setMetadataUnavailable] = useState(false)
++    const { call: loadCompletion } = useFrappePostCall<FrappeResponse<CompletionResponse>>(
++        "raven_chat_bridge.events.answer_completion_for_reply",
++    )
++
++    useEffect(() => {
++        let current = true
++        let retry: ReturnType<typeof setTimeout> | null = null
++        void loadCompletion({ channel_id: channelID, reply_message_id: replyMessageID })
++            .then((response) => {
++                if (!current) return
++                const safe = asSafeTerminalAnswer(response.message?.terminal)
++                if (safe !== null) {
++                    setTerminal(safe)
++                    setPendingAfterRetries(false)
++                    setMetadataUnavailable(false)
++                    return
++                }
++                // `pending` is the narrow bridge/API receipt race. Retrying this
++                // lookup does not initiate a new job or continuation.
++                const delay = receiptRetryDelay(response.message?.state, attempt)
++                if (delay !== null) {
++                    retry = setTimeout(() => setAttempt((value) => value + 1), delay)
++                } else if (response.message?.state === "pending") {
++                    setPendingAfterRetries(true)
++                } else if (response.message?.state === "available") {
++                    // A delivered reply with malformed terminal metadata must
++                    // not silently hide a possible length warning.
++                    setMetadataUnavailable(true)
++                }
++            })
++            .catch(() => {
++                if (current) setMetadataUnavailable(true)
++            })
++        return () => {
++            current = false
++            if (retry) clearTimeout(retry)
++        }
++    }, [attempt, channelID, loadCompletion, replyMessageID, requestCycle])
++
++    useEffect(() => {
++        setTerminal(null)
++        setAttempt(0)
++        setPendingAfterRetries(false)
++        setMetadataUnavailable(false)
++    }, [channelID, replyMessageID])
++
++    if (pendingAfterRetries || metadataUnavailable) {
++        return (
++            <p className="ml-3 mt-1 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" role="status">
++                {pendingAfterRetries ? _("Checking answer completion.") : _("Answer completion details could not be loaded.")} {" "}
++                <button
++                    className="underline"
++                    onClick={() => {
++                        setPendingAfterRetries(false)
++                        setMetadataUnavailable(false)
++                        setAttempt(0)
++                        setRequestCycle((value) => value + 1)
++                    }}
++                    type="button"
++                >
++                    {_("Refresh")}
++                </button>
++            </p>
++        )
++    }
++    if (terminal?.finish_reason !== "length") return null
++    return (
++        <p className="ml-3 mt-1 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" role="status">
++            {_("This response may be incomplete.")}
++        </p>
++    )
++}
+diff --git a/apps/web/src/components/features/rag-chat/RavenAssistantStreamBubbles.tsx b/apps/web/src/components/features/rag-chat/RavenAssistantStreamBubbles.tsx
+index 04d9f08..791e216 100644
+--- a/apps/web/src/components/features/rag-chat/RavenAssistantStreamBubbles.tsx
++++ b/apps/web/src/components/features/rag-chat/RavenAssistantStreamBubbles.tsx
+@@ -111,6 +111,11 @@ export const RavenAssistantStreamBubbles = ({ channelID, durableReplies, isAtLiv
+                                 {preview.text.trim() ? (
+                                     <>
+                                         <p className="whitespace-pre-wrap break-words text-p-sm text-ink-gray-7" aria-live="off">{preview.text}</p>
++                                        {preview.finishReason === "length" && (
++                                            <p className="mt-1 text-p-sm text-ink-gray-5" role="status">
++                                                {_("This response may be incomplete.")}
++                                            </p>
++                                        )}
+                                         {(preview.state === "failed" || preview.state === "uncertain") && (
+                                             <p className="mt-1 text-p-sm text-ink-gray-5" role="status">{previewStatus(preview.state)}</p>
+                                         )}
+diff --git a/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.test.ts b/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.test.ts
+new file mode 100644
+index 0000000..8f28403
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vitest"
++import { asSafeTerminalAnswer, receiptRetryDelay } from "./ravenAnswerCompletionDisplay"
++
++describe("Raven terminal answer presentation", () => {
++    it("keeps the bounded length caveat and rejects injected metadata", () => {
++        expect(asSafeTerminalAnswer({ outcome: "model", finish_reason: "length", fallback_status: "none" }))
++            .toEqual({ outcome: "model", finish_reason: "length", fallback_status: "none" })
++        expect(asSafeTerminalAnswer({ outcome: "model", finish_reason: "length", fallback_status: "none", prompt: "secret" })).toBeNull()
++        expect(asSafeTerminalAnswer({ outcome: "model", finish_reason: "continue", fallback_status: "none" })).toBeNull()
++    })
++
++    it("accepts the model-free no-context terminal shape without inventing a finish reason", () => {
++        expect(asSafeTerminalAnswer({ outcome: "no_context", finish_reason: null, fallback_status: "no_context" }))
++            .toEqual({ outcome: "no_context", finish_reason: null, fallback_status: "no_context" })
++    })
++
++    it("leaves a refreshable pending state after the short receipt retry window", () => {
++        expect([0, 1, 2].map((attempt) => receiptRetryDelay("pending", attempt))).toEqual([250, 500, 1_000])
++        // A receipt that lands after the automatic 1.75-second window is not
++        // cached as absent: the component exposes its manual refresh path.
++        expect(receiptRetryDelay("pending", 3)).toBeNull()
++        expect(receiptRetryDelay("available", 0)).toBeNull()
++    })
++})
+diff --git a/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.ts b/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.ts
+new file mode 100644
+index 0000000..61c039c
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/ravenAnswerCompletionDisplay.ts
+@@ -0,0 +1,38 @@
++export type RavenTerminalAnswer = {
++    outcome: "model" | "no_context"
++    finish_reason: "stop" | "length" | "content_filter" | "unknown" | null
++    fallback_status: "none" | "reranker_fallback" | "rewrite_fallback" | "no_context"
++}
++
++const terminalKeys = new Set(["outcome", "finish_reason", "fallback_status"])
++
++const receiptRetryDelays = [250, 500, 1_000] as const
++
++/**
++ * Bound only the durable receipt race. A null result deliberately leaves a
++ * manual refresh affordance; it never represents a model retry.
++ */
++export const receiptRetryDelay = (state: unknown, attempt: number): number | null => {
++    if (state !== "pending" || !Number.isInteger(attempt) || attempt < 0) return null
++    return receiptRetryDelays[attempt] ?? null
++}
++
++/**
++ * UI boundary for reply-scoped, bridge-authorized terminal metadata. It does
++ * not accept provider content, source data, URLs, or arbitrary status fields.
++ */
++export const asSafeTerminalAnswer = (value: unknown): RavenTerminalAnswer | null => {
++    if (!value || typeof value !== "object" || Array.isArray(value)) return null
++    const candidate = value as Record<string, unknown>
++    if (Object.keys(candidate).length !== terminalKeys.size || Object.keys(candidate).some((key) => !terminalKeys.has(key))) return null
++    const { outcome, finish_reason: finishReason, fallback_status: fallbackStatus } = candidate
++    if (outcome === "no_context" && finishReason === null && fallbackStatus === "no_context") {
++        return { outcome, finish_reason: finishReason, fallback_status: fallbackStatus }
++    }
++    if (outcome === "model"
++        && (finishReason === "stop" || finishReason === "length" || finishReason === "content_filter" || finishReason === "unknown")
++        && (fallbackStatus === "none" || fallbackStatus === "reranker_fallback" || fallbackStatus === "rewrite_fallback")) {
++        return { outcome, finish_reason: finishReason, fallback_status: fallbackStatus }
++    }
++    return null
++}
+diff --git a/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.test.ts b/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.test.ts
+index 297eb6c..739ed48 100644
+--- a/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.test.ts
++++ b/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.test.ts
+@@ -72,6 +72,17 @@ describe("reduceAssistantStream", () => {
+         expect(state.previews).toEqual({})
+     })
+ 
++    it("retains only the bounded length signal on the completed preview", () => {
++        let state = reduceAssistantStream(emptyStreamPreviewState(), streamEvent("snapshot", 1, { state: "generating" }))
++        state = reduceAssistantStream(state, streamEvent("generation_finished", 2, {
++            text: "bounded answer",
++            answerOutcome: "model",
++            finishReason: "length",
++            fallbackStatus: "none",
++        }))
++        expect(state.previews["question-1"]).toMatchObject({ text: "bounded answer", finishReason: "length" })
++    })
++
+     it("accepts a revised source's new reply after the prior reply committed and rejects stale prior events", () => {
+         let state = reduceAssistantStream(emptyStreamPreviewState(), streamEvent("snapshot", 1, { state: "generating" }))
+         state = reduceAssistantStream(state, streamEvent("delta", 2, { text: "old revision" }))
+diff --git a/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.ts b/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.ts
+index 093f5d7..99c437b 100644
+--- a/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.ts
++++ b/apps/web/src/components/features/rag-chat/ravenAssistantStreamState.ts
+@@ -10,6 +10,7 @@ export type AssistantPreview = {
+     seq: number
+     state: AssistantPreviewState
+     text: string
++    finishReason?: "stop" | "length" | "content_filter" | "unknown"
+ }
+ 
+ export type AssistantStreamPreviewState = {
+@@ -79,6 +80,7 @@ const createPreview = (event: LocalAssistantStreamEvent) => {
+         seq: event.seq,
+         state: snapshotState(event.state),
+         text: event.type === "snapshot" && event.text ? event.text : "",
++        finishReason: event.finishReason,
+     } satisfies AssistantPreview
+ }
+ 
+@@ -144,7 +146,13 @@ const applyStreamEvent = (state: AssistantStreamPreviewState, event: LocalAssist
+         return replacePreview(state, { ...current, seq: event.seq, state: "generating", text: `${current.text}${event.text ?? ""}` })
+     }
+     if (event.type === "generation_finished") {
+-        return replacePreview(state, { ...current, seq: event.seq, state: "generating", text: event.text || current.text })
++        return replacePreview(state, {
++            ...current,
++            seq: event.seq,
++            state: "generating",
++            text: event.text || current.text,
++            finishReason: event.finishReason,
++        })
+     }
+     return state
+ }
+diff --git a/apps/web/src/stores/messages/messageEvents.ts b/apps/web/src/stores/messages/messageEvents.ts
+index ff2077c..853e6fb 100644
+--- a/apps/web/src/stores/messages/messageEvents.ts
++++ b/apps/web/src/stores/messages/messageEvents.ts
+@@ -22,6 +22,9 @@ export type LocalAssistantStreamEvent = {
+     replyMessageID?: string
+     text?: string
+     state?: string
++    answerOutcome?: "model" | "no_context"
++    finishReason?: "stop" | "length" | "content_filter" | "unknown"
++    fallbackStatus?: "none" | "reranker_fallback" | "rewrite_fallback" | "no_context"
+ }
+ 
+ export type LocalMessageEvent =
+diff --git a/apps/web/src/stores/messages/useMessagesRealtime.test.ts b/apps/web/src/stores/messages/useMessagesRealtime.test.ts
+index 787b2a8..b631f7e 100644
+--- a/apps/web/src/stores/messages/useMessagesRealtime.test.ts
++++ b/apps/web/src/stores/messages/useMessagesRealtime.test.ts
+@@ -80,4 +80,22 @@ describe("useMessagesRealtime", () => {
+         expect(realtime.mutate).toHaveBeenCalledExactlyOnceWith("message_batch:thread-root")
+         expect(realtime.messageEdited).not.toHaveBeenCalled()
+     })
++
++    it("forwards only a complete terminal length reason from the trusted relay", () => {
++        useMessagesRealtime()
++        const event = {
++            channel_id: "thread-a", question_message_id: "question-a", reply_message_id: "reply-a",
++            question_digest: "a".repeat(64), source_revision: 1, epoch: "epoch-a", seq: 2,
++            type: "generation_finished", text: "bounded", state: "answered",
++            answer_outcome: "model", finish_reason: "length", fallback_status: "none",
++        }
++        realtime.listeners.get("raven_assistant_stream")?.(event)
++        expect(realtime.broadcast).toHaveBeenCalledWith(expect.objectContaining({
++            kind: "assistant-stream", finishReason: "length", fallbackStatus: "none",
++        }))
++
++        realtime.broadcast.mockReset()
++        realtime.listeners.get("raven_assistant_stream")?.({ ...event, finish_reason: "continue" })
++        expect(realtime.broadcast).not.toHaveBeenCalled()
++    })
+ })
+diff --git a/apps/web/src/stores/messages/useMessagesRealtime.ts b/apps/web/src/stores/messages/useMessagesRealtime.ts
+index db96749..e5fd556 100644
+--- a/apps/web/src/stores/messages/useMessagesRealtime.ts
++++ b/apps/web/src/stores/messages/useMessagesRealtime.ts
+@@ -20,6 +20,23 @@ type AssistantStreamEvent = {
+     reply_message_id?: string
+     text?: string
+     state?: string
++    answer_outcome?: "model" | "no_context"
++    finish_reason?: "stop" | "length" | "content_filter" | "unknown"
++    fallback_status?: "none" | "reranker_fallback" | "rewrite_fallback" | "no_context"
++}
++
++const terminalAnswerMetadata = (event: AssistantStreamEvent) => {
++    const { answer_outcome: outcome, finish_reason: finishReason, fallback_status: fallbackStatus } = event
++    if (outcome === undefined && finishReason === undefined && fallbackStatus === undefined) return {}
++    if (event.type !== "generation_finished" && event.type !== "snapshot") return null
++    if (outcome === "no_context" && finishReason === undefined && fallbackStatus === "no_context") {
++        return { answerOutcome: outcome, fallbackStatus }
++    }
++    if (outcome === "model" && ["stop", "length", "content_filter", "unknown"].includes(finishReason ?? "")
++        && ["none", "reranker_fallback", "rewrite_fallback"].includes(fallbackStatus ?? "")) {
++        return { answerOutcome: outcome, finishReason, fallbackStatus }
++    }
++    return null
+ }
+ 
+ /**
+@@ -40,6 +57,8 @@ export const useMessagesRealtime = () => {
+         const sourceRevision = event?.source_revision
+         if (!event?.channel_id || !event.question_message_id || !Number.isInteger(event.seq)
+             || typeof sourceRevision !== "number" || !Number.isInteger(sourceRevision) || sourceRevision < 0) return
++        const terminal = terminalAnswerMetadata(event)
++        if (terminal === null) return
+         broadcastMessageEvent({
+             kind: "assistant-stream",
+             channelID: event.channel_id,
+@@ -52,6 +71,7 @@ export const useMessagesRealtime = () => {
+             replyMessageID: event.reply_message_id,
+             text: event.text,
+             state: event.state,
++            ...terminal,
+         })
+     })
+     useFrappeEventListener("message_created", (event: CreatedEvent) => {

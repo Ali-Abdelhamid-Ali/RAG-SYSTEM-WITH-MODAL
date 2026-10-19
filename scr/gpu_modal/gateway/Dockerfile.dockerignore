@@ -1,0 +1,10 @@
+# Root-context build: keep every source named by COPY; exclude local artifacts.
+.git
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*
+**/.venv
+**/.venv312
+.cache
+output

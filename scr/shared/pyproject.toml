@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "raven-service-auth"
+version = "0.2.1"
+description = "Shared RFC 9421 service-authentication protocol for Raven"
+# Floor only, with no `<3.13` upper bound on purpose. This distribution is
+# pip-installed into the Frappe bench virtualenv by
+# `infrastructure/raven_isolated/bootstrap.sh`, and that env is created by
+# `bench init` from whatever `python3` the digest-pinned `frappe/bench` image
+# puts on PATH (currently 3.14.7 via pyenv) -- an interpreter this repository
+# does not control. A hard upper bound there makes `pip install` fail outright
+# and breaks bootstrap. The 3.12 floor is still enforced for CI and every app
+# image; the hard `>=3.12,<3.13` bound lives in `scr/pyproject.toml`, which
+# nothing installs.
+requires-python = ">=3.12"
+dependencies = [
+  "http-message-signatures==2.0.1",
+  "requests>=2.31,<3.0",
+  # Same bench virtualenv: Frappe 16.34 pins redis~=7.1.0, and a `<7` bound
+  # here downgraded it to 6.4 (M13 T3, section 4.5). The replay store's calls
+  # (`from_url`, `set(nx, ex)`, `ping`, `config_get`, `info`, `aclose`) were
+  # checked against redis-py 7.1.0 and a live Redis 7 (M13 B3).
+  "redis>=5,<8",
+]
+
+[tool.setuptools]
+package-dir = { raven_service_auth = "." }
+packages = ["raven_service_auth"]

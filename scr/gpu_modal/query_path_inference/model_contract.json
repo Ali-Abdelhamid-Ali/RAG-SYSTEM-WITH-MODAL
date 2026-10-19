@@ -1,0 +1,14 @@
+{
+  "embedding": {
+    "repository": "BAAI/bge-m3",
+    "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+    "dimensions": 1024,
+    "max_length": 8192,
+    "l2_normalized": true
+  },
+  "reranker": {
+    "repository": "BAAI/bge-reranker-v2-m3",
+    "revision": "953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e"
+  },
+  "format_version": 1
+}

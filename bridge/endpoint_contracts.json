@@ -1,0 +1,98 @@
+{
+  "profile": "assistant-v2/a0",
+  "endpoint_count": 7,
+  "endpoints": [
+    {
+      "endpoint": "raven_chat_bridge.commissioning.linkage_status",
+      "source": "raven_chat_bridge/commissioning.py",
+      "input_signature": "bot_name=None",
+      "http_methods": [
+        "GET",
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated operator; Administrator or current System Manager; read-only GET/POST (POST retains native CSRF); no arbitrary bot selection",
+      "output_contract": "No-store runtime metadata: installed Raven version, complete managed bot inventory, resolved hooks, guard presence, A0 flags and queues; no secrets/text",
+      "pilot": "Operator attestation only; never provisions or enables generation"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.library_tree",
+      "source": "raven_chat_bridge/library_actions.py",
+      "input_signature": "channel_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native session + POST CSRF; current student/channel membership; native enrollment/lesson gates; native current-user metadata only",
+      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
+      "pilot": "Explicit A0 allowlists; empty denies"
+    },
+    {
+      "endpoint": "raven_chat_bridge.library_actions.save_library_selection",
+      "source": "raven_chat_bridge/library_actions.py",
+      "input_signature": "channel_id, course_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native session + POST CSRF; current student/channel membership; native lesson tuple gate and exclusive policy mutation lock; approved course only",
+      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
+      "pilot": "Explicit A0 allowlists; empty denies"
+    },
+    {
+      "endpoint": "raven_chat_bridge.lms_entry.open_assistant",
+      "source": "raven_chat_bridge/lms_entry.py",
+      "input_signature": "",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native session + POST CSRF; current eligible Website student and explicit pilot principal; A0/master enabled; one configured non-AI bot",
+      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
+      "pilot": "Explicit A0 allowlists; empty denies"
+    },
+    {
+      "endpoint": "raven_chat_bridge.vault.view_answer",
+      "source": "raven_chat_bridge/vault.py",
+      "input_signature": "vault_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native session + POST CSRF; independent view flag, exact owner/channel/source revision, fresh locked native lesson/dependency/tombstone/expiry/pin gates; AES-GCM; actual no-store response",
+      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
+      "pilot": "Explicit A0 allowlists; empty denies"
+    },
+    {
+      "endpoint": "raven_chat_bridge.commissioning.acceptance_chain",
+      "source": "raven_chat_bridge/commissioning.py",
+      "input_signature": "source_id, source_revision",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Current System Manager only; read-only native metadata projection",
+      "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
+      "pilot": "Read-only; no network, provisioning, permits or mutations"
+    },
+    {
+      "endpoint": "raven_chat_bridge.commissioning.acceptance_revocation_state",
+      "source": "raven_chat_bridge/commissioning.py",
+      "input_signature": "source_id, source_revision",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Current System Manager only; read-only native metadata projection",
+      "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
+      "pilot": "Read-only; no network, provisioning, permits or mutations"
+    }
+  ]
+}

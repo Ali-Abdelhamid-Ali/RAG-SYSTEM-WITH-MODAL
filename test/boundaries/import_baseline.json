@@ -1,0 +1,285 @@
+{
+  "contracts": {
+    "business_slice_cycle": {
+      "count": 0,
+      "module_pairs": {}
+    },
+    "deep_relative_import": {
+      "count": 13,
+      "module_pairs": {
+        "conversation -> conversation": [
+          "scr/DB/crud/memory.py:17 imports scr.DB.models.user_memory_fact"
+        ],
+        "conversation -> library": [
+          "scr/DB/crud/memory.py:29 imports scr.DB.schemas.native_library"
+        ],
+        "conversation -> platform": [
+          "scr/DB/crud/memory.py:16 imports scr.DB.models.base",
+          "scr/DB/crud/memory.py:18 imports scr.DB.validation",
+          "scr/DB/models/chat.py:13 imports scr.DB.external_user",
+          "scr/DB/models/message_feedback.py:11 imports scr.DB.external_user",
+          "scr/DB/models/user_memory_fact.py:12 imports scr.DB.external_user"
+        ],
+        "conversation -> raven": [
+          "scr/DB/crud/memory.py:30 imports scr.DB.schemas.raven_provenance"
+        ],
+        "legacy_rag -> legacy_rag": [
+          "scr/stores/embeddings/providers/ModalBGEEmbeddingProvider.py:31 imports scr.stores.embeddings.EmbeddingInterface",
+          "scr/stores/rerankers/providers/modal_bge_reranker.py:16 imports scr.stores.rerankers.reranker_interface"
+        ],
+        "raven -> platform": [
+          "scr/DB/schemas/raven_provenance.py:16 imports scr.DB.models.base"
+        ],
+        "raven -> raven": [
+          "scr/DB/crud/raven_provenance.py:8 imports scr.DB.schemas.raven_provenance"
+        ],
+        "retrieval -> platform": [
+          "scr/DB/models/retrieval_result.py:11 imports scr.DB.external_user"
+        ]
+      }
+    },
+    "gpu_service_boundary": {
+      "count": 8,
+      "module_pairs": {
+        "answering -> gpu_service": [
+          "scr/runner/gateway_app.py:9 imports scr.gpu_modal.gateway.app"
+        ],
+        "gpu_service -> answering": [
+          "scr/gpu_modal/gateway/app.py:1144 imports scr.stores.library.evaluation_budget [in function body]",
+          "scr/gpu_modal/gateway/app.py:557 imports scr.stores.library.evaluation_budget [in function body]"
+        ],
+        "library -> gpu_service": [
+          "scr/stores/library/hybrid_qdrant.py:17 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance",
+          "scr/stores/library/pipeline.py:28 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance",
+          "scr/stores/library/semantic_ingestion.py:13 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance"
+        ],
+        "retrieval -> gpu_service": [
+          "scr/stores/library/reranker_calibration.py:10 imports scr.gpu_modal.bge_reranker_v2_m3_inference.model_provenance",
+          "scr/stores/library/reranker_calibration.py:99 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance [in function body]"
+        ]
+      }
+    },
+    "in_function_first_party_import": {
+      "count": 16,
+      "module_pairs": {
+        "conversation -> conversation": [
+          "scr/stores/Orchestration/native_langgraph_memory.py:153 imports scr.stores.Orchestration.langgraph_fact_store [in function body]"
+        ],
+        "conversation -> raven": [
+          "scr/stores/Orchestration/native_langgraph_memory.py:152 imports scr.integrations.raven_native_source [in function body]"
+        ],
+        "gpu_service -> answering": [
+          "scr/gpu_modal/gateway/app.py:1144 imports scr.stores.library.evaluation_budget [in function body]",
+          "scr/gpu_modal/gateway/app.py:557 imports scr.stores.library.evaluation_budget [in function body]"
+        ],
+        "gpu_service -> gpu_service": [
+          "scr/gpu_modal/gateway/app.py:1197 imports scr.gpu_modal.gateway.service_auth [in function body]",
+          "scr/gpu_modal/gateway/app.py:1235 imports scr.gpu_modal.gateway.service_auth [in function body]",
+          "scr/gpu_modal/prepare2.py:1266 imports scr.gpu_modal.prepare2_modal [in function body]",
+          "scr/gpu_modal/query_path_inference/http_server.py:478 imports scr.gpu_modal.query_path_inference.vision_contract [in function body]"
+        ],
+        "library -> library": [
+          "scr/stores/library/ingestion_construction.py:12 imports scr.stores.library.semantic_ingestion [in function body]"
+        ],
+        "library -> platform": [
+          "scr/stores/library/core.py:2139 imports scr.observability [in function body]"
+        ],
+        "platform -> platform": [
+          "scr/observability.py:433 imports scr.operational_metrics [in function body]",
+          "scr/observability.py:585 imports scr.operational_metrics [in function body]",
+          "scr/operational_metrics.py:75 imports scr.observability [in function body]"
+        ],
+        "retrieval -> gpu_service": [
+          "scr/stores/library/reranker_calibration.py:99 imports scr.gpu_modal.bge_m3_hybrid_inference.model_provenance [in function body]"
+        ],
+        "tooling -> library": [
+          "tools/activate_isolated_hybrid_fixture.py:244 imports scr.stores.library.pipeline [in function body]"
+        ],
+        "tooling -> retrieval": [
+          "tools/evaluate_chunk_reranking.py:94 imports scr.stores.library.reranker_calibration [in function body]"
+        ]
+      }
+    },
+    "legacy_quarantine": {
+      "count": 9,
+      "module_pairs": {
+        "legacy_rag -> library": [
+          "scr/stores/documents/loader_router.py:12 imports scr.stores.documents.extraction"
+        ],
+        "library -> legacy_rag": [
+          "scr/routes/uploads.py:5 imports scr.controllers.basecontroller",
+          "scr/stores/library/hybrid_qdrant.py:18 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
+          "scr/stores/library/pipeline.py:31 imports scr.stores.documents.ingestion_graph",
+          "scr/stores/library/pipeline.py:32 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
+          "scr/stores/library/pipeline.py:33 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider",
+          "scr/stores/library/semantic_ingestion.py:14 imports scr.stores.documents.ingestion_graph",
+          "scr/stores/library/worker.py:29 imports scr.stores.embeddings.providers.ModalBGEEmbeddingProvider",
+          "scr/stores/library/worker.py:32 imports scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider"
+        ]
+      }
+    },
+    "module_independence": {
+      "count": 47,
+      "module_pairs": {
+        "answering -> conversation": [
+          "scr/integrations/assistant_commands.py:41 imports scr.DB.schemas.course_selection"
+        ],
+        "answering -> library": [
+          "scr/DB/crud/native_answer_evidence.py:26 imports scr.DB.models.rag_library",
+          "scr/DB/crud/native_answer_evidence.py:31 imports scr.stores.library.source_spans",
+          "scr/DB/models/assistant_v2.py:143 imports scr.DB.models.library_v2",
+          "scr/exchange/library.py:16 imports scr.DB.models.rag_library",
+          "scr/exchange/library.py:18 imports scr.stores.library.tuple_schema",
+          "scr/runner/maintenance.py:7 imports scr.DB.models.rag_library",
+          "scr/stores/library/evaluation.py:23 imports scr.DB.schemas.native_library",
+          "scr/stores/library/medmo_prompt_tokenizer.py:33 imports scr.stores.library.contracts"
+        ],
+        "answering -> raven": [
+          "scr/DB/crud/answer_read_model.py:35 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/native_answer_evidence.py:28 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/native_answer_evidence.py:30 imports scr.integrations.raven_native_source",
+          "scr/DB/crud/native_answer_evidence.py:33 imports scr.DB.crud.raven_provenance",
+          "scr/DB/models/rag_chat_job.py:19 imports scr.DB.models.raven_provenance",
+          "scr/integrations/model_telemetry.py:37 imports scr.DB.schemas.raven_provenance"
+        ],
+        "answering -> retrieval": [
+          "scr/DB/crud/native_answer_evidence.py:27 imports scr.DB.models.retrieval_result",
+          "scr/stores/library/evaluation.py:25 imports scr.stores.library.evaluation_calibration"
+        ],
+        "conversation -> library": [
+          "scr/DB/crud/memory.py:29 imports scr.DB.schemas.native_library"
+        ],
+        "conversation -> raven": [
+          "scr/DB/crud/conversation_activity.py:57 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/crud/conversation_activity.py:59 imports scr.integrations.raven_native_source",
+          "scr/DB/crud/conversation_activity.py:63 imports scr.stores.access",
+          "scr/DB/crud/conversation_activity.py:66 imports scr.DB.crud.raven_provenance",
+          "scr/DB/crud/memory.py:14 imports scr.stores.access",
+          "scr/DB/crud/memory.py:27 imports scr.DB.crud.raven_provenance",
+          "scr/DB/crud/memory.py:30 imports scr.DB.schemas.raven_provenance",
+          "scr/DB/models/message_feedback.py:13 imports scr.DB.models.raven_provenance",
+          "scr/DB/models/user_memory_fact.py:14 imports scr.DB.models.raven_provenance",
+          "scr/stores/Orchestration/langgraph_fact_store.py:22 imports scr.DB.schemas.raven_provenance",
+          "scr/stores/Orchestration/langgraph_fact_store.py:23 imports scr.stores.access",
+          "scr/stores/Orchestration/memory_store.py:17 imports scr.stores.access",
+          "scr/stores/Orchestration/native_langgraph_memory.py:152 imports scr.integrations.raven_native_source [in function body]",
+          "scr/stores/Orchestration/native_langgraph_memory.py:16 imports scr.stores.access"
+        ],
+        "library -> raven": [
+          "scr/DB/schemas/native_library.py:19 imports scr.integrations.raven_multimodal"
+        ],
+        "retrieval -> library": [
+          "scr/stores/library/retrieval_context.py:35 imports scr.stores.library.contracts",
+          "scr/stores/library/retrieval_context.py:36 imports scr.DB.schemas.native_library",
+          "scr/stores/library/retrieval_context.py:45 imports scr.stores.library.management",
+          "scr/stores/library/retrieval_context.py:46 imports scr.stores.library.hybrid_qdrant",
+          "scr/stores/library/retrieval_context.py:52 imports scr.stores.library.qdrant",
+          "scr/stores/library/retrieval_context.py:53 imports scr.stores.library.source_spans",
+          "scr/stores/library/retrieval_v2.py:13 imports scr.stores.library.qdrant_boundary",
+          "scr/stores/library/retrieval_v2.py:14 imports scr.stores.library.tuple_schema",
+          "scr/stores/library/search_pipeline.py:31 imports scr.stores.library.contracts",
+          "scr/stores/library/search_pipeline.py:32 imports scr.stores.library.hybrid_qdrant",
+          "scr/stores/library/search_pipeline.py:40 imports scr.stores.library.pipeline",
+          "scr/stores/library/search_pipeline.py:41 imports scr.stores.library.qdrant",
+          "scr/stores/library/search_pipeline.py:51 imports scr.stores.library.management"
+        ],
+        "retrieval -> raven": [
+          "scr/DB/models/retrieval_result.py:13 imports scr.DB.models.raven_provenance"
+        ]
+      }
+    },
+    "monolith_package_cycle": {
+      "count": 3,
+      "module_pairs": {
+        "scr.DB <-> scr.integrations": [
+          "scr.DB and scr.integrations import each other"
+        ],
+        "scr.DB <-> scr.stores": [
+          "scr.DB and scr.stores import each other"
+        ],
+        "scr.integrations <-> scr.stores": [
+          "scr.integrations and scr.stores import each other"
+        ]
+      }
+    },
+    "platform_purity": {
+      "count": 9,
+      "module_pairs": {
+        "platform -> answering": [
+          "scr/DB/models/__init__.py:7 imports scr.DB.models.rag_chat_job"
+        ],
+        "platform -> conversation": [
+          "scr/DB/models/__init__.py:4 imports scr.DB.models.chat",
+          "scr/DB/models/__init__.py:5 imports scr.DB.models.message_feedback",
+          "scr/DB/models/__init__.py:6 imports scr.DB.models.messages",
+          "scr/DB/models/__init__.py:9 imports scr.DB.models.user_memory_fact"
+        ],
+        "platform -> library": [
+          "scr/DB/models/__init__.py:10 imports scr.DB.models.rag_library",
+          "scr/DB/schemas/__init__.py:6 imports scr.DB.schemas.native_library"
+        ],
+        "platform -> raven": [
+          "scr/DB/schemas/__init__.py:3 imports scr.DB.schemas.raven_provenance"
+        ],
+        "platform -> retrieval": [
+          "scr/DB/models/__init__.py:8 imports scr.DB.models.retrieval_result"
+        ]
+      }
+    },
+    "private_name_import": {
+      "count": 0,
+      "module_pairs": {}
+    },
+    "unmapped_path": {
+      "count": 0,
+      "module_pairs": {}
+    }
+  },
+  "cycles": {
+    "business_slice_pair_count": 0,
+    "business_slice_pairs": [],
+    "monolith": [
+      [
+        "scr.DB",
+        "scr.integrations"
+      ],
+      [
+        "scr.DB",
+        "scr.stores"
+      ],
+      [
+        "scr.integrations",
+        "scr.stores"
+      ]
+    ],
+    "monolith_count": 3,
+    "physical_all": [
+      [
+        "scr.DB",
+        "scr.integrations"
+      ],
+      [
+        "scr.DB",
+        "scr.stores"
+      ],
+      [
+        "scr.gpu_modal",
+        "scr.stores"
+      ],
+      [
+        "scr.integrations",
+        "scr.stores"
+      ],
+      [
+        "scr.observability",
+        "scr.operational_metrics"
+      ]
+    ],
+    "physical_all_count": 5
+  },
+  "enforced_rule": "per_contract_count_may_never_increase",
+  "format": 2,
+  "headline_measurement": "0 of the 10 possible business-slice pairs are mutually circular, against 3 package-level cycles. The slice figure no longer exceeds the package figure. Every later phase is judged against the business_slice_cycle contract, not the package one.",
+  "policy": "Packwerk deprecated-references ratchet. Exactly one rule is enforced: a contract's count may never increase. An existing violation does not fail; a new one does. Fixing happens in P4 and P6, never here.",
+  "total": 105
+}

@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:tuple_filter",
+  "$defs": {
+    "AcademicTuple": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "academic",
+          "default": "academic",
+          "title": "Kind",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+          "title": "Site",
+          "type": "string"
+        },
+        "resource_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "resource_version": {
+          "minimum": 1,
+          "title": "Resource Version",
+          "type": "integer"
+        },
+        "course_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Course Id",
+          "type": "string"
+        },
+        "lesson_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Lesson Id",
+          "type": "string"
+        },
+        "placement_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Placement Id",
+          "type": "string"
+        },
+        "semester_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Semester Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site",
+        "resource_id",
+        "resource_version",
+        "course_id",
+        "lesson_id",
+        "placement_id",
+        "semester_id"
+      ],
+      "title": "AcademicTuple",
+      "type": "object"
+    },
+    "PrivateTuple": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "private",
+          "default": "private",
+          "title": "Kind",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+          "title": "Site",
+          "type": "string"
+        },
+        "owner_pseudonym": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Owner Pseudonym",
+          "type": "string"
+        },
+        "resource_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "resource_version": {
+          "minimum": 1,
+          "title": "Resource Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "site",
+        "owner_pseudonym",
+        "resource_id",
+        "resource_version"
+      ],
+      "title": "PrivateTuple",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "site": {
+      "maxLength": 255,
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+      "title": "Site",
+      "type": "string"
+    },
+    "owner_pseudonym": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "title": "Owner Pseudonym",
+      "type": "string"
+    },
+    "any_of": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "academic": "#/$defs/AcademicTuple",
+            "private": "#/$defs/PrivateTuple"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/AcademicTuple"
+          },
+          {
+            "$ref": "#/$defs/PrivateTuple"
+          }
+        ]
+      },
+      "maxItems": 100,
+      "minItems": 1,
+      "title": "Any Of",
+      "type": "array"
+    }
+  },
+  "required": [
+    "site",
+    "owner_pseudonym",
+    "any_of"
+  ],
+  "title": "TupleFilter",
+  "type": "object"
+}

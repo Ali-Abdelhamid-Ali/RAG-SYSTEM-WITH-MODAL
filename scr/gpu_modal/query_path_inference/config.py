@@ -1,0 +1,474 @@
+"""Manifest-backed generation settings plus undeployed legacy retrieval test knobs.
+
+The deployment validates settings against the manifest; RAG_QUERY overrides
+cannot silently change capacity, digests, snapshots or the production floor.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from scr.gpu_modal.manifest import load_manifest
+
+_DEPLOYMENT = load_manifest()
+
+_ENV_PREFIX = "RAG_QUERY_"
+
+# The accepted input set for this module's one strict boolean gate,
+# ``allow_scale_to_zero``.  It mirrors ``scr/shared/env_flags.py``'s
+# ``TRUE_VALUES``/``FALSE_VALUES`` byte-for-byte and deliberately does not
+# import them: ``scr/gpu_modal/**`` is separately deployed, and the recorded
+# ``gpu_service_boundary`` contract permits this package exactly two monolith
+# modules (``scr/observability.py`` and ``scr/model_cost_ledger.py``), so the
+# import would register a new boundary violation.  ``on``/``off``/``1``/``0``/
+# ``yes``/``no`` are rejected on both sides: that narrowing was researched
+# against every artefact in the tree that sets a correctness gate, and a
+# tolerant parser here would silently resolve a typo into a continuously
+# billing GPU, or out of one.
+#
+# A mirror is only safe while a test proves it exact, so
+# ``test/scr/gpu_modal/query_path_inference/test_warm_floor_policy.py`` parses
+# the shared seam and asserts both sets are identical.
+STRICT_TRUE_VALUES = frozenset({"true"})
+STRICT_FALSE_VALUES = frozenset({"false"})
+
+
+@dataclass(frozen=True)
+class ParameterDoc:
+    """One row for the requested operator-facing configuration table."""
+
+    name: str
+    meaning: str
+    increase_when: str
+    decrease_when: str
+    relationship: str
+
+
+@dataclass(frozen=True)
+class LoadedEmbeddingContract:
+    """Verified model-manifest data supplied by the deployment runtime.
+
+    The runtime reads the immutable, read-only manifest beside the weights and
+    verifies its digest.  This query module accepts that verified result rather
+    than reading a mutable model name or inferring compatibility from a path.
+    """
+
+    repository: str
+    revision: str
+    dimensions: int
+    max_length: int
+    l2_normalized: bool
+
+
+@dataclass(frozen=True)
+class QueryRuntimeMeasurements:
+    """Values emitted by the running process, never estimated from model size.
+
+    ``kv_bytes_per_token`` is the one derived figure: the mounted checkpoint's
+    architecture (2 x layers x kv_heads x head_dim) times the KV element width
+    *SGLang resolved* -- from a concrete dtype in ``/server_info`` or from the
+    pool bytes SGLang itself reports.  It stays ``None`` while the width is
+    unresolved; ``auto`` is never read as a width.  The KV guard in
+    ``validate_runtime_measurements`` does not read it.
+    """
+
+    kv_pool_tokens: int | None = None
+    kv_bytes_per_token: int | None = None
+    observed_peak_context_tokens: int | None = None
+    gpu_free_bytes_after_load: int | None = None
+    cold_start_seconds: float | None = None
+    resolved_kv_cache_dtype: str | None = None
+
+
+class QueryPathSettings(BaseModel):
+    """Server-owned, validated settings for a single-GPU query container.
+
+    Every numeric value here is an unmeasured candidate pending the benchmark
+    specified by the user.  Values must be changed through environment
+    variables, never copied into model or request code.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    # Modal container policy.  The approved starting policy is a single warm L4.
+    modal_gpu: Literal["L4"] = Field("L4", description="One GPU type per Modal container.")
+    vision_wire_diagnostic_request_id: str | None = Field(
+        None, description="One canonical request UUID for one metadata-only last-hop capture per container; off by default."
+    )
+    verify_medmo_content: bool = _DEPLOYMENT.verify_medmo_content
+    medmo_content_manifest_sha256: str | None = _DEPLOYMENT.content_manifest_sha256
+    min_containers: int = Field(_DEPLOYMENT.min_containers, ge=0, description="Warm-container floor; fixed at one pending measurements.")
+    max_containers: int = Field(_DEPLOYMENT.max_containers, ge=1, description="Container ceiling; fixed at one pending measurements.")
+    buffer_containers: int = Field(_DEPLOYMENT.buffer_containers, ge=0, description="Extra warm containers while active; disabled initially.")
+    # A warm floor is a *serving* choice with a continuous price: while the app
+    # is deployed, min_containers=1 holds a warm L4 and bills even with zero
+    # application calls.  A non-serving phase -- repair, testing, a paused
+    # project -- has no student to protect from a cold model load, so it may
+    # opt out, but only by saying so explicitly.  Deployment refuses a silent
+    # mismatch between this gate and the floor.  See
+    # ``docs/modal-warm-floor-tradeoff.md`` for the measured-cost reasoning.
+    allow_scale_to_zero: bool = Field(
+        False,
+        description="Explicit non-serving cost gate; permits min_containers=0 at the price of a cold model load per request.",
+    )
+    scaledown_window_seconds: int = Field(_DEPLOYMENT.scaledown_window, ge=2, le=1_200, description="Idle scale-down window in seconds.")
+    request_timeout_seconds: int = Field(660, ge=1, description="Modal input execution timeout in seconds.")
+    body_read_timeout_seconds: float = Field(5.0, gt=0, le=60, allow_inf_nan=False, description="Bounded request body read deadline before model dispatch.")
+    startup_timeout_seconds: int = Field(900, ge=1, description="Maximum model/process startup time in seconds.")
+    enable_memory_snapshot: bool = Field(
+        False,
+        description="CPU snapshot experiment gate; disabled until L4 measurement confirms behavior.",
+    )
+    schedules_enabled: bool = Field(
+        False,
+        description="Scheduled autoscaling gate; disabled because work/exam periods are not yet defined.",
+    )
+    max_inputs: int = Field(_DEPLOYMENT.max_concurrency, ge=1, description="Maximum Modal inputs accepted concurrently per container.")
+    target_inputs: int = Field(_DEPLOYMENT.target_concurrency, ge=1, description="Modal autoscaling target input count; must stay below max_inputs.")
+
+    # SGLang process policy.  Deployment must verify these flags against pinned SGLang 0.5.19 --help.
+    sglang_quantization: Literal["auto", "fp8"] = Field(
+        "auto",
+        description="Checkpoint-compatible SGLang quantization mode; auto is the safe starting value.",
+    )
+    requested_sglang_quantization_override: Literal["fp8"] | None = Field(
+        None,
+        description="Requested FP8 override, inert until exact image help and checkpoint compatibility are verified.",
+    )
+    enable_sglang_quantization_override: bool = Field(
+        False,
+        description="Explicit gate for requested SGLang quantization override; disabled by default.",
+    )
+    sglang_kv_cache_dtype: Literal["auto", "fp8_e5m2", "fp8_e4m3", "bf16", "bfloat16"] = Field(
+        "auto", description="SGLang KV-cache dtype; starts with the model-selected auto mode."
+    )
+    # Environment variables are strings. Keep this as a parsed integer, then
+    # enforce the one-GPU invariant in the relationship validator below.
+    sglang_tensor_parallel_size: int = Field(1, ge=1, description="Single-GPU tensor-parallel size.")
+    sglang_mem_fraction_static: float = Field(0.75, gt=0, lt=1, description="SGLang static model/KV memory fraction.")
+    sglang_max_running_requests: int = Field(_DEPLOYMENT.max_concurrency, ge=1, description="Maximum simultaneous SGLang generations.")
+    sglang_context_length: int = Field(8_192, ge=1, description="Maximum prompt plus completion token context.")
+    max_new_tokens: int = Field(512, ge=1, description="Maximum generated completion tokens.")
+    sglang_chunked_prefill_size: int = Field(4_096, ge=1, description="Maximum tokens per SGLang prefill chunk.")
+    sglang_max_prefill_tokens: int = Field(16_384, ge=1, description="Maximum tokens in one SGLang prefill batch.")
+    sglang_schedule_policy: Literal["fcfs", "lpm"] = Field("fcfs", description="SGLang request scheduling policy.")
+    sglang_schedule_conservativeness: float = Field(1.0, gt=0, description="SGLang scheduler OOM-safety conservativeness.")
+    sglang_cuda_graph_max_batch_size: int = Field(32, ge=1, description="Largest batch covered by CUDA graph execution.")
+    sglang_enable_metrics: bool = Field(True, description="Require SGLang queue/token metrics.")
+
+    # Query-only FlagEmbedding and reranking policy.
+    embedding_max_length: int = Field(8_192, ge=1, description="BGE query token limit; must equal the active index contract.")
+    index_embedding_max_length: int = Field(
+        8_192,
+        ge=1,
+        description="Read-only active-index BGE token-limit contract; mismatch fails closed.",
+    )
+    index_embedding_dimensions: int = Field(
+        1_024,
+        ge=1,
+        description="Read-only active-index dense-vector dimension contract.",
+    )
+    index_embedding_repository: str = Field(
+        "BAAI/bge-m3",
+        min_length=1,
+        description="Read-only active-index embedding repository contract.",
+    )
+    index_embedding_revision: str | None = Field(
+        "5617a9f61b028005a4858fdac845db406aefb181",
+        description="Immutable active-index embedding revision; required before local query serving starts.",
+    )
+    model_contract_sha256: str = Field(
+        "23e7d4cfe76b0b921ef5b628eef802d4fff811071b87c348273944873106453f",
+        min_length=64,
+        max_length=64,
+        description="Server-owned SHA-256 of the packaged immutable model contract.",
+    )
+    index_embeddings_l2_normalized: bool = Field(
+        True,
+        description="Read-only active-index normalization contract; BGE is constructed to match it.",
+    )
+    flag_embedding_version: Literal["1.4.2"] = Field(
+        "1.4.2",
+        description="Pinned FlagEmbedding runtime used for the same-model hybrid compatibility probe.",
+    )
+    local_query_hybrid_parity_receipt_path: str | None = Field(
+        None,
+        description="Read-only parity receipt path; hybrid serving remains unavailable without it.",
+    )
+    local_query_hybrid_parity_receipt_sha256: str | None = Field(
+        None,
+        description="SHA-256 for the exact read-only hybrid parity receipt.",
+    )
+    embedding_batch_size: int = Field(8, ge=1, description="Texts per BGE encode invocation.")
+    rerank_batch_size: int = Field(16, ge=1, description="Query-document pairs per FlagReranker invocation.")
+    rerank_max_length: int = Field(1_024, ge=1, description="Maximum tokens per reranker query-document pair.")
+    rerank_top_k_in: int = Field(50, ge=1, description="Maximum candidates sent to the reranker.")
+    rerank_top_k_out: int = Field(5, ge=1, description="Maximum ranked candidates returned from local reranking.")
+    gpu_semaphore: int = Field(2, ge=1, description="Maximum simultaneous local FlagEmbedding GPU calls.")
+    thread_pool_size: int = Field(4, ge=1, description="Bounded worker-thread count for synchronous FlagEmbedding calls.")
+    microbatch_enabled: bool = Field(False, description="Optional embedding micro-batching gate; disabled pending measurement.")
+    microbatch_window_ms: int = Field(10, ge=1, description="Embedding micro-batch collection window in milliseconds.")
+
+    # Gateway/query request budgets.  B's app maps queue rejection to an honest 503/Retry-After.
+    uvicorn_workers: int = Field(1, ge=1, description="Exactly one worker because models share one process/GPU.")
+    max_queue_depth: int = Field(64, ge=0, description="Queued local model requests beyond active GPU slots before rejection.")
+    qdrant_timeout_seconds: float = Field(3.0, gt=0, description="Qdrant operation timeout.")
+    retrieval_timeout_seconds: float = Field(60.0, gt=0, description="Retrieval plus rerank budget before generation.")
+    llm_timeout_seconds: float = Field(
+        600.0,
+        gt=0,
+        description="SGLang generation ceiling; each request remains bounded by its absolute end-to-end deadline.",
+    )
+    end_to_end_timeout_seconds: float = Field(600.0, gt=0, description="Whole query-request budget.")
+    lease_seconds: int = Field(720, ge=1, description="Authorized local-search lease duration in seconds.")
+    qdrant_transport: Literal["local"] = Field(
+        "local",
+        description="Local Qdrant-only query transport; remote capability paths are intentionally unavailable.",
+    )
+    qdrant_pool_size: int = Field(20, ge=1, description="Qdrant client connection-pool size.")
+    safe_retry_count: int = Field(2, ge=0, description="Safe-to-retry Qdrant operation count.")
+    safe_retry_backoff_seconds: float = Field(0.2, gt=0, description="Initial safe-retry backoff in seconds.")
+
+    @field_validator("vision_wire_diagnostic_request_id", mode="before")
+    @classmethod
+    def _canonical_vision_diagnostic_id(cls, value: object) -> object:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError("vision diagnostic request ID must be a canonical UUID")
+        try:
+            canonical = str(UUID(value))
+        except ValueError:
+            raise ValueError("vision diagnostic request ID must be a canonical UUID") from None
+        if value != canonical:
+            raise ValueError("vision diagnostic request ID must be a canonical UUID")
+        return value
+
+    @field_validator("allow_scale_to_zero", mode="before")
+    @classmethod
+    def _strict_scale_to_zero_gate(cls, value: object) -> object:
+        """Accept only ``true``/``false`` for the one flag that moves money.
+
+        Environment variables are strings, and pydantic's ordinary boolean
+        coercion would also read ``1``, ``yes`` and ``on``.  This gate decides
+        whether a GPU bills continuously, so an unrecognised spelling must be
+        loud rather than quietly resolved in either direction.
+
+        The accepted value set lives in ``STRICT_TRUE_VALUES`` and
+        ``STRICT_FALSE_VALUES`` above, which mirror
+        ``scr/shared/env_flags.strict_boolean`` byte-for-byte and explain why
+        that seam is mirrored rather than imported.  The flag itself still has
+        one source: this field, read only through
+        ``RAG_QUERY_ALLOW_SCALE_TO_ZERO``.
+        """
+
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip().lower()
+        if normalized in STRICT_TRUE_VALUES:
+            return True
+        if normalized in STRICT_FALSE_VALUES:
+            return False
+        raise ValueError("allow_scale_to_zero must be exactly 'true' or 'false'")
+
+    @model_validator(mode="after")
+    def _validate_relationships(self) -> "QueryPathSettings":
+        if self.verify_medmo_content and (not self.medmo_content_manifest_sha256 or not re.fullmatch(r"[0-9a-f]{64}", self.medmo_content_manifest_sha256)):
+            raise ValueError("MedMo content verification requires pinned manifest SHA-256")
+        if self.sglang_tensor_parallel_size != 1:
+            raise ValueError("sglang_tensor_parallel_size must be exactly one")
+        if self.uvicorn_workers != 1:
+            raise ValueError("uvicorn_workers must be exactly one")
+        if self.min_containers > self.max_containers:
+            raise ValueError("min_containers cannot exceed max_containers")
+        if self.buffer_containers > self.max_containers:
+            raise ValueError("buffer_containers cannot exceed max_containers")
+        if self.target_inputs > self.max_inputs:
+            raise ValueError("target_inputs must be no greater than max_inputs")
+        if self.max_inputs < self.sglang_max_running_requests:
+            raise ValueError("max_inputs must be at least sglang_max_running_requests")
+        if self.max_new_tokens >= self.sglang_context_length:
+            raise ValueError("max_new_tokens must be lower than sglang_context_length")
+        if self.end_to_end_timeout_seconds > self.request_timeout_seconds:
+            raise ValueError("end_to_end_timeout_seconds cannot exceed request_timeout_seconds")
+        if self.retrieval_timeout_seconds > self.end_to_end_timeout_seconds:
+            raise ValueError("retrieval_timeout_seconds cannot exceed end_to_end_timeout_seconds")
+        if self.llm_timeout_seconds > self.end_to_end_timeout_seconds:
+            raise ValueError("llm_timeout_seconds cannot exceed end_to_end_timeout_seconds")
+        receipt_fields = (self.local_query_hybrid_parity_receipt_path, self.local_query_hybrid_parity_receipt_sha256)
+        if any(receipt_fields) and not all(receipt_fields):
+            raise ValueError("hybrid parity receipt path and SHA-256 must be configured together")
+        if self.local_query_hybrid_parity_receipt_sha256 and not re.fullmatch(
+            r"[0-9a-f]{64}", self.local_query_hybrid_parity_receipt_sha256
+        ):
+            raise ValueError("hybrid parity receipt SHA-256 must be lowercase hexadecimal")
+        if self.rerank_top_k_out > self.rerank_top_k_in:
+            raise ValueError("rerank_top_k_out cannot exceed rerank_top_k_in")
+        if self.thread_pool_size < self.gpu_semaphore:
+            raise ValueError("thread_pool_size must be at least gpu_semaphore")
+        if self.embedding_max_length != self.index_embedding_max_length:
+            raise ValueError(
+                "embedding_max_length must exactly match index_embedding_max_length; "
+                "reindex under an explicit new profile before changing it"
+            )
+        if (
+            len(self.model_contract_sha256) != 64
+            or any(character not in "0123456789abcdef" for character in self.model_contract_sha256)
+        ):
+            raise ValueError("model_contract_sha256 must be a lowercase SHA-256 digest")
+        if self.enable_sglang_quantization_override and self.requested_sglang_quantization_override is None:
+            raise ValueError("an enabled SGLang quantization override requires a requested override value")
+        return self
+
+    @property
+    def effective_sglang_quantization(self) -> Literal["auto", "fp8"]:
+        """Return an override only when its explicit compatibility gate is enabled."""
+
+        if self.enable_sglang_quantization_override:
+            assert self.requested_sglang_quantization_override is not None
+            return self.requested_sglang_quantization_override
+        return self.sglang_quantization
+
+    @property
+    def microbatch_window_seconds(self) -> float:
+        """Convert the configured millisecond collection window once at the boundary."""
+
+        return self.microbatch_window_ms / 1_000
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "QueryPathSettings":
+        """Read only declared ``RAG_QUERY_*`` values; unknown variables are ignored."""
+
+        source = os.environ if env is None else env
+        values = {
+            field_name: source[f"{_ENV_PREFIX}{field_name.upper()}"]
+            for field_name in cls.model_fields
+            if f"{_ENV_PREFIX}{field_name.upper()}" in source
+        }
+        manifest = load_manifest()
+        defaults = dict(modal_gpu=manifest.gpu, min_containers=manifest.min_containers,
+                        max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
+                        target_inputs=manifest.target_concurrency, max_inputs=manifest.max_concurrency,
+                        sglang_max_running_requests=manifest.max_concurrency,
+                        scaledown_window_seconds=manifest.scaledown_window,
+                        startup_timeout_seconds=manifest.startup_timeout,
+                        request_timeout_seconds=manifest.request_timeout,
+                        verify_medmo_content=manifest.verify_medmo_content,
+                        medmo_content_manifest_sha256=manifest.content_manifest_sha256)
+        return cls.model_validate({**defaults, **values})
+
+    def runtime_measurement_requirements(self) -> tuple[str, ...]:
+        """Explicitly list constraints that cannot be proven from static config."""
+
+        return (
+            "Measure SGLang-reported KV-pool tokens against observed concurrent context usage.",
+            "Measure GPU memory for SGLang, BGE, reranker, and activations together on L4 before increasing concurrency.",
+            "Measure cold-start duration before asserting startup_timeout_seconds is sufficient.",
+            "Verify each SGLang CLI flag against the pinned v0.5.19 image help before launch.",
+        )
+
+    def validate_runtime_measurements(self, measured: QueryRuntimeMeasurements) -> tuple[str, ...]:
+        """Validate only observed data and return explicit remaining unknowns.
+
+        The caller should log this result at startup.  It intentionally does
+        not estimate L4 memory from a model architecture or manufacture a KV
+        capacity from the configured memory fraction.
+        """
+
+        warnings: list[str] = []
+        if measured.cold_start_seconds is None:
+            warnings.append("cold-start duration remains unmeasured")
+        elif measured.cold_start_seconds >= self.startup_timeout_seconds:
+            raise RuntimeError("measured cold start exceeds startup_timeout_seconds")
+        if measured.kv_pool_tokens is None or measured.observed_peak_context_tokens is None:
+            warnings.append("KV-pool capacity remains unmeasured")
+        elif self.sglang_max_running_requests * measured.observed_peak_context_tokens > measured.kv_pool_tokens:
+            raise RuntimeError("observed concurrent context demand exceeds measured KV-pool tokens")
+        if measured.kv_bytes_per_token is None or measured.gpu_free_bytes_after_load is None:
+            warnings.append("combined L4 memory headroom remains unmeasured")
+        if self.sglang_kv_cache_dtype == "auto" and not measured.resolved_kv_cache_dtype:
+            warnings.append("SGLang resolved KV-cache dtype has not been reported")
+        return tuple(warnings)
+
+    def kv_guard_would_refuse(self, *, kv_pool_tokens: int | None, peak_context_tokens: int | None) -> bool | None:
+        """Project the KV guard in ``validate_runtime_measurements`` without raising.
+
+        Observation only.  Returns ``None`` exactly where that guard
+        short-circuits to a warning, otherwise whether it would raise.  The
+        guard itself is deliberately left as written; a test asserts this
+        mirror agrees with it, using the guard as the oracle.
+        """
+
+        if kv_pool_tokens is None or peak_context_tokens is None:
+            return None
+        return self.sglang_max_running_requests * peak_context_tokens > kv_pool_tokens
+
+    def require_local_embedding_contract(
+        self,
+        *,
+        repository: str,
+        revision: str,
+        dimensions: int,
+        max_length: int,
+        l2_normalized: bool,
+    ) -> None:
+        """Fail closed unless the loaded local model matches the indexed profile.
+
+        Existing dense preparation did not pin a revision, so a deployment must
+        supply a verified immutable revision before it can adopt this local
+        query path.  Matching dimensions alone is not evidence of vector
+        compatibility.
+        """
+
+        if not self.index_embedding_revision:
+            raise RuntimeError("index_embedding_revision is required before local query serving")
+        if (
+            repository != self.index_embedding_repository
+            or revision != self.index_embedding_revision
+            or dimensions != self.index_embedding_dimensions
+            or max_length != self.index_embedding_max_length
+            or l2_normalized != self.index_embeddings_l2_normalized
+        ):
+            raise RuntimeError("local query embedder does not match the active index embedding contract")
+
+    def validate_loaded_embedding_contract(self, contract: LoadedEmbeddingContract) -> None:
+        self.require_local_embedding_contract(
+            repository=contract.repository,
+            revision=contract.revision,
+            dimensions=contract.dimensions,
+            max_length=contract.max_length,
+            l2_normalized=contract.l2_normalized,
+        )
+
+
+# Table data for deployment documentation.  It remains close to the validated
+# field definitions so an operator cannot accidentally document a different knob.
+QUERY_PARAMETER_DOCS: tuple[ParameterDoc, ...] = (
+    ParameterDoc("modal_gpu", "GPU type per container.", "Never without a measured deployment change.", "Never without a measured deployment change.", "One GPU is required because tensor parallel size is one."),
+    ParameterDoc("min_containers / max_containers / buffer_containers", "Warm-pool floor, ceiling, and active-load spare containers.", "Increase to reduce cold starts after cost/latency measurement.", "Decrease to reduce reserved GPU cost.", "The production manifest requires min1/max4/buffer0; schedules are disabled."),
+    ParameterDoc("allow_scale_to_zero", "Explicit gate permitting a scale-to-zero (min=0) serving deployment for a non-serving phase.", "Enable only while nobody is being served, to stop a warm L4 billing continuously.", "Keep disabled for any student-facing serving deployment.", "This legacy flag is refused by deployment. Select ASSISTANT_MODAL_PROFILE=non-serving-test explicitly; this profile refuses generation requests."),
+    ParameterDoc("scaledown_window_seconds", "Idle time before excess containers scale down.", "Increase for less churn and fewer cold starts.", "Decrease for lower idle cost.", "Only affects containers above min_containers, so it is the idle-cost knob that matters once allow_scale_to_zero is enabled."),
+    ParameterDoc("request_timeout_seconds / startup_timeout_seconds", "Modal input and process-start limits.", "Increase only after measured slow but healthy work.", "Decrease to fail unhealthy work sooner.", "The default profile uses Modal 660s and startup 900s; E2E cannot exceed request timeout."),
+    ParameterDoc("max_inputs / target_inputs", "Modal hard input limit and autoscaling target.", "Increase after concurrency/OOM measurements.", "Decrease when queueing or GPU contention grows.", "target_inputs is below max_inputs; max_inputs is at least SGLang running requests."),
+    ParameterDoc("sglang_mem_fraction_static", "Fraction reserved for SGLang weights and KV pool.", "Increase for larger KV capacity.", "Decrease to leave GPU memory for BGE/reranker/activations.", "Requires measured combined L4 memory headroom."),
+    ParameterDoc("sglang_max_running_requests / sglang_context_length / max_new_tokens", "Generation concurrency and per-request token envelope.", "Increase only after KV and latency measurements.", "Decrease to lower KV pressure and response latency.", "Together bound KV use; max_inputs must cover running requests."),
+    ParameterDoc("sglang_chunked_prefill_size / sglang_max_prefill_tokens", "Prefill chunk and batch limits.", "Increase for larger prefill throughput after memory tests.", "Decrease to reduce prefill OOM risk and decode interference.", "Must be validated against pinned SGLang help and live measurements."),
+    ParameterDoc("sglang_schedule_policy / sglang_schedule_conservativeness", "SGLang queue ordering and OOM-safety bias.", "Increase conservativeness when retractions/OOM occur.", "Decrease only after stable queue measurements.", "fcfs is the starting policy; lpm is a measured cache-policy alternative."),
+    ParameterDoc("sglang_quantization / requested_sglang_quantization_override / enable_sglang_quantization_override", "Checkpoint-compatible quantization mode and separately gated FP8 request.", "Enable the override only after image-local help and checkpoint compatibility tests.", "Keep auto when compatibility is unproven.", "Existing launch omits quantization; an FP8 request cannot alter it without the explicit gate."),
+    ParameterDoc("sglang_kv_cache_dtype / sglang_cuda_graph_max_batch_size", "KV representation and CUDA-graph batch ceiling.", "Increase graph batch only after memory/performance tests.", "Use smaller graph batches or auto KV mode for compatibility/OOM recovery.", "Exact flags require pinned-image help verification."),
+    ParameterDoc("embedding_max_length / index_embedding_max_length / index_embedding_repository / index_embedding_revision / index_embeddings_l2_normalized / flag_embedding_version", "Query BGE token, repository, revision, normalization, and library-version contracts for the immutable active index.", "Change only with a separately indexed compatible profile.", "Change only with a separately indexed compatible profile.", "Length must match exactly and the local model must prove the same immutable repository/revision, dimensions, normalization, and pinned FlagEmbedding behavior; mismatch fails closed."),
+    ParameterDoc("embedding_batch_size / rerank_batch_size / rerank_max_length", "FlagEmbedding work per GPU invocation and reranker pair limit.", "Increase after L4 memory/latency measurement.", "Decrease on GPU contention or latency growth.", "Compete with SGLang under gpu_semaphore."),
+    ParameterDoc("rerank_top_k_in / rerank_top_k_out", "Candidates scored and retained.", "Increase input only after relevance/latency evidence.", "Decrease to reduce cross-encoder work.", "Output cannot exceed input; scores retain source order/provenance."),
+    ParameterDoc("gpu_semaphore / thread_pool_size", "Concurrent local GPU calls and workers dispatching synchronous model code.", "Increase only after combined L4 contention measurements.", "Decrease to protect SGLang latency.", "Thread pool is at least the semaphore; work stays off the event loop."),
+    ParameterDoc("microbatch_enabled / microbatch_window_ms", "Optional query embedding coalescing gate/window.", "Enable or enlarge only after measured throughput benefit.", "Disable or shorten for lower individual request latency.", "Off by default; each request still consumes bounded queue capacity."),
+    ParameterDoc("max_queue_depth", "Local model requests allowed to wait behind GPU work.", "Increase only if queue wait remains within E2E budget.", "Decrease to shed load earlier.", "Overflow is an explicit 503/Retry-After, never unbounded accumulation."),
+    ParameterDoc("qdrant_timeout_seconds / retrieval_timeout_seconds / llm_timeout_seconds / end_to_end_timeout_seconds / lease_seconds", "Per-stage, lease, and whole-query deadlines.", "Increase only after measured healthy tail latency.", "Decrease to bound stalled work.", "The test profile uses Qdrant 3s, retrieval 60s, E2E 600s and lease 720s; LLM is within E2E, which is within Modal request timeout."),
+    ParameterDoc("qdrant_transport / qdrant_pool_size / safe_retry_count / safe_retry_backoff_seconds", "Local Qdrant transport, connection concurrency, and safe retry behavior.", "Increase pool/retries only after connection/error measurements.", "Decrease under upstream pressure.", "Transport is local only; retries apply only to known-safe reads and remain inside retrieval budget."),
+)

@@ -1,0 +1,77 @@
+{
+  "test_key_hex": "544553542d4f4e4c592d617373697374616e742d76322d686d61632d6b65792d3030",
+  "vectors": [
+    {
+      "input": {
+        "method": "POST",
+        "authority": "rag.university.invalid:8443",
+        "target_uri": "https://rag.university.invalid:8443/v2/bridge/control?cursor=c%2B1&wait=0",
+        "purpose": "jobs",
+        "site": "university.invalid",
+        "owner": "p-test-a",
+        "channel": "dm-test-a",
+        "created": 1792361600,
+        "expires": 1792361900,
+        "nonce": "TEST-signature-nonce-0000",
+        "key_id": "TEST-jobs-key"
+      },
+      "body_b64": "eyJjb250cmFjdCI6ImFzc2lzdGFudC12MiIsImN1cnNvciI6bnVsbCwiZXZlbnRzIjpbeyJldmVudF9pZCI6InN1Ym1pdC1hIiwiaWRlbXBvdGVuY3lfa2V5IjoiODdiZDIwM2Y1ZjUyMDA5MDNmYWFmMmM4MTczY2YyZDdmYWRlZTRmNTEwODFjYzM3M2Y1ZTlkNzkwNzM1Zjk2YyIsImpvYiI6eyJiaW5kaW5nIjp7ImNoYW5uZWxfaWQiOiJkbS10ZXN0LWEiLCJqb2JfaWQiOiJqb2ItdGVzdC1hIiwib3duZXJfcHNldWRvbnltIjoicC10ZXN0LWEiLCJzaXRlIjoidW5pdmVyc2l0eS5pbnZhbGlkIiwic291cmNlX2lkIjoibXNnLXRlc3QtYSIsInNvdXJjZV9yZXZpc2lvbiI6MX0sImNvdXJzZV9pZCI6ImNvdXJzZS1hIiwiZGVhZGxpbmVfbXMiOjE3OTIzNjE2MzAwMDAsInByb2ZpbGUiOiJhMCIsInF1ZXN0aW9uIjoiU3ludGhldGljIHRlc3QgcXVlc3Rpb24iLCJxdWVzdGlvbl9kaWdlc3QiOiJhODFiMWY2ZmM2MGY4ZDc1MTY1ZmQxNTViZWIyZjQ1ZTMxZDg5N2E1NGYyODYxZTQ3ZGMzODUwMDliZWE4ZjhmIiwic2NvcGUiOnsiYWxsb3dlZCI6W3siY291cnNlX2lkIjoiY291cnNlLWEiLCJraW5kIjoiYWNhZGVtaWMiLCJsZXNzb25faWQiOiJsZXNzb24tYSIsInBsYWNlbWVudF9pZCI6InBsYWNlbWVudC1hIiwicmVzb3VyY2VfaWQiOiJyZXMtYSIsInJlc291cmNlX3ZlcnNpb24iOjEsInNlbWVzdGVyX2lkIjoic2VtZXN0ZXItYSIsInNpdGUiOiJ1bml2ZXJzaXR5LmludmFsaWQifV0sImNoZWNrZWRfYXRfbXMiOjE3OTIzNjE2MDAwMDAsImNvbnRyYWN0IjoibG1zLWFjY2Vzcy12MSIsInBvbGljeV92ZXJzaW9uIjoicG9saWN5LTEifX0sInR5cGUiOiJzdWJtaXQifV0sInBvbGxfbm9uY2UiOiJURVNULXBvbGwtbm9uY2UtMDAwMSIsInB1cnBvc2UiOiJqb2JzIiwic2l0ZSI6InVuaXZlcnNpdHkuaW52YWxpZCIsIndhaXRfbXMiOjB9",
+      "canonical": "\"@method\": POST\n\"@authority\": rag.university.invalid:8443\n\"@target-uri\": https://rag.university.invalid:8443/v2/bridge/control?cursor=c%2B1&wait=0\n\"content-digest\": sha-256=:vixshx+Pt5yMOLwvdyPOEwBtHQ1NKM4IZOqFc8tp+cs=:\n\"x-raven-version\": 1\n\"x-raven-purpose\": jobs\n\"x-raven-site\": university.invalid\n\"x-chat-owner\": p-test-a\n\"x-raven-channel\": dm-test-a\n\"@signature-params\": (\"@method\" \"@authority\" \"@target-uri\" \"content-digest\" \"x-raven-version\" \"x-raven-purpose\" \"x-raven-site\" \"x-chat-owner\" \"x-raven-channel\");created=1792361600;keyid=\"TEST-jobs-key\";alg=\"hmac-sha256\";expires=1792361900;nonce=\"TEST-signature-nonce-0000\";tag=\"raven-s2s-v1\"",
+      "signature_b64": "SfiXH3+VliFkHofEUnqWGNwUUOweYQJzO6ueiLv8DB8="
+    },
+    {
+      "input": {
+        "method": "PUT",
+        "authority": "rag.university.invalid:8443",
+        "target_uri": "https://rag.university.invalid:8443/v2/bridge/files/upload-a/parts/0?catalog_version=1&generation=1",
+        "purpose": "library-admin",
+        "site": "university.invalid",
+        "owner": null,
+        "channel": null,
+        "created": 1792361600,
+        "expires": 1792361900,
+        "nonce": "TEST-signature-nonce-0001",
+        "key_id": "TEST-library-admin-key"
+      },
+      "body_b64": "VEVTVCBQREY=",
+      "canonical": "\"@method\": PUT\n\"@authority\": rag.university.invalid:8443\n\"@target-uri\": https://rag.university.invalid:8443/v2/bridge/files/upload-a/parts/0?catalog_version=1&generation=1\n\"content-digest\": sha-256=:cDsMTONnmD976Yuf6B2WfACYKgbEo/86eF0f/U+MBSU=:\n\"x-raven-version\": 1\n\"x-raven-purpose\": library-admin\n\"x-raven-site\": university.invalid\n\"x-chat-owner\": \n\"x-raven-channel\": \n\"@signature-params\": (\"@method\" \"@authority\" \"@target-uri\" \"content-digest\" \"x-raven-version\" \"x-raven-purpose\" \"x-raven-site\" \"x-chat-owner\" \"x-raven-channel\");created=1792361600;keyid=\"TEST-library-admin-key\";alg=\"hmac-sha256\";expires=1792361900;nonce=\"TEST-signature-nonce-0001\";tag=\"raven-s2s-v1\"",
+      "signature_b64": "SxNPQpTKHFblcxeBmT0Azlw+PRDXs6g9UOaDoiXrmgo="
+    },
+    {
+      "input": {
+        "method": "POST",
+        "authority": "rag.university.invalid:8443",
+        "target_uri": "https://rag.university.invalid:8443/v2/bridge/control",
+        "purpose": "result-write",
+        "site": "university.invalid",
+        "owner": "p-test-a",
+        "channel": "dm-test-a",
+        "created": 1792361600,
+        "expires": 1792361900,
+        "nonce": "TEST-signature-nonce-0002",
+        "key_id": "TEST-result-write-key"
+      },
+      "body_b64": "eyJhY2tzIjpbeyJjb2RlIjpudWxsLCJldmVudF9pZCI6InN1Ym1pdC1hIiwiaWRlbXBvdGVuY3lfa2V5IjoiODdiZDIwM2Y1ZjUyMDA5MDNmYWFmMmM4MTczY2YyZDdmYWRlZTRmNTEwODFjYzM3M2Y1ZTlkNzkwNzM1Zjk2YyIsIm91dGNvbWUiOiJhY2NlcHRlZCJ9XSwiY29udHJhY3QiOiJhc3Npc3RhbnQtdjIiLCJjdXJzb3IiOiJjdXJzb3ItYSIsImV2ZW50cyI6W3siYWFkX2RpZ2VzdCI6IjExYjQyZDI1ODJkNTc1NDE4MGRkNzJhNjEzZjNhOTgxMTg0MTI3MzM2NTkxNmIyYTIxMjMwNjdiOTkzNjcxMzEiLCJhbGdvcml0aG0iOiJBRVMtMjU2LUdDTSIsImJpbmRpbmciOnsiY2hhbm5lbF9pZCI6ImRtLXRlc3QtYSIsImpvYl9pZCI6ImpvYi10ZXN0LWEiLCJvd25lcl9wc2V1ZG9ueW0iOiJwLXRlc3QtYSIsInNpdGUiOiJ1bml2ZXJzaXR5LmludmFsaWQiLCJzb3VyY2VfaWQiOiJtc2ctdGVzdC1hIiwic291cmNlX3JldmlzaW9uIjoxfSwiY2lwaGVydGV4dF9iNjQiOiJNZGhmUHVCYUZERE9BQnRoMEg0UDdKUi80K3F4WTFNaDFRQ3dldGhCalV0U044WjFuaUo1T1g0RiIsImNpcGhlcnRleHRfZGlnZXN0IjoiOTc3MmRjYjY2Mzc5ODU5NDMxZDA3OGYxZjFhYzQ4NTU1OGUyYTE0OTBjYTkxOTM3ZmU3NjYzN2E3MzQ4NDk4MCIsImNvbnRyYWN0IjoiYXNzaXN0YW50LXYyIiwiY3JlYXRlZF9hdF9tcyI6MTc5MjM2MTYwMDAwMCwiZGVwZW5kZW5jeV9oYXNoIjoiM2U3N2JlNjhkYjc1MTQ5YjQ4OTE1NDQyZDRmZDk3ZjhlOGYwMDE2NmY1NjE0YTljNTBhMGE2YWIzNWQ1OWNmMiIsImV2ZW50X2lkIjoicmVzdWx0LWV2ZW50LWEiLCJleHBpcmVzX2F0X21zIjoxNzkyNDQ4MDAwMDAwLCJrZXlfaWQiOiJURVNULXZhdWx0LWtleSIsIm1hbmlmZXN0Ijp7ImFzc2VtYmxlZF9wcm9tcHRfZGlnZXN0IjoiMDk3YTdjZTQwN2QzZjQ5NWE1YmE3YjEwOGNlZGMxMDgzYWMzMWE3OTQ5MDQ4ZjA4YmYwODVhMDFlODNlNGUxNyIsImJpbmRpbmciOnsiY2hhbm5lbF9pZCI6ImRtLXRlc3QtYSIsImpvYl9pZCI6ImpvYi10ZXN0LWEiLCJvd25lcl9wc2V1ZG9ueW0iOiJwLXRlc3QtYSIsInNpdGUiOiJ1bml2ZXJzaXR5LmludmFsaWQiLCJzb3VyY2VfaWQiOiJtc2ctdGVzdC1hIiwic291cmNlX3JldmlzaW9uIjoxfSwiY29udHJhY3QiOiJhc3Npc3RhbnQtdjIiLCJkZXBlbmRlbmNpZXMiOlt7ImRlcGVuZGVuY3lfaWQiOiJxdWVzdGlvbi1hIiwiZGVyaXZlZF9mcm9tIjpbXSwiZGlnZXN0IjoiYTgxYjFmNmZjNjBmOGQ3NTE2NWZkMTU1YmViMmY0NWUzMWQ4OTdhNTRmMjg2MWU0N2RjMzg1MDA5YmVhOGY4ZiIsImtpbmQiOiJxdWVzdGlvbiIsInJlc291cmNlIjpudWxsLCJ2ZXJzaW9uIjoxfSx7ImRlcGVuZGVuY3lfaWQiOiJjaHVuay1hIiwiZGVyaXZlZF9mcm9tIjpbXSwiZGlnZXN0IjoiNzZhNmY5NDgxMzk1MjczMGEzYWNiYWYxODEzOWVkOTUzY2I1ZDA5OGMyMmY3ZTQ0Zjk5M2EyNjJiOTY0NzJmZSIsImtpbmQiOiJjaHVuayIsInJlc291cmNlIjp7ImNvdXJzZV9pZCI6ImNvdXJzZS1hIiwia2luZCI6ImFjYWRlbWljIiwibGVzc29uX2lkIjoibGVzc29uLWEiLCJwbGFjZW1lbnRfaWQiOiJwbGFjZW1lbnQtYSIsInJlc291cmNlX2lkIjoicmVzLWEiLCJyZXNvdXJjZV92ZXJzaW9uIjoxLCJzZW1lc3Rlcl9pZCI6InNlbWVzdGVyLWEiLCJzaXRlIjoidW5pdmVyc2l0eS5pbnZhbGlkIn0sInZlcnNpb24iOjF9XSwiZGVwbG95bWVudCI6eyJhcHBfaWQiOiJURVNULWFwcCIsImFwcHJvdmFsX3ZlcnNpb24iOiJURVNULWFwcHJvdmFsLTEiLCJidWZmZXJfY29udGFpbmVycyI6MCwiY29tcHV0ZV9yZWdpb24iOiJURVNULWNvbXB1dGUtcmVnaW9uIiwiZGF0YV9jbGFzcyI6IlRFU1QtYXBwcm92ZWQtY2xhc3MiLCJkZXBsb3ltZW50X2lkIjoiVEVTVC1kZXBsb3ltZW50IiwiZ3B1IjoiTDQiLCJtYXhfY29uY3VycmVuY3kiOjEsIm1heF9jb250YWluZXJzIjo0LCJtaW5fY29udGFpbmVycyI6MSwicHJvY2Vzc29yIjoidW5pdmVyc2l0eS1tb2RhbCIsInJvdXRpbmdfcmVnaW9uIjoiVEVTVC1yb3V0aW5nLXJlZ2lvbiIsInJ1bnRpbWUiOiJzZXJ2ZXIiLCJ0YXJnZXRfY29uY3VycmVuY3kiOjEsIndvcmtzcGFjZV9pZCI6IlRFU1Qtd29ya3NwYWNlIn0sInBpbnMiOnsiZW1iZWRkaW5nX2RpZ2VzdCI6ImQ0YmNmMDhiMGEyZjc3N2VmZjZiMWNhMzViNzZjZGFlMTZhOTBhZGRiYTZhNTcyYzM3ZmFhZjNmNzMxZjRkMjYiLCJpbWFnZV9kaWdlc3QiOiIxMGMwMDk4NjdkY2JhYzA2MzZhMmVjZjNiMjM4ZWRhNmNiN2VjMTE3ZmRhMzA1ODJlNTBjMzM0YTQxMTZlYjY3IiwibW9kZWxfZGlnZXN0IjoiYTIxODBlMzMzMWU3MmM4MzkwOTliYzNhYzQ4ZmNhNWJjOGEwYzI1OGVkNjliNTAxNjUyMjhmMGNhNzJhZTlkNyIsIm1vZGVsX2lkIjoibWVkbW8tOGItZnA4IiwicG9saWN5X2RpZ2VzdCI6IjczMDBkYTQyOGU5ZjZkNTE0MzM0MDk0MjAwODQzM2UyZmU5NTdjMTI0MTdiMTNiYmU4NzVkYTg4MjQ3ZDU0NmMiLCJwb2xpY3lfdmVyc2lvbiI6InBvbGljeS0xIiwicmVyYW5rZXJfZGlnZXN0IjoiZDJjY2Y1NDVmYzUwMDVjZTRiYTQyYjU0NDFlMWQ0NmI5Y2VmYmZkOWRjZjM4M2VjMDlmYWQ5ZmIxZjBhMTEyOCIsInRlbXBsYXRlX2RpZ2VzdCI6Ijk0MWUzNmNkNWZjZmI5NTliODliOWM5M2RlYzgyMzU4NDk2M2QyMzdmZTc3MTgyNzMwYWMxOWY1OWU0Yzc1OGQiLCJ0ZW1wbGF0ZV92ZXJzaW9uIjoidGVtcGxhdGUtMSIsInRva2VuaXplcl9kaWdlc3QiOiJkMzNkNDIwOWNmZDY5MzdjZTQ0ZWNiZjY5OGI4OGZiYjY2MjJmZDRjY2YxMjViYjFhNGJlOWE2MWYxNmQyOWE4In0sInByb2ZpbGUiOiJhMCJ9LCJub25jZV9iNjQiOiJWRVZUVkc1dmJtTmxNREF3IiwicmVzdWx0X2lkIjoicmVzdWx0LWEiLCJ0eXBlIjoicmVzdWx0In1dLCJtb3JlIjpmYWxzZSwicG9sbF9ub25jZSI6IlRFU1QtcG9sbC1ub25jZS0wMDAxIiwicmVxdWVzdF9kaWdlc3QiOiJiZTJjNmM4NzFmOGZiNzljOGMzOGJjMmY3NzIzY2UxMzAwNmQxZDBkNGQyOGNlMDg2NGVhODU3M2NiNjlmOWNiIiwic2l0ZSI6InVuaXZlcnNpdHkuaW52YWxpZCJ9",
+      "canonical": "\"@method\": POST\n\"@authority\": rag.university.invalid:8443\n\"@target-uri\": https://rag.university.invalid:8443/v2/bridge/control\n\"content-digest\": sha-256=:OBQZxzX0wnfLZsGQsme1/DfTtJl+rs50AymG0y8b0dA=:\n\"x-raven-version\": 1\n\"x-raven-purpose\": result-write\n\"x-raven-site\": university.invalid\n\"x-chat-owner\": p-test-a\n\"x-raven-channel\": dm-test-a\n\"@signature-params\": (\"@method\" \"@authority\" \"@target-uri\" \"content-digest\" \"x-raven-version\" \"x-raven-purpose\" \"x-raven-site\" \"x-chat-owner\" \"x-raven-channel\");created=1792361600;keyid=\"TEST-result-write-key\";alg=\"hmac-sha256\";expires=1792361900;nonce=\"TEST-signature-nonce-0002\";tag=\"raven-s2s-v1\"",
+      "signature_b64": "e3654CIrO1aW4ntcyJWtxOjycujlKHy/BCpnc+nvEqY="
+    },
+    {
+      "input": {
+        "method": "POST",
+        "authority": "rag.university.invalid:8443",
+        "target_uri": "https://rag.university.invalid:8443/v2/bridge/control?value=%2F%2B&x=2&x=1",
+        "purpose": "jobs",
+        "site": "university.invalid",
+        "owner": "TEST-طالب",
+        "channel": "TEST-قناة",
+        "created": 1792361600,
+        "expires": 1792361900,
+        "nonce": "TEST-signature-nonce-0003",
+        "key_id": "TEST-jobs-key"
+      },
+      "body_b64": "e30=",
+      "canonical": "\"@method\": POST\n\"@authority\": rag.university.invalid:8443\n\"@target-uri\": https://rag.university.invalid:8443/v2/bridge/control?value=%2F%2B&x=2&x=1\n\"content-digest\": sha-256=:RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o=:\n\"x-raven-version\": 1\n\"x-raven-purpose\": jobs\n\"x-raven-site\": university.invalid\n\"x-chat-owner\": TEST-%D8%B7%D8%A7%D9%84%D8%A8\n\"x-raven-channel\": TEST-%D9%82%D9%86%D8%A7%D8%A9\n\"@signature-params\": (\"@method\" \"@authority\" \"@target-uri\" \"content-digest\" \"x-raven-version\" \"x-raven-purpose\" \"x-raven-site\" \"x-chat-owner\" \"x-raven-channel\");created=1792361600;keyid=\"TEST-jobs-key\";alg=\"hmac-sha256\";expires=1792361900;nonce=\"TEST-signature-nonce-0003\";tag=\"raven-s2s-v1\"",
+      "signature_b64": "ZqKejvAb2ydh0SZdOcIbI/WIkZhzzdMnGKGJb0Uxlt0="
+    }
+  ]
+}

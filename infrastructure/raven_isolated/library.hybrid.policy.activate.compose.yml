@@ -1,0 +1,57 @@
+# Reviewed DEFAULT query policy for the isolated library: hybrid only (the
+# user's decision ق-غ, 2026-10-11).  api-start.sh loads this overlay whenever
+# the library is active, LAST, unless RAVEN_ISOLATED_QUERY_POLICY=dense is set
+# explicitly.  It replaces the run-only overlay of the first-question pass
+# (.cache/first-question-20261011/hybrid-gateway-policy.overlay.yml); the
+# values are the reviewed ones of query.hybrid.policy.activate.compose.yml.
+#
+# Every value is a literal on purpose.  An interpolated default could be flipped
+# back to the dense policy by a private runtime file that api-start.sh sources
+# into the shell, which is exactly the conflict this file removes.
+#
+# Differences from query.hybrid.policy.activate.compose.yml, and why:
+# * no local-query parity receipt: this stack reaches /v1/hybrid/embeddings
+#   through the gateway, not through the local query service, so
+#   compose_native_library_context (scr/integrations/raven_job_service.py)
+#   requires the receipt only when RAVEN_LIBRARY_LOCAL_QUERY_ENABLED is set.
+#   The serving app's own container-start self-check gates the hybrid route.
+# * dense cosine calibration is off: RRF is an ordering signal, and the
+#   runtime refuses dense calibration together with hybrid retrieval.
+#
+# The dense path remains code (removing it is M4.1, after the M6 comparison);
+# it is reachable only through the explicit opt-in described in api-start.sh.
+services:
+  raven-isolated-api:
+    environment: &library-hybrid-policy
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
+      # The retrieval cycle (the user's decision, M13 T18): the reranker scores
+      # the best 20 hybrid candidates, only the best 3 reach the model, and each
+      # of those 3 carries the chunk before and after it merged into its own
+      # label (small-to-big).  The retired RAVEN_LIBRARY_NEIGHBORS_ENABLED gate
+      # (neighbours as separate sources) refuses when true, so it is not set.
+      RAVEN_LIBRARY_RERANK_CANDIDATES: "20"
+      RAVEN_LIBRARY_RERANK_KEEP: "3"
+      RAVEN_LIBRARY_NEIGHBOR_SEEDS: "3"
+      RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+  rag-chat-native-dispatcher:
+    environment: *library-hybrid-policy
+  # The worker indexes uploads.  It must agree with the API's hybrid policy, or
+  # it refuses hybrid jobs ("hybrid library worker is unavailable") whenever a
+  # private runtime file sourced by api-start.sh leaves the interpolated
+  # default at false.  Only the hybrid switch: the worker reads no rerank,
+  # neighbour, diversity or rewrite settings.
+  raven-library-worker:
+    environment:
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+  # The one-shot Qdrant provisioning step must create the hybrid collection and
+  # its payload indexes before the dispatcher's read-only verify_ready runs.
+  # With the interpolated default flipped to false by a sourced runtime file,
+  # it provisioned dense only and the dispatcher refused to start
+  # (HybridQdrantError: payload indexes incomplete, 2026-10-12).
+  raven-library-qdrant-init:
+    environment:
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"

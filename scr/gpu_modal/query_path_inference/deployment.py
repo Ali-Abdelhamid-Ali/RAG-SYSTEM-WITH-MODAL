@@ -1,0 +1,104 @@
+"""Generation-only university Modal Server, registered only after policy validation.
+
+Use ``modal deploy -m scr.gpu_modal.query_path_inference.deployment::app``.
+Importing configuration/helpers is offline; resolving ``app`` validates residency.
+Legacy co-resident runtime modules are retained for migration tests, never deployed.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import time
+from pathlib import Path
+
+from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+from scr.gpu_modal.shared.model_files import verify_model_content
+from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
+
+HTTP_PORT = 8080
+MODEL_PATH = Path('/weights/medmo/MedMO-8B-FP8')
+
+
+def settings_environment(settings: QueryPathSettings) -> dict[str, str]:
+    return {f'RAG_QUERY_{key.upper()}': str(value).lower() if isinstance(value, bool) else str(value)
+            for key, value in settings.model_dump().items() if value is not None}
+
+
+def server_options(settings: QueryPathSettings) -> dict[str, object]:
+    manifest = load_manifest()
+    manifest.require_ready()
+    expected = (manifest.min_containers, manifest.max_containers, manifest.buffer_containers,
+                manifest.target_concurrency, manifest.max_concurrency, manifest.scaledown_window)
+    actual = (settings.min_containers, settings.max_containers, settings.buffer_containers,
+              settings.target_inputs, settings.max_inputs, settings.scaledown_window_seconds)
+    if actual != expected or settings.allow_scale_to_zero or not settings.verify_medmo_content:
+        raise ValueError('settings must match the approved manifest profile; legacy min0 production path refused')
+    if settings.medmo_content_manifest_sha256 != manifest.content_manifest_sha256:
+        raise ValueError('model digest must match deployment manifest')
+    if (settings.startup_timeout_seconds, settings.request_timeout_seconds) != (manifest.startup_timeout, manifest.request_timeout):
+        raise ValueError('startup and request timeouts must match deployment manifest')
+    if settings.sglang_max_running_requests != manifest.max_concurrency or settings.enable_memory_snapshot or settings.vision_wire_diagnostic_request_id:
+        raise ValueError('unapproved generation concurrency, snapshot or diagnostic')
+    return dict(gpu=manifest.gpu, port=HTTP_PORT, min_containers=manifest.min_containers,
+                max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
+                target_concurrency=manifest.target_concurrency, max_concurrency=manifest.max_concurrency,
+                scaledown_window=manifest.scaledown_window, startup_timeout=manifest.startup_timeout,
+                compute_region=manifest.compute_region, routing_region=manifest.routing_region,
+                unauthenticated=False, enable_memory_snapshot=False, env={**settings_environment(settings), 'ASSISTANT_MODAL_PROFILE': manifest.profile}, cpu=(0.125, 4), memory=(128, 32768))
+
+
+def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
+    raise ValueError('legacy Modal BGE/reranker diagnostic is not deployed; retrieval is local')
+
+
+class Server:
+    def start(self) -> None:
+        manifest = load_manifest()
+        manifest.require_ready()
+        deadline = time.monotonic() + manifest.startup_timeout
+        verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
+                             expected_sha256=manifest.content_manifest_sha256, deadline=deadline)
+        self.process = subprocess.Popen(
+            ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            wait_for_server(self.process, HTTP_PORT, max(0, deadline - time.monotonic()), engine='generation')
+        except BaseException:
+            stop_server_process(self.process)
+            raise
+
+    def stop(self) -> None:
+        stop_server_process(getattr(self, 'process', None))
+
+
+def build_app():
+    import modal  # noqa: PLC0415 - offline planning must not require the deployment SDK
+
+    manifest = load_manifest()
+    options = server_options(QueryPathSettings.from_env())
+    # The approved image contains the reviewed code and content manifest. Only
+    # deployment policy is mounted; serving source is never overlaid at deploy.
+    image = modal.Image.from_registry(manifest.image_ref).add_local_file(
+        Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml')),
+        '/root/infrastructure/modal/manifest.toml', copy=False)
+    application = modal.App(manifest.app_name)
+    # Modal requires importable, module-scope classes. Decoration is delayed
+    # so offline planning needs neither the SDK nor an approved live region.
+    user_cls = Server if isinstance(Server, type) else Server._get_user_cls()
+    if not getattr(user_cls, '_modal_lifecycle_decorated', False):
+        user_cls.start = modal.enter()(user_cls.start)
+        user_cls.stop = modal.exit()(user_cls.stop)
+        user_cls._modal_lifecycle_decorated = True
+    globals()['Server'] = application.server(name='Server', image=image,
+        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(user_cls)
+    return application
+
+
+def __getattr__(name: str):
+    if name == 'app':
+        application = build_app()
+        globals()['app'] = application
+        return application
+    raise AttributeError(name)

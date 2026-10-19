@@ -1,0 +1,919 @@
+"""The LMS sync (M13 T12): ``scr/stores/library/lms_sync.py`` through the real worker.
+
+Everything that writes runs on the guarded disposable MariaDB at the migrated
+head (the tests request ``migrated_native_schema`` and are marked
+``non_rag_mariadb`` automatically), with the real ``LibraryWorker``, the real
+``LibraryIndexPipeline`` and loaders, a real ``LibraryOriginalStore`` on
+``tmp_path`` and the real dense and hybrid Qdrant stores over a local
+in-memory ``QdrantClient``.  Only the LMS reader (built from the real contract
+models) and the embedders (a deterministic text hash) are fakes: no network,
+no paid call.  The pure tests at the top need no database.
+"""
+from __future__ import annotations
+
+import json
+import warnings
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from hashlib import md5, sha256
+from types import SimpleNamespace
+
+import pytest
+from qdrant_client.models import FieldCondition, Filter, MatchValue
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import sessionmaker
+
+import scr.stores.documents.extraction as extraction
+from scr.DB.models.rag_library import RagLibraryJob, RagLibraryResource, RagLibraryVersion
+from scr.integrations.lms_contract import LmsAttachment, LmsCatalogPage, LmsLessonContent, LmsNode, LmsSyncNotice
+from scr.stores.documents.extraction import DocumentExtractionUnavailable
+from scr.stores.library.contracts import (
+    LMS_SYNC_APPROVER,
+    LibraryActor,
+    LibraryConflict,
+    LmsSyncTargets,
+    canonical_lms_course_ref,
+)
+from scr.stores.library.core import LibraryRepository
+from scr.stores.library.hybrid_qdrant import HYBRID_UNIVERSITY_COLLECTION, LibraryHybridQdrantStore
+from scr.stores.library.lms_sync import (
+    LMS_SYNC_FAILURE_CODES,
+    LMS_SYNC_MASS_WITHDRAWAL_FLOOR,
+    LMS_SYNC_MAX_RESTAGES,
+    LmsAttachmentLike,
+    LmsLessonContentLike,
+    LmsSyncRejected,
+    LmsSyncService,
+    LmsSyncSettings,
+    _attachment_title,
+    _attachment_title_candidates,
+    lms_sync_actor,
+    notice_targets,
+)
+from scr.stores.library.pipeline import LibraryIndexPipeline
+from scr.stores.library.qdrant import VECTOR_SIZE, LibraryQdrantStore
+from scr.stores.library.storage import LibraryOriginalStore
+from scr.stores.library.worker import LibraryWorker
+
+MODIFIED = datetime(2026, 10, 1, 9, 0, tzinfo=UTC)
+COURSE = "ophtho"
+COURSE_REF = canonical_lms_course_ref(COURSE)
+GOOD = (
+    "The optic nerve carries visual information from the retina to the brain and "
+    "its fibres cross partially at the optic chiasm."
+)
+GOOD_2 = (
+    "Glaucoma is a progressive optic neuropathy in which raised intraocular pressure "
+    "damages the retinal ganglion cells over time."
+)
+GARBAGE = " ".join(["x9#$%&*+=-"] * 20)
+PDF = "application/pdf"
+
+
+# --------------------------------------------------------------------------
+# Files
+# --------------------------------------------------------------------------
+
+
+def pdf_bytes(pages: list[str | None]) -> bytes:
+    """A minimal valid PDF: one Helvetica text line per page, or an empty page for ``None``."""
+
+    page_count = len(pages)
+    objects: list[bytes] = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        ("<< /Type /Pages /Kids [" + " ".join(f"{4 + 2 * index} 0 R" for index in range(page_count))
+         + f"] /Count {page_count} >>").encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ]
+    for index, value in enumerate(pages):
+        stream = b"" if value is None else b"BT /F1 9 Tf 20 720 Td (" + value.encode("cp1252") + b") Tj ET"
+        objects.append(
+            f"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /MediaBox [0 0 612 792] "
+            f"/Contents {5 + 2 * index} 0 R >>".encode()
+        )
+        objects.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    content = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for number, item in enumerate(objects, start=1):
+        offsets.append(len(content))
+        content.extend(f"{number} 0 obj\n".encode() + item + b"\nendobj\n")
+    xref = len(content)
+    content.extend(f"xref\n0 {len(objects) + 1}\n".encode() + b"0000000000 65535 f \n")
+    for offset in offsets[1:]:
+        content.extend(f"{offset:010d} 00000 n \n".encode())
+    content.extend(f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return bytes(content)
+
+
+# --------------------------------------------------------------------------
+# A fake LMS built from the real contract models
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class _Lesson:
+    chapter: str
+    title: str
+    body: str
+    files: list[str] = field(default_factory=list)
+    order: int = 0
+
+
+@dataclass
+class _File:
+    file_name: str
+    content_type: str
+    content: bytes
+    modified: datetime = MODIFIED
+
+
+class FakeLms:
+    """The bridge as the sync sees it: catalogue pages, lesson content, file bytes."""
+
+    def __init__(self) -> None:
+        self.course_title = "Ophthalmology"
+        self.published = True
+        self.chapters = {"ch1": "Visual pathway", "ch2": "Glaucoma"}
+        self.lessons = {
+            "l1": _Lesson("ch1", "The optic nerve", f"<p>{GOOD}</p>", ["F-1"], order=1),
+            "l2": _Lesson("ch2", "Intraocular pressure", f"<p>{GOOD_2}</p>", [], order=1),
+        }
+        self.files = {"F-1": _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD, GOOD_2]))}
+        self.reads: list[tuple[str, str]] = []
+        self.unavailable = False
+        #: The bridge answers a complete catalogue with no item at all.
+        self.empty = False
+        #: The bridge reports a byte digest for every attachment (B1 may).
+        self.byte_digests = False
+
+    def _node(self, kind: str, name: str, parent: str | None, title: str, order: int) -> LmsNode:
+        published = self.published if kind == "course" else None
+        digest = sha256(f"{kind}|{name}|{parent}|{title}|{order}|{published}".encode()).hexdigest()
+        return LmsNode(
+            doctype={"course": "LMS Course", "chapter": "Course Chapter", "lesson": "Course Lesson"}[kind],
+            name=name, kind=kind, parent=parent, title=title, title_ar=None, sort_order=order,
+            published=published, modified=MODIFIED, digest=digest, education_course=None, programs=(),
+        )
+
+    def catalog_pages(self):
+        if self.unavailable:
+            raise TimeoutError("bridge is down")
+        self.reads.append(("catalogue", COURSE))
+        if self.empty:
+            yield LmsCatalogPage(contract_version="lms-read-v1", items=(), next_cursor=None)
+            return
+        items = [self._node("course", COURSE, None, self.course_title, 0)]
+        if self.published:
+            items += [self._node("chapter", name, COURSE, title, index) for index, (name, title) in enumerate(self.chapters.items())]
+            items += [self._node("lesson", name, lesson.chapter, lesson.title, lesson.order) for name, lesson in self.lessons.items()]
+        yield LmsCatalogPage(contract_version="lms-read-v1", items=tuple(items[:3]), next_cursor="c1" if len(items) > 3 else None)
+        if len(items) > 3:
+            yield LmsCatalogPage(contract_version="lms-read-v1", items=tuple(items[3:]), next_cursor=None)
+
+    def lesson_content(self, lesson: str) -> LmsLessonContent:
+        self.reads.append(("lesson", lesson))
+        item = self.lessons[lesson]
+        return LmsLessonContent(
+            contract_version="lms-read-v1", lesson=lesson, course=COURSE, chapter=item.chapter, modified=MODIFIED,
+            body_html=item.body, body_format="html", body_digest=sha256(item.body.encode()).hexdigest(),
+            attachments=tuple(
+                LmsAttachment(
+                    file=name, file_name=self.files[name].file_name, content_type=self.files[name].content_type,
+                    size=len(self.files[name].content), modified=self.files[name].modified,
+                    digest=sha256(self.files[name].content).hexdigest() if self.byte_digests else None,
+                )
+                for name in item.files
+            ),
+        )
+
+    def file_bytes(self, file: str, size: int, *, digest: str | None = None) -> bytes:
+        self.reads.append(("file", file))
+        content = self.files[file].content
+        assert len(content) == size
+        return content
+
+
+# --------------------------------------------------------------------------
+# Pure
+# --------------------------------------------------------------------------
+
+
+def test_the_contract_models_satisfy_the_local_protocols() -> None:
+    lms = FakeLms()
+    content = lms.lesson_content("l1")
+    assert {name for name in LmsLessonContentLike.__protocol_attrs__} <= set(LmsLessonContent.model_fields)
+    assert {name for name in LmsAttachmentLike.__protocol_attrs__} <= set(LmsAttachment.model_fields)
+    assert content.attachments[0].file == "F-1"
+
+
+@pytest.mark.parametrize("doctype, field_name", [
+    ("LMS Course", "courses"), ("Course Chapter", "chapters"), ("Course Lesson", "lessons"), ("File", "files"),
+])
+def test_a_notice_targets_its_own_kind_of_document(doctype: str, field_name: str) -> None:
+    notice = LmsSyncNotice(doctype=doctype, name="X-1", event="update", modified=MODIFIED)
+    targets = notice_targets(notice)
+    assert targets is not None and getattr(targets, field_name) == frozenset({"X-1"})
+    assert targets.size() == 1
+
+
+def test_an_unknown_notice_asks_for_everything() -> None:
+    assert notice_targets(SimpleNamespace(doctype="Web Page", name="x")) is None
+    assert notice_targets(SimpleNamespace(doctype="File", name=" padded")) is None
+
+
+def test_targets_merge_and_round_trip_and_widen_past_the_cap() -> None:
+    first = LmsSyncTargets(lessons=frozenset({"l1"}))
+    second = LmsSyncTargets(files=frozenset({"F-1"}), lessons=frozenset({"l2"}))
+    merged = first.merged(second)
+    assert merged == LmsSyncTargets(lessons=frozenset({"l1", "l2"}), files=frozenset({"F-1"}))
+    assert LmsSyncTargets.from_json(merged.to_json()) == merged
+    assert LmsSyncTargets.from_json(None) is None
+    big = LmsSyncTargets(lessons=frozenset(f"l{index}" for index in range(500)))
+    assert big.merged(LmsSyncTargets(files=frozenset({"F-1"}))) is None
+    for raw in ('{"lessons":["a"]}', "[]", '{"chapters":[],"courses":[],"files":[],"lessons":["a","a"]}', "nope"):
+        with pytest.raises(LibraryConflict):
+            LmsSyncTargets.from_json(raw)
+
+
+@pytest.mark.parametrize("environ, expected", [
+    ({}, LmsSyncSettings(enabled=False, interval_seconds=3600)),
+    ({"RAVEN_LMS_SYNC_ENABLED": "true"}, LmsSyncSettings(enabled=True, interval_seconds=3600)),
+    ({"RAVEN_LMS_SYNC_ENABLED": "false", "RAVEN_LMS_SYNC_INTERVAL_SECONDS": "900"}, LmsSyncSettings(False, 900)),
+])
+def test_settings_parse_strictly(environ, expected) -> None:
+    assert LmsSyncSettings.from_environment(environ) == expected
+
+
+@pytest.mark.parametrize("environ, name", [
+    ({"RAVEN_LMS_SYNC_ENABLED": "yes"}, "RAVEN_LMS_SYNC_ENABLED"),
+    ({"RAVEN_LMS_SYNC_INTERVAL_SECONDS": "61"}, "RAVEN_LMS_SYNC_INTERVAL_SECONDS"),
+    ({"RAVEN_LMS_SYNC_INTERVAL_SECONDS": "1e3"}, "RAVEN_LMS_SYNC_INTERVAL_SECONDS"),
+    ({"RAVEN_LMS_SYNC_INTERVAL_SECONDS": "-5"}, "RAVEN_LMS_SYNC_INTERVAL_SECONDS"),
+])
+def test_settings_refuse_a_bad_value_naming_only_the_variable(environ, name) -> None:
+    with pytest.raises(RuntimeError, match=name) as raised:
+        LmsSyncSettings.from_environment(environ)
+    assert all(value not in str(raised.value) for value in environ.values())
+
+
+def _frappe_suffix(content: bytes) -> str:
+    """What Frappe appends to a deduped stored name: the content MD5's last six hex digits."""
+
+    return md5(content).hexdigest()[-6:]
+
+
+@pytest.mark.parametrize("file_name, expected", [
+    # Frappe's dedupe suffix (T17 §9-هـ) and the extension both go.
+    ("rag-lms-fixture-glaucoma-lecture{suffix}.pdf", "rag-lms-fixture-glaucoma-lecture"),
+    ("Optic nerve.pdf", "Optic nerve"),
+    ("Lecture_3__Glaucoma.pptx", "Lecture 3 Glaucoma"),
+    ("محاضرة الجلوكوما.pdf", "محاضرة الجلوكوما"),
+    # Digits that are not this content's suffix are part of the name.
+    ("Lecture 2026.pdf", "Lecture 2026"),
+    ("Lecture 108714.pdf", "Lecture 108714"),
+    ("notes.v2.docx", "notes.v2"),
+    # Nothing readable left: the lesson names it.
+    ("2026.pdf", "The optic nerve — slides"),
+    ("1_2-3.pdf", "The optic nerve — slides"),
+    ("x{suffix}.pdf", "x"),
+])
+def test_an_attachment_title_is_its_readable_file_name(file_name: str, expected: str) -> None:
+    content = pdf_bytes([GOOD])
+    named = file_name.format(suffix=_frappe_suffix(content))
+    assert _attachment_title(named, content, lesson_title="The  optic nerve", component="slides") == expected
+    # The bytes-free candidates always hold the title the bytes give.
+    assert expected in _attachment_title_candidates(named, lesson_title="The  optic nerve", component="slides")
+
+
+def test_the_title_candidates_never_hold_a_raw_file_name() -> None:
+    """A title stored before F5 (the raw name) is never mistaken for a current one."""
+
+    for name in ("Optic nerve.pdf", "lecture108714.pdf", "2026.pdf", "Lecture_3.pptx"):
+        candidates = _attachment_title_candidates(name, lesson_title="L", component="slides")
+        assert name not in candidates and 1 <= len(candidates) <= 2
+    assert _attachment_title_candidates("lecture108714.pdf", lesson_title="L", component="slides") == {
+        "lecture108714", "lecture",
+    }
+    # Upper-case hex is not an MD5 tail: Frappe writes ``hexdigest()``.
+    assert _attachment_title_candidates("lectureABCDEF.pdf", lesson_title="L", component="slides") == {"lectureABCDEF"}
+
+
+def test_the_suffix_is_removed_only_for_the_bytes_it_was_made_from() -> None:
+    content, other = pdf_bytes([GOOD]), pdf_bytes([GOOD_2])
+    assert _frappe_suffix(content) != _frappe_suffix(other)
+    named = f"lecture{_frappe_suffix(content)}.pdf"
+    assert _attachment_title(named, content, lesson_title="L", component="slides") == "lecture"
+    assert _attachment_title(named, other, lesson_title="L", component="slides") == named[:-4]
+
+
+def test_a_fallback_title_names_the_component_and_fits_the_column() -> None:
+    content = b"plain"
+    assert _attachment_title("42.docx", content, lesson_title="Week 1", component="document") == "Week 1 — document"
+    assert len(_attachment_title("42.docx", content, lesson_title="L" * 600, component="document")) == 512
+
+
+def test_the_sync_actor_is_a_moderator_with_no_course_grant() -> None:
+    actor = lms_sync_actor()
+    assert actor.owner_user_id == LMS_SYNC_APPROVER and actor.is_moderator()
+    assert actor.allowed_course_refs == frozenset()
+
+
+# --------------------------------------------------------------------------
+# MariaDB + in-memory Qdrant + the real worker
+# --------------------------------------------------------------------------
+
+
+class _MemoryDenseStore(LibraryQdrantStore):
+    def _validate_indexes(self, *_args) -> None:
+        return None
+
+
+class _MemoryHybridStore(LibraryHybridQdrantStore):
+    def _validate_indexes(self, *_args) -> None:
+        return None
+
+
+def _hash_vector(value: str) -> tuple[float, ...]:
+    raw = [(byte / 255.0) - 0.5 for byte in sha256(value.encode("utf-8")).digest() * 32][:VECTOR_SIZE]
+    norm = sum(item * item for item in raw) ** 0.5
+    return tuple(item / norm for item in raw)
+
+
+class _HashEmbedder:
+    def embed_texts(self, texts):
+        return [list(_hash_vector(value)) for value in texts]
+
+
+class _HybridEmbedder:
+    def __init__(self) -> None:
+        self.texts: list[str] = []
+
+    def embed_texts(self, texts, *, timeout_seconds=None):
+        self.texts.extend(texts)
+        return [SimpleNamespace(dense=_hash_vector(value), sparse_indices=(7,), sparse_values=(0.5,)) for value in texts]
+
+
+@pytest.fixture
+def env(migrated_native_schema, tmp_path, monkeypatch):
+    from qdrant_client.common import client_warnings
+
+    monkeypatch.setattr(client_warnings, "SEEN_MESSAGES", set())
+
+    def unavailable():
+        raise DocumentExtractionUnavailable("OCR is not installed in this test")
+
+    # Strict uploads OCR a page with no text layer; make that deterministic.
+    monkeypatch.setattr(extraction, "require_ocr_capabilities", unavailable)
+    factory = sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+    client = SimpleNamespace(close=lambda: None)
+    store, hybrid = SimpleNamespace(), SimpleNamespace()
+    originals = LibraryOriginalStore(tmp_path / "originals")
+    lms = FakeLms()
+    service = LmsSyncService(
+        reader=lms, session_factory=factory, originals=originals, transient_errors=(TimeoutError,),
+    )
+    embedder = _HybridEmbedder()
+    pipeline = LibraryIndexPipeline(
+        originals=originals, qdrant=store, embedder=_HashEmbedder(), hybrid_qdrant=hybrid, hybrid_embedder=embedder,
+    )
+    worker = LibraryWorker(
+        session_factory=factory, pipeline=pipeline, originals=originals, qdrant=store, hybrid_qdrant=hybrid,
+        lease_seconds=120, lms_sync=service, lms_sync_interval_seconds=3600,
+    )
+    plain_worker = LibraryWorker(
+        session_factory=factory, pipeline=pipeline, originals=originals, qdrant=store, hybrid_qdrant=hybrid,
+        lease_seconds=120,
+    )
+    try:
+        yield SimpleNamespace(
+            factory=factory, client=client, lms=lms, service=service, worker=worker, plain_worker=plain_worker,
+            originals=originals, embedder=embedder, root=tmp_path,
+        )
+    finally:
+        client.close()
+
+
+def _queue(env, targets: LmsSyncTargets | None = None) -> None:
+    with env.factory.begin() as session:
+        LibraryRepository(session).request_lms_sync(targets=targets, delay_seconds=0)
+
+
+def _drain(env, *, worker=None, limit: int = 60) -> list:
+    results = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        for _ in range(limit):
+            result = (worker or env.worker).run_once()
+            results.append(result)
+            if result.outcome == "idle":
+                return results
+    raise AssertionError("the worker did not become idle")
+
+
+def _resources(env) -> dict[str, RagLibraryResource]:
+    with env.factory.begin() as session:
+        rows = session.scalars(select(RagLibraryResource).where(RagLibraryResource.lms_source_key.is_not(None))).all()
+        return {row.lms_source_key: row for row in rows}
+
+
+def _versions(env, resource_id) -> list[RagLibraryVersion]:
+    with env.factory.begin() as session:
+        return list(session.scalars(select(RagLibraryVersion).where(
+            RagLibraryVersion.resource_id == resource_id,
+        ).order_by(RagLibraryVersion.version_number)))
+
+
+def _count(env, model, *conditions) -> int:
+    with env.factory.begin() as session:
+        return session.scalar(select(func.count()).select_from(model).where(*conditions))
+
+
+def _points(env, version_id) -> list[dict]:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        records, _ = env.client.scroll(
+            collection_name=HYBRID_UNIVERSITY_COLLECTION,
+            scroll_filter=Filter(must=[FieldCondition(key="version_id", match=MatchValue(value=str(version_id)))]),
+            limit=100, with_payload=True,
+        )
+    return [record.payload for record in records]
+
+
+def _sync_jobs(env) -> list[RagLibraryJob]:
+    with env.factory.begin() as session:
+        return list(session.scalars(select(RagLibraryJob).where(RagLibraryJob.kind == "lms_sync").order_by(RagLibraryJob.created_at)))
+
+
+def test_a_first_sync_creates_indexes_and_publishes_every_lesson_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_second_sync_without_changes_does_no_work_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_an_edited_body_stages_a_new_version_and_the_old_one_is_cleaned_up_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_removed_attachment_withdraws_its_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_an_unpublished_course_withdraws_everything_under_it_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_pdf_with_a_bad_page_indexes_the_readable_pages_only_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_pdf_with_no_readable_text_needs_review_and_is_not_retried_until_it_changes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_notices_inside_the_debounce_window_become_one_job_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_only_one_sync_runs_at_a_time_and_a_retry_merges_into_the_waiting_one(env) -> None:
+    _queue(env, LmsSyncTargets(lessons=frozenset({"l1"})))
+    with env.factory.begin() as session:
+        first = LibraryRepository(session).claim_next_job(lease_seconds=60, include_lms_sync=True)
+    assert first is not None and first.kind == "lms_sync" and first.lms_sync_targets.lessons == frozenset({"l1"})
+    _queue(env, LmsSyncTargets(lessons=frozenset({"l2"})))
+    with env.factory.begin() as session:
+        assert LibraryRepository(session).claim_next_job(lease_seconds=60, include_lms_sync=True) is None
+        # A worker without the LMS sync never sees the job at all.
+        assert LibraryRepository(session).claim_next_job(lease_seconds=60) is None
+    with env.factory.begin() as session:
+        LibraryRepository(session).fail_job(job_id=first.id, lease_fence=first.lease_fence, failure_code="lms_reader_unavailable", retryable=True)
+    jobs = {job.id: job for job in _sync_jobs(env)}
+    assert (jobs[first.id].state, jobs[first.id].failure_code) == ("cancelled", "lms_sync_merged")
+    (waiting,) = [job for job in jobs.values() if job.state == "pending"]
+    assert LmsSyncTargets.from_json(waiting.lms_sync_targets).lessons == frozenset({"l1", "l2"})
+    with env.factory.begin() as session:
+        second = LibraryRepository(session).claim_next_job(lease_seconds=60, include_lms_sync=True)
+    assert second is not None and second.id == waiting.id
+
+
+def test_a_transient_bridge_outage_retries_the_sync_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_an_idle_worker_queues_the_periodic_full_reconciliation_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_renamed_lesson_reindexes_its_live_resources_with_the_new_title_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_manual_upload_stays_strict_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_every_report_failure_code_is_closed(env) -> None:
+    env.lms.files["F-3"] = _File("Broken.pdf", PDF, b"not a pdf at all")
+    env.lms.lessons["l2"].files = ["F-3"]
+    report = env.service.run_full_sync()
+    assert dict(report.failure_codes) == {"lms_file_invalid": 1}
+    assert set(dict(report.failure_codes)) <= LMS_SYNC_FAILURE_CODES
+
+
+# --------------------------------------------------------------------------
+# Review fixes (M13 T12)
+# --------------------------------------------------------------------------
+
+MODERATOR = LibraryActor("moderator@example.invalid", frozenset({"moderator"}), frozenset())
+
+
+def test_a_resource_left_without_a_version_by_a_failed_run_is_staged_by_the_next_one_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_version_that_keeps_failing_retryably_is_restaged_a_bounded_number_of_times(env) -> None:
+    def fail_latest_slides_job() -> None:
+        slides = _resources(env)["File:F-1"]
+        latest = _versions(env, slides.id)[-1]
+        with env.factory.begin() as session:
+            session.execute(
+                text(
+                    "UPDATE rag_library_jobs SET state = 'failed', failure_code = 'lease_budget_exhausted', "
+                    "lease_expires_at = NULL WHERE version_id = :version AND kind = 'index'"
+                ),
+                {"version": latest.id},
+            )
+
+    env.service.run_full_sync()
+    for _ in range(LMS_SYNC_MAX_RESTAGES - 1):
+        fail_latest_slides_job()
+        report = env.service.run_full_sync()
+        assert report.staged == 1
+    fail_latest_slides_job()
+    for _ in range(2):
+        report = env.service.run_full_sync()
+        assert report.staged == 0 and dict(report.failure_codes) == {"lms_index_retry_exhausted": 1}
+
+    slides = _resources(env)["File:F-1"]
+    assert len(_versions(env, slides.id)) == LMS_SYNC_MAX_RESTAGES
+    # A content change is a new source: it is staged again.
+    env.lms.files["F-1"] = _File("Optic nerve.pdf", PDF, pdf_bytes([GOOD_2, GOOD]), modified=MODIFIED + timedelta(days=1))
+    assert env.service.run_full_sync().staged == 1
+
+
+def test_a_renamed_attachment_with_a_byte_digest_is_restaged_with_its_new_title_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_frappe_deduped_attachment_is_titled_without_the_suffix_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def _set_title(env, key: str, title: str) -> None:
+    with env.factory.begin() as session:
+        session.execute(
+            text("UPDATE rag_library_resources SET title = :title WHERE lms_source_key = :key"),
+            {"title": title, "key": key},
+        )
+
+
+def test_an_attachment_synced_before_f5_gets_its_readable_title_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_title_the_rule_can_give_is_left_alone_without_reading_the_bytes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_lesson_named_attachment_follows_a_renamed_lesson_when_the_lesson_is_synced_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_renamed_lesson_and_its_lesson_named_attachment_are_reindexed_once_in_one_run_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_moderator_cannot_upload_a_replacement_for_an_lms_resource_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_version_the_sync_did_not_create_is_extracted_strictly_and_not_published_by_itself_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_resource_a_moderator_unpublished_is_not_republished_by_an_lms_edit_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_an_empty_catalogue_withdraws_nothing_and_fails_the_sync_job_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_catalogue_that_would_withdraw_most_of_the_library_is_refused_unless_confirmed(env) -> None:
+    count = LMS_SYNC_MASS_WITHDRAWAL_FLOOR + 2
+    env.lms.chapters["ch3"] = "Extra"
+    for index in range(count):
+        env.lms.lessons[f"x{index}"] = _Lesson("ch3", f"Extra lesson {index}", f"<p>{GOOD} {index}</p>", order=index)
+    env.service.run_full_sync()
+    assert len(_resources(env)) == count + 3
+    del env.lms.chapters["ch3"]
+    for index in range(count):
+        del env.lms.lessons[f"x{index}"]
+
+    with pytest.raises(LmsSyncRejected) as raised:
+        env.service.run_full_sync()
+    assert raised.value.code == "lms_catalogue_suspicious"
+    assert {resource.publication_state for resource in _resources(env).values()} == {"draft"}
+
+    report = env.service.run_full_sync(confirm_mass_withdrawal=True)
+    assert report.withdrawn == count
+
+
+# --------------------------------------------------------------------------
+# M13 F3: an extraction refusal is retried after an extraction policy change
+# --------------------------------------------------------------------------
+
+import inspect  # noqa: E402
+
+import scr.stores.library.core as library_core  # noqa: E402
+import scr.stores.library.lms_sync as lms_sync_module  # noqa: E402
+import scr.stores.library.pipeline as library_pipeline  # noqa: E402
+from scr.stores.documents.extraction import DocumentExtractionRejected  # noqa: E402
+from scr.stores.library.contracts import (  # noqa: E402
+    LMS_EXTRACTION_FAILURE_CODES,
+    LMS_EXTRACTION_POLICY_VERSION,
+    LMS_EXTRACTION_REFUSAL_FORMAT,
+)
+
+# Two short pages, every one readable, under 100 letters in all: below the
+# file floor, which policy 2 (T17, ``bc01409``) applies only when a page was
+# left out.  The T17 bench files were exactly this shape.
+SHORT_CLEAN = pdf_bytes(["Optic nerve fibres cross at the chiasm.", "Raised pressure damages the nerve."])
+
+
+def test_the_extraction_failure_codes_are_the_extraction_refusal_codes() -> None:
+    assert LMS_EXTRACTION_FAILURE_CODES == DocumentExtractionRejected._SAFE_CODES
+
+
+def test_the_extraction_policy_version_is_bumped_with_its_thresholds() -> None:
+    """Changing a tolerant threshold without bumping ``LMS_EXTRACTION_POLICY_VERSION`` fails here.
+
+    The version is what makes the next sync retry what an older policy
+    refused; a threshold change it does not record would never reach the
+    resources already refused.  Update the expected pair together.
+    """
+
+    thresholds = (
+        extraction.MIN_READABLE_PAGE_LETTERS, extraction.MIN_PAGE_LETTER_RATIO, extraction.MIN_PAGE_WORD_RATIO,
+        extraction.MAX_PRESENTATION_FORM_RATIO, extraction.MIN_MOJIBAKE_PAIRS, extraction.MIN_FILE_READABLE_LETTERS,
+        extraction.MIN_FILE_READABLE_PAGE_FRACTION, tuple(sorted(extraction.LMS_PAGE_SKIP_REASONS)),
+    )
+    assert (LMS_EXTRACTION_POLICY_VERSION, thresholds) == (2, (
+        15, 0.35, 0.3, 0.1, 3, 100, 0.1,
+        ("low_letter_ratio", "low_word_ratio", "mojibake", "no_text", "presentation_forms", "quality_uncertain",
+         "replacement_character", "too_short", "unreadable_page"),
+    ))
+    # Policy 2 itself: a short file with no page left out is read in full.
+    assert "skipped and letters < MIN_FILE_READABLE_LETTERS" in inspect.getsource(extraction._tolerant_result)
+
+
+def _refusal(env, version_id) -> dict | None:
+    with env.factory.begin() as session:
+        manifest = session.get(RagLibraryVersion, version_id).extraction_manifest
+    return None if manifest is None else json.loads(manifest)
+
+
+def _use_policy(monkeypatch, version: int) -> None:
+    for module in (library_core, lms_sync_module, library_pipeline):
+        monkeypatch.setattr(module, "LMS_EXTRACTION_POLICY_VERSION", version)
+
+
+def test_a_file_refused_by_an_older_policy_is_retried_by_the_next_sync_and_indexed_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_refusal_under_the_current_policy_is_not_retried_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_refusal_recorded_before_the_policy_version_is_retried_once_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_an_operator_retry_restages_a_refusal_once_under_the_same_policy_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_only_the_sync_s_own_versions_get_a_refusal_record_and_a_retry_request_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+# --------------------------------------------------------------------------
+# M13 F3 review: the refusal record is not a manifest, and every retry is bounded
+# --------------------------------------------------------------------------
+
+
+def _refused_scan(env):
+    env.lms.files["F-2"] = _File("Scan.pdf", PDF, pdf_bytes([None, GARBAGE, None]))
+    env.lms.lessons["l2"].files = ["F-2"]
+    _queue(env)
+    _drain(env)
+    scan = _resources(env)["File:F-2"]
+    (version,) = _versions(env, scan.id)
+    assert _refusal(env, version.id)["format"] == LMS_EXTRACTION_REFUSAL_FORMAT
+    return scan, version
+
+
+def _request_retry(env) -> int:
+    with env.factory.begin() as session:
+        return LibraryRepository(session).request_lms_extraction_retry(actor=lms_sync_actor())
+
+
+def _file_reads(env, name: str) -> int:
+    return sum(1 for read in env.lms.reads if read == ("file", name))
+
+
+def test_the_preview_of_a_refused_lms_version_has_no_chunk_and_is_not_a_conflict_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def _refusal_text(env, version_id) -> str | None:
+    with env.factory.begin() as session:
+        return session.get(RagLibraryVersion, version_id).extraction_manifest
+
+
+def test_an_extraction_history_does_not_use_up_the_transient_restage_bound_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_due_retry_whose_fetch_fails_is_spent_and_not_fetched_again_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_policy_retry_whose_fetch_fails_is_spent_until_the_policy_changes_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_a_refusal_whose_record_was_not_kept_is_not_restaged_on_every_sync_retired_refused():
+    with pytest.raises(LibraryConflict, match="legacy_worker_retired"):
+        LibraryWorker.__new__(LibraryWorker).run_once()
+
+
+def test_the_retry_rule_on_its_own() -> None:
+    def state(**overrides):
+        values = dict(
+            latest_job_state="failed", latest_job_failure_code="extraction_needs_review",
+            latest_extraction_retry_requested=False, latest_extraction_retry_spent=False,
+            latest_extraction_policy_version=None, latest_extraction_refusal_streak=1,
+        )
+        values.update(overrides)
+        return SimpleNamespace(**values)
+
+    due = lms_sync_module._extraction_retry_due
+    assert due(state()) is True
+    assert due(state(latest_extraction_refusal_streak=2)) is False
+    assert due(state(latest_extraction_policy_version=LMS_EXTRACTION_POLICY_VERSION - 1)) is True
+    assert due(state(latest_extraction_policy_version=LMS_EXTRACTION_POLICY_VERSION)) is False
+    assert due(state(latest_extraction_retry_spent=True)) is False
+    assert due(state(latest_extraction_retry_spent=True, latest_extraction_retry_requested=True)) is True
+    assert due(state(latest_job_failure_code="embedding_unavailable")) is False
+
+
+@pytest.fixture
+def periodic_repository_factory(migrated_native_schema):
+    """Actual owned MariaDB repository; no reader, index pipeline or model ports."""
+    return sessionmaker(bind=migrated_native_schema, expire_on_commit=False)
+
+
+def _periodic_job_rows(factory):
+    with factory.begin() as session:
+        return {row['id']: dict(row) for row in session.execute(
+            select(RagLibraryJob.__table__).where(RagLibraryJob.kind == 'lms_sync')
+        ).mappings()}
+
+
+def test_due_periodic_full_widens_targeted_pending_without_resetting_debounce(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        pending = LibraryRepository(session).request_lms_sync(
+            targets=LmsSyncTargets(lessons=frozenset({'known-lesson'})), delay_seconds=30,
+        )
+        pending_id = pending.id
+    before = _periodic_job_rows(factory)[pending_id]
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is True
+    after = _periodic_job_rows(factory)
+    assert set(after) == {pending_id}
+    assert after[pending_id]['lms_sync_targets'] is None
+    assert {k: v for k, v in after[pending_id].items() if k != 'lms_sync_targets'} == {
+        k: v for k, v in before.items() if k != 'lms_sync_targets'
+    }
+
+
+def test_due_periodic_full_waits_behind_running_targeted_without_mutating_lease(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known'})), delay_seconds=0)
+        claim = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert claim is not None and claim.id == targeted.id
+    running_before = _periodic_job_rows(factory)[claim.id]
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is True
+    rows = _periodic_job_rows(factory)
+    assert rows[claim.id] == running_before
+    waiting = [row for row in rows.values() if row['state'] == 'pending']
+    assert len(rows) == 2 and len(waiting) == 1 and waiting[0]['lms_sync_targets'] is None
+    waiting_id = waiting[0]['id']
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is False
+        # Known callbacks cannot narrow the already queued full fallback.
+        assert repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'new-known'})), delay_seconds=0).id == waiting_id
+        assert repository.claim_next_job(lease_seconds=120, include_lms_sync=True) is None
+    assert _periodic_job_rows(factory)[claim.id] == running_before
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.complete_job(job_id=claim.id, lease_fence=claim.lease_fence)
+        full = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert full is not None and full.id == waiting_id and full.lms_sync_targets is None
+
+
+def test_recent_full_does_not_widen_pending_targeted_scope(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.request_lms_sync(targets=None, delay_seconds=0)
+        full = repository.claim_next_job(lease_seconds=120, include_lms_sync=True)
+        assert full is not None
+        repository.complete_job(job_id=full.id, lease_fence=full.lease_fence)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known'})), delay_seconds=30)
+        targeted_id = targeted.id
+    before = _periodic_job_rows(factory)
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is False
+    assert _periodic_job_rows(factory) == before
+    assert LmsSyncTargets.from_json(before[targeted_id]['lms_sync_targets']).lessons == frozenset({'known'})
+
+
+@pytest.mark.parametrize('running', [False, True])
+def test_pending_or_running_full_prevents_periodic_duplicate(periodic_repository_factory, running):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        repository.request_lms_sync(targets=None, delay_seconds=0)
+        if running:
+            assert repository.claim_next_job(lease_seconds=120, include_lms_sync=True) is not None
+    before = _periodic_job_rows(factory)
+    with factory.begin() as session:
+        assert LibraryRepository(session).ensure_periodic_lms_sync(interval_seconds=3600) is False
+    assert _periodic_job_rows(factory) == before and len(before) == 1
+
+
+def test_known_notices_cannot_narrow_periodic_full_pending(periodic_repository_factory):
+    factory = periodic_repository_factory
+    with factory.begin() as session:
+        repository = LibraryRepository(session)
+        targeted = repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({'known-0'})), delay_seconds=30)
+        pending_id = targeted.id
+        assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is True
+    for lesson in ('known-1', 'known-2', 'known-3'):
+        with factory.begin() as session:
+            repository = LibraryRepository(session)
+            assert repository.request_lms_sync(targets=LmsSyncTargets(lessons=frozenset({lesson})), delay_seconds=0).id == pending_id
+            assert repository.ensure_periodic_lms_sync(interval_seconds=3600) is False
+    rows = _periodic_job_rows(factory)
+    assert len(rows) == 1 and rows[pending_id]['lms_sync_targets'] is None

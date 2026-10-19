@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "description": "Body of the signed ``lms_catalog`` call; ``owner_user_id`` equals the signed owner claim.",
+  "properties": {
+    "cursor": {
+      "anyOf": [
+        {
+          "description": "Opaque; the API echoes it unchanged.",
+          "maxLength": 512,
+          "pattern": "^[A-Za-z0-9_.~-]{1,512}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cursor"
+    },
+    "owner_user_id": {
+      "description": "The dedicated LMS sync service principal, signed as the owner claim.",
+      "maxLength": 140,
+      "pattern": "^[a-z0-9][a-z0-9-]{2,62}@service\\.invalid$",
+      "title": "Owner User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "owner_user_id"
+  ],
+  "title": "LmsCatalogRequest",
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "owner_user_id equals the signed owner claim and the configured LMS sync principal"
+  ]
+}

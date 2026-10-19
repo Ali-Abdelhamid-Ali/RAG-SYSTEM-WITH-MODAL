@@ -1,0 +1,15 @@
+[Unit]
+Description=Owned RAG ports only; kernel guard retained on stop
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/rag-owned-lifecycle/owned_port_guard.py apply
+RemainAfterExit=yes
+UMask=0077
+
+[Install]
+WantedBy=network-pre.target

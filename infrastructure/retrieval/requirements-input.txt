@@ -1,0 +1,8 @@
+# WP7 resolves Python3.12 CPU wheels, security-scans and generates a complete hash lock.
+# ML versions match the isolated conversion/load verification environment.
+fastapi==0.146.0
+uvicorn==0.54.0
+# Resolve the CPU-only wheel on the connected builder, never at runtime.
+torch==2.14.1+cpu
+transformers==4.57.6
+safetensors==0.8.0

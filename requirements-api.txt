@@ -1,0 +1,58 @@
+# Shared scr.main API image.  The local sentence-transformers fallback and
+# Modal SDK are deliberately omitted: gateway-backed providers import neither
+# at application startup.
+fastapi>=0.115,<1.0
+scalar-fastapi==1.9.1
+pydantic>=2.7,<3.0
+uvicorn[standard]>=0.30,<1.0
+python-dotenv>=1.2,<2.0
+SQLAlchemy>=2.0,<3.0
+PyMySQL>=1.1,<2.0
+redis>=5,<7
+httpx>=0.28,<1.0
+http-message-signatures==2.0.1
+opentelemetry-api>=1.28,<2.0
+opentelemetry-sdk>=1.28,<2.0
+structlog>=26.1,<27.0
+requests>=2.31,<3.0
+anyio>=4,<5
+langgraph==1.2.12
+langgraph-checkpoint==4.2.0
+langgraph-checkpoint-mysql[pymysql]==3.0.0
+langchain-core==1.6.6
+# The trace exporter backend (M8.1, scr/trace_langsmith.py).  Exact pin of the
+# version langchain-core==1.6.6 already resolves (it requires
+# langsmith>=0.3.45,<1.0.0); it was transitive before and is direct now.
+langsmith==0.14.4
+langchain-community>=0.3,<1.0
+langchain-text-splitters>=0.3,<2.0
+# SemanticChunker is experimental: pin its behavior and verify source-span adaptation.
+langchain-experimental==0.4.2
+# Exact pin: scr/stores/documents/extraction.py rebuilds right-to-left PDF lines
+# from glyph positions via pypdf's PRIVATE pypdf._font.Font. On any other
+# version numeric right-to-left pages fail closed (extraction_quality_uncertain,
+# not indexed) instead of silently reversing their numbers -- safe, but a
+# surprise. Upgrade deliberately; test_pdf_logical_order.py fails on a mismatch.
+pypdf==6.19.0
+docx2txt>=0.9,<1.0
+python-pptx>=1.0,<2.0
+qdrant-client>=1.13,<1.15
+beautifulsoup4>=4.12,<5.0
+python-multipart>=0.0.9,<1.0
+# Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
+# pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
+pillow>=12.3.0,<13
+# Exact tokenizer runtime for the pinned semantic-chunking policy; no local BGE weights.
+tokenizers==0.23.2
+# Optional exact MedMO chat-template budgeting. This is tokenizer/template code
+# only; it neither installs nor downloads torch or model weights.
+transformers==5.17.0
+jinja2==3.1.6
+
+prometheus-client==0.26.0
+
+# Direct dependency of the bounded DOCX XML extractor.
+lxml>=5.0,<7.0
+
+# AES-GCM chunk/result stores and frozen assistant-v2 contracts.
+cryptography>=46,<51

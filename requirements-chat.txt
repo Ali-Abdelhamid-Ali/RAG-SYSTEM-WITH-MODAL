@@ -1,0 +1,22 @@
+# Standalone Raven chat API only. No RAG, GPU, Modal SDK, or model weights.
+fastapi>=0.115,<1.0
+http-message-signatures==2.0.1
+requests>=2.31,<3.0
+pydantic>=2.7,<3.0
+uvicorn[standard]>=0.30,<1.0
+httpx>=0.28,<1.0
+anyio>=4,<5
+SQLAlchemy>=2.0,<3.0
+PyMySQL>=1.1,<2.0
+alembic>=1.14,<2.0
+redis>=5,<7
+# Exact pins, identical to requirements-api.txt. api.Dockerfile installs
+# both files in one pip invocation, so an open range here could resolve a
+# different LangGraph/LangChain than the reviewed API image ships.
+langgraph==1.2.12
+langchain-core==1.6.6
+# Required by Uvicorn's --env-file option; the service itself does not load it.
+python-dotenv>=1.2,<2.0
+opentelemetry-api>=1.28,<2.0
+opentelemetry-sdk>=1.28,<2.0
+structlog>=26.1,<27.0

@@ -1,0 +1,38 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md.
+#
+# Non-secret configuration shared by the four application run modes.  Every
+# value that names a deployment-specific site, host or authority is left
+# EMPTY on purpose: each one is required at startup (docs/env-contract.md §2),
+# so an unfilled value makes the process refuse to start instead of running
+# against an invented host.  Secrets are never here -- see the `rag-app-secrets`
+# Secret reference in each Deployment and the README's secret table.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rag-app-config
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+data:
+  # docs/env-contract.md §3: `direct` requires a non-loopback host and reads
+  # DATABASE_URL from the process environment only.
+  DATABASE_CONNECTION_MODE: "direct"
+  # In-namespace gateway Service (gateway.yaml).  No Modal URL ever reaches an
+  # application process (docs/env-contract.md §1).
+  MODEL_GATEWAY_URL: "http://rag-gateway:8000"
+  MEDMO_SERVED_MODEL_NAME: "medmo-8b-fp8"
+  # docs/env-contract.md §4: pin both explicitly in production.
+  RAVEN_SERVICE_AUTH_MODE: "signed"
+  RAVEN_SERVICE_AUTH_ENVIRONMENT: "production"
+  # Required in signed mode; deployment-specific.  Left empty: refuses startup.
+  RAVEN_SERVICE_AUTH_AUTHORITY: ""
+  RAVEN_SERVICE_AUTH_KEYRING_FILE: "/run/service-auth/api-runtime.json"
+  RAVEN_CHAT_SITE: ""
+  RAVEN_STREAM_SITE: ""
+  RAVEN_CHAT_GATEWAY_KEY_ID: ""
+  RAVEN_BRIDGE_CALLBACK_URL: ""
+  RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
+  RAVEN_STREAM_ENABLED: "true"
+  # Library worker storage, mounted from the PVC in library-worker.yaml.
+  RAVEN_LIBRARY_ORIGINAL_ROOT: "/var/lib/raven-library/originals"
+  RAVEN_LIBRARY_QDRANT_URL: ""

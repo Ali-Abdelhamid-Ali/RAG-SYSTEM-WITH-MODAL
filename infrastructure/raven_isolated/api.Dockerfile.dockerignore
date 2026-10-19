@@ -1,0 +1,27 @@
+# Docker evaluates this file for the repository-root build context.
+*
+!requirements-api.txt
+!requirements-chat.txt
+!alembic.ini
+!scr/
+!scr/**
+!alembic/
+!alembic/**
+!tools/production/semantic_preflight.py
+!contracts/
+!contracts/**
+!infrastructure/
+!infrastructure/production/
+!infrastructure/production/runtime_guard.py
+!infrastructure/production/dr.py
+# Defense in depth for any future broad allowlist change.
+**/.env*
+**/*.runtime.env
+**/__pycache__/**
+**/.cache/**
+# Local packaging artifacts are never package source and must not ship a stale
+# second copy of the service-authentication core next to scr/shared/.
+scr/**/build
+scr/**/build/**
+scr/**/*.egg-info
+scr/**/*.egg-info/**

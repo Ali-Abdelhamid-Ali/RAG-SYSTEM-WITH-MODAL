@@ -1,0 +1,718 @@
+"""Retired callback-era indexing worker. run_once and indexing/cleanup/pull/trace paths refuse.
+Use TupleIndexPipeline and MediatedWriter; settings and pacing utilities remain import compatible.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from random import uniform
+from threading import Event, Lock, Thread
+from time import monotonic, sleep
+from typing import Callable, Literal
+from uuid import UUID
+
+import httpx
+from sqlalchemy.orm import Session, sessionmaker
+
+from scr.DB.config import DatabaseSettings
+from scr.DB.database import create_session_factory
+from scr.observability import configure_observability_identity
+from scr.shared.env_flags import (
+    library_hybrid_enabled_from_environment as _library_hybrid_enabled_from_environment,
+)
+from scr.stores.embeddings.gateway_admission import GatewayRefusedBeforeDispatch, batch_priority_headers
+from scr.stores.embeddings.providers.ModalBGEEmbeddingProvider import (
+    ModalBGEEmbeddingProvider,
+)
+from scr.stores.embeddings.providers.ModalBGEHybridEmbeddingProvider import (
+    ModalBGEHybridEmbeddingProvider,
+)
+from scr.stores.library.ingestion_construction import build_configured_library_ingestion_graph
+from scr.trace_export import (
+    MAX_INGESTION_CHUNK_SPANS,
+    NULL_INGESTION_TRACE_SINK,
+    IngestionChunkFact,
+    IngestionTraceRecord,
+    StageTimingFact,
+    ingestion_trace_sink_from_environment,
+)
+from scr.trace_langsmith import langsmith_trace_exporter_factory
+
+from .contracts import (
+    LMS_SYNC_JOB_KIND,
+    ClaimedCleanupContext,
+    ClaimedIndexContext,
+    ClaimedLibraryJob,
+    LibraryConflict,
+)
+from .core import LibraryRepository
+from .hybrid_qdrant import (
+    LibraryHybridQdrantStore,
+)
+from .lms_sync import LmsSyncReport, LmsSyncService
+from .pipeline import LibraryIndexPipeline, manifest_skipped_pages
+from .qdrant import LibraryQdrantStore
+from .storage import LibraryOriginalStore
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryWorkerResult:
+    job_id: str | None
+    outcome: Literal["idle", "completed", "failed", "stale"]
+    kind: str | None = None
+
+
+class _CleanupUnavailable(RuntimeError):
+    """An idempotent external cleanup edge can safely be retried."""
+
+
+class IngestionGatewayBackpressure(RuntimeError):
+    """The gateway kept refusing batch work before dispatch; requeue the job.
+
+    Raised only after every refusal in the bounded wait was marked
+    ``not-dispatched``, so no GPU work started for the batch that gave up.  It
+    is deliberately *not* a provider failure type: the batch planner bisects
+    and immediately re-sends on those, which would hammer a gateway that has
+    just asked batch traffic to back off.
+    """
+
+
+#: Re-sends of one batch after a ``not-dispatched`` refusal, and the total wait
+#: across them.  Small on purpose: every re-send is a fresh paid-call ledger
+#: reservation (the ledger never refunds, CLAUDE.md §2.2), and once exhausted
+#: the durable job is requeued with core's own backoff instead.
+BACKPRESSURE_MAX_RESENDS = 4
+BACKPRESSURE_MAX_WAIT_SECONDS = 120.0
+#: Used when a marked refusal has no usable ``Retry-After``.
+BACKPRESSURE_DEFAULT_RETRY_AFTER_SECONDS = 5.0
+#: Never re-send sooner than this, even if the gateway says ``0``.
+BACKPRESSURE_MIN_RETRY_AFTER_SECONDS = 1.0
+#: How often an idle LMS worker asks whether the periodic full sync is due.
+_LMS_SYNC_CHECK_SECONDS = 60.0
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryWorkerRuntimeSettings:
+    """Bounded worker-only timing for cold embedding startup.
+
+    Interactive callers intentionally retain the provider's shorter default.
+    A durable ingestion worker gets the same bounded cold-start window as the
+    isolated Gateway and a lease long enough for that one request plus its
+    fenced persistence work.
+    """
+
+    poll_seconds: float
+    lease_seconds: int
+    embedding_timeout_seconds: float
+    embedding_min_interval_seconds: float = 0.0
+    allowed_job_ids: frozenset[UUID] | None = None
+
+    @classmethod
+    def from_environment(cls) -> "LibraryWorkerRuntimeSettings":
+        try:
+            poll_seconds = float(os.getenv("RAVEN_LIBRARY_JOB_POLL_SECONDS", "1"))
+            embedding_timeout_seconds = float(os.getenv("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS", "660"))
+            embedding_min_interval_seconds = float(os.getenv("RAVEN_LIBRARY_INGEST_EMBEDDING_MIN_INTERVAL_SECONDS", "0"))
+            lease_seconds = int(os.getenv("RAVEN_LIBRARY_JOB_LEASE_SECONDS", "720"))
+        except ValueError as error:
+            raise RuntimeError("library worker timing configuration is invalid") from error
+        if not 0.05 <= poll_seconds <= 60:
+            raise RuntimeError("RAVEN_LIBRARY_JOB_POLL_SECONDS must be 0.05..60")
+        # 660 seconds matches the current isolated Gateway request ceiling.
+        # Keep a bounded operational maximum instead of allowing an accidental
+        # indefinitely waiting background job.
+        if not 1 <= embedding_timeout_seconds <= 660:
+            raise RuntimeError("RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS must be 1..660")
+        if not 0 <= embedding_min_interval_seconds <= 60:
+            raise RuntimeError("RAVEN_LIBRARY_INGEST_EMBEDDING_MIN_INTERVAL_SECONDS must be 0..60")
+        if not 1 <= lease_seconds <= 3_600:
+            raise RuntimeError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
+        if lease_seconds < embedding_timeout_seconds + 30:
+            raise RuntimeError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must cover embedding timeout plus 30 seconds")
+        return cls(
+            poll_seconds=poll_seconds,
+            lease_seconds=lease_seconds,
+            embedding_timeout_seconds=embedding_timeout_seconds,
+            embedding_min_interval_seconds=embedding_min_interval_seconds,
+            allowed_job_ids=library_allowed_job_ids_from_environment(),
+        )
+
+
+class _PacedEmbedder:
+    """Worker-only pacing and gateway backpressure for every ingestion batch.
+
+    Every semantic and final index batch the worker sends passes through here,
+    including each half the batch planner re-sends, so this is the one place
+    that decides *how* batch work waits:
+
+    * a minimum interval between dispatches (off by default, ``0.0``);
+    * **backpressure**: a ``429``/``503`` the gateway marked
+      ``X-RAG-Dispatch-State: not-dispatched`` proves no GPU work started, so
+      the same batch is re-sent after ``Retry-After`` -- the gateway refuses
+      batch first, and this is what turns that refusal into students getting
+      the capacity instead of ingestion failing.  The wait is bounded; past the
+      bound the job is requeued (``IngestionGatewayBackpressure``).
+    * an **unmarked** failure is never waited on or re-sent here: it may have
+      reached the GPU, so it propagates unchanged to the existing handling.
+
+    The *priority* of these requests is not decided here: the worker's own
+    transport carries ``X-RAG-Priority: batch`` (``build_library_embedding_http_client``).
+    """
+
+    def __init__(
+        self,
+        wrapped,
+        *,
+        minimum_interval_seconds: float,
+        clock=monotonic,
+        sleeper=sleep,
+        backpressure_max_resends: int = BACKPRESSURE_MAX_RESENDS,
+        backpressure_max_wait_seconds: float = BACKPRESSURE_MAX_WAIT_SECONDS,
+    ):
+        self._wrapped, self._minimum, self._clock, self._sleeper = wrapped, minimum_interval_seconds, clock, sleeper
+        self._max_resends = backpressure_max_resends
+        self._max_wait = backpressure_max_wait_seconds
+        self._last = None
+
+    def embed_texts(self, texts, **kwargs):
+        return self.embed_texts_with_dispatch_guard(texts, **kwargs)
+
+    def embed_texts_with_dispatch_guard(self, texts, *, before_dispatch=None, **kwargs):
+        waited = 0.0
+        resends = 0
+        while True:
+            if self._last is not None:
+                remaining = self._minimum - (self._clock() - self._last)
+                if remaining > 0:
+                    self._sleeper(remaining)
+            if before_dispatch is not None:
+                if resends:
+                    try:
+                        before_dispatch()
+                    except TimeoutError as error:
+                        # A caller deadline (semantic chunking) that expired
+                        # while we honoured the gateway's backpressure is a
+                        # capacity condition, not a defect in the document:
+                        # requeue rather than fail it permanently.
+                        raise IngestionGatewayBackpressure(
+                            "ingestion deadline passed while the gateway refused batch work"
+                        ) from error
+                else:
+                    before_dispatch()
+            try:
+                result = self._wrapped.embed_texts(texts, **kwargs)
+            except GatewayRefusedBeforeDispatch as refusal:
+                self._last = self._clock()
+                hinted = refusal.retry_after_seconds
+                delay = max(
+                    BACKPRESSURE_MIN_RETRY_AFTER_SECONDS,
+                    float(hinted) if hinted is not None else BACKPRESSURE_DEFAULT_RETRY_AFTER_SECONDS,
+                )
+                if resends >= self._max_resends or waited + delay > self._max_wait:
+                    raise IngestionGatewayBackpressure(
+                        "the gateway kept refusing batch work before dispatch"
+                    ) from refusal
+                self._sleeper(delay)
+                waited += delay
+                resends += 1
+                continue
+            self._last = self._clock()
+            return result
+
+    def __getattr__(self, name):
+        return getattr(self._wrapped, name)
+
+
+def library_allowed_job_ids_from_environment() -> frozenset[UUID] | None:
+    """Absent = ordinary worker; JSON [] = no claims, never broad fallback."""
+    raw = os.getenv("RAVEN_LIBRARY_ALLOWED_JOB_IDS")
+    if raw is None:
+        return None
+    try:
+        if len(raw) > 4096:
+            raise ValueError()
+        values = json.loads(raw)
+        if not isinstance(values, list) or len(values) > 100:
+            raise ValueError()
+        if any(not isinstance(value, str) or str(UUID(value)) != value for value in values):
+            raise ValueError()
+        parsed = frozenset(UUID(value) for value in values)
+        if len(parsed) != len(values):
+            raise ValueError()
+        return parsed
+    except (ValueError, TypeError, AttributeError) as error:
+        raise RuntimeError("RAVEN_LIBRARY_ALLOWED_JOB_IDS must be a unique canonical UUID JSON list") from error
+
+
+def library_hybrid_enabled_from_environment() -> bool:
+    """Read the server-owned hybrid profile gate through the one shared parse.
+
+    The worker and the query side previously used two different parsers, so a
+    value such as ``on`` enabled hybrid retrieval in the job service while
+    crashing this worker.  ``scr.shared.env_flags`` now owns the accepted
+    input set and the failure for every process.
+    """
+
+    return _library_hybrid_enabled_from_environment()
+
+
+def build_library_embedding_http_client(settings: LibraryWorkerRuntimeSettings) -> httpx.Client:
+    """Create the long-lived worker client with its bounded ingest timeout.
+
+    This transport carries nothing but durable ingestion, so it declares the
+    gateway's ``batch`` priority class on every request it sends: exactly one
+    ``X-RAG-Priority: batch`` header, set once as a client default
+    (``docs/env-contract.md`` §5.22a).  The provider classes are shared with a
+    student's search, which builds its own client and sends no header, so the
+    class is decided here, by the caller's context, and never by a provider.
+    """
+
+    return httpx.Client(
+        follow_redirects=False,
+        headers=batch_priority_headers(),
+        timeout=httpx.Timeout(settings.embedding_timeout_seconds, connect=10, pool=5),
+    )
+
+
+class _LeaseHeartbeat:
+    """Renew one fenced lease while synchronous extraction/provider I/O runs."""
+
+    def __init__(self, worker: "LibraryWorker", *, job_id, lease_fence: int) -> None:
+        self._worker = worker
+        self._job_id = job_id
+        self._lease_fence = lease_fence
+        self._stop = Event()
+        self._lock = Lock()
+        self._failure: Exception | None = None
+        self._thread: Thread | None = None
+
+    def __enter__(self) -> "_LeaseHeartbeat":
+        interval = max(1.0, min(30.0, self._worker._lease_seconds / 3))
+
+        def renew_periodically() -> None:
+            while not self._stop.wait(interval):
+                try:
+                    self.renew_now()
+                except Exception as error:
+                    self._failure = error
+                    return
+
+        self._thread = Thread(target=renew_periodically, name="raven-library-lease", daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, _type, _value, _traceback) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+
+    def renew_now(self) -> None:
+        with self._lock:
+            self.assert_live()
+            self._worker._renew(self._job_id, self._lease_fence)
+
+    def assert_live(self) -> None:
+        if self._failure is not None:
+            raise LibraryConflict("library job lease renewal failed") from self._failure
+
+
+class _IngestionTrace:
+    """What one index/reindex attempt did, collected in process (M8.1).
+
+    Built only while ingestion tracing is enabled.  It copies chunk text cut
+    to the trace limit, never more, and is handed to the trace sink once the
+    attempt ends -- completed or failed.  It writes nothing anywhere.
+    """
+
+    def __init__(self, job: ClaimedLibraryJob, context: ClaimedIndexContext) -> None:
+        self._job = job
+        self._context = context
+        self._started_at = datetime.now(UTC)
+        self._stages: list[StageTimingFact] = []
+        self._chunks: tuple[IngestionChunkFact, ...] = ()
+        self._chunk_count: int | None = None
+        self._extracted_characters: int | None = None
+        self._skipped_pages: tuple[tuple[int, str], ...] = ()
+        self._source_page_count: int | None = None
+
+    def stage(self, name: str, started: datetime, ended: datetime, outcome: str = "success") -> None:
+        self._stages.append(StageTimingFact(stage=name, started_at=started, ended_at=ended, outcome=outcome))
+
+    def chunks(self, draft: object, chunks: list) -> None:
+        text = getattr(draft, "extracted_text", None)
+        self._extracted_characters = len(text) if isinstance(text, str) else None
+        self._chunk_count = len(chunks)
+        # M13 T12: what a tolerant (LMS) extraction left out, read back from
+        # the manifest it just wrote: pages and closed reasons, never text.
+        manifest = getattr(draft, "extraction_manifest", None)
+        self._skipped_pages = manifest_skipped_pages(manifest)
+        try:
+            count = json.loads(manifest or "{}").get("source_page_count")
+        except (TypeError, ValueError, AttributeError):
+            count = None
+        self._source_page_count = count if isinstance(count, int) and not isinstance(count, bool) else None
+        self._chunks = tuple(
+            IngestionChunkFact(
+                index=chunk.index,
+                text=chunk.text[:2_000],
+                characters=len(chunk.text),
+                token_count=getattr(chunk, "token_count", None),
+                page=getattr(chunk, "page", None),
+                pages=tuple(getattr(chunk, "pages", None) or ()),
+            )
+            for chunk in chunks[:MAX_INGESTION_CHUNK_SPANS]
+        )
+
+    def skipped(self, pages: tuple) -> None:
+        """Pages a refused tolerant extraction had left out (``extraction_needs_review``)."""
+
+        self._skipped_pages = tuple(
+            (item.page, item.reason) for item in pages
+            if isinstance(getattr(item, "page", None), int) and isinstance(getattr(item, "reason", None), str)
+        )
+
+    def record(self, *, outcome: str, failure_code: str | None) -> IngestionTraceRecord:
+        context = self._context
+        return IngestionTraceRecord(
+            job_id=self._job.id,
+            kind=self._job.kind,
+            resource_id=context.resource_id,
+            version_id=context.version_id,
+            scope=context.scope,
+            owner_user_id=context.owner_user_id,
+            index_profile=context.index_profile,
+            source_kind=context.source_kind,
+            source_name=context.source_name,
+            source_media_type=context.source_media_type,
+            traceparent=self._job.traceparent,
+            attempts=self._job.attempts,
+            started_at=self._started_at,
+            completed_at=datetime.now(UTC),
+            outcome=outcome,
+            failure_code=failure_code,
+            extracted_characters=self._extracted_characters,
+            chunk_count=self._chunk_count,
+            chunks=self._chunks,
+            stages=tuple(self._stages),
+            skipped_pages=self._skipped_pages,
+            source_page_count=self._source_page_count,
+        )
+
+
+class LibraryWorker:
+    """Runs one durable job at a time against the isolated database only."""
+
+    def __init__(
+        self,
+        *,
+        session_factory: sessionmaker[Session],
+        pipeline: LibraryIndexPipeline,
+        originals: LibraryOriginalStore,
+        qdrant: LibraryQdrantStore,
+        lease_seconds: int = 300,
+        hybrid_qdrant: LibraryHybridQdrantStore | None = None,
+        allowed_job_ids: frozenset[UUID] | None = None,
+        trace_sink=None,
+        lms_sync: LmsSyncService | None = None,
+        lms_sync_interval_seconds: int | None = None,
+    ) -> None:
+        if not 1 <= lease_seconds <= 3_600:
+            raise ValueError("RAVEN_LIBRARY_JOB_LEASE_SECONDS must be 1..3600")
+        if lms_sync_interval_seconds is not None and lms_sync is None:
+            raise ValueError("an LMS sync interval needs an LMS sync service")
+        if allowed_job_ids is not None and (not isinstance(allowed_job_ids, frozenset) or len(allowed_job_ids) > 100 or any(type(value) is not UUID for value in allowed_job_ids)):
+            raise ValueError("library job allowlist is invalid")
+        self._allowed_job_ids = allowed_job_ids
+        self._session_factory = session_factory
+        self._pipeline = pipeline
+        self._originals = originals
+        self._qdrant = qdrant
+        self._hybrid_qdrant = hybrid_qdrant
+        self._lease_seconds = lease_seconds
+        # M8.1: ingestion traces.  The null sink (the default) collects nothing.
+        self._trace_sink = trace_sink if trace_sink is not None else NULL_INGESTION_TRACE_SINK
+        self._active_trace: _IngestionTrace | None = None
+        # M13 T12: the LMS sync, when this worker runs it.
+        self._lms_sync = lms_sync
+        self._lms_sync_interval_seconds = lms_sync_interval_seconds
+        self._lms_sync_started: datetime | None = None
+        self._lms_sync_report: LmsSyncReport | None = None
+        # Check cadence is independent of whether the worker claims business work;
+        # the repository is asked at most once per ``_LMS_SYNC_CHECK_SECONDS``.
+        self._next_lms_sync_check: float | None = None
+
+    def _begin_ingestion_trace(self, job: ClaimedLibraryJob, context: object) -> None:
+        del job, context  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _finish_ingestion_trace(self, *, outcome: str, failure_code: str | None = None) -> None:
+        del outcome, failure_code  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _trace_stage(self, name: str, started: datetime, ended: datetime | None = None) -> None:
+        del name, started, ended  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _ensure_periodic_lms_sync_due(self) -> None:
+        # A restricted worker, including an empty allowlist, must never queue
+        # global work. Repository interval/busy guards remain authoritative.
+        if self._allowed_job_ids is not None or self._lms_sync is None or self._lms_sync_interval_seconds is None:
+            return
+        now = monotonic()
+        if self._next_lms_sync_check is not None and now < self._next_lms_sync_check:
+            return
+        self._next_lms_sync_check = now + _LMS_SYNC_CHECK_SECONDS
+        self._transaction(lambda repository: repository.ensure_periodic_lms_sync(
+            interval_seconds=self._lms_sync_interval_seconds,
+        ))
+
+    def run_once(self) -> LibraryWorkerResult:
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _run_lms_sync(self, job: ClaimedLibraryJob) -> None:
+        del job  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _finish_lms_sync_trace(self, job: ClaimedLibraryJob, *, outcome: str, failure_code: str | None = None) -> None:
+        del job, outcome, failure_code  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _run_index(self, context: ClaimedIndexContext, *, trace_id: str) -> None:
+        del context, trace_id  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _run_cleanup(self, context: ClaimedCleanupContext, *, trace_id: str) -> None:
+        del context, trace_id  # Legacy inputs never reach an I/O boundary.
+        raise LibraryConflict("legacy_worker_retired: use_TupleIndexPipeline_and_MediatedWriter")
+
+    def _claim(self) -> tuple[ClaimedLibraryJob, ClaimedIndexContext | ClaimedCleanupContext | None] | None:
+        def claim(repository: LibraryRepository):
+            options = {"include_lms_sync": True} if self._lms_sync is not None else {}
+            job = repository.claim_next_job(lease_seconds=self._lease_seconds, allowed_job_ids=self._allowed_job_ids, **options)
+            if job is None:
+                return None
+            if job.kind == LMS_SYNC_JOB_KIND and self._lms_sync is not None:
+                return job, None
+            if job.kind in {"index", "reindex"}:
+                return job, repository.get_claimed_index_context(job_id=job.id, lease_fence=job.lease_fence)
+            if job.kind == "cleanup":
+                return job, repository.get_claimed_cleanup_context(job_id=job.id, lease_fence=job.lease_fence)
+            raise LibraryConflict("library job kind is unsupported")
+
+        return self._transaction(claim)
+
+    def _renew(self, job_id, lease_fence: int) -> None:
+        self._transaction(
+            lambda repository: repository.renew_job_lease(
+                job_id=job_id,
+                lease_fence=lease_fence,
+                lease_seconds=self._lease_seconds,
+            )
+        )
+
+    def _failure_result(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> LibraryWorkerResult:
+        self._finish_ingestion_trace(outcome="failed", failure_code=failure_code)
+        self._finish_lms_sync_trace(job, outcome="failed", failure_code=failure_code)
+        transition = self._fail(job, failure_code=failure_code, retryable=retryable)
+        # A durable-store outage must not stop the supervisor. The current
+        # fenced processing lease will expire and be reclaimed by core later;
+        # classify only an explicit fence conflict as stale.
+        outcome: Literal["failed", "stale"] = "stale" if transition is False else "failed"
+        return LibraryWorkerResult(job_id=str(job.id), outcome=outcome, kind=job.kind)
+
+    def _fail(self, job: ClaimedLibraryJob, *, failure_code: str, retryable: bool) -> bool | None:
+        try:
+            self._transaction(
+                lambda repository: repository.fail_job(
+                    job_id=job.id,
+                    lease_fence=job.lease_fence,
+                    failure_code=failure_code,
+                    retryable=retryable,
+                )
+            )
+        except LibraryConflict:
+            return False
+        except Exception:
+            return None
+        return True
+
+    def _transaction(self, operation: Callable[[LibraryRepository], object]):
+        session = self._session_factory()
+        try:
+            result = operation(LibraryRepository(session))
+            session.commit()
+            return result
+        except BaseException:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+def _configure_worker_observability() -> None:
+    """Bind a fixed process identity before the first library metric is emitted."""
+
+    configure_observability_identity(
+        service_name="library-worker",
+        environment=os.getenv("RAVEN_SERVICE_AUTH_ENVIRONMENT", "").strip(),
+    )
+
+
+def run_library_worker_from_environment(
+    *, lms_sync_factory: Callable[..., tuple[LmsSyncService, int] | None] | None = None,
+) -> None:
+    """Run the isolated worker forever; no HTTP route starts this process.
+
+    ``lms_sync_factory`` (M13 T12) is passed only by the composition root
+    (``scr/integrations/lms_sync_app.py``), which owns the LMS reader: called
+    with ``session_factory=`` and ``originals=``, it returns the sync service
+    and the reconciliation interval, or ``None`` when the sync is disabled.
+    ``python -m scr.stores.library.worker`` passes none and never syncs.
+    """
+
+    _configure_worker_observability()
+    original_root_value = os.getenv("RAVEN_LIBRARY_ORIGINAL_ROOT", "").strip()
+    if not original_root_value:
+        raise RuntimeError("RAVEN_LIBRARY_ORIGINAL_ROOT is required")
+    # M8.1: refuse a forbidden tracing configuration before any resource is
+    # opened.  Disabled (the default) is the null sink; the factory is not called.
+    trace_sink = ingestion_trace_sink_from_environment(exporter_factory=langsmith_trace_exporter_factory)
+    original_root = Path(original_root_value).expanduser()
+    runtime = LibraryWorkerRuntimeSettings.from_environment()
+    originals = LibraryOriginalStore(original_root)
+    qdrant = LibraryQdrantStore()
+    # Hybrid is explicit and server-owned. A dense-only worker cannot claim a
+    # hybrid version then place its vectors in a dense collection.
+    hybrid_enabled = library_hybrid_enabled_from_environment()
+    # The durable worker permits a bounded cold BGE start.  This is separate
+    # from interactive embedding callers, which keep their provider default.
+    http_client = build_library_embedding_http_client(runtime)
+    embedder = ModalBGEEmbeddingProvider(http_client=http_client)
+    hybrid_http_client = build_library_embedding_http_client(runtime) if hybrid_enabled else None
+    hybrid_embedder = ModalBGEHybridEmbeddingProvider(http_client=hybrid_http_client) if hybrid_http_client else None
+    hybrid_qdrant = LibraryHybridQdrantStore() if hybrid_enabled else None
+    try:
+        # Fail before provisioning or claiming durable work.  These methods
+        # construct and sign a local probe only; they do not contact Gateway
+        # or a model.  A bad replay/key/site configuration must never consume
+        # a one-attempt fixture job merely to discover it.
+        embedder.validate_configuration()
+        embedder = _PacedEmbedder(embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds)
+        if hybrid_embedder is not None:
+            hybrid_embedder.validate_configuration()
+            hybrid_embedder = _PacedEmbedder(
+                hybrid_embedder, minimum_interval_seconds=runtime.embedding_min_interval_seconds
+            )
+        # This process reads the chunking environment exactly once, here at its
+        # entry point, and hands the frozen object down.  The ingestion module
+        # below no longer reaches for os.getenv while building a graph.
+        ingestion_graph = build_configured_library_ingestion_graph(
+            hybrid_embedder=hybrid_embedder, embedding_timeout_seconds=runtime.embedding_timeout_seconds,
+        )
+        session_factory = create_session_factory(DatabaseSettings.from_environment())
+        lms_sync = None if lms_sync_factory is None else lms_sync_factory(
+            session_factory=session_factory, originals=originals,
+        )
+        if lms_sync is not None and hybrid_qdrant is None:
+            raise RuntimeError("the LMS sync indexes hybrid-v1 and needs RAVEN_LIBRARY_HYBRID_ENABLED=true")
+        worker = LibraryWorker(
+            session_factory=session_factory,
+            originals=originals,
+            qdrant=qdrant,
+            hybrid_qdrant=hybrid_qdrant,
+            pipeline=LibraryIndexPipeline(
+                originals=originals, qdrant=qdrant, embedder=embedder,
+                graph=ingestion_graph,
+                hybrid_qdrant=hybrid_qdrant, hybrid_embedder=hybrid_embedder,
+                hybrid_embedding_timeout_seconds=runtime.embedding_timeout_seconds,
+            ),
+            lease_seconds=runtime.lease_seconds,
+            allowed_job_ids=runtime.allowed_job_ids,
+            trace_sink=trace_sink,
+            lms_sync=None if lms_sync is None else lms_sync[0],
+            lms_sync_interval_seconds=None if lms_sync is None else lms_sync[1],
+        )
+        qdrant.provision()
+        if hybrid_qdrant is not None:
+            hybrid_qdrant.provision()
+        while True:
+            result = worker.run_once()
+            if result.outcome != "completed":
+                # Back off both idle and failed database/provider polls. The
+                # small bounded jitter prevents a set of restarted workers from
+                # repeatedly colliding on the same unavailable dependency.
+                delay = runtime.poll_seconds
+                if result.outcome != "idle":
+                    delay = min(5.0, delay * 2)
+                sleep(delay + uniform(0, min(0.25, delay * 0.1)))
+    finally:
+        trace_sink.close()
+        qdrant.close()
+        embedder.close()
+        http_client.close()
+        if hybrid_embedder is not None:
+            hybrid_embedder.close()
+        if hybrid_http_client is not None:
+            hybrid_http_client.close()
+        if hybrid_qdrant is not None:
+            hybrid_qdrant.close()
+
+
+#: The one-shot argument the compose init service passes (see
+#: ``infrastructure/raven_isolated/library.activate.compose.yml``).
+PROVISION_QDRANT_ARGUMENT = "--provision-qdrant"
+
+
+def provision_library_qdrant_from_environment(
+    *,
+    dense_store_factory: Callable[[], LibraryQdrantStore] = LibraryQdrantStore,
+    hybrid_store_factory: Callable[[], LibraryHybridQdrantStore] = LibraryHybridQdrantStore,
+) -> None:
+    """Provision the library Qdrant collections once, then exit.
+
+    This is the deterministic boot step the API depends on.  Before it, only
+    the worker's own startup created the payload indexes, so an API started
+    before (or without) the worker refused every library request on its
+    non-mutating ``verify_ready`` check (first-question receipt, 2026-10-11).
+
+    The step is idempotent and non-destructive by construction: ``provision``
+    creates only an absent collection or an absent payload index, validates
+    everything that already exists, and has no delete, recreate or schema
+    rewrite path.  It opens no database, embedder or model connection, so it
+    spends nothing.  The API's own readiness check stays read-only; this is
+    the only process in the boot order that writes Qdrant metadata, and it
+    finishes before the API serves.
+    """
+
+    hybrid_enabled = library_hybrid_enabled_from_environment()
+    qdrant = dense_store_factory()
+    hybrid_qdrant = hybrid_store_factory() if hybrid_enabled else None
+    try:
+        qdrant.provision()
+        if hybrid_qdrant is not None:
+            hybrid_qdrant.provision()
+    finally:
+        qdrant.close()
+        if hybrid_qdrant is not None:
+            hybrid_qdrant.close()
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the worker, or only the one-shot Qdrant provisioning step."""
+
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments == [PROVISION_QDRANT_ARGUMENT]:
+        provision_library_qdrant_from_environment()
+        return
+    if arguments:
+        raise SystemExit(f"usage: python -m scr.stores.library.worker [{PROVISION_QDRANT_ARGUMENT}]")
+    run_library_worker_from_environment()
+
+
+if __name__ == "__main__":  # pragma: no cover - supervisor entrypoint
+    main()

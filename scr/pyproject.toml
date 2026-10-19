@@ -1,0 +1,92 @@
+# Interpreter and optional-dependency contract for the `scr/` application tree.
+#
+# This file is METADATA ONLY. It deliberately declares no `[build-system]` and
+# no package discovery, because `scr/` is not a distribution: it is mounted on
+# `sys.path` (`pytest.ini: pythonpath = .`) and copied into the runtime image
+# (`infrastructure/raven_isolated/api.Dockerfile: COPY scr /app/scr`). No CI
+# step and no Dockerfile runs `pip install` against this directory, so adding
+# this file changes nothing about how anything is installed today.
+#
+# The root `pyproject.toml` packages only the Frappe bridge
+# (`bridge`) and `scr/shared/pyproject.toml`
+# packages only `raven-service-auth`. Neither described `scr/` at all, so the
+# single-interpreter target had no home here. This file is that home.
+
+[project]
+name = "medmo-rag"
+version = "0.1.0"
+description = "MedMo RAG study-assistant application tree (scr/); metadata-only, not an installable distribution"
+# Single target interpreter for every environment that runs this tree:
+# CI (`.github/workflows/rag-local-acceptance.yml`: python-version "3.12"),
+# the API image (`api.Dockerfile`: FROM python:3.12-slim), the Gateway image
+# (`scr/gpu_modal/gateway/Dockerfile`: FROM python:3.12-slim), and the local
+# `.venv`.
+requires-python = ">=3.12,<3.13"
+# Runtime dependencies stay authoritative in the requirements files so the
+# Dockerfiles and CI keep a single source of truth:
+#   requirements-api.txt   -> scr.main API image (infrastructure/raven_isolated/api.Dockerfile;
+#                             the duplicate scr/gpu_modal/api.Dockerfile was deleted 2026-10-06)
+#   requirements-chat.txt  -> standalone chat surface, installed alongside the API
+#   requirements-test.txt  -> GPU-free CI and the local .venv
+#   scr/requirements.txt   -> Modal deployment environment
+#   scr/gpu_modal/gateway/requirements.txt -> Gateway image
+dependencies = []
+
+# Heavy, GPU-only and legacy-path imports. These are declared here rather than
+# in any requirements file because every requirements file above is installed
+# by CI or by an image build, and none of these packages belongs in any of
+# them. Each group names the manifest that actually installs it.
+[project.optional-dependencies]
+
+# The `modal-prepare` group (huggingface-hub, torch, torchao) left on
+# 2026-10-11: its only consumers were the per-app Modal `prepare.py` scripts,
+# deleted by the unused-code pass. Model preparation is `scr/gpu_modal/prepare2.py`,
+# which declares its remote Modal image packages inline (`DOWNLOAD_PACKAGES`
+# and `QUANTIZE_PACKAGES`, `scr/gpu_modal/prepare2.py:152-153`).
+
+# FlagEmbedding runs inside the GPU service container only. The authoritative
+# install is the GPU Dockerfile, and the version is enforced at runtime by
+# `scr/gpu_modal/query_path_inference/providers.py:703-711`:
+#   scr/gpu_modal/query_path_inference/Dockerfile:5
+#     pip install "FlagEmbedding==1.4.2"
+# Importer: query_path_inference/providers.py:589
+# (stores/rerankers/providers/BGERerankerModalProvider.py, formerly listed
+# here, was deleted 2026-10-06; the standalone hybrid and reranker serving
+# apps, with their Dockerfiles, on 2026-10-11.)
+gpu-inference = [
+  "FlagEmbedding==1.4.2",
+  "torch",
+]
+
+# Legacy in-process MedMO provider. The deployed path talks HTTP to the Modal
+# Server instead (see infrastructure/modal/README.md).
+# NO IMPORTER (2026-10-06): its only importer,
+# scr/stores/llm/providors/medmo_8b_fp8.py, was deleted with the retired GPU
+# layer, and nothing under scr/ imports qwen_vl_utils now. The group is kept
+# only because removing it is not a comment change; it is a candidate for
+# removal in a reviewed edit.
+local-gpu-legacy = [
+  "qwen-vl-utils",
+  "torch",
+]
+
+# Local sentence-transformers embedding fallback. requirements-api.txt states
+# at the top that it omits this on purpose, so the API image never ships it.
+# NO IMPORTER (2026-10-06): its only importer,
+# scr/stores/embeddings/providers/SentenceTransformerProvider.py, was deleted.
+# Kept only because removing the group is not a comment change; a candidate
+# for removal in a reviewed edit.
+local-embeddings = [
+  "sentence-transformers>=3.0,<6.0",
+]
+
+# Local Unstructured extraction extras for InputKind.UNSTRUCTURED. The code
+# itself tells the operator to install these at deployment time
+# (scr/stores/documents/loader_router.py:118-127). Corrected 2026-10-06: the
+# API image has no fallback for those types. Only .docx among them is routed
+# to a bounded local loader (lxml); every other UNSTRUCTURED file reaches
+# UnstructuredFileLoader and fails without this extra. Only the upload
+# admission lists keep those types out (production-blockers-20261005.md U.4).
+local-unstructured = [
+  "unstructured>=0.16,<1.0",
+]

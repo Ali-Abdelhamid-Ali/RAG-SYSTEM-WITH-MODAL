@@ -1,0 +1,274 @@
+# Additive, synthetic-only FastAPI/worker overlay.  Run it only with
+# infrastructure/raven_isolated/compose.yml and a mode-0600 .api.runtime.env.
+# It never reads the repository .env or connects to the university database.
+name: raven-isolated-api
+
+x-native-runtime: &native-runtime
+  DATABASE_CONNECTION_MODE: direct
+  DATABASE_URL: ${RAVEN_ISOLATED_DATABASE_URL:?set only after the synthetic Frappe site exists}
+  DB_POOL_SIZE: ${RAVEN_ISOLATED_DB_POOL_SIZE:-3}
+  DB_MAX_OVERFLOW: ${RAVEN_ISOLATED_DB_MAX_OVERFLOW:-1}
+  DB_POOL_TIMEOUT: ${RAVEN_ISOLATED_DB_POOL_TIMEOUT:-30}
+  DB_POOL_RECYCLE: ${RAVEN_ISOLATED_DB_POOL_RECYCLE:-1800}
+  RAVEN_CHAT_SITE: raven.localhost
+  # Independent cursor-MAC material; never reuse an S2S signing key.
+  RAVEN_CHAT_CURSOR_SECRET: ${RAVEN_ISOLATED_CURSOR_SECRET:-}
+  RAVEN_CHAT_SERVICE_TOKEN: ${RAVEN_ISOLATED_CHAT_SERVICE_TOKEN:?set a synthetic S2S secret}
+  RAVEN_CHAT_REDIS_URL: redis://redis:6379/2
+  RAVEN_NATIVE_PERSISTENCE_ENABLED: "true"
+  RAVEN_BRIDGE_CALLBACK_URL: http://raven-bridge:8000/api/method/raven_chat_bridge.events.deliver_job_result
+  RAVEN_BRIDGE_CALLBACK_HOST: raven.localhost
+  RAVEN_BRIDGE_CALLBACK_TOKEN: ${RAVEN_ISOLATED_BRIDGE_CALLBACK_TOKEN:?set a synthetic callback secret}
+  RAVEN_STREAM_ENABLED: ${RAVEN_ISOLATED_STREAM_ENABLED:-true}
+  RAVEN_STREAM_REDIS_URL: redis://redis:6379/3
+  RAVEN_STREAM_SERVICE_TOKEN: ${RAVEN_ISOLATED_STREAM_TOKEN:?set a synthetic stream secret}
+  RAVEN_STREAM_SITE: raven.localhost
+  RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_REQUEST_TIMEOUT_SECONDS:-420}
+  RAVEN_CHAT_CONNECT_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_CONNECT_TIMEOUT_SECONDS:-10}
+  RAVEN_CHAT_MAX_INFLIGHT: ${RAVEN_ISOLATED_MAX_INFLIGHT:-2}
+  RAVEN_CHAT_HISTORY_LIMIT: ${RAVEN_ISOLATED_HISTORY_LIMIT:-20}
+  RAVEN_CHAT_HISTORY_CHAR_BUDGET: ${RAVEN_ISOLATED_HISTORY_CHAR_BUDGET:-24000}
+  # 1..MAX_ANSWER_TOKENS (scr/prompt_budget.py, 512); a larger default stopped
+  # the API at startup.  Pinned by test/infrastructure/raven_isolated/test_api_compose.py.
+  RAVEN_CHAT_MAX_NEW_TOKENS: ${RAVEN_ISOLATED_MAX_NEW_TOKENS:-512}
+  RAVEN_CHAT_LOCK_LEASE_SECONDS: ${RAVEN_ISOLATED_LOCK_LEASE_SECONDS:-460}
+  RAVEN_CHAT_MEMORY_TOKEN_BUDGET: ${RAVEN_ISOLATED_MEMORY_TOKEN_BUDGET:-6000}
+  RAVEN_CHAT_SUMMARY_SOURCE_LIMIT: ${RAVEN_ISOLATED_SUMMARY_SOURCE_LIMIT:-12}
+  RAVEN_CHAT_SUMMARY_MAX_TOKENS: ${RAVEN_ISOLATED_SUMMARY_MAX_TOKENS:-256}
+  RAVEN_CHAT_SUMMARY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_SUMMARY_TIMEOUT_SECONDS:-12}
+  RAVEN_CHAT_SUMMARY_TOTAL_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_SUMMARY_TOTAL_TIMEOUT_SECONDS:-150}
+  RAVEN_CHAT_SUMMARY_CHAR_BUDGET: ${RAVEN_ISOLATED_SUMMARY_CHAR_BUDGET:-9000}
+  RAVEN_JOB_GENERATION_LEASE_SECONDS: ${RAVEN_ISOLATED_JOB_GENERATION_LEASE_SECONDS:-460}
+  RAVEN_JOB_DELIVERY_LEASE_SECONDS: ${RAVEN_ISOLATED_JOB_DELIVERY_LEASE_SECONDS:-45}
+  RAVEN_JOB_POLLING_SECONDS: ${RAVEN_ISOLATED_JOB_POLLING_SECONDS:-0.25}
+  RAVEN_JOB_DISPATCH_CONCURRENCY: ${RAVEN_ISOLATED_JOB_DISPATCH_CONCURRENCY:-2}
+  RAVEN_JOB_GLOBAL_QUEUE_LIMIT: ${RAVEN_ISOLATED_JOB_GLOBAL_QUEUE_LIMIT:-120}
+  RAVEN_JOB_OWNER_QUEUE_LIMIT: ${RAVEN_ISOLATED_JOB_OWNER_QUEUE_LIMIT:-8}
+  RAVEN_CHAT_ENABLE_LOCAL_ANONYMOUS: "0"
+  # The isolated API never calls the shared development gateway.  This name
+  # resolves only on the synthetic Raven network to the sibling container.
+  MODEL_GATEWAY_URL: http://raven-isolated-gateway:8000
+  MODEL_GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set the isolated API gateway key}
+  MEDMO_SERVED_MODEL_NAME: ${RAVEN_ISOLATED_MEDMO_MODEL:-medmo-8b-fp8}
+  # M13 T12: the LMS sync switch.  Shared by the API (it installs the notice
+  # requester only when true, so the notify route never accepts a job no
+  # worker runs) and the library worker (it claims lms_sync jobs and queues
+  # the periodic reconciliation only when true).  Off by default, and stays
+  # off until the synthetic bench carries raven_chat_bridge_lms_sync_principal
+  # (T17).  The principal is an identifier, not a secret: the API compares a
+  # notice's signed owner claim with it (503 lms_sync_not_configured while
+  # empty) and the worker signs every LMS read with it (with the switch on, an
+  # empty or malformed one refuses worker startup).  It must equal the bench's
+  # raven_chat_bridge_lms_sync_principal (<label>@service.invalid).
+  RAVEN_LMS_SYNC_ENABLED: ${RAVEN_ISOLATED_LMS_SYNC_ENABLED:-false}
+  RAVEN_LMS_SYNC_INTERVAL_SECONDS: ${RAVEN_ISOLATED_LMS_SYNC_INTERVAL_SECONDS:-3600}
+  RAVEN_LMS_SYNC_PRINCIPAL: ${RAVEN_ISOLATED_LMS_SYNC_PRINCIPAL:-}
+
+x-native-image: &native-image
+  image: raven-isolated-api:latest
+  build:
+    context: ../..
+    dockerfile: infrastructure/raven_isolated/api.Dockerfile
+  networks:
+    raven-isolated:
+    rag-chat-private:
+
+# Keep operational logs for the three isolated application services only.
+# Do not attach this to x-native-image: the explicit migration job should not
+# inherit the application retention policy.
+x-isolated-service-logging: &isolated-service-logging
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "5"
+
+services:
+  raven-isolated-gateway:
+    image: raven-isolated-gateway:latest
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    # The file is mode 0600 and contains only the upstream Modal endpoints,
+    # proxy credential, and existing Gateway limits.  The synthetic API key is
+    # injected separately so the demo cannot accept the shared Gateway key.
+    env_file:
+      - .gateway.runtime.env
+      # Generated for the active Modal account by
+      # `python -m scr.gpu_modal.prepare2 run`: the upstream URLs, then the
+      # proxy token (both mode 0600, gitignored as *.runtime.env).  Listed last
+      # so they override the same names in .gateway.runtime.env; optional so
+      # the stack still starts before the first prepare2 run.  The long
+      # `path`/`required` form needs Docker Compose 2.24 or later.
+      - path: .modal-endpoints.runtime.env
+        required: false
+      - path: .modal-proxy-token.runtime.env
+        required: false
+    environment:
+      GATEWAY_API_KEY: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
+      GATEWAY_API_KEYS: ${RAVEN_ISOLATED_GATEWAY_API_KEY:?set in .api.runtime.env}
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    logging: *isolated-service-logging
+    restart: "no"
+    networks: [raven-isolated]
+
+  raven-isolated-api:
+    <<: *native-image
+    environment: *native-runtime
+    # Serving cost ledger (scr/model_cost_ledger.py).  The optional env file
+    # holds only RAVEN_MODEL_COST_LEDGER_PATH, an absolute path under
+    # /run/raven-serving-ledger; the gitignored host directory holds the
+    # approved envelope and the state file the guard writes beside it.  The
+    # API and the dispatcher share that one state file, so they spend one cap.
+    # The ledger is opt-in (M4.12, the owner's decision of 2026-10-12): without
+    # the env file the variable is unset and every paid call runs unmetered,
+    # counted only (rag_paid_calls_total / the paid_call log event); the Modal
+    # workspace budget is then the only money guard.  With the env file the
+    # envelope is enforced and fails closed; there is no other way to switch it.
+    #
+    # LangSmith tracing (M8.1): the second optional, gitignored env file holds
+    # only the RAG_TRACE_* / LANGSMITH_* names infrastructure/raven_isolated/
+    # LANGSMITH.md lists.  The operator writes it; nothing here holds a value.
+    # Without it tracing stays off (the code default).  The API process reads
+    # none of these names today -- the dispatcher and the library worker do --
+    # it is wired here so all three services share one file.
+    env_file: &serving-ledger-env
+      - path: .serving-ledger.runtime.env
+        required: false
+      - path: .langsmith.runtime.env
+        required: false
+    volumes: &serving-ledger-volume
+      - ../../.cache/serving-ledger:/run/raven-serving-ledger
+    logging: *isolated-service-logging
+    # Process liveness only. Chat dependency/schema readiness is verified
+    # separately at /v1/health/chat/ready; the deferred aggregate RAG probe
+    # is intentionally not a GPU-free container health signal.
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/v1/health/chat/live', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    ports:
+      - "127.0.0.1:18081:8080"
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+    networks:
+      raven-isolated:
+        # The bridge sees only this alias on the synthetic Raven network.
+        aliases: [rag-chat-api]
+      rag-chat-private: {}
+
+  rag-chat-native-dispatcher:
+    <<: *native-image
+    command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+    environment: *native-runtime
+    env_file: *serving-ledger-env
+    volumes:
+      - ../../.cache/serving-ledger:/run/raven-serving-ledger
+      # M8.1: the private trace pseudonym key (RAG_TRACE_PSEUDONYM_KEY_FILE
+      # points inside it), read-only.  Empty unless the operator creates it.
+      - &langsmith-key-volume ../../.cache/langsmith:/run/raven-langsmith:ro
+    logging: *isolated-service-logging
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+
+  # Explicit isolated-library profile. It is not started by ordinary API
+  # commands; library.activate.compose.yml separately enables the API routes.
+  raven-library-worker:
+    <<: *native-image
+    profiles: ["library"]
+    # M13 T12: the LMS-capable run mode of scr.stores.library.worker.  With
+    # RAVEN_LMS_SYNC_ENABLED=false (the default) it is that same worker with
+    # no sync; with true it also runs lms_sync jobs through the signed bridge
+    # reader (RAVEN_LMS_SYNC_PRINCIPAL in x-native-runtime must then be set,
+    # or the worker refuses to start).
+    command: ["python", "-m", "scr.integrations.lms_sync_app"]
+    # M8.1: ingestion traces (one per index job, chunks included).  Optional
+    # and gitignored, like the dispatcher's; see infrastructure/raven_isolated/LANGSMITH.md.
+    env_file: &langsmith-env
+      - path: .langsmith.runtime.env
+        required: false
+    environment:
+      <<: *native-runtime
+      RAG_LIBRARY_ENABLED: "true"
+      RAVEN_LIBRARY_ORIGINAL_ROOT: /var/lib/raven-library/originals
+      RAVEN_LIBRARY_QDRANT_URL: ${RAVEN_ISOLATED_LIBRARY_QDRANT_URL:-}
+      RAVEN_LIBRARY_JOB_POLL_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_POLL_SECONDS:-1}
+      RAVEN_LIBRARY_EMBEDDING_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_EMBEDDING_TIMEOUT_SECONDS:-660}
+      RAVEN_LIBRARY_JOB_LEASE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_JOB_LEASE_SECONDS:-720}
+      # Identity for the library path is resolved over one signed HTTP call to
+      # the bridge; nothing here reads Frappe's database.  The URL is
+      # validated at startup -- it must be exactly the whitelisted method
+      # path, over HTTPS or the private `raven-bridge` service, with no
+      # credentials, query or fragment -- so a wrong value is a startup error
+      # rather than a signature failure on a student's first request.  The
+      # Host a signature binds still comes from RAVEN_BRIDGE_CALLBACK_HOST
+      # above, shared with the job callback client so the two outbound clients
+      # cannot disagree.  The bridge method does not exist yet: until it ships
+      # the resolver fails closed with 503 and the library path is
+      # unavailable.  CACHE_SECONDS (0..300, 0 disables) bounds how long a
+      # just-revoked identity can still resolve; TIMEOUT_SECONDS (0..15)
+      # bounds the latency one resolution adds.  Failures and denials are
+      # never cached.
+      RAVEN_LIBRARY_IDENTITY_URL: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_URL:-http://raven-bridge:8000/api/method/raven_chat_bridge.native_reader.library_identity}
+      RAVEN_LIBRARY_IDENTITY_CACHE_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_CACHE_SECONDS:-30}
+      RAVEN_LIBRARY_IDENTITY_TIMEOUT_SECONDS: ${RAVEN_ISOLATED_LIBRARY_IDENTITY_TIMEOUT_SECONDS:-3.0}
+      # M13 T14: reports of `python -m tools.lms_sync` (0700, appuser, from
+      # the image), kept on a volume rather than the container layer.
+      RAVEN_LMS_SYNC_REPORT_DIR: /var/lib/raven-lms-sync
+    volumes:
+      - raven-isolated-library-originals:/var/lib/raven-library/originals
+      - raven-isolated-lms-sync-reports:/var/lib/raven-lms-sync
+      - *langsmith-key-volume
+    logging: *isolated-service-logging
+    restart: "no"
+    depends_on:
+      raven-isolated-gateway:
+        condition: service_healthy
+
+  # Explicit only: no API startup DDL.  C supplies the synthetic site database
+  # URL after its Frappe site exists, then invokes this profile once.
+  raven-isolated-migrate:
+    <<: *native-image
+    profiles: ["migrate"]
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      <<: *native-runtime
+      # Revision 20261002 drops the retired, empty legacy `chats`/`messages`
+      # projections and raises unless this is exactly "1" (and native
+      # persistence is on, which *native-runtime sets).  Without it a fresh
+      # `alembic upgrade head` stops at 20261001.  It is needed only by a run
+      # whose upgrade path crosses 20261002 (a fresh database, or one still
+      # below it) and is inert on every other run, because Alembic never
+      # re-runs an applied revision.  Setting it unconditionally is safe: the
+      # revision refuses, before any DDL, if either table holds a row, if any
+      # retained legacy reference column is non-null, if the foreign-key graph
+      # differs from the 14 reviewed edges, or if a retained trigger mentions
+      # either table; it drops only those 14 FKs and the two empty tables.  Set
+      # on this one-shot service only -- no long-running service reads it.
+      RAVEN_LEGACY_PROJECTION_RETIRE: "1"
+    restart: "no"
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated
+  rag-chat-private:
+    external: true
+    # Discovered local Gateway network; override only for another isolated host.
+    name: ${RAVEN_ISOLATED_GATEWAY_NETWORK:-gpu_modal_rag-chat-private}
+
+volumes:
+  raven-isolated-library-originals:
+    name: raven-isolated-library-originals
+  raven-isolated-lms-sync-reports:
+    name: raven-isolated-lms-sync-reports

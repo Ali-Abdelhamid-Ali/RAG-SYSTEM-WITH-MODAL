@@ -1,0 +1,82 @@
+# Explicit signed-auth activation for the synthetic Raven environment only.
+# Start the dedicated replay service once with auth.compose.yml.  Activate the
+# API/Gateway separately with api.compose.yml + this file; never combine this
+# file with auth.compose.yml, which would create a second replay namespace.
+# It never mounts a keyring into a service that does not need it.
+services:
+
+  # api-runtime.json is the derived verifier aggregate.  It carries the
+  # "admin" purpose key as well, which is what lets the API *verify* the
+  # ADMIN-signed identity-retirement confirmation the bridge posts; no extra
+  # mount, env var or keyring file is needed on this side.
+  raven-service-auth-api-keys-init:
+    image: alpine:3.20
+    profiles: ["auth-init"]
+    user: "0:0"
+    volumes:
+      - raven-isolated-api-auth-keys:/keys
+      - ./.service-auth/api-runtime.json:/source/api-runtime.json:ro
+    command: ["/bin/sh", "-ec", "install -d -m 0700 -o 10001 -g 10001 /keys; cp /source/api-runtime.json /keys/api-runtime.json; chown 10001:10001 /keys/api-runtime.json; chmod 0600 /keys/api-runtime.json"]
+    networks: [raven-isolated]
+
+  raven-service-auth-gateway-keys-init:
+    image: alpine:3.20
+    profiles: ["auth-init"]
+    user: "0:0"
+    volumes:
+      - raven-isolated-gateway-auth-keys:/keys
+      - ./.service-auth/gateway-inbound.json:/source/gateway-inbound.json:ro
+    command: ["/bin/sh", "-ec", "install -d -m 0700 -o 10001 -g 10001 /keys; cp /source/gateway-inbound.json /keys/gateway-inbound.json; chown 10001:10001 /keys/gateway-inbound.json; chmod 0600 /keys/gateway-inbound.json"]
+    networks: [raven-isolated]
+
+
+  raven-isolated-api:
+    environment:
+      RAVEN_NATIVE_FEEDBACK_KEY_ID: ${RAVEN_ISOLATED_NATIVE_FEEDBACK_KEY_ID:?run the isolated keyring generator first}
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: rag-chat-api:8080
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/api-runtime.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+    volumes:
+      - raven-isolated-api-auth-keys:/run/service-auth:ro
+
+  rag-chat-native-dispatcher:
+    environment:
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: rag-chat-api:8080
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/api-runtime.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+    volumes:
+      - raven-isolated-api-auth-keys:/run/service-auth:ro
+
+  raven-isolated-gateway:
+    environment:
+      GATEWAY_SERVICE_AUTH_MODE: signed
+      GATEWAY_ENVIRONMENT: isolated
+      GATEWAY_SERVICE_AUTH_SITE: raven.localhost
+      RAVEN_SERVICE_AUTH_MODE: signed
+      RAVEN_SERVICE_AUTH_ENVIRONMENT: isolated
+      RAVEN_SERVICE_AUTH_AUTHORITY: raven-isolated-gateway:8000
+      RAVEN_SERVICE_AUTH_KEYRING_FILE: /run/service-auth/gateway-inbound.json
+      RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL: redis://raven-service-auth-replay:6379/0
+      RAVEN_SERVICE_AUTH_ALLOW_INSECURE_SAME_HOST_HTTP: "true"
+    volumes:
+      - raven-isolated-gateway-auth-keys:/run/service-auth:ro
+
+
+volumes:
+  raven-isolated-api-auth-keys:
+    external: true
+    name: raven-isolated-api_raven-isolated-api-auth-keys
+  raven-isolated-gateway-auth-keys:
+    external: true
+    name: raven-isolated-api_raven-isolated-gateway-auth-keys
+
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated

@@ -1,0 +1,38 @@
+# gitleaks configuration for .github/workflows/secret-scan.yml and
+# `make secret-scan`. The default rule set applies in full; this file only
+# narrows the `generic-api-key` rule for identifiers measured (2026-10-11,
+# gitleaks 8.30.1, redacted output) to be non-secrets in this repository:
+#
+#   - Docker image tags such as `raven-isolated-api:<tag>` in docs/;
+#   - in-cluster URLs such as `rag-chat-api:8080` in bridge tests;
+#   - the `api-flow-marker: <id>` content marker in test/api_flow;
+#   - pinned Hugging Face tokenizer revisions (40-hex commit ids);
+#   - the two exact public semantic BGE YAML revision/SHA256 pins measured
+#     by gitleaks 8.30.1 (2026-10-16); these are not credentials. Other values
+#     or identifiers, including keys in the same Compose file, remain scanned;
+#   - Docker Compose container names such as
+#     `API_CONTAINER = "raven-isolated-api-raven-isolated-api-1"` in the
+#     student-simulation test fixtures (measured 2026-10-12, M3.4).
+#
+# Each entry matches the WHOLE finding text, not a file, so a real key placed
+# in the same file is still reported. Add an entry only with a reviewed
+# reason; never allowlist a path.
+
+title = "RAG-SYSTEM-MVP-UNI secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Reviewed non-secret identifiers mistaken for generic API keys"
+targetRules = ["generic-api-key"]
+regexTarget = "match"
+regexes = [
+  '''^raven-isolated-api:[A-Za-z0-9._-]+`?\s*$''',
+  '''^rag-chat-api:[0-9]{2,5}(/[A-Za-z0-9._/-]*)?"?$''',
+  '''^api-flow-marker: [A-Za-z0-9._-]+$''',
+  '''^[A-Z_]*TOKENIZER_REVISION\s*=\s*"?[0-9a-f]{40}"?$''',
+  '''^RAVEN_LIBRARY_SEMANTIC_TOKENIZER_REVISION:[ \t]*5617a9f61b028005a4858fdac845db406aefb181$''',
+  '''^RAVEN_LIBRARY_SEMANTIC_TOKENIZER_SHA256:[ \t]*21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08$''',
+  '''^[A-Z_]*_CONTAINER\s*=\s*"raven-isolated-api-[a-z0-9-]+"?$''',
+]

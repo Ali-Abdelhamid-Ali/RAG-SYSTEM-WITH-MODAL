@@ -1,0 +1,122 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md.
+#
+# Run mode `library-worker`: the fenced library ingestion worker
+# (scr/stores/library/worker.py).
+#
+# EXACTLY ONE REPLICA, AND NEVER TWO AT ONCE.  The job fencing assumes a single
+# worker (scr/stores/library/worker.py:1-6, lease fence and heartbeat at
+# :279-313).  `replicas: 1` alone is not enough: a RollingUpdate starts the new
+# pod before the old one stops, so the strategy is Recreate.  Never attach an
+# HPA and never `kubectl scale` it; test/infrastructure/k8s/test_manifests.py
+# asserts both properties.
+#
+# THE LIBRARY PATH IS ISOLATED-ONLY, BY DESIGN -- BUT THE GATE IS NOT HERE.
+# Corrected 2026-10-06: this header used to say the worker refuses to start
+# outside `isolated`.  It does not: run_library_worker_from_environment
+# (scr/stores/library/worker.py) reads neither RAG_LIBRARY_ENABLED nor checks
+# RAVEN_SERVICE_AUTH_ENVIRONMENT, so the RAG_LIBRARY_ENABLED below is not read
+# by this process.  The isolated-only rule is enforced by the api
+# (scr/integrations/library_access.py, initialize_isolated_library_runtime)
+# and the job-dispatcher (scr/integrations/raven_job_service.py,
+# compose_native_library_context): each refuses RAG_LIBRARY_ENABLED=true
+# unless the environment is `isolated` (docs/env-contract.md §2, §5.14).
+# rag-app-config pins `production` and api.yaml / job-dispatcher.yaml do not
+# set RAG_LIBRARY_ENABLED, so no library route is mounted and no library job
+# is enqueued here.  The worker still reads the environment through its
+# service-auth settings, so the plain-HTTP transport rule (README B2) applies
+# to its gateway calls.  Making the library a production feature is a product
+# decision, not a manifest edit.
+#
+# Priority (fixed 2026-10-06): the worker's embedding client sends
+# `X-RAG-Priority: batch` on every call (batch_priority_headers(),
+# scr/stores/library/worker.py build_library_embedding_http_client), so the
+# gateway classes ingestion as `batch` and the interactive reserve protects
+# students' searches (docs/env-contract.md §5.22a).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-library-worker
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-library-worker
+    app.kubernetes.io/component: library-worker
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-library-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rag-library-worker
+        app.kubernetes.io/component: library-worker
+        app.kubernetes.io/part-of: rag-assistant
+    spec:
+      # The job lease (RAVEN_LIBRARY_JOB_LEASE_SECONDS default 720,
+      # scr/stores/library/worker.py:117): let the current job finish or its
+      # lease expire before the pod is killed.
+      terminationGracePeriodSeconds: 720
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: library-worker
+          image: registry.invalid/rag-assistant-app:unpinned
+          # infrastructure/raven_isolated/api.compose.yml:135
+          command: ["python", "-m", "scr.stores.library.worker"]
+          envFrom:
+            - configMapRef: {name: rag-app-config}
+          env:
+            # scr/DB/config.py:43-51 -- library-worker pool default 1/0.
+            - {name: RAG_RUN_MODE, value: "library-worker"}
+            # Strict boolean (docs/env-contract.md §5.14).  Not read by the
+            # worker process (see header); it mirrors
+            # infrastructure/raven_isolated/api.compose.yml:138.
+            - {name: RAG_LIBRARY_ENABLED, value: "true"}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: DATABASE_URL}}
+            - name: MODEL_GATEWAY_API_KEY
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: MODEL_GATEWAY_API_KEY}}
+            - name: RAVEN_LIBRARY_QDRANT_API_KEY
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_LIBRARY_QDRANT_API_KEY}}
+            - name: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: originals
+              mountPath: /var/lib/raven-library/originals
+            - name: service-auth
+              mountPath: /run/service-auth
+              readOnly: true
+      volumes:
+        - name: originals
+          persistentVolumeClaim:
+            claimName: rag-library-originals
+        - name: service-auth
+          secret:
+            secretName: rag-app-service-auth
+            defaultMode: 0400
+---
+# Original uploads (infrastructure/raven_isolated/api.compose.yml:161-162).
+# ReadWriteOnce: one writer, which matches the single-worker rule.  Size and
+# storage class are not known from this tree; `storage` must be set from the
+# expected corpus size before apply.  The sentinel below is not a quantity, so
+# an unedited apply is rejected by the API server rather than guessing a size.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: rag-library-originals
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: "<DECISION REQUIRED: original-upload volume size>"

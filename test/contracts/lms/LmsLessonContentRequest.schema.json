@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "description": "Body of the signed ``lms_lesson_content`` call; refused for a lesson of an unpublished course.",
+  "properties": {
+    "lesson": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+      "title": "Lesson",
+      "type": "string"
+    },
+    "owner_user_id": {
+      "description": "The dedicated LMS sync service principal, signed as the owner claim.",
+      "maxLength": 140,
+      "pattern": "^[a-z0-9][a-z0-9-]{2,62}@service\\.invalid$",
+      "title": "Owner User Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "owner_user_id",
+    "lesson"
+  ],
+  "title": "LmsLessonContentRequest",
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "owner_user_id equals the signed owner claim and the configured LMS sync principal"
+  ]
+}

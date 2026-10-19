@@ -1,0 +1,648 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:inference_request",
+  "$defs": {
+    "AcademicTuple": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "academic",
+          "default": "academic",
+          "title": "Kind",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+          "title": "Site",
+          "type": "string"
+        },
+        "resource_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "resource_version": {
+          "minimum": 1,
+          "title": "Resource Version",
+          "type": "integer"
+        },
+        "course_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Course Id",
+          "type": "string"
+        },
+        "lesson_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Lesson Id",
+          "type": "string"
+        },
+        "placement_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Placement Id",
+          "type": "string"
+        },
+        "semester_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Semester Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site",
+        "resource_id",
+        "resource_version",
+        "course_id",
+        "lesson_id",
+        "placement_id",
+        "semester_id"
+      ],
+      "title": "AcademicTuple",
+      "type": "object"
+    },
+    "Binding": {
+      "additionalProperties": false,
+      "properties": {
+        "site": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+          "title": "Site",
+          "type": "string"
+        },
+        "owner_pseudonym": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Owner Pseudonym",
+          "type": "string"
+        },
+        "channel_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Channel Id",
+          "type": "string"
+        },
+        "source_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Source Id",
+          "type": "string"
+        },
+        "source_revision": {
+          "minimum": 1,
+          "title": "Source Revision",
+          "type": "integer"
+        },
+        "job_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Job Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "site",
+        "owner_pseudonym",
+        "channel_id",
+        "source_id",
+        "source_revision",
+        "job_id"
+      ],
+      "title": "Binding",
+      "type": "object"
+    },
+    "Deployment": {
+      "additionalProperties": false,
+      "properties": {
+        "processor": {
+          "const": "university-modal",
+          "default": "university-modal",
+          "title": "Processor",
+          "type": "string"
+        },
+        "workspace_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Workspace Id",
+          "type": "string"
+        },
+        "app_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "App Id",
+          "type": "string"
+        },
+        "deployment_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Deployment Id",
+          "type": "string"
+        },
+        "compute_region": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Compute Region",
+          "type": "string"
+        },
+        "routing_region": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Routing Region",
+          "type": "string"
+        },
+        "data_class": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Data Class",
+          "type": "string"
+        },
+        "approval_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Approval Version",
+          "type": "string"
+        },
+        "runtime": {
+          "const": "server",
+          "default": "server",
+          "title": "Runtime",
+          "type": "string"
+        },
+        "gpu": {
+          "const": "L4",
+          "default": "L4",
+          "title": "Gpu",
+          "type": "string"
+        },
+        "min_containers": {
+          "const": 1,
+          "default": 1,
+          "title": "Min Containers",
+          "type": "integer"
+        },
+        "max_containers": {
+          "const": 4,
+          "default": 4,
+          "title": "Max Containers",
+          "type": "integer"
+        },
+        "buffer_containers": {
+          "const": 0,
+          "default": 0,
+          "title": "Buffer Containers",
+          "type": "integer"
+        },
+        "target_concurrency": {
+          "const": 1,
+          "default": 1,
+          "title": "Target Concurrency",
+          "type": "integer"
+        },
+        "max_concurrency": {
+          "const": 1,
+          "default": 1,
+          "title": "Max Concurrency",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "app_id",
+        "deployment_id",
+        "compute_region",
+        "routing_region",
+        "data_class",
+        "approval_version"
+      ],
+      "title": "Deployment",
+      "type": "object"
+    },
+    "PrivateTuple": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "private",
+          "default": "private",
+          "title": "Kind",
+          "type": "string"
+        },
+        "site": {
+          "maxLength": 255,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9.:-]*$",
+          "title": "Site",
+          "type": "string"
+        },
+        "owner_pseudonym": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Owner Pseudonym",
+          "type": "string"
+        },
+        "resource_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Resource Id",
+          "type": "string"
+        },
+        "resource_version": {
+          "minimum": 1,
+          "title": "Resource Version",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "site",
+        "owner_pseudonym",
+        "resource_id",
+        "resource_version"
+      ],
+      "title": "PrivateTuple",
+      "type": "object"
+    },
+    "PromptDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "dependency_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Dependency Id",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "question",
+            "chunk",
+            "neighbor",
+            "history",
+            "summary",
+            "image"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Digest",
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "discriminator": {
+                "mapping": {
+                  "academic": "#/$defs/AcademicTuple",
+                  "private": "#/$defs/PrivateTuple"
+                },
+                "propertyName": "kind"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/AcademicTuple"
+                },
+                {
+                  "$ref": "#/$defs/PrivateTuple"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource"
+        },
+        "derived_from": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "title": "Derived From",
+          "type": "array"
+        }
+      },
+      "required": [
+        "dependency_id",
+        "kind",
+        "digest",
+        "version"
+      ],
+      "title": "PromptDependency",
+      "type": "object"
+    },
+    "PromptManifest": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "assistant-v2",
+          "title": "Contract",
+          "type": "string"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "profile": {
+          "default": "a0",
+          "enum": [
+            "a0",
+            "extended"
+          ],
+          "title": "Profile",
+          "type": "string"
+        },
+        "dependencies": {
+          "items": {
+            "$ref": "#/$defs/PromptDependency"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "title": "Dependencies",
+          "type": "array"
+        },
+        "pins": {
+          "$ref": "#/$defs/VersionPins"
+        },
+        "deployment": {
+          "$ref": "#/$defs/Deployment"
+        },
+        "assembled_prompt_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Assembled Prompt Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "contract",
+        "binding",
+        "dependencies",
+        "pins",
+        "deployment",
+        "assembled_prompt_digest"
+      ],
+      "title": "PromptManifest",
+      "type": "object"
+    },
+    "StagePermit": {
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "const": "assistant-v2",
+          "title": "Contract",
+          "type": "string"
+        },
+        "permit_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Permit Id",
+          "type": "string"
+        },
+        "checkpoint_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Checkpoint Id",
+          "type": "string"
+        },
+        "binding": {
+          "$ref": "#/$defs/Binding"
+        },
+        "stage": {
+          "enum": [
+            "scope",
+            "text-rerank",
+            "generation",
+            "delivery",
+            "view"
+          ],
+          "title": "Stage",
+          "type": "string"
+        },
+        "dependency_hash": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Dependency Hash",
+          "type": "string"
+        },
+        "policy_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "issued_at_ms": {
+          "minimum": 0,
+          "title": "Issued At Ms",
+          "type": "integer"
+        },
+        "start_before_ms": {
+          "minimum": 0,
+          "title": "Start Before Ms",
+          "type": "integer"
+        },
+        "consumer": {
+          "enum": [
+            "runner",
+            "gateway",
+            "bridge"
+          ],
+          "title": "Consumer",
+          "type": "string"
+        },
+        "single_use": {
+          "const": true,
+          "default": true,
+          "title": "Single Use",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "contract",
+        "permit_id",
+        "checkpoint_id",
+        "binding",
+        "stage",
+        "dependency_hash",
+        "policy_version",
+        "issued_at_ms",
+        "start_before_ms",
+        "consumer"
+      ],
+      "title": "StagePermit",
+      "type": "object"
+    },
+    "VersionPins": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "const": "medmo-8b-fp8",
+          "default": "medmo-8b-fp8",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Model Digest",
+          "type": "string"
+        },
+        "tokenizer_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Tokenizer Digest",
+          "type": "string"
+        },
+        "image_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Image Digest",
+          "type": "string"
+        },
+        "template_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Template Version",
+          "type": "string"
+        },
+        "template_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Template Digest",
+          "type": "string"
+        },
+        "policy_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "policy_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Policy Digest",
+          "type": "string"
+        },
+        "embedding_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Embedding Digest",
+          "type": "string"
+        },
+        "reranker_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Reranker Digest",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_digest",
+        "tokenizer_digest",
+        "image_digest",
+        "template_version",
+        "template_digest",
+        "policy_version",
+        "policy_digest",
+        "embedding_digest",
+        "reranker_digest"
+      ],
+      "title": "VersionPins",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "contract": {
+      "const": "assistant-v2",
+      "title": "Contract",
+      "type": "string"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "manifest": {
+      "$ref": "#/$defs/PromptManifest"
+    },
+    "dependency_hash": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Dependency Hash",
+      "type": "string"
+    },
+    "permit": {
+      "$ref": "#/$defs/StagePermit"
+    },
+    "prompt": {
+      "maxLength": 200000,
+      "minLength": 1,
+      "title": "Prompt",
+      "type": "string"
+    },
+    "prompt_digest": {
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Prompt Digest",
+      "type": "string"
+    },
+    "max_output_tokens": {
+      "default": 512,
+      "maximum": 512,
+      "minimum": 1,
+      "title": "Max Output Tokens",
+      "type": "integer"
+    },
+    "stream": {
+      "const": false,
+      "default": false,
+      "title": "Stream",
+      "type": "boolean"
+    },
+    "deadline_ms": {
+      "minimum": 0,
+      "title": "Deadline Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "contract",
+    "request_id",
+    "manifest",
+    "dependency_hash",
+    "permit",
+    "prompt",
+    "prompt_digest",
+    "deadline_ms"
+  ],
+  "title": "InferenceRequest",
+  "type": "object"
+}

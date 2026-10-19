@@ -1,0 +1,129 @@
+"""Single reviewed deployment policy. Reading it never contacts Modal."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import tomllib
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from urllib.parse import urlsplit
+
+DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / 'infrastructure/modal/manifest.toml'
+CONTENT_MANIFEST = Path(__file__).with_name('query_path_inference') / 'medmo_content_manifest.json'
+
+
+@dataclass(frozen=True)
+class DeploymentManifest:
+    app_name: str
+    server_class: str
+    model_id: str
+    legacy_model_id: str
+    gpu: str
+    min_containers: int
+    max_containers: int
+    buffer_containers: int
+    target_concurrency: int
+    max_concurrency: int
+    scaledown_window: int
+    startup_timeout: int
+    request_timeout: int
+    request_bytes: int
+    verify_medmo_content: bool
+    content_manifest_sha256: str
+    tokenizer_sha256: str
+    compute_region: str
+    routing_region: str
+    workspace: str
+    modal_url: str
+    approved_data_classes: list[str]
+    approval_version: str
+    deployment_id: str
+    policy_version: str
+    policy_digest: str
+    image_digest: str
+    image_ref: str
+    template_digest: str
+    profile: str = 'production'
+
+    def validate(self) -> None:
+        integer_fields = ('min_containers', 'max_containers', 'buffer_containers', 'target_concurrency',
+                          'max_concurrency', 'scaledown_window', 'startup_timeout', 'request_timeout', 'request_bytes')
+        if any(type(getattr(self, name)) is not int for name in integer_fields):
+            raise ValueError('deployment limits must be integers')
+        if any(not isinstance(value, str) for name, value in vars(self).items()
+               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes'}):
+            raise ValueError('deployment identities and digests must be strings')
+        if not isinstance(self.approved_data_classes, list) or any(not isinstance(c, str) for c in self.approved_data_classes):
+            raise ValueError('approved cloud data classes must be a list of names')
+        if (self.app_name, self.server_class, self.model_id, self.legacy_model_id, self.gpu) != (
+            'university-assistant-generation-prod', 'Server', 'medmo-8b-fp8', 'medmo_8b_fp8', 'L4'
+        ):
+            raise ValueError('unapproved generation deployment identity')
+        expected_min = 0 if self.profile == 'non-serving-test' else 1
+        if self.profile not in {'production', 'non-serving-test'} or (self.min_containers, self.max_containers, self.buffer_containers) != (expected_min, 4, 0):
+            raise ValueError('production requires min1/max4/buffer0; min0 requires non-serving-test profile')
+        if self.target_concurrency not in (1, 2, 4) or self.max_concurrency not in (1, 2, 4) or self.target_concurrency > self.max_concurrency:
+            raise ValueError('generation concurrency must be 1, 2 or 4; target <= maximum')
+        if not 1 <= self.request_bytes <= 256 * 1024 or not 2 <= self.scaledown_window <= 1200:
+            raise ValueError('invalid bounded generation request/scaledown policy')
+        if self.startup_timeout < 1 or self.request_timeout < 1 or self.verify_medmo_content is not True:
+            raise ValueError('content verification and bounded timeouts are mandatory')
+        for value in (self.content_manifest_sha256, self.tokenizer_sha256):
+            if not re.fullmatch('[0-9a-f]{64}', value):
+                raise ValueError('model and tokenizer digests must be pinned')
+        raw = CONTENT_MANIFEST.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != self.content_manifest_sha256:
+            raise ValueError('model content manifest digest mismatch')
+        if json.loads(raw)['expected_files']['tokenizer.json']['sha256'] != self.tokenizer_sha256:
+            raise ValueError('tokenizer digest mismatch')
+
+    def require_ready(self, *, workspace: str | None = None) -> None:
+        self.validate()
+        if not self.compute_region or not self.routing_region:
+            raise ValueError('compute_region and routing_region must be explicitly set')
+        if not re.fullmatch('[a-z0-9-]+', self.compute_region) or not re.fullmatch('[a-z0-9-]+', self.routing_region):
+            raise ValueError('invalid deployment region')
+        if not re.fullmatch('[a-z0-9-]+', self.workspace):
+            raise ValueError('approved university workspace must be explicitly set')
+        parsed = urlsplit(self.modal_url)
+        if (parsed.scheme != 'https' or parsed.hostname is None or not parsed.hostname.startswith(self.workspace + '--')
+                or not parsed.hostname.endswith('.modal.run') or parsed.port is not None or parsed.username
+                or parsed.path or parsed.query or parsed.fragment):
+            raise ValueError('Modal URL must belong to the approved university workspace')
+        if not self.approved_data_classes or not all(re.fullmatch('[A-Za-z0-9_.:-]+', c) for c in self.approved_data_classes):
+            raise ValueError('approved cloud data classes must be explicitly set')
+        if not self.approval_version or not self.deployment_id or not self.policy_version:
+            raise ValueError('deployment and policy approval versions must be explicitly set')
+        if not all(re.fullmatch('[0-9a-f]{64}', d) for d in (self.policy_digest, self.image_digest, self.template_digest)):
+            raise ValueError('approved image, template and policy digests must be explicitly set')
+        if not self.image_ref.endswith('@sha256:' + self.image_digest):
+            raise ValueError('generation image must be content pinned')
+        if workspace is not None and workspace != self.workspace:
+            raise ValueError('active Modal account is not the approved university workspace')
+
+    def plan(self) -> dict[str, object]:
+        return {**asdict(self), 'transport': 'Server', 'unauthenticated': False,
+                'persistent_prompt_cache': False, 'prompt_logging': False, 'memory_snapshots': False,
+                'volumes': {'/weights/medmo': 'medmo-model'},
+                'routes': ['/v1/chat/completions'], 'compute_region': self.compute_region,
+                'routing_region': self.routing_region}
+
+
+def load_manifest(path: Path | str | None = None, *, profile: str | None = None) -> DeploymentManifest:
+    selected = Path(path or os.environ.get('ASSISTANT_MODAL_MANIFEST', DEFAULT_MANIFEST))
+    try:
+        values = tomllib.loads(selected.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        raise ValueError('deployment manifest is missing or invalid') from None
+    selected_profile = profile or os.environ.get('ASSISTANT_MODAL_PROFILE', 'production')
+    if selected_profile == 'non-serving-test':
+        values['min_containers'] = 0
+    values['profile'] = selected_profile
+    try:
+        manifest = DeploymentManifest(**values)
+        manifest.validate()
+    except (TypeError, KeyError):
+        raise ValueError('invalid deployment manifest fields') from None
+    return manifest

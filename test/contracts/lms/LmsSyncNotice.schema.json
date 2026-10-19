@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "description": "One ``doc_events`` change the bridge posts after commit (T13).\n\nA ``File`` notice is sent only for a file attached to a ``Course Lesson``.\nThe notice is a hint: the API re-reads through the signed read methods and\nnever trusts it for content.",
+  "properties": {
+    "doctype": {
+      "enum": [
+        "Course Lesson",
+        "Course Chapter",
+        "LMS Course",
+        "File"
+      ],
+      "title": "Doctype",
+      "type": "string"
+    },
+    "event": {
+      "enum": [
+        "insert",
+        "update",
+        "delete"
+      ],
+      "title": "Event",
+      "type": "string"
+    },
+    "modified": {
+      "description": "Timezone-aware; normalised to UTC. Frappe stores naive system-zone times, so the bridge converts them.",
+      "format": "date-time",
+      "title": "Modified",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+      "title": "Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "doctype",
+    "name",
+    "event",
+    "modified"
+  ],
+  "title": "LmsSyncNotice",
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled"
+  ]
+}

@@ -1,0 +1,9 @@
+# Merge after the normal monitoring overlay and GPU-free API overlay.
+# Only Prometheus joins the offline application network; API isolation is unchanged.
+services:
+  rag-prometheus:
+    volumes:
+      - ${RAG_MONITORING_DIR:?absolute monitoring directory}/prometheus.gpu-free.yml:/etc/prometheus/prometheus.yml:ro
+    networks: !override [raven-isolated, rag-monitoring-ui]
+  rag-grafana:
+    networks: !override [rag-monitoring-ui]

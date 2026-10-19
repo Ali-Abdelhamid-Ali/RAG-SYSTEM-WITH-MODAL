@@ -1,0 +1,146 @@
+{
+  "additionalProperties": false,
+  "description": "One course, chapter or lesson of the LMS tree.\n\n``parent`` is null for a course, the ``LMS Course`` name for a chapter and\nthe ``Course Chapter`` name for a lesson.  ``published`` is the course's\n``published`` flag and is null below a course.  A course with\n``published=False`` is listed only so the API learns it was unpublished:\nthe bridge lists no chapter or lesson below it, and the API never indexes\nit and withdraws what it had indexed from it.  ``education_course`` (the\nEducation ``Course`` linked through ``lms_course``/``custom_lms_course``)\nand ``programs`` (the ``Program`` names of its ``Program Course`` rows)\ndescribe a course only.  ``digest`` is the bridge's SHA-256 over the\nnode's own fields, so an unchanged digest means nothing to re-import.",
+  "properties": {
+    "digest": {
+      "description": "Lowercase SHA-256 hex digest.",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Digest",
+      "type": "string"
+    },
+    "doctype": {
+      "enum": [
+        "LMS Course",
+        "Course Chapter",
+        "Course Lesson"
+      ],
+      "title": "Doctype",
+      "type": "string"
+    },
+    "education_course": {
+      "anyOf": [
+        {
+          "maxLength": 140,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Education Course"
+    },
+    "kind": {
+      "enum": [
+        "course",
+        "chapter",
+        "lesson"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "modified": {
+      "description": "Timezone-aware; normalised to UTC. Frappe stores naive system-zone times, so the bridge converts them.",
+      "format": "date-time",
+      "title": "Modified",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 140,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+      "title": "Name",
+      "type": "string"
+    },
+    "parent": {
+      "anyOf": [
+        {
+          "maxLength": 140,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Parent"
+    },
+    "programs": {
+      "items": {
+        "maxLength": 140,
+        "minLength": 1,
+        "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+        "type": "string"
+      },
+      "maxItems": 256,
+      "title": "Programs",
+      "type": "array",
+      "uniqueItems": true
+    },
+    "published": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Published"
+    },
+    "sort_order": {
+      "maximum": 1000000,
+      "minimum": 0,
+      "title": "Sort Order",
+      "type": "integer"
+    },
+    "title": {
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+      "title": "Title",
+      "type": "string"
+    },
+    "title_ar": {
+      "anyOf": [
+        {
+          "maxLength": 512,
+          "minLength": 1,
+          "pattern": "^[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff](?:[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]*[^\\s\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff])?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Title Ar"
+    }
+  },
+  "required": [
+    "doctype",
+    "name",
+    "kind",
+    "parent",
+    "title",
+    "title_ar",
+    "sort_order",
+    "published",
+    "modified",
+    "digest",
+    "education_course",
+    "programs"
+  ],
+  "title": "LmsNode",
+  "type": "object",
+  "x-lms-model-only-invariants": [
+    "every pattern is matched against the whole string (Python: re.fullmatch, not re.search)",
+    "every date-time carries an explicit UTC offset; format checking is enabled",
+    "doctype equals the kind's doctype: course -> 'LMS Course', chapter -> 'Course Chapter', lesson -> 'Course Lesson'",
+    "a course has parent null and published true or false",
+    "a chapter or lesson has a non-null parent, published null, education_course null and no programs",
+    "programs repeats no name",
+    "a course with published false is listed only so the API withdraws it; no chapter or lesson below it is listed"
+  ]
+}

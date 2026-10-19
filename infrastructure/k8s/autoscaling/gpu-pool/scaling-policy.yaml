@@ -1,0 +1,98 @@
+# PREPARED, INERT.  NOT a Kubernetes object and consumed by no program today.
+#
+# The GPU pool's scaling policy, written so it is correct the day the
+# single-replica invariant lifts.  The GPU layer stays on Modal (not a
+# Kubernetes workload), so the actuator is Modal's own autoscaler or a
+# controller that adjusts it -- not a KEDA ScaledObject, which can only scale
+# Kubernetes workloads.  Every signal is a recording rule from
+# signals.rules.yml over a metric the stack really exports; every threshold is
+# a user decision.  docs/adr/0002 §9.5 and §10.5 explain each entry.
+kind: GpuPoolScalingPolicy
+version: 1
+enabled: false
+status: inert
+inert_because:
+  - "max_containers=1, buffer_containers=0 is enforced unconditionally (scr/gpu_modal/query_path_inference/deployment.py:92-93): there is nothing to scale"
+  - "the small models are co-resident with the LLM in one container, which is WHY the ceiling is one (deployment.py:73-79)"
+  - "nothing scrapes the GPU /metrics (infrastructure/monitoring/prometheus.yml has no such job)"
+  - "no actuator exists"
+
+# The pool this policy scales once Phase 2 has split the small models off:
+# the gateway's label for a chat-only upstream (scr/gpu_modal/gateway/config.py:19-24).
+pool: chat
+
+# What must change first, in this order.  Each is a reviewed change of its own.
+prerequisites:
+  - id: approved-budget
+    what: "an approved paid allocation; the current one is spent and its window expired (CLAUDE.md §2.1)"
+  - id: measure-kv-pool
+    what: "one cold start to read sglang:max_total_num_tokens and the resolved KV width (docs/adr/0002 §8.4) -- every number below derives from it"
+  - id: phase-2-split
+    what: "BGE-M3 and the reranker leave the LLM container; on the gateway this is a URL change only (docs/adr/0002 §3)"
+  - id: relax-ceiling-for-llm-only-profile
+    what: "relax (max_containers, buffer_containers) == (1, 0) for an LLM-only profile in deployment.py -- a reviewed code change, not an environment override"
+  - id: scrape-path
+    what: "a Prometheus job for the GPU /metrics that does not keep a scale-to-zero container warm, or an accepted warm floor (docs/adr/0002 §12 R2)"
+  - id: gateway-capacity-follows
+    what: "the gateway's global chat-pool capacity must track the GPU count; today it is a static environment value read at startup (scr/gpu_modal/gateway/config.py:483-489), so the gateway would become the binding limit (docs/adr/0002 §5 point 4)"
+  - id: actuator
+    what: "<DECISION REQUIRED: GPU pool actuator -- e.g. a controller that adjusts Modal's autoscaler settings; verify the API against the pinned Modal SDK before relying on it>"
+
+# Leading indicators -- scale on these, never on GPU utilisation
+# (claude-code-system-design-prompt.md §13).  `series` names a recording rule
+# in signals.rules.yml; `source_metric` is the exported family it reads.
+signals:
+  queue_depth:
+    series: "rag:gpu_pool_queue_requests:max"
+    source_metric: "sglang:num_queue_reqs"
+    scale_out_when_above: "<DECISION REQUIRED: SGLang queue depth that triggers scale-out>"
+    sustained_for: "<DECISION REQUIRED: queue-depth sustain window>"
+  kv_usage:
+    series: "rag:gpu_pool_kv_token_usage:max"
+    source_metric: "sglang:token_usage"
+    scale_out_when_above: "<DECISION REQUIRED: KV usage ceiling>"
+    sustained_for: "<DECISION REQUIRED: KV-usage sustain window>"
+    note: "the brief's 60-70 % utilisation target is a starting point for this decision, not an adopted value"
+  ttft_p95:
+    series: "rag:gpu_pool_ttft_seconds:p95_5m"
+    source_metric: "sglang:time_to_first_token_seconds"
+    scale_out_when_above: "<DECISION REQUIRED: TTFT p95 target>"
+  retractions:
+    series: "rag:gpu_pool_retractions:rate5m"
+    source_metric: "sglang:num_retracted_requests"
+    scale_out_when_above: 0
+    note: "any sustained retraction means the KV pool ran out; zero is the only threshold that is not a choice"
+scale_in:
+  # Scale-in must be slower than scale-out: a cold model load is unmeasured on
+  # this stack (70.610 s and 160,791 ms are the nearest observations, neither
+  # measured for this purpose -- docs/modal-warm-floor-tradeoff.md §4).
+  all_signals_below_for: "<DECISION REQUIRED: scale-in quiet period>"
+not_signals:
+  - "GPU utilisation (brief §13: lagging, and saturates before latency does)"
+  - "num_requests_waiting (a vLLM name; it does not exist in SGLang 0.5.19)"
+
+# Modal scales on concurrent inputs per container.  Its target must not exceed
+# what one replica's KV pool can hold, or Modal adds a container only after a
+# replica is already queueing far past its KV capacity.
+modal_autoscaler:
+  target_inputs:
+    current: 32          # scr/gpu_modal/query_path_inference/config.py:128, applied at deployment.py:112
+    required: "floor(U x kv_pool_tokens / peak_context_tokens)"
+    inputs:
+      kv_pool_tokens: "sglang:max_total_num_tokens -- UNKNOWN until measure-kv-pool"
+      peak_context_tokens: 8064   # docs/adr/0001 §1.2, derived from scr/prompt_budget.py
+      U: "<DECISION REQUIRED: target effective utilisation>"
+    finding: "at the ADR 0001 §2.4 upper bound (<= 6 full-context requests per L4, bf16 KV) the current target of 32 is more than five times what one replica's KV pool holds"
+  max_inputs:
+    current: 48          # config.py:127; must stay >= sglang_max_running_requests (config.py:274-275)
+  min_containers:
+    current: 1           # config.py:101; warm floor, ~$0.80/hour at the published L4 rate (SPEC, not a bill)
+    required: "<DECISION REQUIRED: warm floor for serving>"
+  max_containers:
+    current: 1           # enforced, deployment.py:92-93
+    required: "<DECISION REQUIRED: GPU budget ceiling, in containers>"
+  buffer_containers:
+    current: 0           # enforced, deployment.py:92-93
+    required: "<DECISION REQUIRED: burst headroom, in containers>"
+  scaledown_window_seconds:
+    current: 600         # config.py:115

@@ -1,0 +1,66 @@
+# Query-profile overlay for the disposable evaluation runner.
+#
+# Combine this only with evaluation.compose.yml and
+# query.gateway.activate.compose.yml. It never changes the historical
+# evaluator defaults or starts a model service itself.
+services:
+  raven-library-evaluation:
+    environment:
+      # Use the same signed internal Gateway and bounded local-query profile
+      # as native API/dispatcher work. The evaluated policy receipt must
+      # independently describe these resolved settings before any dispatch.
+      RAVEN_LIBRARY_LOCAL_QUERY_ENABLED: "true"
+      RAVEN_LIBRARY_QUERY_MODEL_URL: http://raven-isolated-query-gateway:8000
+      MODEL_GATEWAY_URL: http://raven-isolated-query-gateway:8000
+      RAG_QUERY_RETRIEVAL_TIMEOUT_SECONDS: "60"
+      RAG_QUERY_END_TO_END_TIMEOUT_SECONDS: "600"
+      RAG_QUERY_LLM_TIMEOUT_SECONDS: "600"
+      RAG_QUERY_LEASE_SECONDS: "720"
+      RAG_QUERY_MAX_NEW_TOKENS: "512"
+      RAG_QUERY_QDRANT_TIMEOUT_SECONDS: "3"
+      RAG_QUERY_RERANK_TOP_K_IN: "50"
+      RAG_QUERY_RERANK_TOP_K_OUT: "5"
+      RAVEN_LIBRARY_SEARCH_EMBEDDING_TIMEOUT_SECONDS: "30"
+      # The query evaluation exercises the approved hybrid + rerank policy.
+      # It must not apply a dense-only cosine cutoff to RRF ordering.
+      RAVEN_LIBRARY_HYBRID_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_ENABLED: "true"
+      RAVEN_LIBRARY_RERANK_TIMEOUT_SECONDS: "20"
+      RAVEN_LIBRARY_DENSE_CALIBRATION_ENABLED: "false"
+      RAVEN_LIBRARY_NEIGHBORS_ENABLED: "false"
+      RAVEN_LIBRARY_DIVERSITY_ENABLED: "false"
+      RAVEN_LIBRARY_QUERY_REWRITE_ENABLED: "false"
+      RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_RECEIPT_PATH: /run/query-policy/hybrid-parity.json
+      RAVEN_LIBRARY_LOCAL_QUERY_HYBRID_PARITY_SHA256: ${RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_SHA256:?set only after a fresh measured parity receipt}
+      # This is the matching canonical policy receipt. Its absence is a
+      # pre-dispatch failure, never a fallback to historical evaluator policy.
+      RAVEN_EVALUATION_POLICY_PATH: /run/evaluation/policy.json
+      # The ledger is a shared mutable, owner-restricted 60-call cap. Every
+      # paid evaluation dispatch must reserve it before contacting a provider.
+      RAVEN_EVALUATION_BUDGET_PATH: /run/evaluation-budget/l4-round2-answer-budget.json
+      # These Raven service values otherwise inherit historical evaluator
+      # defaults (420/2000/460) that would diverge from the query profile.
+      RAVEN_CHAT_REQUEST_TIMEOUT_SECONDS: "600"
+      RAVEN_CHAT_MAX_NEW_TOKENS: "512"
+      RAVEN_CHAT_LOCK_LEASE_SECONDS: "720"
+      RAVEN_JOB_GENERATION_LEASE_SECONDS: "720"
+    volumes:
+      - type: bind
+        source: ${RAVEN_ISOLATED_QUERY_EVALUATION_POLICY_FILE:?set the matching mode-0600 query policy receipt}
+        target: /run/evaluation/policy.json
+        read_only: true
+        bind:
+          # A receipt is a file, never a Compose-created directory.
+          create_host_path: false
+      - type: bind
+        source: ${RAVEN_ISOLATED_QUERY_HYBRID_PARITY_RECEIPT_FILE:?set only after a fresh measured parity receipt}
+        target: /run/query-policy/hybrid-parity.json
+        read_only: true
+        bind:
+          create_host_path: false
+      # Mount the parent directory: reserve_answer commits with os.replace,
+      # which cannot atomically replace an individual bind-mounted file.
+      - ${RAVEN_ISOLATED_EVALUATION_BUDGET_DIR:?set an existing mode-0700 budget directory}:/run/evaluation-budget
+    depends_on:
+      raven-isolated-query-gateway:
+        condition: service_healthy

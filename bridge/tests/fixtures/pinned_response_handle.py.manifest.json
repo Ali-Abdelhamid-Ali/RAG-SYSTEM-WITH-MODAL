@@ -1,0 +1,9 @@
+{
+  "fixture_sha256": "06af9ab583a392363980f5445b2a30ac5aa55d0d355a61135dde833e42952619",
+  "function_ast_hash_python": "3.14; evidence only, not a cross-version test",
+  "function_ast_sha256": "606875c282d169e89067065f24340451abc647e371bcaa0da9f8646026bbab99",
+  "function_source_sha256": "1aef1799d0a2334823f403d58dfe7c823fb2603ff82ab1fbb05f5c77e499e58a",
+  "source_commit": "c1f1e8ec3708750d7254f7f99d869ffb9886f19f",
+  "source_path": "frappe/handler.py",
+  "source_sha256": "f8adf6b97e885f5208c0147eb4812911a1d2196276fe45d38a317f9f57a0fe99"
+}

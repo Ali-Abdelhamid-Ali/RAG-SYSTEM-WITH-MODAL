@@ -1,0 +1,66 @@
+[
+  {
+    "schema": "client_submission",
+    "value": {
+      "question": "Synthetic",
+      "course_id": "course-a",
+      "owner_pseudonym": "p-test-b"
+    },
+    "code": "client_owner_forbidden"
+  },
+  {
+    "schema": "client_submission",
+    "value": {
+      "question": "Synthetic",
+      "course_id": "course-a",
+      "owner_user_id": "TEST-other"
+    },
+    "code": "client_owner_forbidden"
+  },
+  {
+    "schema": "tuple_filter",
+    "value": {
+      "site": "university.invalid",
+      "owner_pseudonym": "p-test-a",
+      "any_of": []
+    },
+    "code": "invalid_contract"
+  },
+  {
+    "schema": "file_part",
+    "value": {
+      "site": "university.invalid",
+      "upload_id": "upload-a",
+      "part_no": 0,
+      "catalog_version": 1,
+      "generation": 1,
+      "byte_length": 1048577,
+      "digest": "703b0c4ce367983f7be98b9fe81d967c00982a06c4a3ff3a785d1ffd4f8c0525"
+    },
+    "code": "invalid_contract"
+  },
+  {
+    "schema": "stage_permit",
+    "value": {
+      "contract": "assistant-v2",
+      "permit_id": "permit-a",
+      "checkpoint_id": "checkpoint-a",
+      "binding": {
+        "site": "university.invalid",
+        "owner_pseudonym": "p-test-a",
+        "channel_id": "dm-test-a",
+        "source_id": "msg-test-a",
+        "source_revision": 1,
+        "job_id": "job-test-a"
+      },
+      "stage": "generation",
+      "dependency_hash": "3e77be68db75149b48915442d4fd97f8e8f00166f5614a9c50a0a6ab35d59cf2",
+      "policy_version": "policy-1",
+      "issued_at_ms": 1792361600000,
+      "start_before_ms": 1792361601000,
+      "consumer": "gateway",
+      "single_use": false
+    },
+    "code": "invalid_contract"
+  }
+]

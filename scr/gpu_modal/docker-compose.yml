@@ -1,0 +1,116 @@
+services:
+  gateway:
+    build:
+      context: ../..
+      dockerfile: scr/gpu_modal/gateway/Dockerfile
+    # Two stateless replicas.  deploy.replicas and GATEWAY_REPLICAS read the
+    # SAME variable: every admission budget below is GLOBAL and each replica
+    # admits floor(global / GATEWAY_REPLICAS) of it.  Never `--scale` this
+    # service -- that changes the count but not the divisor.
+    deploy:
+      replicas: ${GATEWAY_REPLICAS:-2}
+    # Deliberately allow-list the gateway's own upstream and admission settings.
+    # Run Compose with --env-file .env; do not pass the application environment
+    # wholesale, because it contains database and Raven secrets.
+    environment:
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?GATEWAY_API_KEY is required}
+      GATEWAY_API_KEYS: ${GATEWAY_API_KEYS:-}
+      MODAL_PROXY_TOKEN_FILE: /run/secrets/modal_proxy_token
+      ASSISTANT_MODAL_MANIFEST: /run/policy/modal.toml
+      LOCAL_RETRIEVAL_URL: ${LOCAL_RETRIEVAL_URL:-http://retrieval:8080}
+      GATEWAY_SERVICE_AUTH_MODE: signed
+      GATEWAY_ENVIRONMENT: production
+      GATEWAY_SERVICE_AUTH_SITE: ${GATEWAY_SERVICE_AUTH_SITE:?site is required}
+      MEDMO_SERVER_URL: ${MEDMO_SERVER_URL:?MEDMO_SERVER_URL is required}
+      BGE_SERVER_URL: ${BGE_SERVER_URL:?BGE_SERVER_URL is required}
+      RERANKER_SERVER_URL: ${RERANKER_SERVER_URL:?RERANKER_SERVER_URL is required}
+      HYBRID_BGE_SERVER_URL: ${HYBRID_BGE_SERVER_URL:-}
+      # A standalone SGLang MedMO deployment has no /readyz: set this to
+      # /health for it.  The co-resident query service needs /readyz.
+      GATEWAY_MEDMO_READINESS_PATH: ${GATEWAY_MEDMO_READINESS_PATH:-/readyz}
+      GATEWAY_RETRIEVAL_READINESS_PATH: ${GATEWAY_RETRIEVAL_READINESS_PATH:-/health}
+      GATEWAY_REQUEST_TIMEOUT_SECONDS: ${GATEWAY_REQUEST_TIMEOUT_SECONDS:-660}
+      GATEWAY_CONNECT_TIMEOUT_SECONDS: ${GATEWAY_CONNECT_TIMEOUT_SECONDS:-10}
+      GATEWAY_MAX_REQUEST_BYTES: ${GATEWAY_MAX_REQUEST_BYTES:-262144}
+      # Per process (gateway sockets/memory), not a GPU budget.
+      GATEWAY_MAX_INFLIGHT_REQUESTS: ${GATEWAY_MAX_INFLIGHT_REQUESTS:-32}
+      GATEWAY_REPLICAS: ${GATEWAY_REPLICAS:-2}
+      # Upstream pools: routes whose URLs are identical share one budget.
+      # GLOBAL numbers, divided by GATEWAY_REPLICAS inside each replica.
+      GATEWAY_POOL_MAX_INFLIGHT: ${GATEWAY_POOL_MAX_INFLIGHT:-8}
+      GATEWAY_POOL_INTERACTIVE_RESERVE: ${GATEWAY_POOL_INTERACTIVE_RESERVE:-4}
+      GATEWAY_POOL_OVERRIDES: ${GATEWAY_POOL_OVERRIDES:-}
+      GATEWAY_POOL_QUEUE_MAX_WAITERS: ${GATEWAY_POOL_QUEUE_MAX_WAITERS:-16}
+      GATEWAY_POOL_QUEUE_WAIT_SECONDS: ${GATEWAY_POOL_QUEUE_WAIT_SECONDS:-0.05}
+      GATEWAY_BATCH_RETRY_AFTER_SECONDS: ${GATEWAY_BATCH_RETRY_AFTER_SECONDS:-5}
+      # Per-route ceilings inside the route's pool (global, divided by replicas).
+      GATEWAY_MAX_INFLIGHT_CHAT: ${GATEWAY_MAX_INFLIGHT_CHAT:-4}
+      GATEWAY_MAX_INFLIGHT_EMBEDDING: ${GATEWAY_MAX_INFLIGHT_EMBEDDING:-8}
+      GATEWAY_MAX_INFLIGHT_RERANK: ${GATEWAY_MAX_INFLIGHT_RERANK:-8}
+      GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE: ${GATEWAY_RATE_LIMIT_REQUESTS_PER_MINUTE:-120}
+      GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE: ${GATEWAY_RATE_LIMIT_INTERACTIVE_RESERVE_PER_MINUTE:-30}
+      GATEWAY_BREAKER_FAILURE_THRESHOLD: ${GATEWAY_BREAKER_FAILURE_THRESHOLD:-5}
+      GATEWAY_BREAKER_OPEN_SECONDS: ${GATEWAY_BREAKER_OPEN_SECONDS:-30}
+      GATEWAY_BREAKER_HALF_OPEN_MAX_PROBES: ${GATEWAY_BREAKER_HALF_OPEN_MAX_PROBES:-1}
+      GATEWAY_BREAKER_CLOSE_SUCCESSES: ${GATEWAY_BREAKER_CLOSE_SUCCESSES:-1}
+      GATEWAY_FALLBACK_POLICY: ${GATEWAY_FALLBACK_POLICY:-graceful_error}
+      # A /readyz probe can wake a scale-to-zero upstream; see env-contract 5.22.
+      # Off by default: plain /readyz contacts nothing; wake-on-open uses the
+      # explicit GET /readyz?probe=upstream, which probes regardless.
+      GATEWAY_READYZ_PROBE_UPSTREAMS: ${GATEWAY_READYZ_PROBE_UPSTREAMS:-false}
+      GATEWAY_READYZ_CACHE_SECONDS: ${GATEWAY_READYZ_CACHE_SECONDS:-10}
+      GATEWAY_COLD_START_RETRY_BUDGET_SECONDS: ${GATEWAY_COLD_START_RETRY_BUDGET_SECONDS:-300}
+      # Keep 24; it matches the code default.  The budget above is the real
+      # bound -- the backoff (1, 2, 4, 8, 16, 16, ... s) burns 287 s before
+      # attempt 22, so attempts 23-24 are unreachable -- and cost no longer
+      # scales with attempts: one logical gateway request commits at most two
+      # ledger units however many retries run.  Lowering the code default
+      # while this file pins 24 would change no deployment and only
+      # desynchronise the docs.  See docs/modal-warm-floor-tradeoff.md 5.1.
+      GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS: ${GATEWAY_COLD_START_RETRY_MAX_ATTEMPTS:-24}
+      # Model serving lives on Modal (scr/gpu_modal/query_path_inference/);
+      # this stack runs only the CPU gateway and Redis.  The legacy GPU
+      # presets and their RAG_LEGACY_GPU_WARM_FLOOR_* opt-in were removed on
+      # 2026-10-06 and are read by nothing; their record is
+      # docs/modal-retired-gpu-profiles.md.  Do not allow-list them here.
+    volumes:
+      - ${MODAL_PROXY_TOKEN_HOST_FILE:?mounted proxy token is required}:/run/secrets/modal_proxy_token:ro
+      - ${ASSISTANT_MODAL_HOST_MANIFEST:?approved manifest is required}:/run/policy/modal.toml:ro
+    # One loopback port per replica: two replicas cannot share one host
+    # port.  In-network callers use http://gateway:8000, which Docker DNS
+    # resolves to every replica.  Widen the range with GATEWAY_REPLICAS.
+    ports:
+      - "${GATEWAY_BIND_ADDRESS:-127.0.0.1}:${GATEWAY_PORT:-8000}-${GATEWAY_PORT_RANGE_END:-8001}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/healthz', timeout=2).read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+  rag-chat-redis:
+    image: redis:7-alpine
+    # This Redis is only a lease coordinator.  Chat history remains in MariaDB.
+    command: ["redis-server", "--appendonly", "no", "--save", ""]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+    restart: unless-stopped
+    networks: [rag-chat-private]
+
+  # The rag-chat-api / rag-chat-dispatcher services that used to follow were
+  # removed on 2026-10-06: they ran the pre-isolation, non-native image and
+  # had no bridge callback settings.  The API and dispatcher now run from
+  # infrastructure/raven_isolated/api.compose.yml, which attaches to the
+  # network below as the external `gpu_modal_rag-chat-private` -- keep the
+  # network name and this file's project name (`gpu_modal`) stable.
+  # Those two services were rag-chat-redis's only in-repo consumers; the
+  # isolated stack uses its own `redis` service.  It is kept pending review.
+
+networks:
+  rag-chat-private:
+    driver: bridge

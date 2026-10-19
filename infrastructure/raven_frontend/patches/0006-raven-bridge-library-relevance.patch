@@ -1,0 +1,135 @@
+diff --git a/apps/web/src/components/features/message/ChatStream.tsx b/apps/web/src/components/features/message/ChatStream.tsx
+--- a/apps/web/src/components/features/message/ChatStream.tsx
++++ b/apps/web/src/components/features/message/ChatStream.tsx
+@@ -29,4 +29,5 @@
+ import { RavenAssistantStreamBubbles } from "@components/features/rag-chat/RavenAssistantStreamBubbles"
+ import { RavenAnswerCompletionNotice } from "@components/features/rag-chat/RavenAnswerCompletionNotice"
+ import { RavenLibraryCitations } from "@components/features/rag-chat/RavenLibraryCitations"
++import { RavenLibraryRelevance } from "@components/features/rag-chat/RavenLibraryRelevance"
+ import type { DurableAssistantReply } from "@components/features/rag-chat/ravenAssistantStreamState"
+@@ -358,5 +359,6 @@
+                                                         <RavenAnswerCompletionNotice channelID={channelID} replyMessageID={block.name} />
+                                                     ) : null}
+                                                     {libraryCitationEnabled && Boolean(block.is_bot_message) ? (
+                                                         <RavenLibraryCitations channelID={channelID} replyMessageID={block.name} />
++                                                        <RavenLibraryRelevance channelID={channelID} replyMessageID={block.name} />
+                                                     ) : null}
+diff --git a/apps/web/src/components/features/rag-chat/RavenLibraryRelevance.tsx b/apps/web/src/components/features/rag-chat/RavenLibraryRelevance.tsx
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/RavenLibraryRelevance.tsx
+@@ -0,0 +1,50 @@
++import { useEffect, useState } from "react"
++import { useFrappePostCall } from "frappe-react-sdk"
++import _ from "@lib/translate"
++import { asDisplaySafeRelevance, formatRelevance, type LibraryRelevance } from "./ravenLibraryRelevanceDisplay"
++
++type FrappeResponse<T> = { message: T }
++type RelevanceResponse = { state?: "pending" | "available" | "none"; sources: unknown }
++
++const relevanceCache = new Map<string, LibraryRelevance[]>()
++
++/** Label-only metadata for the same durable reply as its citations. Raw
++ * reranker logits are shown with their sigmoid relevance transform; neither
++ * value is described as confidence or probability. */
++export const RavenLibraryRelevance = ({ channelID, replyMessageID }: { channelID: string; replyMessageID: string }) => {
++    const cacheKey = `${channelID}:${replyMessageID}`
++    const [sources, setSources] = useState<LibraryRelevance[]>(() => relevanceCache.get(cacheKey) ?? [])
++    const { call: loadRelevance } = useFrappePostCall<FrappeResponse<RelevanceResponse>>(
++        "raven_chat_bridge.events.library_relevance_for_reply",
++    )
++
++    useEffect(() => {
++        if (relevanceCache.has(cacheKey)) {
++            setSources(relevanceCache.get(cacheKey) ?? [])
++            return
++        }
++        let current = true
++        void loadRelevance({ channel_id: channelID, reply_message_id: replyMessageID })
++            .then((response) => {
++                if (!current || response.message?.state !== "available") return
++                const safe = asDisplaySafeRelevance(response.message.sources)
++                relevanceCache.set(cacheKey, safe)
++                setSources(safe)
++            })
++            .catch(() => undefined)
++        return () => { current = false }
++    }, [cacheKey, channelID, loadRelevance, replyMessageID])
++
++    if (sources.length === 0) return null
++    return (
++        <div className="ml-3 mt-1 flex flex-wrap gap-x-2 gap-y-1 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" aria-label={_("Source relevance")}>
++            {sources.map((source) => (
++                <span key={source.label}>
++                    <span className="font-medium">[{source.label}]</span>{" · "}
++                    <span>{_("Relevance")} {formatRelevance(source.reranker_relevance)}</span>
++                    <span>{" · "}{_("Raw score")} {source.reranker_score.toFixed(3)}</span>
++                </span>
++            ))}
++        </div>
++    )
++}
+diff --git a/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.ts b/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.ts
+@@ -0,0 +1,30 @@
++export type LibraryRelevance = {
++    label: string
++    reranker_score: number
++    reranker_relevance: number
++    reranker_relevance_transform: "sigmoid-v1"
++}
++
++const keys = new Set(["label", "reranker_score", "reranker_relevance", "reranker_relevance_transform"])
++
++/** Reject malformed, partial, or leaky bridge responses before rendering. */
++export const asDisplaySafeRelevance = (value: unknown): LibraryRelevance[] => {
++    if (!Array.isArray(value)) return []
++    return value.flatMap((item) => {
++        if (!item || typeof item !== "object" || Array.isArray(item)) return []
++        const candidate = item as Record<string, unknown>
++        if (Object.keys(candidate).length !== 4 || Object.keys(candidate).some((key) => !keys.has(key))) return []
++        const { label, reranker_score: raw, reranker_relevance: relevance, reranker_relevance_transform: transform } = candidate
++        if (
++            typeof label !== "string" || !/^S[1-9][0-9]*$/.test(label) ||
++            typeof raw !== "number" || !Number.isFinite(raw) ||
++            typeof relevance !== "number" || !Number.isFinite(relevance) || relevance < 0 || relevance > 1 ||
++            transform !== "sigmoid-v1"
++        ) return []
++        const expected = raw >= 0 ? 1 / (1 + Math.exp(-raw)) : Math.exp(raw) / (1 + Math.exp(raw))
++        return Math.abs(relevance - expected) <= 1e-12 ? [{ label, reranker_score: raw, reranker_relevance: relevance, reranker_relevance_transform: transform }] : []
++    })
++}
++
++/** Display a normalized relevance score, never a confidence percentage. */
++export const formatRelevance = (value: number): string => value.toFixed(2)
+diff --git a/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.test.ts b/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.test.ts
+new file mode 100644
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/ravenLibraryRelevanceDisplay.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vitest"
++import { asDisplaySafeRelevance, formatRelevance } from "./ravenLibraryRelevanceDisplay"
++
++describe("Raven library relevance presentation", () => {
++    it("keeps paired raw and normalized relevance scores", () => {
++        expect(asDisplaySafeRelevance([{
++            label: "S1", reranker_score: 0, reranker_relevance: 0.5, reranker_relevance_transform: "sigmoid-v1",
++        }])).toEqual([{
++            label: "S1", reranker_score: 0, reranker_relevance: 0.5, reranker_relevance_transform: "sigmoid-v1",
++        }])
++        expect(formatRelevance(0.5)).toBe("0.50")
++    })
++
++    it("safely hides empty, unknown, partial, and inconsistent scores", () => {
++        expect(asDisplaySafeRelevance([])).toEqual([])
++        expect(asDisplaySafeRelevance([{ label: "S1" }])).toEqual([])
++        expect(asDisplaySafeRelevance([{
++            label: "S1", reranker_score: 2, reranker_relevance: 0.5, reranker_relevance_transform: "sigmoid-v1",
++        }])).toEqual([])
++        expect(asDisplaySafeRelevance([{
++            label: "S1", reranker_score: 0, reranker_relevance: 0.5, reranker_relevance_transform: "sigmoid-v1", title: "leak",
++        }])).toEqual([])
++    })
++})

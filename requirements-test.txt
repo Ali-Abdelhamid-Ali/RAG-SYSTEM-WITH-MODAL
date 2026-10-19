@@ -1,0 +1,124 @@
+# CPU-only test dependencies. Do not install GPU model/weight dependencies here.
+pytest>=8,<10
+pytest-cov>=6,<8
+pytest-socket>=0.7,<1
+# The bridge packaging contract imports this directly; keep it in the
+# CPU-only test environment instead of the runtime image.
+setuptools>=70,<82
+SQLAlchemy>=2.0,<3.0
+PyMySQL>=1.1,<2.0
+redis>=5,<7
+fastapi>=0.115,<1
+# Required to collect test/scr/test_main.py and
+# test/scr/gpu_modal/*/test_http_server.py. A clean rebuild of .venv from
+# this file alone could not import `scr.main` (scalar_fastapi) or the GPU
+# HTTP servers (uvicorn); both only ever arrived ad hoc. Pins are identical
+# to requirements-api.txt / requirements-chat.txt.
+scalar-fastapi==1.9.1
+uvicorn[standard]>=0.30,<1.0
+httpx>=0.28,<1
+# tools/student_simulation (M3.4) reads YAML question files with
+# yaml.safe_load and consumes the signed relay stream with websockets. Both
+# were present only transitively (uvicorn[standard]) -- the same drift the
+# scalar-fastapi note above describes -- so they are declared explicitly.
+# websockets >= 15: stream.py passes ``proxy=None`` to
+# websockets.asyncio.client.connect, a keyword added in 15.0 (14.x forwards it
+# to create_connection and raises TypeError, which reads as stream_unavailable).
+PyYAML>=6.0,<7
+websockets>=15,<17
+opentelemetry-api>=1.28,<2.0
+opentelemetry-sdk>=1.28,<2.0
+structlog>=26.1,<27.0
+http-message-signatures==2.0.1
+requests>=2.31,<3.0
+# The shared RFC 9421 package. 10+ modules under test/scr import
+# `raven_service_auth`, and `scr.main` imports it transitively, but it was
+# never declared for the test environment. api.Dockerfile installs the same
+# source tree (COPY scr/shared -> pip install /tmp/raven-service-auth).
+./scr/shared
+python-dotenv>=1.2,<2
+python-pptx>=1.0,<2.0
+modal>=1.5.1,<2
+# Exact pins, identical to requirements-api.txt, so the GPU-free CI job
+# cannot pass against a LangGraph/LangChain the API image never ships.
+langgraph==1.2.12
+langgraph-checkpoint==4.2.0
+# scr/stores/Orchestration/native_checkpoint.py:14 imports
+# langgraph.checkpoint.mysql.pymysql at module level and
+# test/scr/stores/Orchestration/test_native_checkpoint.py:2 imports it
+# directly, but it was undeclared here and only arrived transitively.
+langgraph-checkpoint-mysql[pymysql]==3.0.0
+langchain-core==1.6.6
+# Match requirements-api.txt and the strict LangSmith live-verification SDK guard.
+# Avoid testing a newer transitive SDK than the actual API image ships.
+langsmith==0.14.4
+langchain-community>=0.3,<1
+langchain-text-splitters>=0.3,<2
+langchain-experimental==0.4.2
+# Exact pin: scr/stores/documents/extraction.py rebuilds right-to-left PDF lines
+# from glyph positions via pypdf's PRIVATE pypdf._font.Font. On any other
+# version numeric right-to-left pages fail closed (extraction_quality_uncertain,
+# not indexed) instead of silently reversing their numbers -- safe, but a
+# surprise. Upgrade deliberately; test_pdf_logical_order.py fails on a mismatch.
+pypdf==6.19.0
+docx2txt>=0.9,<1
+python-docx>=1.1,<2
+qdrant-client>=1.13,<1.15
+beautifulsoup4>=4.12,<5
+python-multipart>=0.0.9,<1
+# Security floor (MVP-6.2a): 12.3.0 is the first release that fixes all 18
+# pip-audit advisories against 11.3.0. test/boundaries/test_dependency_security_floors.py pins it.
+pillow>=12.3.0,<13
+# CPU-only imports exercised by semantic chunking and monitoring tests.
+tokenizers==0.23.2
+transformers==5.17.0
+jinja2==3.1.6
+prometheus-client==0.26.0
+
+# Direct dependency of the bounded DOCX XML extractor.
+lxml>=5.0,<7.0
+
+# The migration tool. 11 test modules under test/alembic import `alembic` or
+# `alembic.command` directly, but it was never declared here, so a clean run of
+# `pytest test` produced 3 collection failures and 39 errors -- the same class
+# of drift the comments above describe, and for the same cause: CI never ran
+# the full tree.
+#
+# It also explains the confusing symptom. The repository root holds its own
+# `alembic/` directory (env.py, script.py.mako, versions/) and `pytest.ini`
+# puts that root on sys.path via `pythonpath = .`. With the distribution
+# absent, `alembic` resolved to that directory as a PEP 420 namespace package
+# and `from alembic import command` failed with "unknown location". Installing
+# the distribution is the whole fix and needs NO change to `pytest.ini` or
+# `pythonpath`: under PEP 420 a directory without `__init__.py` is only a
+# namespace *portion*, used solely when no regular package is found anywhere
+# on sys.path, so the installed regular package wins even though the repo root
+# comes first. Verified: `alembic.__file__` resolves into site-packages.
+#
+# Exactly pinned, like the four tools below, because this one owns schema DDL:
+# a minor version that changes emitted DDL or revision-graph handling would
+# silently alter what the migration guards assert. The pin sits inside the
+# `>=1.14,<2.0` range that requirements-chat.txt already declares for the
+# runtime, so CI cannot pass against an Alembic the chat image never ships.
+# Nothing under alembic/ is touched by installing this, and the migration
+# tests that need a real schema still skip without a disposable MariaDB.
+alembic==1.17.1
+
+# --- P1 modular-monolith enforcement (lint only; never in a runtime image) ---
+# Exact pins, not ranges. These tools decide whether a change is a boundary
+# REGRESSION against the checked-in baseline in test/boundaries, so a minor
+# version that adds a rule or changes graph resolution would move the measured
+# counts and fail CI on code nobody touched. requirements-test.txt is the right
+# home: it is what the GPU-free CI job and the local .venv install, and none of
+# these belongs in requirements-api.txt or requirements-chat.txt.
+ruff==0.15.4
+# `lint-imports`. Reads the import graph with Grimp's static AST analysis; it
+# never imports application modules, so no settings are read, no database is
+# touched and no paid provider can be reached.
+import-linter==2.6
+# Grimp is import-linter's graph engine and is pinned explicitly for the same
+# reason: it is what resolves module-to-module edges.
+grimp==3.13
+# Runs the same boundary rules inside the ordinary `pytest` invocation.
+# Also AST-only (importlib.util.find_spec plus ast), never an import.
+pytest-archon==0.0.6

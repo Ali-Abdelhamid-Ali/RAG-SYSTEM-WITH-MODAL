@@ -1,0 +1,275 @@
+"""Retired generation-gateway embedding dispatch; use LocalRetrievalClient.
+Pure batch planning helpers remain available to offline extraction tools."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace as dataclass_replace
+
+import httpx
+
+from scr.model_cost_ledger import paid_call_guard
+from scr.shared.service_auth import (
+    ServiceAuthSettings,
+)
+from scr.stores.embeddings.batching import (
+    DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+    EMBEDDING_CONNECT_TIMEOUT_SECONDS,
+    EMBEDDING_POOL_TIMEOUT_SECONDS,
+    EmbeddingBatchInvalid,
+    EmbeddingItem,
+    EmbeddingResultMismatch,
+    dense_gateway_ceilings,
+    embed_batched,
+    plan_embedding_batches,
+)
+from scr.stores.embeddings.gateway_admission import (
+    GatewayRefusedBeforeDispatch,
+)
+
+from ..EmbeddingInterface import EmbeddingInterface
+
+EMBEDDING_MODEL = "bge-m3"
+
+
+def embedding_request_bytes(texts: list[str]) -> bytes:
+    """The exact compact UTF-8 body this client signs for ``texts``.
+
+    Published here, next to the only code that builds it, so a batch planner
+    measures the real signed bytes instead of estimating them.  For Arabic an
+    estimate is wrong by a large factor.
+    """
+
+    return json.dumps(
+        {"model": EMBEDDING_MODEL, "input": texts},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+class BGEProviderUnavailable(RuntimeError):
+    """The signed BGE gateway or its upstream is temporarily unavailable."""
+
+
+class BGEProviderResponseError(RuntimeError):
+    """The gateway returned an invalid embedding response."""
+
+
+class BGEProviderNotDispatched(BGEProviderUnavailable, GatewayRefusedBeforeDispatch):
+    """A ``429``/``503`` the gateway marked ``not-dispatched``: safe to requeue.
+
+    Still a ``BGEProviderUnavailable``, so every existing handler keeps working;
+    a caller that can wait (the ingestion worker) catches it first and honours
+    ``retry_after_seconds``.
+    """
+
+
+class ModalBGEEmbeddingProvider(EmbeddingInterface):
+    """Delegates embeddings to the authenticated gateway, never to Modal.
+
+    This client publishes its own batch contract -- its ceilings, its exact
+    signed body size, which failures are worth retrying a portion of a batch
+    for, and the two refusal types -- so a caller batches through the provider
+    it already depends on and never has to reach into the batching module
+    itself.  Every value in that contract derives from the one declared ceiling
+    in ``scr.stores.embeddings.batching``; none is declared here.
+    """
+
+    #: Raised when no single gateway request may carry a text or a batch.
+    BatchRefused = EmbeddingBatchInvalid
+    #: Raised when the provider's own results did not cover the batch.
+    ResultMismatch = EmbeddingResultMismatch
+    #: Transient failures for which retrying only the failed portion is right.
+    #: A ledger refusal is deliberately absent: an exhausted paid budget must
+    #: stop the work, never be retried into more spend.
+    RETRYABLE_FAILURES: tuple[type[BaseException], ...] = (
+        BGEProviderUnavailable,
+        BGEProviderResponseError,
+    )
+
+    def __init__(
+        self,
+        *,
+        http_client: httpx.Client | None = None,
+        service_auth_settings: ServiceAuthSettings | None = None,
+        gateway_url: str | None = None,
+        timeout_seconds: float = DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECONDS,
+    ):
+        self.gateway_url = (gateway_url if gateway_url is not None else os.getenv("MODEL_GATEWAY_URL", "")).strip().rstrip("/")
+        self.gateway_api_key = os.getenv("MODEL_GATEWAY_API_KEY", "").strip()
+        self._owns_http_client = http_client is None
+        self._service_auth_settings = service_auth_settings
+        # The deadline is declared beside the batch ceilings it feeds, so the
+        # batch this client admits and the time it allows itself can never
+        # disagree.  A shorter deadline yields smaller batches, by construction.
+        self._timeout_seconds = float(timeout_seconds)
+        self._http = http_client or httpx.Client(
+            follow_redirects=False,
+            timeout=httpx.Timeout(
+                self._timeout_seconds,
+                connect=EMBEDDING_CONNECT_TIMEOUT_SECONDS,
+                pool=EMBEDDING_POOL_TIMEOUT_SECONDS,
+            ),
+        )
+
+    def _validate_gateway(self) -> None:
+        try:
+            url = httpx.URL(self.gateway_url)
+        except httpx.InvalidURL:
+            raise BGEProviderUnavailable("MODEL_GATEWAY_URL is invalid") from None
+        if url.scheme not in {"http", "https"} or not url.host or url.userinfo or url.query or url.fragment:
+            raise BGEProviderUnavailable("MODEL_GATEWAY_URL must be an HTTP(S) base URL without credentials, query or fragment")
+
+    def validate_configuration(self) -> None:
+        """Validate the signed Gateway boundary without sending model input."""
+
+        self._validate_gateway()
+        # Build and sign a minimal body locally.  This catches a missing site,
+        # keyring, replay configuration, or invalid transport policy before a
+        # library route is exposed, without contacting Gateway or Modal.
+        self._gateway_request({"model": "bge-m3", "input": ["configured"]})
+
+    def close(self) -> None:
+        if self._owns_http_client:
+            self._http.close()
+
+    def _gateway_request(self, payload: dict[str, object]) -> tuple[bytes, dict[str, str]]:
+        del payload  # Legacy inputs never reach an I/O boundary.
+        raise BGEProviderUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")
+
+    def embed_query(self, text: str) -> list[float]:
+        if not text.strip():
+            raise ValueError("Cannot embed an empty query")
+        return self.embed_texts([text])[0]
+
+    def assert_within_batch_ceilings(self, texts: list[str]) -> None:
+        """Refuse a batch no single gateway request may carry, before paying.
+
+        Delegates to the one declared ceiling, so count, per-text tokens,
+        whole-batch tokens, request bytes and the deadline are all checked here
+        by exactly the code that plans batches elsewhere.  A caller that packed
+        with ``dense_gateway_ceilings`` always passes; one that did not is
+        refused before the reservation is taken, so an over-sized batch cannot
+        spend a ledger unit on a request the gateway would reject.
+        """
+
+        plan = plan_embedding_batches(
+            [EmbeddingItem(f"{index}", text) for index, text in enumerate(texts)],
+            ceilings=self.batch_ceilings(),
+            body_bytes=self.request_body_size,
+        )
+        if len(plan) != 1:
+            raise EmbeddingBatchInvalid(
+                "embedding batch exceeds one gateway request; pack it first"
+            )
+
+    def batch_ceilings(self):
+        """This client's ceilings, including its own request deadline."""
+
+        return dense_gateway_ceilings(request_timeout_seconds=self._timeout_seconds)
+
+    @staticmethod
+    def request_body_bytes(texts) -> bytes:
+        """The exact compact UTF-8 body this client signs for ``texts``."""
+
+        return embedding_request_bytes(list(texts))
+
+    @classmethod
+    def request_body_size(cls, texts) -> int:
+        """Exact signed body size for ``texts``, measured and never estimated."""
+
+        return len(cls.request_body_bytes(texts))
+
+    @classmethod
+    def plan_batches(cls, texts, *, ceilings=None, max_items=None, max_body_bytes=None):
+        """Pack ``texts`` into the largest batches this route admits.
+
+        Returns lists of texts, for callers that only need the widths.  Raises
+        ``BatchRefused`` for a text no single request could carry.
+        """
+
+        resolved = ceilings if ceilings is not None else dense_gateway_ceilings()
+        overrides: dict[str, object] = {}
+        if max_items is not None:
+            overrides["max_texts"] = max_items
+        if max_body_bytes is not None:
+            overrides["max_request_bytes"] = max_body_bytes
+        if overrides:
+            resolved = dataclass_replace(resolved, **overrides)
+        plan = plan_embedding_batches(
+            [EmbeddingItem(f"{index}", text) for index, text in enumerate(texts)],
+            ceilings=resolved,
+            body_bytes=cls.request_body_size,
+        )
+        return [[item.text for item in batch] for batch in plan]
+
+    @classmethod
+    def batched_by_identifier(
+        cls,
+        texts_by_identifier,
+        *,
+        dispatch,
+        ceilings=None,
+        on_dispatch=None,
+    ) -> dict[str, list[float]]:
+        """Embed a mapping of identifier to text, keyed back by identifier.
+
+        The identifier -- not the position -- carries the pairing, so batching,
+        a reordered plan and a bisected retry can never move one chunk's
+        vector onto another chunk's text.
+
+        ``dispatch`` is required and receives plain texts, because the caller
+        owns the send.  The durable worker wraps this client in a pacing proxy
+        that must stay in the call path on every batch, including every retried
+        half, and a caller's test double only has to be able to embed texts.
+        On failure only the failed portion is retried, bisected, so a wider
+        batch does not cost more per document when one item is bad.
+
+        A classmethod on purpose: the batch contract belongs to this gateway
+        route, not to one instance, so a caller holding a wrapper around the
+        provider can still batch exactly the way this client would.
+        """
+
+        items = [
+            EmbeddingItem(identifier, text)
+            for identifier, text in texts_by_identifier.items()
+        ]
+        return embed_batched(
+            items,
+            ceilings=ceilings if ceilings is not None else dense_gateway_ceilings(),
+            body_bytes=cls.request_body_size,
+            # The caller's hook sees plain texts, so nothing outside this
+            # module needs to know how a batch is represented.
+            dispatch=lambda batch: dispatch([item.text for item in batch]),
+            retry_on=cls.RETRYABLE_FAILURES,
+            on_dispatch=(lambda _batch: on_dispatch()) if on_dispatch is not None else None,
+        )
+
+    def embed_identified(self, texts_by_identifier, *, on_dispatch=None) -> dict[str, list[float]]:
+        """``batched_by_identifier`` sending through this instance."""
+
+        return self.batched_by_identifier(
+            texts_by_identifier,
+            dispatch=self.embed_texts,
+            ceilings=self.batch_ceilings(),
+            on_dispatch=on_dispatch,
+        )
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        self._validate_gateway()
+        self.assert_within_batch_ceilings(texts)
+        # Reserve before the paid dispatch and settle after it. With a
+        # configured ledger that is exhausted, expired or invalid, this refuses
+        # with a typed ``PaidCallRefused`` and no request is ever built or
+        # sent; with no ledger configured (M4.12) the call runs unmetered and
+        # is only counted. One batch is one gateway call, which is the unit
+        # the envelope prices.
+        with paid_call_guard("embedding", site="dense_embedding"):
+            return self._embed_texts_within_budget(texts)
+
+    def _embed_texts_within_budget(self, texts: list[str]) -> list[list[float]]:
+        del texts  # Legacy inputs never reach an I/O boundary.
+        raise BGEProviderUnavailable("legacy_retrieval_gateway_retired: use_LocalRetrievalClient")

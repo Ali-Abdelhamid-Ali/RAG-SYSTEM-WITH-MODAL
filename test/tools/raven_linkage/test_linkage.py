@@ -1,0 +1,576 @@
+"""Commissioning safety, drift, isolation and redaction using synthetic REST data."""
+
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+
+import pytest
+
+from tools.raven_linkage.cli import main
+from tools.raven_linkage.client import MAX_BYTES, Client, LinkageError, NoRedirect, RestError, load_token, read_json, resource
+from tools.raven_linkage.core import STATUS_METHOD, apply, collect, is_reference_card, plan, snapshot, verify_config, verify_students
+from tools.raven_linkage.fixtures import FixtureClient
+
+FIXTURES = Path(__file__).with_name("fixtures")
+BOT = "University Study Assistant"
+
+
+@pytest.fixture
+def fixture():
+    return read_json(FIXTURES / "a0.json")
+
+
+@pytest.fixture
+def api(fixture):
+    return FixtureClient(fixture)
+
+
+def test_compliant_state_and_unlinked_deferred_function_are_noop(api):
+    state = collect(api, BOT)
+    assert plan(state, BOT) == ([], [])
+    assert verify_config(state, BOT, api.method(STATUS_METHOD)) == []
+    assert apply(api, BOT)["applied"] == 0
+    assert api.writes == []
+    assert len(api.documents["Raven AI Function"]) == 1  # never bind/create/delete B′
+
+
+def test_apply_disables_native_before_creating_one_bot_and_is_repeatable(api):
+    api.documents["Raven Bot"] = []
+    api.documents["Raven Settings"][0].update(enable_openai_services=1, api_key="SYNTHETIC-SECRET")
+    result = apply(api, BOT)
+    assert result["applied"] == 2
+    assert api.writes[0][0:3] == ("update", "Raven Settings", "Raven Settings")
+    assert api.writes[1][0:2] == ("create", "Raven Bot")
+    assert api.documents["Raven Settings"][0]["api_key"] == ""
+    assert api.documents["Raven Bot"][0]["is_ai_bot"] == 0
+    assert api.documents["Raven Bot"][0]["bot_functions"] == []
+    assert apply(api, BOT)["applied"] == 0
+    assert len(api.writes) == 2
+
+
+@pytest.mark.parametrize("field,value", [
+    ("is_ai_bot", 1), ("enable_file_search", 1), ("enable_code_interpreter", 1),
+    ("allow_bot_to_write_documents", 1), ("use_google_document_parser", 1),
+    ("model_provider", "OpenAI"), ("bot_functions", [{"function": "unlinked-context-function"}]),
+])
+def test_dangerous_bot_flags_are_corrected(api, field, value):
+    api.documents["Raven Bot"][0][field] = value
+    assert apply(api, BOT)["applied"] == 1
+    assert plan(collect(api, BOT), BOT) == ([], [])
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_duplicate_or_per_student_bots_block_before_any_mutation(api, legacy):
+    row = deepcopy(api.documents["Raven Bot"][0])
+    row["name"] = "legacy-student-assistant"
+    if legacy:
+        row.update(bot_name="student@example.invalid assistant", student_user="student@example.invalid")
+    api.documents["Raven Bot"].append(row)
+    api.documents["Raven Settings"][0]["enable_openai_services"] = 1
+    with pytest.raises(LinkageError, match="apply_blocked"):
+        apply(api, BOT)
+    assert api.writes == []
+
+
+def test_unrelated_bot_not_edited(api):
+    api.documents["Raven Bot"].append({"name": "other-bot", "bot_name": "University staff bot", "is_ai_bot": 1})
+    assert apply(api, BOT)["applied"] == 0
+
+
+def test_actual_openai_password_field_discovered_from_metadata(api):
+    metadata = api.documents["DocType"][0]
+    next(field for field in metadata["fields"] if field["fieldname"] == "api_key")["fieldname"] = "openai_api_key"
+    settings = api.documents["Raven Settings"][0]
+    del settings["api_key"]
+    settings["openai_api_key"] = "********"
+    assert apply(api, BOT)["applied"] == 1
+    assert settings["openai_api_key"] == ""
+
+
+@pytest.mark.parametrize("doctype,field", [("Raven Settings", "api_key"), ("Raven Settings", "enable_ai_integration"), ("Raven Bot", "is_ai_bot")])
+def test_unknown_schema_blocks_mutation(api, doctype, field):
+    meta = next(row for row in api.documents["DocType"] if row["name"] == doctype)
+    meta["fields"] = [row for row in meta["fields"] if row["fieldname"] != field]
+    with pytest.raises(LinkageError):
+        apply(api, BOT)
+    assert api.writes == []
+
+
+def test_partial_write_failure_does_not_print_remote_data_and_rerun_recovers(api, monkeypatch):
+    api.documents["Raven Bot"] = []
+    api.documents["Raven Settings"][0]["enable_openai_services"] = 1
+    original = api.create
+    monkeypatch.setattr(api, "create", lambda *args: (_ for _ in ()).throw(RestError(503)))
+    with pytest.raises(RestError):
+        apply(api, BOT)
+    assert api.documents["Raven Settings"][0]["enable_openai_services"] == 0
+    monkeypatch.setattr(api, "create", original)
+    assert apply(api, BOT)["applied"] == 1
+
+
+def test_readback_drift_is_not_reported_as_success(api, monkeypatch):
+    api.documents["Raven Bot"][0]["is_ai_bot"] = 1
+    monkeypatch.setattr(api, "update", lambda *args: None)
+    with pytest.raises(LinkageError, match="readback_drift"):
+        apply(api, BOT)
+
+
+def test_snapshot_and_diff_do_not_disclose_secrets_pii_or_content(api):
+    canary = "SYNTHETIC-private-canary"
+    api.documents["Raven Settings"][0].update(api_key=canary, local_llm_api_url="https://" + canary)
+    api.documents["Raven Bot"][0].update(instruction=canary, bot_functions=[{"params": canary}])
+    api.documents["Raven Channel"][0].update(channel_name=canary, dm_user_1=canary)
+    api.documents["Raven AI Function"][0]["params"] = canary
+    state = collect(api, BOT)
+    output = json.dumps(snapshot(state, BOT)) + json.dumps([change.safe() for change in plan(state, BOT)[0]])
+    assert canary not in output and "student-a@example.invalid" not in output and "raven_tools" not in output
+    assert '"api_key": true' in output
+    assert len(snapshot(state, BOT)["channels"]) == 2
+
+
+@pytest.mark.parametrize("field,value", [("native_dispatch_blocked", False), ("schema_version", True), ("public_entry_enabled", True),
+    ("fallback_enabled", True), ("control_queue", "default"), ("files_queue", "long"), ("vault_mode", False), ("service_bot_names", [])])
+def test_runtime_unsafe_or_missing_evidence_refused(api, field, value):
+    status = api.method(STATUS_METHOD)
+    status[field] = value
+    assert verify_config(collect(api, BOT), BOT, status)
+    del status[field]
+    assert verify_config(collect(api, BOT), BOT, status)
+
+
+@pytest.mark.parametrize("hook,value,expected", [
+    ("after_request", ["raven_chat_bridge.lms_entry.inject_lms_assistant_button"], "legacy_hook_after_request"),
+    ("override_whitelisted_methods", {"raven.api.raven_channel.get_all_channels": ["other_app.override"]}, "legacy_channel_override"),
+    ("extend_doctype_class", {"Raven Message": ["other_app.MessageWrapper"]}, "legacy_message_class_wrapper"),
+    ("override_doctype_class", {"Raven Message": "raven_chat_bridge.overrides.BridgeRavenMessage"}, "legacy_message_class_wrapper"),
+])
+def test_removed_paths_have_explicit_refusal_checks(api, hook, value, expected):
+    status = api.method(STATUS_METHOD)
+    status["effective_hooks"][hook] = value
+    assert expected in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_missing_hook_inventory_is_not_empty_inventory(api):
+    status = api.method(STATUS_METHOD)
+    status["effective_hooks"] = {}
+    assert "effective_hooks_evidence_missing" in verify_config(collect(api, BOT), BOT, status)
+
+
+class StudentClient:
+    def __init__(self, admin, user, channel, leak=False, deny_status=403):
+        self.admin, self.user, self.channel = admin, user, channel
+        self.leak, self.deny_status = leak, deny_status
+
+    def method(self, method):
+        assert method == "frappe.auth.get_logged_user"
+        return self.user
+
+    def get(self, doctype, name):
+        row = self.admin.get(doctype, name)
+        bound = row["name"] if doctype == "Raven Channel" else row["channel_id"]
+        if bound != self.channel and not self.leak:
+            raise RestError(self.deny_status)
+        return row
+
+    def list(self, doctype, *, filters, **kwargs):
+        rows = self.admin.list(doctype, filters=filters, **kwargs)
+        if self.leak:
+            return rows
+        return [row for row in rows if self.admin.get(doctype, row["name"]).get("channel_id", row["name"]) == self.channel]
+
+
+def students(api, **kwargs):
+    return [StudentClient(api, f"student-{key}@example.invalid", f"dm-{key}", **kwargs) for key in "ab"]
+
+
+def verify_pair(api, clients=None):
+    samples = read_json(FIXTURES / "samples.json")
+    return verify_students(api, clients or students(api), samples["students"], api.documents["Raven Bot"][0], samples["student_roles"])
+
+
+def test_two_students_own_access_cross_denial_and_vault_card(api):
+    assert verify_pair(api) == []
+    assert api.writes == []
+
+
+@pytest.mark.parametrize("owner", ["a", "b"])
+@pytest.mark.parametrize("visible_users", [
+    [], ["service-bot"], ["outsider"], ["raven-a", "raven-b"],
+    ["{owner}", "{owner}"], ["{owner}", "service-bot"],
+    ["{owner}", "outsider"], [None],
+])
+def test_owner_member_projection_refuses_missing_foreign_duplicate_and_bot_rows(api, owner, visible_users):
+    channel = "dm-" + owner
+    rows = api.documents["Raven Channel Member"]
+    rows[:] = [row for row in rows if row["channel_id"] != channel]
+    rows.extend({"name": f"visible-{index}", "channel_id": channel,
+                 "user_id": user.replace("{owner}", "raven-" + owner) if user else None}
+                for index, user in enumerate(visible_users))
+    label = "student_1" if owner == "a" else "student_2"
+    assert verify_pair(api) == [label + "_dm_members"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("is_direct_message", 0), ("is_direct_message", None),
+    ("is_thread", 1), ("is_thread", None),
+    ("dm_user_1", "raven-b"), ("dm_user_2", "outsider"),
+])
+def test_single_owner_member_row_does_not_prove_private_service_bot_dm(api, field, value):
+    api.documents["Raven Channel"][0][field] = value
+    assert verify_pair(api) == ["student_1_dm_pair"]
+
+
+def test_single_owner_member_row_still_requires_service_bot_message(api):
+    samples = read_json(FIXTURES / "samples.json")
+    samples["students"][0].pop("bot_message")
+    api.documents["Raven Message"] = [row for row in api.documents["Raven Message"] if row["name"] != "message-a"]
+    assert verify_students(api, students(api), samples["students"], api.documents["Raven Bot"][0],
+                           samples["student_roles"]) == ["student_1_bot_message_missing"]
+
+
+def test_system_manager_operator_never_needs_generic_student_message_access(api, monkeypatch):
+    # Students retain their own scoped REST clients. Configuration operators
+    # must not need Raven Admin, DM membership or a bypass of the bridge ACL.
+    clients = students(deepcopy(api))
+    original_get, original_list = api.get, api.list
+    def get(doctype, name):
+        if doctype == 'Raven Message':
+            raise RestError(403)
+        return original_get(doctype, name)
+    def listing(doctype, **kwargs):
+        if doctype == 'Raven Message':
+            raise RestError(403)
+        if doctype == 'Raven Channel Member':
+            return []  # Production intentionally hides operator member rows.
+        return original_list(doctype, **kwargs)
+    monkeypatch.setattr(api, 'get', get)
+    monkeypatch.setattr(api, 'list', listing)
+    assert verify_pair(api, clients) == []
+
+
+@pytest.mark.parametrize('generation_enabled,allowed', [(False, True), (True, False)])
+def test_generation_off_accepts_only_fixed_unavailable_card(api, generation_enabled, allowed):
+    samples = read_json(FIXTURES / 'samples.json')
+    for row in api.documents['Raven Message']:
+        if row.get('is_bot_message'):
+            row['text'] = 'المساعد غير متاح حاليًا'
+            row['content'] = row['text']  # Raven's native duplicate fixed content.
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=generation_enabled)
+    assert (failures == []) == allowed
+
+
+def test_explicit_card_id_uses_owner_get_when_filtered_bot_list_is_empty(api, monkeypatch):
+    clients = students(api)
+    for client in clients:
+        original = client.list
+        monkeypatch.setattr(client, 'list', lambda doctype, *, filters, _list=original, **kw:
+            [] if filters.get('is_bot_message') else _list(doctype, filters=filters, **kw))
+    assert verify_pair(api, clients) == []
+
+
+@pytest.mark.parametrize('generation_enabled', [False, True])
+def test_explicit_denied_student_silence_only_allowed_with_generation_off(api, generation_enabled):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][1].pop('bot_message')
+    samples['students'][1]['expect_bot_message'] = False
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=generation_enabled)
+    assert ('student_2_bot_message_missing' in failures) is generation_enabled
+
+
+def test_default_still_requires_a_bot_card_when_generation_is_off(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][1].pop('bot_message')
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=False)
+    assert 'student_2_bot_message_missing' in failures
+
+
+@pytest.mark.parametrize('field,value', [('content', 'SYNTHETIC PRIVATE ANSWER'), ('file', '/private/files/private.txt'),
+    ('image', 'private-image'), ('link_preview', 'private-preview')])
+def test_fixed_status_card_refuses_extra_private_content(api, field, value):
+    samples = read_json(FIXTURES / 'samples.json')
+    api.documents['Raven Message'][0].update(text='المساعد غير متاح حاليًا', **{field: value})
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=False)
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
+
+
+@pytest.mark.parametrize('field,value', [('channel_id', 'dm-b'), ('bot', 'outsider'), ('is_bot_message', 0)])
+def test_explicit_card_id_still_requires_the_correct_owner_channel_and_bot(api, field, value):
+    api.documents['Raven Message'][0][field] = value
+    if field == 'channel_id':
+        with pytest.raises(RestError):
+            verify_pair(api)
+    else:
+        assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+@pytest.mark.parametrize('check', [None, {}, {'ok': False}, {'ok': True, 'canonical_vector': False}])
+def test_strict_verifier_requires_successful_installed_signer_check(api, check):
+    status = api.method(STATUS_METHOD)
+    status['signer_selfcheck'] = check
+    assert 'runtime_signer_selfcheck' in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_cross_student_leak_on_generic_rest_and_lists_is_detected(api):
+    failures = verify_pair(api, students(api, leak=True))
+    assert len(failures) == 8
+    assert "student_1_cross_raven_message" in failures
+
+
+def test_unauthenticated_and_server_errors_are_not_proof_of_isolation(api):
+    for status in (401, 429, 500):
+        with pytest.raises(RestError):
+            verify_pair(api, students(api, deny_status=status))
+
+
+def test_missing_negative_control_is_not_isolation_proof(api):
+    api.documents["Raven Message"] = [row for row in api.documents["Raven Message"] if row["channel_id"] == "dm-a"]
+    with pytest.raises(RestError):
+        verify_pair(api)
+
+
+@pytest.mark.parametrize("mutation,expected", [
+    (lambda a: a.documents["User"][0].update(user_type="System User"), "student_1_eligibility"),
+    (lambda a: a.documents["User"][0].update(roles=[]), "student_1_eligibility"),
+    (lambda a: a.documents["User"][0]["roles"].append({"role": "System Manager"}), "student_1_eligibility"),
+    (lambda a: a.documents["Raven Channel"][0].update(is_direct_message=0), "student_1_dm_pair"),
+    (lambda a: a.documents["Raven Channel Member"].append({"name": "outsider", "channel_id": "dm-a", "user_id": "outsider"}), "student_1_dm_members"),
+    (lambda a: a.documents["Raven Message"][0].update(text="SYNTHETIC PLAINTEXT ANSWER"), "student_1_plaintext_or_invalid_reference_card"),
+])
+def test_eligibility_dm_and_plaintext_failures(api, mutation, expected):
+    mutation(api)
+    assert expected in verify_pair(api)
+
+
+def test_wrong_student_credential_detected_before_using_channel(api):
+    clients = students(api)
+    clients[0].user = "student-b@example.invalid"
+    assert "student_1_credential_identity" in verify_pair(api, clients)
+
+
+@pytest.mark.parametrize("value", ["<p>answer</p>", "answer", "{}", "[]", "null"])
+def test_plaintext_and_invalid_cards_are_refused(value):
+    assert not is_reference_card({"text": value})
+
+
+@pytest.mark.parametrize("extra", [{"text": "secret"}, {"answer_id": "plaintext-answer"}, {"status": "secret"}, {"job_id": "https://external.invalid"}])
+def test_reference_card_cannot_carry_answer_or_links_in_extra_fields(api, extra):
+    message = deepcopy(api.documents["Raven Message"][0])
+    card = json.loads(message["text"])
+    card.update(extra)
+    message["text"] = json.dumps(card)
+    assert not is_reference_card(message)
+
+
+def test_attachment_is_not_a_safe_vault_reference(api):
+    assert not is_reference_card({**api.documents["Raven Message"][0], "file": "/private/files/answer.txt"})
+
+
+@pytest.mark.parametrize("command", ["snapshot", "plan", "apply"])
+def test_cli_fixture_rehearsal_no_network_or_fixture_mutation(command, capsys):
+    path = FIXTURES / "a0.json"
+    before = path.read_bytes()
+    argv = ["--fixture", str(path)] + (["--yes"] if command == "apply" else ["--dry-run"] if command == "plan" else [])
+    assert main(command, argv) == 0
+    assert capsys.readouterr().err == ""
+    assert path.read_bytes() == before
+
+
+def test_apply_requires_yes_before_credentials_or_network(capsys):
+    assert main("apply", []) == 2
+    assert "apply_requires_yes" in capsys.readouterr().err
+
+
+def test_verify_never_accepts_fixture_as_live_evidence(capsys):
+    assert main("verify", ["--fixture", str(FIXTURES / "a0.json"), "--samples", str(FIXTURES / "samples.json")]) == 2
+    assert "verify_requires_live_student_credentials" in capsys.readouterr().err
+
+
+def test_input_errors_are_redacted(tmp_path, capsys):
+    path = tmp_path / "bad.json"
+    path.write_text('{"private-canary":')
+    assert main("snapshot", ["--fixture", str(path)]) == 2
+    output = capsys.readouterr()
+    assert "private-canary" not in output.err and str(path) not in output.err
+
+
+def test_non_synthetic_fixture_refused(fixture):
+    fixture["synthetic_only"] = False
+    with pytest.raises(LinkageError, match="synthetic_only"):
+        FixtureClient(fixture)
+
+
+def test_token_env_and_owner_only_file(monkeypatch, tmp_path):
+    token = "synthetic-key:synthetic-secret"
+    monkeypatch.setenv("TEST_RAVEN_TOKEN", token)
+    assert load_token("TEST_RAVEN_TOKEN") == token
+    path = tmp_path / "token"
+    path.write_text(token + "\n")
+    path.chmod(0o600)
+    assert load_token("UNSET", str(path)) == token
+    path.chmod(0o644)
+    with pytest.raises(LinkageError, match="owner_only"):
+        load_token("UNSET", str(path))
+    path.chmod(0o600)
+    link = tmp_path / "link"
+    link.symlink_to(path)
+    with pytest.raises(OSError):
+        load_token("UNSET", str(link))
+
+
+@pytest.mark.parametrize("token", ["", "secret", "a:b:c", "a:b\ncanary", "a:" + "x" * 4097])
+def test_missing_malformed_tokens_are_refused_without_echo(monkeypatch, token):
+    monkeypatch.setenv("TEST_RAVEN_TOKEN", token)
+    with pytest.raises(LinkageError) as error:
+        load_token("TEST_RAVEN_TOKEN")
+    assert str(error.value) == "token_missing_or_invalid"
+
+
+@pytest.mark.parametrize("site", ["http://site.invalid", "https://u:p@site.invalid", "https://site.invalid/path", "https://site.invalid?x=y", "https://site.invalid/#frag", "//site.invalid"])
+def test_only_https_origin_accepted(site):
+    with pytest.raises(LinkageError, match="https_origin"):
+        Client(site, "synthetic:credential")
+
+
+def test_redirects_refused_before_auth_can_move_to_other_host():
+    with pytest.raises(LinkageError, match="redirect_refused"):
+        NoRedirect().redirect_request(None, None, 302, "private-canary", {}, "https://evil.invalid")
+
+
+class Response:
+    status = 200
+
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return None
+
+    def read(self, size):
+        return self.body[:size]
+
+
+class Opener:
+    def __init__(self, response):
+        self.response = response
+        self.calls = []
+
+    def open(self, request, timeout):
+        self.calls.append((request, timeout))
+        if isinstance(self.response, Exception):
+            raise self.response
+        return self.response
+
+
+def test_rest_frappe_auth_envelope_escaping_and_timeout():
+    client = Client("https://site.invalid", "synthetic:credential")
+    client._opener = Opener(Response(b'{"data":{"name":"x"}}'))
+    assert client.get("Raven Bot", "student/a@example.invalid")["name"] == "x"
+    request, timeout = client._opener.calls[0]
+    assert request.full_url.endswith("Raven%20Bot/student%2Fa%40example.invalid")
+    assert request.get_header("Authorization") == "token synthetic:credential"
+    assert timeout == 20
+    assert resource("Raven Settings", "Raven Settings").startswith("/api/resource/")
+
+
+@pytest.mark.parametrize("body", [b'not json private-canary', b'{"exc":"private-canary"}', b'[]', b'x' * (MAX_BYTES + 1)])
+def test_invalid_or_large_responses_never_echo_body(body):
+    client = Client("https://site.invalid", "synthetic:credential")
+    client._opener = Opener(Response(body))
+    with pytest.raises(LinkageError) as error:
+        client.get("Raven Bot", "x")
+    assert "private-canary" not in str(error.value)
+
+
+def test_remote_errors_only_expose_status():
+    client = Client("https://site.invalid", "synthetic:credential")
+    for error in (HTTPError("https://private-canary", 403, "private-canary", {}, None), URLError("private-canary")):
+        client._opener = Opener(error)
+        with pytest.raises(LinkageError) as caught:
+            client.get("Raven Bot", "x")
+        assert "private-canary" not in str(caught.value)
+
+
+def test_list_pages_all_results_and_refuses_duplicate_page(monkeypatch):
+    client = Client("https://site.invalid", "synthetic:credential")
+    calls = []
+    def page(method, path, *, params):
+        calls.append(params)
+        start = params["limit_start"]
+        return {"data": [{"name": str(i)} for i in range(start, min(start + 100, 205))]}
+    monkeypatch.setattr(client, "request", page)
+    assert len(client.list("Raven Bot")) == 205
+    assert [call["limit_start"] for call in calls] == [0, 100, 200]
+    monkeypatch.setattr(client, "request", lambda *args, **kwargs: {"data": [{"name": str(i)} for i in range(100)]})
+    with pytest.raises(LinkageError, match="pagination_not_progressing"):
+        client.list("Raven Bot")
+
+
+def test_empty_passwords_returned_as_null_remain_idempotent(api):
+    api.documents["Raven Settings"][0].update(api_key=None, openai_compatible_api_key=None, local_llm_api_url=None)
+    assert apply(api, BOT)["applied"] == 0
+    assert api.writes == []
+
+
+def test_snapshot_includes_legacy_bot_threads_without_exposing_channel_text(api):
+    api.documents["Raven Channel"].append({"name": "legacy-thread", "thread_bot": "university-study-assistant", "is_thread": 1, "channel_name": "private-canary"})
+    result = snapshot(collect(api, BOT), BOT)
+    assert len(result["channels"]) == 3
+    assert "private-canary" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("hook,value", [("after_request", [None]), ("override_whitelisted_methods", {"x": 1}), ("extend_doctype_class", [])])
+def test_malformed_effective_hook_evidence_fails_closed(api, hook, value):
+    status = api.method(STATUS_METHOD)
+    status["effective_hooks"][hook] = value
+    assert "effective_hooks_evidence_invalid" in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_verify_cli_wires_both_student_credentials_and_runtime_evidence(api, monkeypatch, capsys):
+    from tools.raven_linkage import cli
+    identities = {"synthetic:admin": api, "synthetic:a": students(api)[0], "synthetic:b": students(api)[1]}
+    monkeypatch.setenv("RAVEN_SITE_TOKEN", "synthetic:admin")
+    monkeypatch.setenv("RAVEN_STUDENT_A_TOKEN", "synthetic:a")
+    monkeypatch.setenv("RAVEN_STUDENT_B_TOKEN", "synthetic:b")
+    for name in ("RAVEN_SITE_TOKEN_FILE", "RAVEN_STUDENT_A_TOKEN_FILE", "RAVEN_STUDENT_B_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli, "Client", lambda site, token: identities[token])
+    args = ["--site", "https://site.invalid", "--samples", str(FIXTURES / "samples.json")]
+    assert main("verify", args) == 0
+    assert json.loads(capsys.readouterr().out)["verified"] is True
+    api.documents["Raven Message"][0]["text"] = "SYNTHETIC-PRIVATE-CANARY"
+    assert main("verify", args) == 1
+    output = capsys.readouterr()
+    assert "SYNTHETIC-PRIVATE-CANARY" not in output.out + output.err
+    assert json.loads(output.out)["verified"] is False
+    monkeypatch.setattr(api, "method", lambda *args, **kwargs: (_ for _ in ()).throw(RestError(404)))
+    assert main("verify", args) == 2
+    assert json.loads(capsys.readouterr().err) == {"error": "rest_status_404"}
+
+
+def test_created_response_may_use_http_201():
+    client = Client("https://site.invalid", "synthetic:credential")
+    response = Response(b'{"data":{"name":"bot"}}')
+    response.status = 201
+    client._opener = Opener(response)
+    assert client.create("Raven Bot", {"bot_name": "bot"})["data"]["name"] == "bot"
+
+
+def test_direct_plan_script_dry_run_without_pythonpath(tmp_path):
+    import subprocess
+    import sys
+    script = Path(__file__).resolve().parents[3] / "tools/raven_linkage/plan.py"
+    result = subprocess.run([sys.executable, "-I", str(script), "--dry-run", "--fixture", str(FIXTURES / "a0.json")], cwd=tmp_path, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"dry_run": True, "changes": [], "blockers": []}

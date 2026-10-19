@@ -1,0 +1,31 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md before anything else.
+#
+# Render offline only:   kubectl kustomize infrastructure/k8s/base
+# Never `kubectl apply` this from a session; deployment is outside acceptance
+# (docs/implementation/unified-rag-plan.md:31,62,289).
+#
+# autoscaling/ is deliberately NOT a resource here.  It carries
+# <DECISION REQUIRED> values that the API server rejects, so nothing in it can
+# be applied by accident together with the base.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - app-config.yaml
+  - gateway.yaml
+  - api.yaml
+  - job-dispatcher.yaml
+  - library-worker.yaml
+  - stream-relay.yaml
+# Pin images by digest before any apply.  Both base references use the
+# never-resolvable `registry.invalid` host, so an unpinned apply fails at image
+# pull instead of running an unknown build.  Example shape (values are the
+# operator's, not supplied here):
+#
+# images:
+#   - name: registry.invalid/rag-assistant-app
+#     newName: <registry>/<repository>
+#     digest: sha256:<digest of the infrastructure/raven_isolated/api.Dockerfile build>
+#   - name: registry.invalid/rag-model-gateway
+#     newName: <registry>/<repository>
+#     digest: sha256:<digest of the scr/gpu_modal/gateway/Dockerfile build>

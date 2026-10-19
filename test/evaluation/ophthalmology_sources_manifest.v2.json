@@ -1,0 +1,137 @@
+{
+  "manifest_version": "ophthalmology-sources-v2",
+  "purpose": "Offline evaluation fixtures only. They are not a clinical reference set, a coverage guarantee, or a retrieval corpus activation.",
+  "sources": [
+    {
+      "id": "nei_glaucoma_2019",
+      "title": "Facts About Glaucoma",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "original_url": "https://www.nei.nih.gov/sites/default/files/2019-06/Facts-about-glaucoma.pdf",
+      "landing_page_url": "https://www.nei.nih.gov/about/education-and-outreach/outreach-materials/facts-about-glaucoma",
+      "source_path_date": "2019-06",
+      "accessed_at": "2026-10-01",
+      "local_path": "test/evaluation/sources/nei-facts-about-glaucoma.pdf",
+      "language": "en",
+      "format": "application/pdf",
+      "bytes": 1610888,
+      "page_count": 4,
+      "sha256": "ce36d53f978499d7f927add46c2852e213266fb98de054ebdc76af4e1a6ed693",
+      "text_readability_check": {
+        "reader": "pypdf.PdfReader",
+        "nonempty_pages": 4,
+        "raw_page_text_sha256": [
+          "e0ebb518053802212cff53a65b4101744bf65afce6f36f6379639747f696ca21",
+          "c10494156dea9ae9ebf41e3bb1cffea7f955b471a36968ef531d65a00d8b7f5e",
+          "3510d31ae848dff899cad96c1258cd0b288dfbf2e2627de8cd0bc267f415ab89",
+          "11ec04a682738b1a0c2bf5b5a1c4fcbe008c3af29da6a2832dbd062d5a98d689"
+        ],
+        "canonical_page_text_sha256": [
+          "e0ebb518053802212cff53a65b4101744bf65afce6f36f6379639747f696ca21",
+          "c10494156dea9ae9ebf41e3bb1cffea7f955b471a36968ef531d65a00d8b7f5e",
+          "3510d31ae848dff899cad96c1258cd0b288dfbf2e2627de8cd0bc267f415ab89",
+          "11ec04a682738b1a0c2bf5b5a1c4fcbe008c3af29da6a2832dbd062d5a98d689"
+        ]
+      },
+      "license": {
+        "classification": "NEI public-domain presumption for informational text; review any third-party visual asset separately",
+        "evidence_url": "https://www.nei.nih.gov/web-policies/copyright-policy",
+        "evidence_summary": "NEI states that, unless otherwise noted, information on its website is in the public domain and may be freely distributed and copied; its policy separately cautions that some documents, illustrations, photographs, or information may be third-party licensed.",
+        "asset_notice_check": "No contrary rights notice was found in the extracted text. This evaluation bundle uses the PDFs as source fixtures and does not republish their full text in question data."
+      }
+    },
+    {
+      "id": "nei_myopia_2025",
+      "title": "Nearsightedness",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "original_url": "https://www.nei.nih.gov/sites/default/files/2025-09/Nearsightedness.pdf",
+      "landing_page_url": "https://www.nei.nih.gov/about/education-and-outreach/outreach-materials/myopia-nearsightedness",
+      "source_path_date": "2025-09",
+      "accessed_at": "2026-10-01",
+      "local_path": "test/evaluation/sources/nei-nearsightedness.pdf",
+      "language": "en",
+      "format": "application/pdf",
+      "bytes": 415428,
+      "page_count": 2,
+      "sha256": "e51023349c27d932d5321888632adef1a3f1c77abc69ec411f1e02ae220aa278",
+      "text_readability_check": {
+        "reader": "pypdf.PdfReader",
+        "nonempty_pages": 2,
+        "raw_page_text_sha256": [
+          "1ef76d7abeb6ce08e4570b0b7344019a8cd0eefc416f85aac47ad6dbc3635345",
+          "22f151a5fe4774f006c81e0b3608e14c2c514bb626ab2cd3e5401b6891b2cfc3"
+        ],
+        "canonical_page_text_sha256": [
+          "dae1cbc0df7c5a86a0738a13aae9ea239a8a6e916c75d5f3d36e9aba73e9db1d",
+          "22f151a5fe4774f006c81e0b3608e14c2c514bb626ab2cd3e5401b6891b2cfc3"
+        ]
+      },
+      "license": {
+        "classification": "NEI public-domain presumption for informational text; review any third-party visual asset separately",
+        "evidence_url": "https://www.nei.nih.gov/web-policies/copyright-policy",
+        "evidence_summary": "NEI states that, unless otherwise noted, information on its website is in the public domain and may be freely distributed and copied; its policy separately cautions that some documents, illustrations, photographs, or information may be third-party licensed.",
+        "asset_notice_check": "No contrary rights notice was found in the extracted text. This evaluation bundle uses the PDFs as source fixtures and does not republish their full text in question data."
+      }
+    },
+    {
+      "id": "nei_hyperopia_2025",
+      "title": "Farsightedness",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "original_url": "https://www.nei.nih.gov/sites/default/files/2025-09/Farsightedness.pdf",
+      "landing_page_url": "https://www.nei.nih.gov/about/education-and-outreach/outreach-materials/farsightedness-hypermetropia",
+      "source_path_date": "2025-09",
+      "accessed_at": "2026-10-01",
+      "local_path": "test/evaluation/sources/nei-farsightedness.pdf",
+      "language": "en",
+      "format": "application/pdf",
+      "bytes": 416841,
+      "page_count": 2,
+      "sha256": "0446946e541bbb206631254459947a46efa2bccc82e9b1f9a93448bce75759e6",
+      "text_readability_check": {
+        "reader": "pypdf.PdfReader",
+        "nonempty_pages": 2,
+        "raw_page_text_sha256": [
+          "a7a3098b406b18be176119d83ced41810cf64856f9a227f028499b8e0d6e3ded",
+          "210c9912f9707580cb7aed65448301834617513be2b15e94beabf917c863541d"
+        ],
+        "canonical_page_text_sha256": [
+          "1ad8ae7f7f8b3014b556db77ccb0426029db603141bec54422ff1833adb99d7e",
+          "9cd839b7d9e25240c5dd03eff153ee9097c07e734694ed0fe1153e6e15bb8375"
+        ]
+      },
+      "license": {
+        "classification": "NEI public-domain presumption for informational text; review any third-party visual asset separately",
+        "evidence_url": "https://www.nei.nih.gov/web-policies/copyright-policy",
+        "evidence_summary": "NEI states that, unless otherwise noted, information on its website is in the public domain and may be freely distributed and copied; its policy separately cautions that some documents, illustrations, photographs, or information may be third-party licensed.",
+        "asset_notice_check": "No contrary rights notice was found in the extracted text. This evaluation bundle uses the PDFs as source fixtures and does not republish their full text in question data."
+      }
+    }
+  ],
+  "arabic_source_status": "No small official Arabic ophthalmology PDF satisfying the same authority, readability, and size criteria was selected. Arabic evaluation prompts below are marked author translations of English source-grounded prompts, not Arabic official-source content.",
+  "media_assets": [
+    {
+      "id": "nei_eye_diagram_sagittal_2013",
+      "title": "Human eye diagram — sagittal view",
+      "authority": "National Eye Institute (NEI), National Institutes of Health (NIH)",
+      "origin_url": "https://www.flickr.com/photos/nationaleyeinstitute/7544457124/sizes/z/in/photostream/",
+      "mirror_url": "https://commons.wikimedia.org/wiki/File:Human_eye_diagram-sagittal_view-NEI.jpg",
+      "download_url": "https://upload.wikimedia.org/wikipedia/commons/f/f5/Human_eye_diagram-sagittal_view-NEI.jpg",
+      "accessed_at": "2026-10-01",
+      "local_path": "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg",
+      "format": "image/jpeg",
+      "bytes": 77763,
+      "width": 640,
+      "height": 595,
+      "sha256": "bd9be4399ee9dec60b0d5cac1109f552e8819f8c147fde8fade2fc5398653cbb",
+      "license": {
+        "classification": "U.S. federal-government public domain",
+        "evidence_url": "https://commons.wikimedia.org/wiki/File:Human_eye_diagram-sagittal_view-NEI.jpg",
+        "evidence_summary": "The Commons file page identifies NEI/NIH as author, links the NEI Flickr origin, and marks the image public domain as a U.S. federal-government work. The bundle retains the provenance URL because the original Flickr page is not machine-readable in this environment."
+      },
+      "evaluation_scope": "Transport-only, descriptive anatomy observation control. It is non-patient imagery and must not be used for diagnosis, triage, or clinical accuracy claims."
+    }
+  ],
+  "text_canonicalization": {
+    "name": "library-pdf-page-text-v1",
+    "definition": "pypdf page.extract_text() or empty string; remove U+0000; strip leading and trailing Unicode whitespace before extraction persistence and page hashing."
+  }
+}

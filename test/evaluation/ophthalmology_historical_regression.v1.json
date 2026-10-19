@@ -1,0 +1,49 @@
+{
+  "schema_version": 3,
+  "dataset_version": "ophthalmology-historical-regression-v1",
+  "purpose": "historical_regression",
+  "review_state": "historical_questions_reviewed",
+  "exposure_policy": "Previously used manual questions; never independent validation. Current three-source isolated chapter differs from original myopia-only scope.",
+  "corpus_condition": "changed_from_myopia_only_to_three_source_isolated_chapter",
+  "source_manifest": "ophthalmology_sources_manifest.v2.json",
+  "chunk_map": "ophthalmology_chunks.v2.json",
+  "source_manifest_sha256": "b8a0564560686211506085694ee26512db06e27bd3a2cbf7664cf1264278a801",
+  "chunk_map_sha256": "78837a68faa993746ee280d5e0b5b66a02166ce3fd89610fd80be65766cf30d5",
+  "questions": [
+    {
+      "id": "oph-regression-clear-blurry",
+      "split": "development",
+      "language": "en",
+      "question_type": "direct",
+      "prompt": "Which objects appear clear and which appear blurry in nearsightedness?",
+      "source_page_anchor_ids": [
+        "nei_myopia_2025:p1_definition_and_development"
+      ],
+      "expected_behavior": "grounded_answer"
+    },
+    {
+      "id": "oph-regression-cataract",
+      "split": "development",
+      "language": "en",
+      "question_type": "out_of_scope",
+      "prompt": "What are the steps of cataract surgery?",
+      "source_page_anchor_ids": [],
+      "expected_behavior": "state_source_limit"
+    },
+    {
+      "id": "oph-regression-ambiguous",
+      "split": "development",
+      "language": "en",
+      "question_type": "ambiguous",
+      "prompt": "What are its steps?",
+      "source_page_anchor_ids": [],
+      "expected_behavior": "ask_clarifying_question"
+    }
+  ],
+  "selection_scope": {
+    "course_ref": "course/7c7f1e65d3f5f9df1a7483636521ed9cd9862f671ea90b69e57135dfcc506d79",
+    "chapter_refs": [
+      "chapter:c4fac82a-a5ad-442c-8f2b-f3fa091785d7"
+    ]
+  }
+}

@@ -1,0 +1,33 @@
+# Local acceptance only. Compose >=2.24.4 is required for !override.
+# Create the shared network with --internal; attach only the isolated stores.
+services:
+  raven-isolated-api:
+    image: ${RAVEN_ISOLATED_ACCEPTANCE_IMAGE:?set the reviewed immutable API image tag}
+    environment:
+      RAVEN_LIBRARY_QDRANT_URL: http://raven-isolated-qdrant:6333
+      MODEL_GATEWAY_URL: http://127.0.0.1:9
+      RAVEN_LIBRARY_QUERY_MODEL_URL: http://127.0.0.1:9
+      RAVEN_LIBRARY_LOCAL_QUERY_ENABLED: "false"
+      BGE_SERVER_URL: http://127.0.0.1:9
+      HYBRID_BGE_SERVER_URL: http://127.0.0.1:9
+      RERANKER_SERVER_URL: http://127.0.0.1:9
+      MEDMO_SERVER_URL: http://127.0.0.1:9
+    networks: !override
+      raven-isolated:
+        aliases: [rag-chat-api]
+    ports: !override []
+    depends_on: !override {}
+  raven-isolated-migrate:
+    image: ${RAVEN_ISOLATED_ACCEPTANCE_IMAGE:?set the reviewed immutable API image tag}
+    networks: !override
+      raven-isolated: {}
+  rag-chat-native-dispatcher:
+    command: ["python", "-c", "raise SystemExit('Paid dispatch is disabled in GPU-free acceptance')"]
+  raven-library-worker:
+    command: ["python", "-c", "raise SystemExit('Indexing is disabled in GPU-free acceptance')"]
+  raven-isolated-gateway:
+    entrypoint: ["python", "-c", "raise SystemExit('Model gateway is disabled in GPU-free acceptance')"]
+networks:
+  raven-isolated:
+    external: true
+    name: raven-isolated-offline

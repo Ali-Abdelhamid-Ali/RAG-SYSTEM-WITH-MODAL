@@ -1,0 +1,1235 @@
+{
+  "modules": [
+    "scr/stores/library/evaluation_entrypoint.py",
+    "scr/stores/library/evaluation_runtime.py",
+    "scr/stores/llm/medmo_chat_model.py",
+    "tools/run_ophthalmology_evaluation.py",
+    "tools/verify_medmo_stream.py",
+    "tools/dev/local_mode.py",
+    "tools/production/build_release.sh",
+    "tools/production/install_release.sh",
+    "tools/check_isolated_rollout_preflight.py"
+  ],
+  "packages": [
+    "tools/student_simulation",
+    "tools/chat_jobs",
+    "tools/lms_sync",
+    "tools/langsmith_verification",
+    "tools/answer_evaluation",
+    "tools/fastapi_modal_validation",
+    "tools/dev_console"
+  ],
+  "tests": {
+    "test/end_to_end/test_library_flow.py": {
+      "retired_assertions": [
+        "test_signed_library_files_cross_real_resolver_worker_bge_qdrant_and_isolation",
+        "test_disposable_authorization_snapshot_and_identical_private_vectors",
+        "test_disposable_cleanup_worker_retry_preserves_other_owner"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/end_to_end/test_native_chat_flow.py": {
+      "retired_assertions": [
+        "test_signed_native_answer_flow_crosses_route_mariadb_worker_telemetry_and_receipt"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/scr/stores/library/test_evaluation_entrypoint.py": {
+      "retired_assertions": [
+        "test_local_query_receipt_binds_settings_before_dispatch",
+        "test_runtime_policy_rejects_a_stale_prompt_contract",
+        "test_image_prompt_receipt_requires_the_processor_and_instruction_contract",
+        "test_runtime_policy_binds_enabled_exact_prompt_tokenizer_artifacts",
+        "test_affected_case_entrypoint_refuses_reserved_or_unknown_case_ids",
+        "test_mapping_uses_only_fixture_identity_catalog_ids_and_canonical_selection",
+        "test_preflight_rejects_case_selector_outside_the_exact_frozen_bundle",
+        "test_selected_preflight_requires_only_the_selected_adversarial_control",
+        "test_selected_preflight_rejects_unknown_or_reserved_ui_case_before_clients",
+        "test_preflight_allows_only_the_exact_reviewed_three_case_historical_packet",
+        "test_schema_preflight_requires_the_profile_head_before_any_evaluation_loop",
+        "test_schema_preflight_rejects_a_partial_hybrid_analytics_migration",
+        "test_schema_preflight_requires_a_not_null_cited_column",
+        "test_evaluation_schema_heads_are_only_the_cited_head",
+        "test_paid_policy_missing_or_mismatched_fails_before_runtime_construction",
+        "test_mapping_rejects_a_paid_runtime_policy_for_another_collection_profile",
+        "test_paid_evaluation_requires_the_global_budget_before_any_runtime_preflight",
+        "test_evaluation_cleanup_closes_every_resource_after_runtime_close_failure",
+        "test_evaluation_construction_failure_closes_partial_chat_pipeline_and_reranker",
+        "test_reranker_gate_changes_require_a_new_frozen_receipt",
+        "test_invalid_reranker_gate_policy_is_rejected",
+        "test_structured_output_mode_cannot_change_under_old_receipt",
+        "test_structured_policy_hash_binds_default_and_visual_only_schema_variants",
+        "test_fresh_verified_ui_cases_cannot_be_auto_dispatched_as_affected_cases",
+        "test_preflight_fresh_ui_ids_does_not_require_historical_ids",
+        "test_extraction_policy_receipt_rejects_missing_or_stale_policy",
+        "test_extraction_implementation_bytes_change_policy_and_missing_source_fails_closed",
+        "test_signed_capture_writer_is_opaque_0600_and_never_overwrites",
+        "test_signed_capture_writer_rejects_duplicate_identity_and_huge_score",
+        "test_signed_capture_writer_round_trips_existing_structural_validator",
+        "test_signed_capture_writer_refuses_a_missing_rerank_query_hash",
+        "test_runtime_policy_refuses_a_rerank_section_without_the_bare_question_construction",
+        "test_runtime_policy_refuses_a_v2_reranker_calibration_receipt",
+        "test_signed_capture_writer_missing_revision_leaves_no_artifact",
+        "test_both_isolated_entrypoints_construct_the_recall_profile_runtime",
+        "test_the_student_job_runner_never_names_a_search_profile",
+        "test_runtime_policy_binds_the_retrieval_cycle",
+        "test_runtime_policy_refuses_a_missing_or_impossible_retrieval_cycle",
+        "test_runtime_policy_refuses_a_neighbour_section_that_does_not_match_the_merge"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/scr/stores/library/test_evaluation_runtime.py": {
+      "retired_assertions": [
+        "test_concrete_runtime_copies_verified_prompt_and_records_actual_medmo_answer",
+        "test_concrete_runtime_never_calls_medmo_for_no_context",
+        "test_retrieval_only_uses_the_same_selected_context_without_calling_medmo",
+        "test_retrieval_only_no_context_never_needs_an_image_or_medmo_client",
+        "test_image_control_fails_before_medmo_without_a_verified_fixture_attachment",
+        "test_image_only_control_requires_structured_capability_before_generation",
+        "test_injection_control_must_be_in_actual_selected_retrieval_context",
+        "test_injection_control_is_labeled_context_not_a_dense_retrieval_hit",
+        "test_evaluation_only_injected_control_is_reserved_before_the_prompt_source_cap",
+        "test_forced_control_does_not_turn_an_original_no_context_result_into_retrieval_success",
+        "test_manifest_anchor_requires_exact_retained_chunk_page_and_text_digest",
+        "test_frozen_public_page_one_maps_to_zero_based_persisted_page",
+        "test_manifest_anchor_rejects_a_wrong_version_or_original_even_on_same_page",
+        "test_frozen_binding_rejects_wrong_resource_even_when_page_and_text_match",
+        "test_frozen_mapping_rejects_operator_digest_not_bound_to_frozen_source_manifest",
+        "test_model_free_clarification_retains_terminal_text_without_generation",
+        "test_structured_evaluator_forwards_native_schema_and_parses_once",
+        "test_structured_evaluator_invalid_response_is_failed_without_retry",
+        "test_structured_evaluator_unverified_gate_prevents_retrieval_and_generation",
+        "test_structured_evaluator_final_budget_rejects_before_generation",
+        "test_evaluator_image_reserve_always_blocks_oversized_prompt",
+        "test_structured_visual_only_keeps_parsed_kind_and_no_citations",
+        "test_concrete_chat_generate_forwards_optional_schema_without_telemetry_or_retry",
+        "test_verified_image_is_bound_to_selection_before_retrieval",
+        "test_verified_image_missing_from_selection_fails_before_retrieval",
+        "test_evaluator_forwards_opaque_gateway_request_id_only_from_the_client",
+        "test_both_evaluation_paths_ask_for_the_recall_sweep_on_every_prepare",
+        "test_the_recall_sweep_is_accepted_by_the_real_assembler_signature",
+        "test_the_v5_harness_does_not_measure_the_outside_sources_path",
+        "test_retrieve_case_carries_both_capture_query_hashes_to_the_signed_writer",
+        "test_a_merged_source_spanning_two_pages_still_resolves_its_seed_page_anchor",
+        "test_the_retained_control_carries_the_book_the_served_point_shows",
+        "test_educational_evaluation_checks_material_literals_but_not_image_numbers",
+        "test_evaluation_image_schema_uses_actual_prepared_prompt_boundary",
+        "test_actual_illegal_answer_kind_remains_failed_in_no_context_image_evaluation"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/scr/stores/llm/test_medmo_chat_model.py": {
+      "retired_assertions": [
+        "test_async_model_streams_exact_answer_chunks_and_keeps_unknown_usage_null",
+        "test_async_model_rejects_sync_generation_and_non_text_messages",
+        "test_async_model_accepts_only_a_typed_verified_user_image"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/test_chat_jobs.py": {
+      "retired_assertions": [
+        "test_resolve_without_yes_refuses_and_opens_no_database",
+        "test_bad_arguments_are_refused_before_the_database",
+        "test_a_database_failure_is_reported_without_details",
+        "test_the_thread_pseudonym_is_keyed_and_never_the_channel",
+        "test_a_cut_listing_says_it_is_cut",
+        "test_a_failed_commit_is_reported_as_unknown_not_as_unchanged",
+        "test_a_failure_before_the_commit_rolls_back_and_says_nothing_changed",
+        "test_a_refusal_is_rolled_back_and_never_committed",
+        "test_each_written_outcome_tells_the_operator_what_follows",
+        "test_the_documented_container_commands_name_real_services",
+        "test_the_api_image_ships_the_tool",
+        "test_the_shipped_tool_imports_nothing_first_party_the_image_lacks",
+        "test_list_and_resolve_an_uncertain_answer_end_to_end"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/test_lms_sync.py": {
+      "retired_assertions": [
+        "test_plan_reads_the_catalogue_and_listings_and_writes_nothing_but_its_report",
+        "test_plan_catalogue_only_reads_no_lesson",
+        "test_plan_counts_an_unpublished_course_but_places_none_of_its_lessons",
+        "test_the_same_tree_under_a_published_course_places_every_lesson",
+        "test_plan_reports_a_refused_lesson_by_its_code_only",
+        "test_a_bad_reader_configuration_refuses_plan",
+        "test_the_chunk_estimate_takes_the_larger_of_the_window_and_the_measured_density",
+        "test_the_window_estimate_wins_for_small_chunks",
+        "test_plan_assumptions_refuse_nonsense",
+        "test_run_without_yes_refuses_and_touches_nothing",
+        "test_run_refuses_when_no_worker_would_run_the_job",
+        "test_an_unknown_command_is_a_usage_refusal",
+        "test_the_report_directory_comes_from_the_flag_then_the_environment",
+        "test_a_relative_or_parentless_report_directory_is_refused",
+        "test_an_unwritable_report_location_is_a_fixed_refusal_not_a_traceback",
+        "test_a_receipt_that_cannot_be_written_says_the_job_is_already_queued",
+        "test_a_database_failure_while_queueing_says_nothing_was_queued",
+        "test_a_bad_value_error_after_queueing_is_not_reported_as_a_configuration_refusal",
+        "test_the_api_image_ships_the_tool_and_a_private_report_directory",
+        "test_the_shipped_tool_imports_nothing_first_party_the_image_lacks",
+        "test_the_library_worker_keeps_the_reports_on_a_volume",
+        "test_a_shared_report_directory_is_refused_and_not_chmodded",
+        "test_run_yes_queues_one_full_sync_and_status_reports_it",
+        "test_run_brings_a_debounced_pending_job_forward_and_makes_it_full",
+        "test_the_receipt_names_the_job_even_when_the_worker_claims_it_at_once",
+        "test_status_and_report_after_a_sync_with_a_partial_and_an_unreadable_pdf",
+        "test_a_refused_update_is_not_reported_with_the_older_serving_versions_pages",
+        "test_retry_needs_review_without_yes_refuses_and_marks_nothing",
+        "test_retry_needs_review_with_yes_asks_for_the_retry",
+        "test_run_retry_needs_review_restages_a_refused_file_once"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/test_run_ophthalmology_evaluation.py": {
+      "retired_assertions": [
+        "test_cli_preflight_never_opens_runtime_or_dispatches_paid_cases",
+        "test_module_entrypoint_help_does_not_require_pythonpath",
+        "test_cli_ui_case_reservation_is_retired_before_any_budget_or_runtime",
+        "test_cli_retrieval_only_requires_a_separate_explicit_network_arm",
+        "test_cli_affected_case_execution_requires_execute_and_reports_only_the_explicit_scope",
+        "test_cli_rejects_duplicate_affected_case_ids",
+        "test_cli_retrieval_only_preserves_failed_artifact_but_returns_nonzero",
+        "test_cli_retrieval_only_keeps_expected_no_context_as_a_successful_runtime_result",
+        "test_cli_ordinary_affected_retrieval_is_development_only_and_never_dispatches_answers",
+        "test_cli_query_rewrite_only_requires_its_explicit_network_arm_without_mapping",
+        "test_cli_rejects_held_out_split_outside_retrieval_only_mode",
+        "test_frozen_validation_pack_local_only_no_clients_or_budget",
+        "test_explicit_validation_pack_rejects_draft_tamper_or_unpaired",
+        "test_explicit_pack_source_bytes_tampering_fails_closed",
+        "test_frozen_pack_does_not_authorize_budget",
+        "test_fresh_ui_case_rejected_for_automated_dispatch",
+        "test_capture_cli_requires_retrieval_only_and_exactly_one_case",
+        "test_capture_cli_rejects_reserved_ui_before_runtime",
+        "test_capture_cli_routes_one_case_without_answer_dispatch",
+        "test_capture_cli_runtime_failure_leaves_no_capture",
+        "test_capture_cli_budget_refusal_happens_before_runtime",
+        "test_historical_regression_validation_is_three_cases_without_dispatch",
+        "test_historical_mapping_requires_exact_reviewed_three_source_scope",
+        "test_ui_evidence_import_is_retired_and_reads_nothing"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/scr/gpu_modal/query_path_inference/test_http_server.py": {
+      "retired_assertions": [
+        "test_health_and_safe_readiness_do_not_expose_runtime_paths_or_secrets",
+        "test_lifespan_starts_and_closes_the_owned_runtime_once",
+        "test_module_entrypoint_constructs_the_complete_app_before_invoking_uvicorn",
+        "test_embedding_endpoints_preserve_dense_and_hybrid_contracts_and_gate_hybrid",
+        "test_hybrid_parity_measurement_is_one_shot_pinned_and_has_no_caller_input",
+        "test_each_process_accepts_its_own_valid_timestamped_measurement",
+        "test_hybrid_parity_measurement_fails_closed_and_is_not_retried",
+        "test_hybrid_parity_rejects_material_dense_differences_but_allows_dot_roundoff",
+        "test_the_owned_runtime_enables_hybrid_at_startup_without_any_manual_parity_call",
+        "test_a_failed_startup_self_check_keeps_hybrid_503_and_logs_only_a_reason_code",
+        "test_an_overrunning_startup_self_check_does_not_block_startup",
+        "test_an_injected_runtime_is_not_self_checked_by_the_lifespan",
+        "test_rerank_returns_all_finite_scores_in_original_input_order",
+        "test_rerank_response_exposes_only_runtime_verified_revision",
+        "test_queue_rejection_is_visible_as_retryable_capacity_not_a_provider_trace",
+        "test_chat_proxies_stream_without_buffering_and_clamps_generation_to_512",
+        "test_chat_forwards_only_the_reviewed_nonstreaming_structured_response_format",
+        "test_real_raven_client_consumes_query_timeout_event_and_closes_cancelled_stream",
+        "test_chat_rejects_unbounded_completion_and_external_images_before_sglang",
+        "test_unready_runtime_never_proxies_models",
+        "test_admission_deadline_is_single_budget_across_slow_handler_and_response_setup",
+        "test_cancelled_stream_releases_its_admission_token_only_after_iterator_cleanup",
+        "test_inner_stream_deadline_emits_one_timeout_event_and_closes_upstream",
+        "test_outer_stream_deadline_emits_one_timeout_event_and_does_not_duplicate_the_inner_event",
+        "test_middleware_does_not_leak_an_admission_token_when_the_client_cancels_an_sse_response",
+        "test_chat_accepts_only_exact_visual_structured_schema_with_one_verified_image",
+        "test_configured_body_read_deadline_precedes_embedding",
+        "test_body_read_timeout_rejects_unbounded_values",
+        "test_body_read_timeout_default_and_environment_override",
+        "test_structured_transport_schema_matches_production_builder",
+        "test_modal_singleton_schema_rejects_nearby_unreviewed_variants",
+        "test_modal_http_forwards_image_only_probe_schema_byte_equivalent_without_image",
+        "test_wire_diagnostic_preserves_exact_last_hop_bytes_and_raw_response",
+        "test_wire_diagnostic_collection_failure_does_not_fail_model_request",
+        "test_v3_educational_schema_crosses_exact_local_boundary_only_with_one_image",
+        "test_v3_schema_nearby_mutations_are_not_accepted_by_either_transport"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/infrastructure/raven_isolated/test_api_compose.py": {
+      "retired_assertions": [
+        "test_the_native_runtime_defaults_pass_every_startup_validator",
+        "test_the_max_new_tokens_default_is_the_code_default_and_within_the_answer_reservation",
+        "test_the_library_worker_defaults_pass_its_startup_validator",
+        "test_the_evaluation_runner_defaults_pass_the_chat_validator",
+        "test_no_isolated_compose_file_renders_an_answer_budget_the_api_refuses",
+        "test_the_serving_ledger_is_wired_only_through_an_optional_gitignored_env_file",
+        "test_the_gateway_healthcheck_is_local_and_shallow_and_never_probes_modal",
+        "test_langsmith_is_wired_only_through_an_optional_gitignored_env_file",
+        "test_the_langsmith_env_file_is_gitignored",
+        "test_the_library_worker_runs_the_lms_capable_mode_and_shares_the_switch_with_the_api",
+        "test_the_api_reads_the_same_lms_sync_principal_as_the_worker",
+        "test_the_opted_in_isolated_worker_builds_the_lms_reader",
+        "test_the_isolated_api_keeps_manual_uploads_open_by_default"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_bench_probe.py": {
+      "retired_assertions": [
+        "test_ask_prepares_a_selection_then_sends_with_its_token_as_the_student",
+        "test_status_emits_counts_only_never_the_reply_text",
+        "test_status_without_the_handoff_field_falls_back_to_the_rooted_thread",
+        "test_check_reports_booleans_and_a_course_count",
+        "test_usage_and_failures_print_codes_only",
+        "test_the_source_compiles_and_imports_frappe_only_inside_main",
+        "test_reply_text_digest_matches_exact_bridge_renderer_decoder",
+        "test_reply_text_decoder_does_not_expand_the_bridge_contract",
+        "test_reply_text_invalid_utf8_or_missing_identity_is_incomplete",
+        "test_reply_text_unsupported_html_preserves_existing_counts_without_digest"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_guard.py": {
+      "retired_assertions": [
+        "test_without_opt_in_preflight_refuses_before_any_side_effect",
+        "test_a_full_preflight_passes_without_waking_sending_or_stopping",
+        "test_an_envelope_outside_the_serving_ledger_directory_is_refused",
+        "test_each_envelope_refusal_is_reported_with_its_ledger_code",
+        "test_preflight_never_creates_a_lock_or_state_file_on_the_host",
+        "test_the_allocation_must_be_confirmed_exactly",
+        "test_a_window_shorter_than_the_planned_run_is_refused",
+        "test_insufficient_budget_is_refused_and_worst_case_only_warns",
+        "test_a_stack_spending_another_envelope_is_refused",
+        "test_a_non_private_or_wrong_purpose_keyring_is_refused",
+        "test_the_stream_keyring_must_hold_only_the_relay_purpose",
+        "test_a_stack_that_is_not_running_is_refused",
+        "test_an_api_that_is_not_ready_is_refused",
+        "test_the_readiness_probe_never_goes_through_an_environment_proxy",
+        "test_a_bench_without_the_fixture_is_refused",
+        "test_an_unavailable_stream_is_refused",
+        "test_modal_check_exit_one_and_two_both_refuse",
+        "test_an_undeployed_live_app_is_refused_and_the_tool_never_deploys",
+        "test_an_api_image_older_than_head_is_a_warning_not_a_refusal",
+        "test_planned_paid_calls_counts_one_title_per_conversation_and_a_summary_per_question_at_worst",
+        "test_the_refusal_vocabulary_is_closed",
+        "test_the_default_runners_use_fixed_argv_lists_without_a_shell",
+        "test_preflight_refuses_a_file_no_envelope_can_admit_before_any_side_effect",
+        "test_the_window_gate_at_default_timeouts_admits_every_plan_the_money_cap_admits",
+        "test_a_stopped_live_app_is_not_deployed"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_ledger_probe.py": {
+      "retired_assertions": [
+        "test_verify_returns_the_digest_approved_envelope_returns",
+        "test_a_refusal_is_reported_by_code_only",
+        "test_snapshot_keys_are_exactly_the_ledger_state_fields",
+        "test_the_probe_never_reserves_or_writes_state",
+        "test_unknown_commands_are_usage_errors"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_driver.py": {
+      "retired_assertions": [
+        "test_a_full_simulated_run_signs_each_route_with_its_purpose",
+        "test_the_chat_id_is_the_apis_own_derivation",
+        "test_the_question_text_reaches_the_bench_only_on_stdin",
+        "test_teardown_stops_the_live_app_by_name_even_when_a_stage_raises",
+        "test_containers_that_never_reach_zero_exit_four",
+        "test_a_failed_stop_exits_four_and_prints_the_manual_command",
+        "test_check_tool_exit_two_is_not_ok_and_exits_four",
+        "test_check_tool_exit_one_exits_four",
+        "test_memory_facts_created_by_the_run_are_deleted_in_teardown",
+        "test_feedback_is_sent_with_the_configured_value_and_reason",
+        "test_no_output_contains_question_or_answer_text",
+        "test_a_bench_status_with_extra_keys_is_refused_without_printing_them",
+        "test_per_question_cost_is_the_ledger_delta_after_quiescence",
+        "test_no_prewake_sends_no_gateway_probe_before_the_first_question",
+        "test_prewake_polls_the_gateway_until_ready_and_records_the_cold_start",
+        "test_an_open_gateway_circuit_fails_the_wake_fast_and_still_tears_down",
+        "test_a_gateway_that_never_becomes_ready_fails_the_wake_at_the_timeout",
+        "test_expectations_are_report_only_unless_strict_quality",
+        "test_a_refused_preflight_touches_nothing_and_exits_two",
+        "test_sigterm_raises_into_the_run_and_still_tears_down",
+        "test_a_teardown_step_that_raises_cannot_skip_the_stop_or_the_check",
+        "test_sigint_and_sigterm_are_ignored_during_the_teardown_and_restored_after",
+        "test_an_unverified_200_is_not_a_wake",
+        "test_a_verified_200_with_a_pool_not_ready_is_not_a_wake",
+        "test_an_app_already_warm_reports_no_cold_start",
+        "test_a_cold_app_is_recorded_as_cold_at_start",
+        "test_a_proxy_in_the_environment_never_carries_signed_requests",
+        "test_a_second_run_is_refused_while_the_lock_is_held",
+        "test_no_question_is_sent_that_could_outlive_the_envelope_window",
+        "test_a_job_that_is_not_delivered_fails_the_run_and_still_tears_down",
+        "test_a_failed_handoff_before_the_thread_skips_the_rest_of_the_conversation",
+        "test_a_stage_failing_after_the_thread_appeared_does_not_orphan_the_conversation",
+        "test_the_reply_is_matched_by_its_deterministic_name_not_by_age",
+        "test_without_a_name_match_there_is_no_reply_rather_than_a_guess",
+        "test_the_streamed_reply_name_is_accepted_when_it_matches",
+        "test_a_memory_fact_that_was_not_deleted_fails_the_cleanup",
+        "test_a_feedback_answer_other_than_updated_fails_the_question",
+        "test_a_memory_fact_missing_from_the_listing_is_not_listed",
+        "test_a_history_with_a_message_the_run_did_not_send_is_a_mismatch",
+        "test_a_report_that_is_not_text_free_is_refused_and_raises_the_exit",
+        "test_the_terminal_job_states_are_exactly_the_public_terminal_states",
+        "test_a_stale_job_is_terminal_and_is_not_polled_until_the_question_timeout",
+        "test_jobs_still_running_are_polled_before_the_final_ledger_snapshot",
+        "test_every_failed_ledger_snapshot_fails_the_run_and_leaves_the_cost_null",
+        "test_one_failed_snapshot_nulls_only_that_questions_cost",
+        "test_a_failed_log_read_fails_the_question_and_leaves_server_stages_null",
+        "test_server_stage_latencies_come_from_this_jobs_dispatcher_log_lines",
+        "test_negative_driver_branches_fail_with_their_own_code",
+        "test_a_title_that_is_not_generated_is_reported_as_such",
+        "test_a_verified_200_without_any_pool_is_not_a_wake",
+        "test_an_app_still_listed_live_after_the_stop_is_not_zero_containers",
+        "test_a_report_directory_that_is_not_ours_or_not_private_refuses_the_run",
+        "test_displayed_titles_are_kept_as_digests_in_the_label_order_and_never_as_text",
+        "test_title_digests_follow_the_reported_labels_when_the_api_order_differs",
+        "test_reply_text_evidence_follows_only_the_selected_reply",
+        "test_reply_text_missing_or_unsupported_evidence_does_not_fail_simulation",
+        "test_reply_text_old_probe_has_unverified_defaults",
+        "test_reply_text_digest_reaches_the_quality_report_in_a_mocked_run"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_reports.py": {
+      "retired_assertions": [
+        "test_percentiles_use_nearest_rank_and_ignore_nulls",
+        "test_cited_vs_displayed_label_sets",
+        "test_answer_language_thresholds",
+        "test_modal_estimate_uses_the_prepare2_rate_and_window",
+        "test_log_parser_keeps_only_allowlisted_integer_fields_for_this_job",
+        "test_text_free_writer_refuses_spaces_arabic_and_question_substrings",
+        "test_the_writer_refuses_a_question_text_anywhere_including_keys",
+        "test_reports_are_written_0600_in_a_0700_directory_atomically",
+        "test_report_dir_outside_the_simulation_directory_is_refused",
+        "test_an_existing_report_directory_is_never_chmod_ed_and_must_already_be_private",
+        "test_opaque_hex_identifiers_are_exempt_from_the_question_word_rule_only",
+        "test_a_missing_source_is_null_not_zero",
+        "test_cost_receipt_deltas_and_remaining_cap",
+        "test_quality_totals_and_latency_slo_are_informational",
+        "test_a_warm_or_unknown_start_reports_no_cold_start",
+        "test_a_cold_start_without_prewake_is_the_first_delivery",
+        "test_a_title_or_summary_stage_end_for_the_same_job_does_not_change_answer_latency",
+        "test_the_cost_receipt_is_provisional_unless_every_job_settled_before_the_final_snapshot",
+        "test_the_error_rate_slo_counts_every_question_not_delivered_cleanly",
+        "test_the_cold_first_question_without_prewake_is_kept_out_of_the_warm_slos",
+        "test_outside_sources_is_counted_by_name_not_as_unknown",
+        "test_title_digest_normalizes_whitespace_case_and_nfc",
+        "test_quality_rows_carry_title_digests_not_titles",
+        "test_reply_text_quality_report_preserves_only_versioned_digest_and_identity",
+        "test_reply_text_unobserved_is_not_an_empty_or_verified_answer"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test___main__.py": {
+      "retired_assertions": [
+        "test_plan_runs_offline_and_prints_the_minimum_envelope",
+        "test_plan_without_prewake_plans_one_embedding_retry_per_question",
+        "test_plan_refuses_an_invalid_question_file",
+        "test_run_without_yes_refuses",
+        "test_run_without_opt_in_exits_two_and_touches_nothing",
+        "test_unknown_subcommand_and_bad_timeouts_are_usage_errors",
+        "test_a_report_dir_outside_cache_is_refused_before_preflight",
+        "test_preflight_and_run_through_the_cli",
+        "test_plan_refuses_a_worst_case_above_the_ledgers_own_cap",
+        "test_plan_refuses_a_run_that_cannot_fit_the_ledgers_four_hour_window",
+        "test_plan_refuses_a_limit_above_a_category_ceiling"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_questions.py": {
+      "retired_assertions": [
+        "test_the_shipped_smoke_file_has_five_questions_in_the_planned_order",
+        "test_json_and_yaml_forms_load_to_the_same_model",
+        "test_unknown_key_is_refused",
+        "test_missing_key_is_refused",
+        "test_wrong_schema_version_is_refused",
+        "test_more_than_twenty_questions_are_refused",
+        "test_duplicate_question_ids_are_refused",
+        "test_a_conversation_cannot_open_with_a_follow_up",
+        "test_a_non_synthetic_owner_is_refused",
+        "test_a_site_other_than_the_isolated_one_is_refused",
+        "test_empty_and_over_limit_text_is_refused",
+        "test_yaml_tags_are_not_executed",
+        "test_duplicate_keys_are_refused_in_both_formats",
+        "test_symlink_and_oversize_files_are_refused",
+        "test_an_id_that_repeats_a_word_of_a_question_is_refused",
+        "test_a_reason_code_needs_feedback_and_a_valid_shape",
+        "test_strict_types_refuse_coercion",
+        "test_a_refusal_never_echoes_the_question_text",
+        "test_question_fragments_are_lowercase_words_of_four_or_more_letters",
+        "test_outside_sources_is_an_accepted_expected_outcome",
+        "test_an_unknown_or_oversized_outcome_list_is_refused",
+        "test_parse_strict_document_refuses_duplicates_tags_and_oversize",
+        "test_a_document_nested_past_the_recursion_limit_is_refused_as_unparseable"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_gateway_probe.py": {
+      "retired_assertions": [
+        "test_it_requests_readyz_with_probe_upstream_and_emits_pool_states_only",
+        "test_a_503_body_is_reduced_to_upstream_and_circuit",
+        "test_an_unreachable_gateway_is_status_zero_and_a_garbled_body_has_no_pools",
+        "test_an_unverified_200_keeps_verified_false"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/student_simulation/test_stream.py": {
+      "retired_assertions": [
+        "test_the_connector_gets_the_service_host_in_the_uri_and_the_published_port_as_socket",
+        "test_the_handshake_is_signed_for_ws_scheme_and_stream_relay_purpose",
+        "test_a_lease_close_reconnects_and_resubscribes_after_the_last_seq_and_epoch",
+        "test_a_gap_waits_for_the_next_snapshot",
+        "test_reconnects_are_bounded",
+        "test_ttft_is_the_first_nonempty_delta",
+        "test_frames_keep_lengths_not_text",
+        "test_the_worker_runs_on_its_own_thread_and_reports_failures_by_type",
+        "test_the_real_connector_disables_proxies_and_bounds_the_handshake_and_frames",
+        "test_the_installed_websockets_client_accepts_the_proxy_argument",
+        "test_connection_closed_becomes_stream_closed_with_its_code",
+        "test_the_real_connector_reconnects_after_the_lease_closes_the_socket",
+        "test_a_failed_real_handshake_is_unavailable_not_an_error"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_langsmith_linkage.py": {
+      "retired_assertions": [
+        "test_success_separates_raw_final_and_persists_feedback",
+        "test_observation_refusals_before_feedback",
+        "test_missing_expectation_cannot_pass",
+        "test_context_loss_fails_even_when_outbound_hashes_match",
+        "test_readback_mismatches",
+        "test_proven_no_answer_branch_including_auxiliary_rewrite",
+        "test_shuffled_sdk_children_are_not_context_order",
+        "test_run_count_boundary",
+        "test_wrong_receipt_envelope",
+        "test_incomplete_unknown_or_extra_envelope",
+        "test_independent_artifact_sha_required",
+        "test_unsupported_question_refused_before_sdk",
+        "test_feedback_eventual_consistency_is_bounded_and_never_recreates",
+        "test_feedback_readback_must_match_every_binding",
+        "test_ambiguous_create_is_once_and_errors_are_not_logged",
+        "test_only_actual_private_url",
+        "test_duplicate_json_symlink_and_writer_plaintext_refused",
+        "test_known_rejection_retry_preserves_all_attempts",
+        "test_default_loader_is_exact_driver_loader_not_parent_evalset",
+        "test_parent_evaluation_schema_is_not_implicitly_supported",
+        "test_every_run_needs_observed_end_time",
+        "test_root_requires_delivered_state_not_optional_status",
+        "test_success_with_error_is_refused_without_logging_error",
+        "test_prior_failed_requires_nonempty_error_evidence",
+        "test_actual_sdk_style_attributes_uuid_and_datetime_happy_path"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_rehearsal_evidence.py": {
+      "retired_assertions": [
+        "test_exact_existing_reply_revision_and_long_generation_are_observed_without_send",
+        "test_wrong_or_stale_actual_evidence_is_refused",
+        "test_runtime_identity_and_freshness_boundaries",
+        "test_http_refuses_redirect_duplicate_race_and_bodies",
+        "test_transport_exception_is_not_attached_or_printed",
+        "test_observer_deadline_is_checked_without_polling",
+        "test_decoder_matches_bridge_contract",
+        "test_decoder_does_not_expand_supported_shapes",
+        "test_invalid_utf8_is_not_silently_normalized",
+        "test_site_timezone_only_applies_to_naive_frappe_message_dates",
+        "test_explicit_utc_site_proof_accepts_naive_messages_without_host_fallback",
+        "test_timezone_ambiguity_nonexistence_and_abbreviations_refused",
+        "test_site_metadata_proof_is_required",
+        "test_separately_approved_evaluation_must_bind_exact_case_reply_commit"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_langsmith_live.py": {
+      "retired_assertions": [
+        "test_actual_sdk_readback_and_feedback_match_actual_capture_pipeline",
+        "test_ambiguous_feedback_transport_failure_is_exactly_one_post_and_no_text",
+        "test_external_attachment_refused_before_sdk_converter",
+        "test_origin_and_transport_option_refusals_never_reach_send",
+        "test_stream_cap_precedes_json_decode_and_closes_response",
+        "test_redirect_is_refused_without_following",
+        "test_total_bytes_pages_runs_and_repeated_cursor_are_fail_closed",
+        "test_artifact_bindings_refuse_before_network",
+        "test_two_jobs_with_same_question_cannot_share_one_case",
+        "test_existing_simulator_manifest_cannot_be_relabelled_or_extended",
+        "test_default_cli_validates_without_reading_key_or_starting_child",
+        "test_parent_timeout_stops_only_its_new_process_group_with_sanitized_environment",
+        "test_parent_termination_enters_same_owned_cleanup",
+        "test_owned_cleanup_is_bounded_and_refuses_if_group_survives",
+        "test_owned_cleanup_does_not_signal_an_already_quiescent_group",
+        "test_ambient_profile_or_proxy_rejected_without_loading_sdk",
+        "test_zero_exit_does_not_imply_verification_success",
+        "test_changed_rubric_or_manifest_hash_refuses_before_client",
+        "test_forged_feedback_body_cannot_reach_transport",
+        "test_successful_feedback_empty_response_still_requires_get_readback"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_rehearsal_linkage.py": {
+      "retired_assertions": [
+        "test_actual_publisher_collector_loader_and_sdk_readback",
+        "test_rehashed_observation_and_collection_cannot_change_binding",
+        "test_rehashed_collection_refuses_crossed_runtime_or_receipt",
+        "test_new_profile_requires_exact_evidence_sources_and_schema",
+        "test_rehashed_evaluation_remains_bound_to_observed_reply",
+        "test_same_question_from_another_job_cannot_borrow_receipt",
+        "test_changed_question_or_rubric_bytes_refuse_before_client",
+        "test_actual_sdk_remote_changes_never_create_feedback",
+        "test_sdk_child_order_does_not_replace_graph_order",
+        "test_incomplete_actual_publisher_receipt_is_not_collectable"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_namespace.py": {
+      "retired_assertions": [
+        "test_offline_scoring_and_cli_do_not_import_verification",
+        "test_verification_namespace_itself_has_no_automatic_imports"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/langsmith_verification/test_receipt_collection.py": {
+      "retired_assertions": [
+        "test_collects_exact_private_receipt_without_text_or_persistence_claim",
+        "test_unrelated_auxiliary_and_failed_receipts_do_not_block_matching_answer",
+        "test_missing_ambiguous_or_invalid_target_never_publishes",
+        "test_source_identity_epoch_listing_and_read_changes_are_refused",
+        "test_existing_target_unchanged_and_no_own_temp_left",
+        "test_private_destination_refuses_symlink_or_public_directory",
+        "test_owned_temp_is_removed_on_publication_failure",
+        "test_adapter_error_and_deadline_are_fixed_refusals",
+        "test_nonstandard_or_duplicate_json_is_rejected",
+        "test_receipt_run_cap_accepts_1024_and_refuses_1025"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test_metrics.py": {
+      "retired_assertions": [
+        "test_perfect_rows_give_exact_figures_per_language_and_pass",
+        "test_a_rate_with_nothing_to_measure_is_null_not_zero",
+        "test_uncited_and_undeclared_counts_only_unproven_declarations",
+        "test_an_undelivered_question_is_not_counted_as_a_violation",
+        "test_an_undelivered_negative_question_leaves_the_declaration_denominator_and_blocks_a_pass",
+        "test_a_set_where_only_one_negative_per_language_was_delivered_never_passes",
+        "test_a_run_that_did_not_exit_zero_or_no_run_evidence_blocks_a_pass",
+        "test_the_question_row_reports_finish_length_only_for_a_delivered_answer",
+        "test_one_field_moves_only_its_metric_and_fails_only_its_gate",
+        "test_answers_whose_every_citation_is_fabricated_fail_the_uncited_gate",
+        "test_a_citation_whose_displayed_sources_are_unknown_proves_nothing",
+        "test_every_question_row_of_a_perfect_run_is_exact",
+        "test_the_negative_declaration_gate_passes_at_equality_and_fails_just_below",
+        "test_a_language_with_no_negative_question_is_unmeasured_and_does_not_pass",
+        "test_expected_source_hit_by_digest_with_unverified_sources_and_missing_digests",
+        "test_incomplete_coverage_never_passes_and_partial_names_what_was_scored",
+        "test_unmeasured_displayed_sources_leave_the_gate_unmet",
+        "test_provisional_follows_the_set_status",
+        "test_an_unknown_outcome_is_reported_as_unknown_and_rows_outside_the_set_are_ignored",
+        "test_the_report_document_carries_the_set_and_runs",
+        "test_the_outcome_subsets_name_real_outcomes_and_leave_model_a_violation_when_uncited"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test_prompt_preview.py": {
+      "retired_assertions": [
+        "test_every_fixture_prompt_fits_the_serving_floor_and_shows_every_label",
+        "test_the_preview_counts_what_the_builder_renders",
+        "test_show_prints_the_messages_and_image_selects_the_image_instructions",
+        "test_a_budget_too_small_for_a_source_is_reported_not_raised",
+        "test_a_malformed_fixture_is_refused",
+        "test_duplicate_keys_symlinks_and_oversize_fixtures_are_refused",
+        "test_the_citation_set_loads_and_exports_two_admissible_shards",
+        "test_the_preview_says_its_headroom_excludes_the_worker_additions"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test___main__.py": {
+      "retired_assertions": [
+        "test_validate_accepts_the_seed_and_prints_no_text",
+        "test_validate_refuses_a_broken_set_without_echoing_it",
+        "test_require_plan_distribution_makes_a_deviation_a_refusal",
+        "test_export_writes_shards_and_an_index_and_prints_plan_commands_without_running_them",
+        "test_export_refuses_a_student_source_that_is_not_synthetic_with_exit_two",
+        "test_export_turns_an_unwritable_destination_into_a_fixed_refusal",
+        "test_score_turns_an_unwritable_out_directory_into_a_fixed_refusal",
+        "test_export_refuses_a_destination_outside_its_tree",
+        "test_score_passes_on_perfect_runs_and_writes_the_document",
+        "test_score_exits_one_when_a_gate_fails",
+        "test_score_exits_two_on_a_binding_refusal",
+        "test_score_exits_three_when_incomplete_and_zero_or_one_with_allow_partial",
+        "test_score_never_exits_zero_when_most_questions_were_not_delivered",
+        "test_score_never_exits_zero_when_a_run_did_not_exit_zero",
+        "test_score_refuses_a_strict_quality_run_that_exited_non_zero",
+        "test_only_a_full_lowercase_hex_git_head_reaches_the_output",
+        "test_the_negative_declaration_threshold_is_bounded",
+        "test_the_output_is_text_free",
+        "test_a_report_that_would_carry_question_words_is_refused_not_printed",
+        "test_a_deeply_nested_input_is_refused_with_exit_two_not_a_traceback",
+        "test_a_set_whose_id_repeats_a_reference_word_is_refused_before_anything",
+        "test_score_refuses_an_out_directory_outside_the_simulation_tree",
+        "test_the_evaluator_imports_no_network_or_process_module",
+        "test_the_import_guard_catches_a_planted_import",
+        "test_the_scoring_path_loads_no_harness_module_even_transitively"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test_runs.py": {
+      "retired_assertions": [
+        "test_a_clean_binding_returns_one_row_per_question",
+        "test_a_partial_set_of_runs_binds_only_what_ran",
+        "test_a_row_without_title_digests_is_accepted_as_null",
+        "test_an_index_of_another_set_is_refused",
+        "test_a_run_of_a_file_that_is_not_an_indexed_shard_is_refused",
+        "test_rows_must_be_exactly_the_shards_questions",
+        "test_a_row_whose_language_or_kind_differs_from_the_set_is_refused",
+        "test_the_same_shard_in_two_runs_is_refused",
+        "test_a_symlinked_run_directory_or_report_is_refused",
+        "test_an_oversized_report_or_duplicate_keys_are_refused",
+        "test_a_deeply_nested_report_or_index_is_refused_as_unparseable",
+        "test_a_wrong_schema_or_type_is_refused_by_path_and_code",
+        "test_quality_rows_may_grow_without_breaking_the_reader",
+        "test_an_index_whose_shards_are_not_exactly_the_sets_questions_is_refused",
+        "test_a_run_directory_without_its_manifest_is_refused_as_not_a_regular_file",
+        "test_a_strict_quality_run_that_exited_non_zero_is_refused",
+        "test_a_manifest_option_of_the_wrong_type_is_refused_by_path_and_code"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test_export.py": {
+      "retired_assertions": [
+        "test_every_shard_is_bounded_whole_and_in_order",
+        "test_a_shard_grows_only_while_the_simulation_plan_admits_it",
+        "test_a_tighter_question_limit_splits_more_and_never_splits_a_conversation",
+        "test_the_kind_mapping_and_the_derived_expectation",
+        "test_the_shard_expectations_load_as_the_simulations_own_expectations",
+        "test_the_export_is_deterministic_byte_for_byte",
+        "test_the_index_binds_the_set_and_each_shard_by_digest",
+        "test_the_simulation_loader_that_export_reads_the_student_with_refuses_a_real_student",
+        "test_a_shard_the_simulation_loader_refuses_on_read_back_is_never_indexed",
+        "test_more_shards_than_the_index_admits_are_refused",
+        "test_the_index_may_carry_its_own_vocabulary_when_a_question_uses_those_words",
+        "test_a_destination_the_system_will_not_write_raises_oserror_not_a_refusal_code",
+        "test_an_out_dir_outside_the_answer_evaluation_tree_is_refused_and_nothing_is_written",
+        "test_a_symlinked_or_non_private_out_dir_is_refused",
+        "test_an_out_dir_holding_other_files_is_refused",
+        "test_files_are_written_0600_in_a_0700_directory",
+        "test_a_round_trip_mismatch_refuses_before_the_index_is_written",
+        "test_the_default_limits_are_the_simulations_file_ceilings"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/answer_evaluation/test_evalset.py": {
+      "retired_assertions": [
+        "test_the_seed_loads_and_meets_the_plan_distribution",
+        "test_the_seed_keeps_the_smoke_and_ground_truth_texts_verbatim",
+        "test_every_seed_shard_round_trips_through_the_simulation_loader",
+        "test_the_largest_conversation_fits_one_envelope_and_one_more_question_does_not",
+        "test_json_and_yaml_forms_load_to_the_same_model",
+        "test_each_schema_rule_is_refused_by_path_and_code",
+        "test_clarify_is_refused_for_an_in_source_question_by_its_own_rule",
+        "test_a_title_at_the_length_limit_is_accepted_and_titles_are_compared_exactly",
+        "test_the_set_question_ceiling_is_implied_by_the_conversation_bounds",
+        "test_a_follow_up_cannot_open_a_conversation",
+        "test_a_conversation_longer_than_one_shard_is_refused",
+        "test_file_wide_rules_are_refused",
+        "test_an_id_that_repeats_a_word_of_a_reference_answer_only_is_refused",
+        "test_symlink_oversize_tag_and_duplicate_keys_are_refused",
+        "test_a_deeply_nested_set_is_refused_as_unparseable_not_raised",
+        "test_a_refusal_never_echoes_question_text_or_titles",
+        "test_the_distribution_report_flags_each_target"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_fixture_scenarios.py": {
+      "retired_assertions": [
+        "test_signed_transitions_real_contracts_content_and_restart",
+        "test_control_auth_replay_cas_foreign_and_skip_denied",
+        "test_nonmedical_pdf_real_parser_pages_and_distinct_text",
+        "test_control_disabled_by_default_and_wrong_project_refused",
+        "test_multi_chunk_attachment_does_not_replace_original_numeric_pdf",
+        "test_state_rejects_invalid_types_and_stale_revision_without_changes",
+        "test_control_key_binding_required_before_exposing_control"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_grounding_retest_profiles.py": {
+      "retired_assertions": [
+        "test_four_new_ids_preserve_question_owner_channel_and_deleted_phase",
+        "test_fixed_removed_id_cannot_pass_with_empty_or_wrong_source_set",
+        "test_negative_requires_exact_refusal_no_citations_and_zero_cited_provenance",
+        "test_positive_needs_revision0_k100_and_human_page",
+        "test_monitor_900_seconds_450_polls_never_submits_or_retries",
+        "test_negative_r2_has_fixed_new_id_and_keeps_original_profiles"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_scenario_acceptance.py": {
+      "retired_assertions": [
+        "test_changed_stage_refuses_document_work_for_unchanged_resource",
+        "test_delete_stage_never_counts_still_published_target_as_invalidated",
+        "test_semantic_gate_requires_real_multichunk_provenance_not_pdf_label",
+        "test_owned_db_guard_refuses_foreign_before_any_connection",
+        "test_notice_signed_actual_schema_has_sync_owner_and_no_channel",
+        "test_question_uses_catalog_aliases_current_version_and_stable_repeat",
+        "test_foreign_private_selection_uses_valid_b_source_and_refuses_non_acl_errors",
+        "test_actual_private_publication_state_is_private_not_public",
+        "test_repeat_proof_cannot_reuse_old_job_or_older_job",
+        "test_repeat_proof_requires_distinct_later_completed_job",
+        "test_negative_stage_conflict_or_schema_error_is_not_acl_proof"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_scenario_profiles.py": {
+      "retired_assertions": [
+        "test_real_signatures_valid_b_identity_and_native_source_cross_owner_denial",
+        "test_callback_restart_restores_exact_question_owner_channel_for_history",
+        "test_callback_metadata_scope_does_not_disclose_other_students_jobs"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_grounding_r2_preflight.py": {
+      "retired_assertions": [
+        "test_r2_missing_removed_resource_stops_before_any_signed_http"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_rc2_image_canary.py": {
+      "retired_assertions": [
+        "test_prepare_six_actual_formats_sizes_and_unbiased_questions",
+        "test_manifest_rejects_changed_input_without_repair",
+        "test_boundary_records_real_verified_bytes_prompt_and_schema_hash_once",
+        "test_excluded_irrelevant_pdf_records_no_context_not_mixed_proof",
+        "test_actual_dispatch_refuses_legacy_schema_or_wrong_binding",
+        "test_signed_fixture_serves_actual_image_and_bound_source",
+        "test_fixture_does_not_bypass_signature_or_owner_scope",
+        "test_cli_has_no_batch_paid_action_and_import_has_no_dispatch",
+        "test_pending_or_completed_id_cannot_be_resubmitted_with_a_new_receipt",
+        "test_old_revoked_fixture_is_refused_without_resetting_it",
+        "test_manifest_detects_false_pixel_metadata",
+        "test_three_retrieval_routes_have_one_reservation_and_stop_on_failure",
+        "test_missing_canonical_course_fails_before_any_receipt_or_submission_lock",
+        "test_course_preflight_uses_fresh_production_resolver_and_disposes_engine"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_grounding_r3_readiness.py": {
+      "retired_assertions": [
+        "test_actual_bounded_query_blocks_only_unsettled_own_channel",
+        "test_other_owner_site_channel_not_barriers",
+        "test_r3_stops_before_any_signed_request",
+        "test_fixed_r3_message_is_distinct"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_job_http_contract.py": {
+      "retired_assertions": [
+        "test_harness_actual_middleware_requires_jobs_and_recovery_never_initial_posts",
+        "test_recovery_wrong_original_hash_denies_before_any_current_db_or_http"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_student_feedback_probe.py": {
+      "retired_assertions": [
+        "test_readback_only_enum_event_without_score",
+        "test_readback_wrong_binding_and_numeric_score_rejected",
+        "test_route_actual_patch_payload_only",
+        "test_unknown_patch_outcome_has_no_retry"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_unpublished_existing_observer.py": {
+      "retired_assertions": [
+        "test_diagnostic_reads_status_citations_callback_without_question_post",
+        "test_diagnostic_stage_failure_outputs_no_exception_body",
+        "test_readonly_run_never_initial_submits_or_retries"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_validate.py": {
+      "retired_assertions": [
+        "test_fixture_is_synthetic_exact_and_no_overwrite",
+        "test_unsafe_name_rejected_before_writes",
+        "test_vectors_reject_count_dimensions_nan_and_bad_norm",
+        "test_live_requires_approval_before_receipt_or_import",
+        "test_receipt_is_exclusive",
+        "test_readiness_single_probe_and_explicit_wake",
+        "test_runtime_rejects_wrong_project_or_gateway_before_dispatch",
+        "test_offline_entry_does_not_import_application_or_runtime",
+        "test_live_cli_rejects_unapproved_before_runtime_subprocess"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_gateway_metrics.py": {
+      "retired_assertions": [
+        "test_allowlisted_actual_prometheus_wire_only_and_no_health",
+        "test_restart_counter_drop_and_repeat_increment_deny_zero_proof"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_job_probe.py": {
+      "retired_assertions": [
+        "test_real_request_schema_signed_http_and_repeat_counters",
+        "test_auxiliary_pending_or_failed_stops_before_repeat_baseline",
+        "test_unapproved_or_missing_index_stops_before_receipt",
+        "test_only_local_expected_services_and_no_url_credentials"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_bridge_fixture.py": {
+      "retired_assertions": [
+        "test_actual_delivery_client_signed_asgi_confirms_requested_reply_uuid",
+        "test_actual_lms_reader_catalog_lesson_pdf_against_asgi",
+        "test_catalog_lesson_and_source_actual_contracts",
+        "test_callback_dedup_and_changed_payload_rejection",
+        "test_signed_real_verifier_owner_binding_and_replay"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_grounding_r3_observer.py": {
+      "retired_assertions": [
+        "test_actual_question_citations_response_default_is_ready_empty",
+        "test_existing_observer_requires_delivered_hash_exact_refusal_and_ready_empty",
+        "test_observer_has_no_initial_question_call_and_only_explicit_duplicate_route"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_private_upload_probe.py": {
+      "retired_assertions": [
+        "test_actual_multipart_signature_content_and_valid_second_student",
+        "test_closed_upload_gate_stops_without_alternative_endpoint",
+        "test_private_variant_has_no_public_topic_symbols",
+        "test_valid_b_listing_200_must_not_include_a_resource"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_phase6_access_observer.py": {
+      "retired_assertions": [
+        "test_before_after_exact_identity_and_readonly_surface",
+        "test_a_denial_must_be_actual_course403_not_any_error",
+        "test_valid_b_cannot_list_a_or_read_private_process"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_provider_wire.py": {
+      "retired_assertions": [
+        "test_all_actual_provider_wires_and_chat_invocation",
+        "test_semantic_rerank_and_parity_mismatch_fail"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/fastapi_modal_validation/test_unpublished_no_context_probe.py": {
+      "retired_assertions": [
+        "test_profile_phase5_only_and_disabled_fixture_rejects",
+        "test_delivered_empty_available_citations_is_model_free_contract",
+        "test_pending_or_model_or_unverified_text_is_not_denial_proof",
+        "test_old_only_never_calls_http_or_submits"
+      ],
+      "reason": "RETIRED_ROUTES.md: v1 jobs/native readers/browser/stream and trace surfaces removed or replaced by Frappe-initiated /v2/bridge/control; co-loaded Modal retrieval replaced by generation-only server",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/api_flow/test_retired_routes.py; test/scr/integrations/test_v2_{runner,security,permits}.py; test/scr/gpu_modal/query_path_inference/test_generation_http.py"
+    },
+    "test/tools/dev/test_local_mode.py": {
+      "retired_assertions": [
+        "test_static_isolation_does_not_claim_runtime_readiness",
+        "test_detect_distinguishes_fixture_university_and_mixed",
+        "test_every_sync_capable_service_is_closed",
+        "test_cross_mode_or_topology_changes_fail_closed",
+        "test_fixture_cannot_point_at_university_secret_files",
+        "test_literal_environment_cannot_cross_modes_even_with_matching_invocation_hash",
+        "test_interpolated_operator_values_are_not_frozen_by_literal_guard",
+        "test_literal_environment_uses_compose_string_semantics",
+        "test_backup_cannot_fall_back_to_fixture_defaults",
+        "test_invocation_must_bind_actual_compose_and_ordered_env_files",
+        "test_missing_invocation_or_backup_pointer_is_rejected",
+        "test_trace_pair_is_supported_without_a_general_env_or_tmpfs_allowance",
+        "test_trace_contract_rejects_missing_pair_or_changed_options",
+        "test_trace_environment_is_not_allowed_on_api",
+        "test_runtime_trace_mount_metadata_is_checked_and_not_health",
+        "test_all_profiles_only_bind_config_evidence_not_backup_variables",
+        "test_required_true_default_and_explicit_false_preserve_reference_semantics",
+        "test_env_file_normalization_rejects_unknown_keys_and_types",
+        "test_observed_trace_mount_still_requires_exact_type_target_and_rw",
+        "test_runtime_university_mounts_need_same_merged_compose_pointer",
+        "test_runtime_readiness_requires_complete_fresh_stopped_project",
+        "test_runtime_rejects_crossed_volume_and_host_mounts",
+        "test_prepare_is_deterministic_new_only_and_does_not_touch_secret_paths",
+        "test_overlapping_or_symlinked_mode_roots_are_rejected",
+        "test_unsafe_compose_and_unpinned_release_pointers_are_rejected",
+        "test_nested_secret_symlink_cannot_alias_fixture_files",
+        "test_cli_rejection_never_echoes_materialized_secrets",
+        "test_tokenizer_actual_mount_must_match_explicit_contract",
+        "test_semantic_contract_requires_explicit_canonical_path_and_preserves_legacy",
+        "test_source_long_form_only_reviewed_tokenizer_is_allowed"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/test_verify_medmo_stream.py": {
+      "retired_assertions": [
+        "test_settings_requires_explicit_gateway_credentials",
+        "test_settings_uses_only_probe_values_and_bounded_client_configuration",
+        "test_probe_collects_only_graph_deltas_and_closes_the_fake_client",
+        "test_main_requires_live_acknowledgement_and_bounds_arguments",
+        "test_main_reports_only_error_classification_when_probe_fails"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/production/test_release_scripts.py": {
+      "retired_assertions": [
+        "test_the_bundle_is_built_from_the_commit_with_its_manifest_and_sums",
+        "test_each_vendor_alias_is_the_pins_manifest_for_the_release_platform",
+        "test_an_image_built_for_another_platform_is_refused",
+        "test_an_existing_release_directory_is_never_overwritten",
+        "test_an_output_directory_inside_the_checkout_must_be_ignored",
+        "test_a_failed_gate_probe_refuses_and_leaves_no_partial_bundle",
+        "test_install_loads_copies_and_leaves_current_alone",
+        "test_containerd_build_installs_on_the_same_store_without_retagging",
+        "test_install_refuses_a_bundle_whose_checksums_do_not_hold",
+        "test_a_bundle_is_installed_only_against_the_digest_the_build_printed",
+        "test_a_self_consistent_but_rebuilt_bundle_is_refused",
+        "test_an_archive_tag_the_manifest_does_not_name_is_refused_before_load",
+        "test_a_tag_that_already_names_another_image_is_never_retagged",
+        "test_a_third_party_image_must_be_the_alias_of_the_compose_pin",
+        "test_a_rerun_writes_the_rollback_record_once",
+        "test_a_bundle_rerun_refuses_an_installed_copy_that_was_edited",
+        "test_activate_switches_current_only_after_the_preflight",
+        "test_an_installed_release_can_be_reactivated_for_a_rollback",
+        "test_an_installed_release_that_was_edited_is_refused",
+        "test_a_current_that_is_not_a_symlink_is_never_replaced",
+        "test_the_scripts_contain_no_destructive_or_registry_command",
+        "test_the_installer_removes_only_its_private_option_file_directory",
+        "test_the_builder_removes_only_its_own_directories",
+        "test_the_scripts_are_strict_executable_bash",
+        "test_shellcheck_finds_nothing_when_it_is_installed",
+        "test_the_gateway_smoke_imports_what_the_gateway_image_runs",
+        "test_the_installer_project_name_is_the_compose_project",
+        "test_both_scripts_probe_the_library_gate_the_code_has",
+        "test_the_server_compose_never_builds_or_pulls_any_image",
+        "test_the_local_build_overlay_keeps_building_both_images",
+        "test_every_third_party_image_is_a_digest_pin_a_release_can_override",
+        "test_release_bundles_are_ignored_by_git",
+        "test_the_runbook_installs_releases_and_never_builds_on_the_server",
+        "test_mariadb_clients_use_private_options_and_clean_up_on_failure"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/production/test_rc2_build_release.py": {
+      "retired_assertions": [
+        "test_invalid_options_have_no_docker_side_effect",
+        "test_versioned_bundle_installs_and_tags_are_immutable",
+        "test_named_builder_uses_buildx_load_serially",
+        "test_installer_rejects_malformed_or_mixed_manifest"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/test_check_isolated_rollout_preflight.py": {
+      "retired_assertions": [
+        "test_preflight_requires_private_current_backup_and_source_contracts",
+        "test_preflight_rejects_a_runtime_that_no_longer_requires_the_cited_column",
+        "test_preflight_rejects_backup_digest_mismatch_before_rollout",
+        "test_preflight_rejects_a_runtime_file_that_is_not_private",
+        "test_expected_revision_is_the_single_alembic_head_and_the_runtime_requirement",
+        "test_preflight_source_contracts_pass_on_the_repository_itself"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/infrastructure/raven_isolated/test_admin_keyring_provisioning.py": {
+      "retired_assertions": [
+        "test_the_admin_keyring_is_generated_narrow_and_owner_only",
+        "test_a_rerun_is_idempotent_and_reuses_an_admin_key_already_in_use",
+        "test_a_conflicting_or_unprotected_admin_keyring_is_refused_not_rotated",
+        "test_the_bridge_refuses_an_admin_signature_rather_than_using_the_jobs_keyring",
+        "test_an_unconfigured_admin_keyring_does_not_fail_bench_bootstrap",
+        "test_no_key_material_reaches_output_an_error_message_or_a_tracked_file",
+        "test_the_provisioned_admin_key_signs_a_retirement_the_composed_api_accepts",
+        "test_the_same_retirement_is_refused_without_the_provisioned_admin_key"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/infrastructure/raven_isolated/test_library_activate_compose.py": {
+      "retired_assertions": [
+        "test_library_activation_enables_api_worker_and_native_dispatcher_without_new_infrastructure",
+        "test_library_worker_is_profiled_and_uses_bounded_cold_start_settings",
+        "test_every_service_that_resolves_library_identity_is_configured_for_it",
+        "test_the_configured_identity_url_passes_the_startup_validator",
+        "test_qdrant_is_provisioned_by_a_one_shot_step_before_every_consumer_starts"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test_signing.py": {
+      "retired_assertions": [
+        "test_every_rendered_operation_has_the_purpose_the_api_documents_for_it",
+        "test_the_console_holds_exactly_the_bridge_signing_keyrings",
+        "test_all_bridge_keyrings_load_and_a_missing_one_only_drops_its_purposes",
+        "test_a_keyring_for_another_site_stops_the_console",
+        "test_an_unsafe_or_wrong_keyring_is_refused_without_quoting_it",
+        "test_a_symlinked_keyring_is_refused",
+        "test_claims_follow_the_gate_policy_of_each_family",
+        "test_the_signer_never_renders_a_secret",
+        "test_the_set_equality_detects_a_gate_that_drops_a_family",
+        "test_generic_console_cannot_sign_native_source_revision"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test_ingress.py": {
+      "retired_assertions": [
+        "test_bytes_reach_the_console_socket_unchanged_and_come_back",
+        "test_a_missing_console_socket_closes_the_connection_quietly",
+        "test_the_listener_and_destination_are_fixed",
+        "test_the_ingress_refuses_to_start_on_a_host",
+        "test_main_refuses_before_listening_outside_the_container"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test_chunks.py": {
+      "retired_assertions": [
+        "test_qdrant_chunks_of_one_version_are_ordered_and_reads_only",
+        "test_qdrant_chunks_by_resource_cover_every_version",
+        "test_exactly_one_selector_is_required",
+        "test_database_view_returns_the_manifest_chunks_in_order",
+        "test_the_console_engine_cannot_write",
+        "test_the_server_side_read_only_statement_per_dialect",
+        "test_manifest_parsing_and_length_summary",
+        "test_the_chunks_endpoint_combines_both_sources_read_only",
+        "test_a_failing_source_is_a_fixed_code_never_its_message"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test___main__.py": {
+      "retired_assertions": [
+        "test_a_non_loopback_or_other_port_bind_never_reaches_uvicorn",
+        "test_the_default_serve_binds_exactly_loopback_18090_without_access_logs",
+        "test_the_compose_mode_listens_on_a_private_unix_socket_only",
+        "test_a_socket_directory_others_can_enter_is_refused",
+        "test_a_foreign_site_keyring_stops_startup_without_printing_it",
+        "test_a_foreign_site_setting_stops_startup",
+        "test_the_ingress_subcommand_refuses_on_a_host"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test_config.py": {
+      "retired_assertions": [
+        "test_only_exactly_loopback_18090_is_accepted",
+        "test_every_other_bind_is_refused",
+        "test_a_site_other_than_the_local_one_is_refused",
+        "test_defaults_target_the_isolated_api_by_its_bridge_name",
+        "test_host_mode_settings_are_accepted",
+        "test_a_non_local_target_is_refused_without_echoing_the_value",
+        "test_settings_never_render_the_database_url",
+        "test_every_offered_identity_is_synthetic_with_unique_keys",
+        "test_a_non_synthetic_user_is_refused",
+        "test_a_malformed_channel_is_refused"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/tools/dev_console/test_app.py": {
+      "retired_assertions": [
+        "test_each_purpose_family_is_signed_so_the_real_server_gate_accepts_it",
+        "test_a_signature_the_server_cannot_verify_comes_back_as_the_servers_own_401",
+        "test_a_custom_synthetic_user_and_an_explicit_channel_are_signed_as_given",
+        "test_a_request_the_identity_cannot_sign_is_refused_before_the_api",
+        "test_a_foreign_site_is_refused_and_nothing_reaches_the_api",
+        "test_browser_credentials_and_routing_headers_are_never_relayed",
+        "test_every_relayed_request_carries_a_fresh_nonce",
+        "test_an_ungated_health_probe_is_relayed_unsigned",
+        "test_a_purpose_whose_keyring_is_absent_is_refused_as_unavailable",
+        "test_an_oversized_body_is_refused_before_signing",
+        "test_an_unreachable_api_is_a_fixed_502",
+        "test_no_key_appears_in_any_log_or_response",
+        "test_the_status_endpoint_reports_purposes_not_keys",
+        "test_the_identities_offered_are_all_synthetic_on_the_local_site",
+        "test_swagger_is_served_with_the_identity_bar_and_points_at_the_console_spec",
+        "test_the_served_openapi_is_the_apis_own_document_annotated_with_purposes",
+        "test_an_unavailable_api_still_serves_the_console_document",
+        "test_annotate_openapi_never_mutates_the_upstream_document",
+        "test_chunks_requires_exactly_one_selector_and_reports_unconfigured_sources",
+        "test_versions_without_a_database_is_a_fixed_503",
+        "test_purpose_label_comes_from_the_gate_for_every_signed_family",
+        "test_a_non_local_chunk_source_is_reported_and_never_contacted",
+        "test_the_lifespan_closes_what_the_console_opened"
+      ],
+      "reason": "A0 replaces native callback/identity/pull/stream, browser OpenAPI and old shared-host activation. LangSmith disabled. Legacy deployment tools cannot activate the new three-host stack.",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/tools/release; test/tools/press_rollout; test/infrastructure/production/test_compose.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/scr/stores/Orchestration/test_native_langgraph_memory.py": {
+      "retired_assertions": [
+        "test_unicode_memory_respects_all_schema_headers_and_only_reports_whole_facts"
+      ],
+      "reason": "RETIRED_ROUTES.md: deferred memory/evaluation callbacks have no A0 runtime entrypoint",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/scr/stores/library/test_evaluation.py": {
+      "retired_assertions": [
+        "test_historical_regression_packet_builds_actual_page_anchor_resolver"
+      ],
+      "reason": "RETIRED_ROUTES.md: deferred memory/evaluation callbacks have no A0 runtime entrypoint",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/scr/stores/library/test_reranker_calibration.py": {
+      "retired_assertions": [
+        "test_runtime_policy_binds_verified_calibration_bytes_and_fails_before_activation"
+      ],
+      "reason": "RETIRED_ROUTES.md: deferred memory/evaluation callbacks have no A0 runtime entrypoint",
+      "replacement": "test/end_to_end/test_a0_retired_entrypoints.py; test/scr/integrations/test_v2_security.py"
+    },
+    "test/end_to_end/test_library_six_cohort_live.py": {
+      "retired_assertions": [
+        "test_six_marker_students_public_private_crud_and_isolation"
+      ],
+      "reason": "RETIRED_ROUTES.md: all v1 data/library/process/admin mutation routes are removed or replaced by pushed native v2 catalog; a legacy live opt-in must not hide this retirement",
+      "replacement": "test/end_to_end/test_library_six_cohort_live.py::test_legacy_six_cohort_routes_are_refused_for_every_owner; test/end_to_end/test_a0_offline_flow.py; test/scr/integrations/test_v2_security.py; test/api_flow/test_retired_routes.py"
+    }
+  }
+}

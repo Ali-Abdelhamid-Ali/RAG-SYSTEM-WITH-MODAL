@@ -1,0 +1,255 @@
+{
+ "provenance": "Synthetic, non-patient sentences typed in logical order; not university material and not medical advice. Each line is one paragraph. 'quartz-*' rendered with macOS CoreText/AppKit (Geeza Pro 22pt, embedded subset), 'fpdf-*' with FPDF2 2.8.5 + uharfbuzz 0.55.0 text shaping (Arial 22pt, embedded subset): two independent shaping/bidi stacks. Every Arabic page was rasterised and visually checked on 2026-10-06 before use. The PDF text layers were never edited.",
+ "ground_truth": "lines[i].text is the exact logical (typed) string of the i-th painted line",
+ "files": {
+  "quartz-numeric-arabic.pdf": {
+   "sha256": "cc9c6abfb8645f9899383eca4da4a67dc1a2d46abbd8eeaee07b9f7823ebac08",
+   "lines": [
+    {
+     "case": "int_arabic_indic_unit",
+     "text": "الجرعة ١٥ ملغ يوميا"
+    },
+    {
+     "case": "int_western_unit",
+     "text": "الجرعة 15 ملغ يوميا"
+    },
+    {
+     "case": "decimal_both_scripts",
+     "text": "خذ ٠٫٥ ملغ أو 0.5 ملغ"
+    },
+    {
+     "case": "ratio_fraction_western",
+     "text": "النسبة 3:1 والكسر 1/2"
+    },
+    {
+     "case": "ratio_fraction_indic",
+     "text": "النسبة ٣:١ والكسر ١/٢"
+    },
+    {
+     "case": "percent_both_scripts",
+     "text": "نسبة الشفاء 25% أو ٢٥٪"
+    },
+    {
+     "case": "range_western_unit",
+     "text": "المعدل الطبيعي 70-110 ملغ/دل"
+    },
+    {
+     "case": "range_indic_unit",
+     "text": "المعدل الطبيعي ٧٠-١١٠ ملغ/دل"
+    },
+    {
+     "case": "date_both_scripts",
+     "text": "التاريخ 2026/10/05 أو ٢٠٢٦/١٠/٠٥"
+    },
+    {
+     "case": "western_at_line_start",
+     "text": "15 ملغ هي الجرعة القصوى"
+    },
+    {
+     "case": "western_at_line_end",
+     "text": "الجرعة القصوى هي 15"
+    },
+    {
+     "case": "indic_at_line_start",
+     "text": "١٥ ملغ هي الجرعة القصوى"
+    },
+    {
+     "case": "indic_at_line_end",
+     "text": "الجرعة القصوى هي ١٥"
+    },
+    {
+     "case": "mixed_arabic_english",
+     "text": "استخدم Paracetamol 500 mg مرتين يوميا"
+    },
+    {
+     "case": "unit_adjacent",
+     "text": "اكتب 5mg وليس 50mg أو ١٥ملغ"
+    },
+    {
+     "case": "negative_decimal_latin",
+     "text": "قيمة T أقل من -2.5"
+    },
+    {
+     "case": "persian_digits",
+     "text": "الجرعة ۱۵ ملغ"
+    },
+    {
+     "case": "dose_per_kg_latin_unit",
+     "text": "يعطى 2.5 mg/kg من Ketamine"
+    },
+    {
+     "case": "negation_and_decimal",
+     "text": "لا تتجاوز ١٢٫٥ ملغ"
+    },
+    {
+     "case": "diacritics",
+     "text": "الجُرْعَةُ ١٥ مِلْغ يَوْمِيًا"
+    },
+    {
+     "case": "brackets",
+     "text": "الجرعة (5 ملغ) يوميا"
+    }
+   ]
+  },
+  "fpdf-numeric-arabic.pdf": {
+   "sha256": "e036335ffc226cd5126388b7e35715a830a011b6f4691512bec7b6f71d8c7bc1",
+   "lines": [
+    {
+     "case": "int_arabic_indic_unit",
+     "text": "الجرعة ١٥ ملغ يوميا"
+    },
+    {
+     "case": "int_western_unit",
+     "text": "الجرعة 15 ملغ يوميا"
+    },
+    {
+     "case": "decimal_both_scripts",
+     "text": "خذ ٠٫٥ ملغ أو 0.5 ملغ"
+    },
+    {
+     "case": "ratio_fraction_western",
+     "text": "النسبة 3:1 والكسر 1/2"
+    },
+    {
+     "case": "ratio_fraction_indic",
+     "text": "النسبة ٣:١ والكسر ١/٢"
+    },
+    {
+     "case": "percent_both_scripts",
+     "text": "نسبة الشفاء 25% أو ٢٥٪"
+    },
+    {
+     "case": "range_western_unit",
+     "text": "المعدل الطبيعي 70-110 ملغ/دل"
+    },
+    {
+     "case": "range_indic_unit",
+     "text": "المعدل الطبيعي ٧٠-١١٠ ملغ/دل"
+    },
+    {
+     "case": "date_both_scripts",
+     "text": "التاريخ 2026/10/05 أو ٢٠٢٦/١٠/٠٥"
+    },
+    {
+     "case": "western_at_line_start",
+     "text": "15 ملغ هي الجرعة القصوى"
+    },
+    {
+     "case": "western_at_line_end",
+     "text": "الجرعة القصوى هي 15"
+    },
+    {
+     "case": "indic_at_line_start",
+     "text": "١٥ ملغ هي الجرعة القصوى"
+    },
+    {
+     "case": "indic_at_line_end",
+     "text": "الجرعة القصوى هي ١٥"
+    },
+    {
+     "case": "mixed_arabic_english",
+     "text": "استخدم Paracetamol 500 mg مرتين يوميا"
+    },
+    {
+     "case": "unit_adjacent",
+     "text": "اكتب 5mg وليس 50mg أو ١٥ملغ"
+    },
+    {
+     "case": "negative_decimal_latin",
+     "text": "قيمة T أقل من -2.5"
+    },
+    {
+     "case": "persian_digits",
+     "text": "الجرعة ۱۵ ملغ"
+    },
+    {
+     "case": "dose_per_kg_latin_unit",
+     "text": "يعطى 2.5 mg/kg من Ketamine"
+    },
+    {
+     "case": "negation_and_decimal",
+     "text": "لا تتجاوز ١٢٫٥ ملغ"
+    },
+    {
+     "case": "diacritics",
+     "text": "الجُرْعَةُ ١٥ مِلْغ يَوْمِيًا"
+    },
+    {
+     "case": "brackets",
+     "text": "الجرعة (5 ملغ) يوميا"
+    }
+   ]
+  },
+  "quartz-numeric-english.pdf": {
+   "sha256": "9cf09c3a9e85949fd0f65550ac16d8581186be19632bd1461133e3863cd59fa9",
+   "lines": [
+    {
+     "case": "english_control_dose",
+     "text": "Dose is 12.5 mg, not 125 mg."
+    },
+    {
+     "case": "english_control_mixed",
+     "text": "Range 70-110 mg/dL, 25%, ratio 3:1, 1/2 tablet, 2026/10/05."
+    }
+   ]
+  },
+  "fpdf-numeric-english.pdf": {
+   "sha256": "438e2e51d46ac806980f80f17510941c13bc26276e6c4f7220b3640366463d97",
+   "lines": [
+    {
+     "case": "english_control_dose",
+     "text": "Dose is 12.5 mg, not 125 mg."
+    },
+    {
+     "case": "english_control_mixed",
+     "text": "Range 70-110 mg/dL, 25%, ratio 3:1, 1/2 tablet, 2026/10/05."
+    }
+   ]
+  },
+  "quartz-numeric-mixed.pdf": {
+   "sha256": "59abb13a4e91741d8b731a1ccb184f62099e970a042250a1ebf7e1a481f966d9",
+   "lines": [
+    {
+     "case": "int_arabic_indic_unit",
+     "text": "الجرعة ١٥ ملغ يوميا"
+    },
+    {
+     "case": "english_control_dose",
+     "text": "Dose is 12.5 mg, not 125 mg."
+    },
+    {
+     "case": "range_indic_unit",
+     "text": "المعدل الطبيعي ٧٠-١١٠ ملغ/دل"
+    },
+    {
+     "case": "english_control_mixed",
+     "text": "Range 70-110 mg/dL, 25%, ratio 3:1, 1/2 tablet, 2026/10/05."
+    }
+   ]
+  },
+  "fpdf-numeric-mixed.pdf": {
+   "sha256": "1adf3ef031b5079c12301af4beb705a056812d2d40b20ad779f2d4f4eca43e85",
+   "lines": [
+    {
+     "case": "int_arabic_indic_unit",
+     "text": "الجرعة ١٥ ملغ يوميا"
+    },
+    {
+     "case": "english_control_dose",
+     "text": "Dose is 12.5 mg, not 125 mg."
+    },
+    {
+     "case": "range_indic_unit",
+     "text": "المعدل الطبيعي ٧٠-١١٠ ملغ/دل"
+    },
+    {
+     "case": "english_control_mixed",
+     "text": "Range 70-110 mg/dL, 25%, ratio 3:1, 1/2 tablet, 2026/10/05."
+    }
+   ]
+  }
+ },
+ "known_producer_residuals": {
+  "quartz-numeric-arabic.pdf:brackets": "CoreText maps the mirrored glyph of '(' / ')' in right-to-left text to the mirrored code point in ToUnicode, so brackets extract swapped: 'الجرعة )5 ملغ( يوميا'. FPDF/HarfBuzz maps the logical code point. No producer-independent un-mirroring rule exists, so this is reported, not corrected. The number is unaffected."
+ }
+}

@@ -1,0 +1,28 @@
+name: raven-isolated-offline-proxy
+services:
+  ui-proxy:
+    image: ${RAVEN_ISOLATED_ACCEPTANCE_IMAGE:?set the reviewed API image tag}
+    entrypoint: ["python", "/proxy/gpu_free_ui_proxy.py"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 32
+    mem_limit: 96m
+    volumes:
+      - ./gpu_free_ui_proxy.py:/proxy/gpu_free_ui_proxy.py:ro
+    ports:
+      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:18081:18081"
+      - "127.0.0.1:19000:19000"
+      - "127.0.0.1:9000:9000"
+    networks:
+      offline:
+        aliases: [raven.localhost]
+      ui: {}
+    restart: "no"
+networks:
+  offline:
+    external: true
+    name: raven-isolated-offline
+  ui:
+    name: raven-isolated-offline-ui

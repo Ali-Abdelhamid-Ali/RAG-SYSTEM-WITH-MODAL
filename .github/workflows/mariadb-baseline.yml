@@ -1,0 +1,139 @@
+name: MariaDB test baseline
+
+# Required check: `mariadb` (docs/process/branch-protection.md).
+#
+# The database this project ships against is MariaDB. SQLite enforces no
+# foreign keys by default, ignores declared VARCHAR lengths, applies none of
+# the Alembic migrations and has none of the row triggers the migrations
+# create -- so a suite run only on SQLite accepts rows production rejects.
+# This job runs the WHOLE suite (test/api_flow included) against the same
+# digest-pinned MariaDB image `infrastructure/raven_isolated/compose.yml` runs
+# locally, and produces a coverage report as an artifact.
+#
+# NOTHING HERE TOUCHES THE UNIVERSITY. The service container below is a
+# throwaway MariaDB on the runner's loopback interface, created and destroyed
+# with the job. `test/conftest.py` independently refuses any host that is not
+# loopback, any schema outside the `rag_nonrag_test_` prefix, a config file
+# that is not mode 0600, a target without the `synthetic-only` sentinel, and
+# any URL equal to `DATABASE_URL`. No compose stack, API, worker, dispatcher
+# or gateway is started, and no paid provider can be reached (no ledger is
+# configured, so every paid dispatch site refuses: CLAUDE.md §2.2).
+#
+# COVERAGE IS REPORT ONLY. There is no --cov-fail-under: the floor is a
+# decision recorded as a proposal in docs/process/branch-protection.md.
+
+on:
+  pull_request:
+    branches: [main, dev]
+  push:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  mariadb:
+    name: mariadb
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PY: python
+      # The throwaway root password for the service container below. It is a
+      # disposable local credential for a database that exists only inside
+      # this job; it is not a secret and guards nothing.
+      MARIADB_ROOT_PASSWORD: non-rag-ci-disposable
+      NON_RAG_MARIADB_CONFIRM: synthetic-only
+      # With this set, an unconfigured run FAILS instead of skipping, so this
+      # job can never go green while the MariaDB set quietly did not run.
+      NON_RAG_MARIADB_REQUIRED: "1"
+      # The same rule for the tests that run the LMS button's injected script
+      # under node (test_lms_entry.py): ubuntu-latest ships node, so a missing
+      # node FAILS here instead of skipping them unnoticed.
+      RAVEN_REQUIRE_NODE_TESTS: "1"
+    services:
+      mariadb:
+        # The same linux/amd64-and-arm64 digest-pinned 11.8 baseline as
+        # infrastructure/raven_isolated/compose.yml. Testing against another
+        # server version would reintroduce the fidelity gap this job closes.
+        image: mariadb@sha256:d61191467af1bb3e1bf29077c3af7bb41574da6aba245e79540a970ea2cfa767
+        env:
+          MARIADB_ROOT_PASSWORD: non-rag-ci-disposable
+        ports:
+          - 127.0.0.1:13306:3306
+        options: >-
+          --health-cmd="mariadb-admin ping -h localhost -pnon-rag-ci-disposable --silent"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          # The API image runtime and the floor in scr/pyproject.toml.
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install --requirement requirements-test.txt
+
+      - name: Create the disposable schema, sentinel and mode-0600 credential
+        # Same tool, same code path as a developer's local run, so what CI
+        # tests against cannot drift from what a developer tests against.
+        run: >-
+          python tools/dev/provision_non_rag_mariadb.py up
+          --no-container --port 13306 --password-env MARIADB_ROOT_PASSWORD
+
+      - name: Prove a skipped MariaDB test cannot be read as a passing one
+        run: python -m pytest test/tools/test_non_rag_mariadb_harness.py test/test_conftest.py -q
+
+      - name: Run the whole suite on MariaDB, with coverage (report only)
+        env:
+          NON_RAG_MARIADB_CONFIG: ${{ github.workspace }}/test/.non_rag_mariadb.json
+          COV_DIR: .cache/coverage
+        # Nothing is deselected. The census banner counts SELECTED MariaDB
+        # tests; the executed figure is (passed here) - (passed in `acceptance`).
+        run: make test-mariadb
+
+      - name: Coverage total in the job summary
+        if: always()
+        env:
+          COV_DIR: .cache/coverage
+        run: |
+          if [ -f "$COV_DIR/.coverage" ]; then
+            total="$(make --no-print-directory coverage-total)"
+            echo "coverage_total_line_plus_branch=${total}%" | tee "$COV_DIR/total.txt"
+            {
+              echo "### Coverage (report only, not a gate)"
+              echo ""
+              echo "Combined line+branch over scr/, infrastructure/, tools/: **${total}%**."
+              echo "Proposed gate: docs/process/branch-protection.md, \"Coverage gate\"."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "no coverage data (the suite did not reach collection)" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-mariadb-${{ github.sha }}
+          path: |
+            .cache/coverage/coverage.xml
+            .cache/coverage/coverage.json
+            .cache/coverage/total.txt
+            .cache/coverage/html
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Drop the disposable schema and its credential
+        if: always()
+        run: python tools/dev/provision_non_rag_mariadb.py down

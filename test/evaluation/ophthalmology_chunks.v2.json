@@ -1,0 +1,82 @@
+{
+  "chunk_map_version": "ophthalmology-page-anchor-v2",
+  "chunking_note": "Each chunk is a source-PDF page paired with a visible section anchor. Raw and production-canonical page hashes preserve provenance without duplicating source text.",
+  "chunks": [
+    {
+      "id": "nei_glaucoma_2019:p1_definition_and_cause",
+      "source_id": "nei_glaucoma_2019",
+      "page": 1,
+      "section_anchor": "What is glaucoma? / What causes glaucoma?",
+      "page_text_characters": 603,
+      "raw_page_text_sha256": "e0ebb518053802212cff53a65b4101744bf65afce6f36f6379639747f696ca21",
+      "canonical_page_text_sha256": "e0ebb518053802212cff53a65b4101744bf65afce6f36f6379639747f696ca21"
+    },
+    {
+      "id": "nei_glaucoma_2019:p2_symptoms_and_risk",
+      "source_id": "nei_glaucoma_2019",
+      "page": 2,
+      "section_anchor": "What are the symptoms of glaucoma? / Who is at higher risk?",
+      "page_text_characters": 747,
+      "raw_page_text_sha256": "c10494156dea9ae9ebf41e3bb1cffea7f955b471a36968ef531d65a00d8b7f5e",
+      "canonical_page_text_sha256": "c10494156dea9ae9ebf41e3bb1cffea7f955b471a36968ef531d65a00d8b7f5e"
+    },
+    {
+      "id": "nei_glaucoma_2019:p3_detection_and_pressure",
+      "source_id": "nei_glaucoma_2019",
+      "page": 3,
+      "section_anchor": "How is glaucoma detected? / Does increased eye pressure mean that I have glaucoma?",
+      "page_text_characters": 1173,
+      "raw_page_text_sha256": "3510d31ae848dff899cad96c1258cd0b288dfbf2e2627de8cd0bc267f415ab89",
+      "canonical_page_text_sha256": "3510d31ae848dff899cad96c1258cd0b288dfbf2e2627de8cd0bc267f415ab89"
+    },
+    {
+      "id": "nei_glaucoma_2019:p4_treatment_and_protection",
+      "source_id": "nei_glaucoma_2019",
+      "page": 4,
+      "section_anchor": "How is glaucoma treated? / How can I protect my vision?",
+      "page_text_characters": 1119,
+      "raw_page_text_sha256": "11ec04a682738b1a0c2bf5b5a1c4fcbe008c3af29da6a2832dbd062d5a98d689",
+      "canonical_page_text_sha256": "11ec04a682738b1a0c2bf5b5a1c4fcbe008c3af29da6a2832dbd062d5a98d689"
+    },
+    {
+      "id": "nei_myopia_2025:p1_definition_and_development",
+      "source_id": "nei_myopia_2025",
+      "page": 1,
+      "section_anchor": "What is nearsightedness? / What is refraction? / How does nearsightedness develop?",
+      "page_text_characters": 1738,
+      "raw_page_text_sha256": "1ef76d7abeb6ce08e4570b0b7344019a8cd0eefc416f85aac47ad6dbc3635345",
+      "canonical_page_text_sha256": "dae1cbc0df7c5a86a0738a13aae9ea239a8a6e916c75d5f3d36e9aba73e9db1d"
+    },
+    {
+      "id": "nei_myopia_2025:p2_symptoms_diagnosis_and_correction",
+      "source_id": "nei_myopia_2025",
+      "page": 2,
+      "section_anchor": "Signs and symptoms / diagnosis / correction",
+      "page_text_characters": 2050,
+      "raw_page_text_sha256": "22f151a5fe4774f006c81e0b3608e14c2c514bb626ab2cd3e5401b6891b2cfc3",
+      "canonical_page_text_sha256": "22f151a5fe4774f006c81e0b3608e14c2c514bb626ab2cd3e5401b6891b2cfc3"
+    },
+    {
+      "id": "nei_hyperopia_2025:p1_definition_and_development",
+      "source_id": "nei_hyperopia_2025",
+      "page": 1,
+      "section_anchor": "What is farsightedness? / What is refraction? / How does farsightedness develop?",
+      "page_text_characters": 2024,
+      "raw_page_text_sha256": "a7a3098b406b18be176119d83ced41810cf64856f9a227f028499b8e0d6e3ded",
+      "canonical_page_text_sha256": "1ad8ae7f7f8b3014b556db77ccb0426029db603141bec54422ff1833adb99d7e"
+    },
+    {
+      "id": "nei_hyperopia_2025:p2_symptoms_diagnosis_and_correction",
+      "source_id": "nei_hyperopia_2025",
+      "page": 2,
+      "section_anchor": "Signs and symptoms / diagnosis / correction",
+      "page_text_characters": 1908,
+      "raw_page_text_sha256": "210c9912f9707580cb7aed65448301834617513be2b15e94beabf917c863541d",
+      "canonical_page_text_sha256": "9cd839b7d9e25240c5dd03eff153ee9097c07e734694ed0fe1153e6e15bb8375"
+    }
+  ],
+  "text_canonicalization": {
+    "name": "library-pdf-page-text-v1",
+    "definition": "pypdf page.extract_text() or empty string; remove U+0000; strip leading and trailing Unicode whitespace before extraction persistence and page hashing."
+  }
+}

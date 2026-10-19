@@ -1,0 +1,25 @@
+{
+  "kind": "preserved_local_source_review_not_live_hash_attestation",
+  "files": {
+    "press-platform-press/source/press/api/app.py": "e21b15997c97633b88aa9fdac1503e3d8fabf8f7cd5623aa31cbcd3c8e514bf8",
+    "press-platform-press/source/press/api/bench.py": "0000a6155b65639edfa870b86aab14e892292256adb8cc3928e25f6402b95490",
+    "press-platform-press/source/press/api/site.py": "0fc8a547ab7c1cfe1e005eea3408e2430425ea22cac691dd678564d276bf18eb",
+    "press-platform-press/source/press/hooks.py": "b46ebd0d7d27fa8d34a5835c3bad65aa7f0b7894198784ffb727c663c341ab00",
+    "press-platform-press/source/press/press/doctype/app_source/app_source.py": "f0706493b7e934d305524c8b5582aea1e269be06b1e4eb15fac0347555382988",
+    "press-platform-press/source/press/press/doctype/app_release/app_release.py": "e1fe700ef6964960435869aabbd0348708f53652acb6f0837c02b6477ceb4ff5",
+    "press-platform-press/source/press/press/doctype/release_group/release_group.py": "9ad0af2d3fd15a5e7862f301706e2a36bb3069e74c59a6eb6822ed7182f10fe0",
+    "press-platform-press/source/press/press/doctype/bench/bench.py": "d78701b26787f38fb276dc2a949d7b714ed6506d88536a9580614be3de423d14",
+    "press-agent-code/source/agent/templates/bench/supervisor.conf": "74344c0355478d71ae5f8787fc0ffffd7bcb815ec262468d419fdf8765cfa088",
+    "press-agent-code/source/agent/build_configs/config/supervisor.conf": "5c481124c0b21a6d6951f2290a3812c85e83515ebfa0a98ce781f6126c1b01b6",
+    "press-agent-code/source/agent/bench.py": "c43df1527e3b7f3b467fad6195b99bf85fc103bd0a11740221cae4bc6e58db37",
+    "press-platform-press/source/press/press/doctype/app/app.py": "566db7e13ea2d93cd04a4d5e8bd72ce5dd035598d07becd4b276138005dd7f62"
+  },
+  "findings": {
+    "agent_template": "numprocs=config.get(no_of_wokers, background_workers), line179; stopwaitsecs uses timeout",
+    "build_template": "numprocs=1, line180; stopwaitsecs uses timeout, line177",
+    "source_hooks": "after_insert/on_update create_release; enabled=0 prevents scheduled discovery, native create still runs",
+    "release_hooks": "after_insert enqueues auto_deploy; no new-source membership at release creation; existing bridge row then updated with auto-deploy=0; live deploy_marker empty; no active webhooks; marketplace app absent",
+    "group_hook": "PUT apps preserves row and updates source; on_update does not build",
+    "access_gap": "Server Script API 403, requires Script Manager; SSH DNS unavailable and private IP timed out. No role grants performed. Close live administrative inventory before phase2."
+  }
+}

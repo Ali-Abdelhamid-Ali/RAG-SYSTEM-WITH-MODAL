@@ -1,0 +1,68 @@
+# PREPARED, NOT LOADED BY ANY PROMETHEUS.  Recording rules for the GPU pool's
+# leading indicators, written against the metric names the query service
+# actually exports: SGLang 0.5.19 series relayed by its wrapper /metrics
+# (scr/gpu_modal/query_path_inference/serving_metrics.py:34-77), wrapper series
+# under rag_query_ (:196-267), and gateway series (scr/gpu_modal/gateway/
+# telemetry.py:45-88, app.py:79-83).  vLLM names such as
+# `num_requests_waiting` do not exist on this stack and must not appear here;
+# test/infrastructure/k8s/test_manifests.py checks every name against those
+# vocabularies.
+#
+# INERT TODAY, for two independent reasons:
+#   1. Nothing scrapes the GPU /metrics: infrastructure/monitoring/prometheus.yml
+#      has no job for it.  Adding one is a COST decision -- a scrape is an HTTP
+#      request to the Modal endpoint, so a 15 s scraper keeps a scale-to-zero
+#      container warm by the same mechanism as the gateway's /readyz probe
+#      (scr/gpu_modal/gateway/app.py:977-982; docs/adr/0002 §12 R2).
+#   2. There is nothing to scale: max_containers=1, buffer_containers=0 is
+#      enforced unconditionally (scr/gpu_modal/query_path_inference/
+#      deployment.py:92-93).  See scaling-policy.yaml.
+#
+# Only recording rules: every threshold is a <DECISION REQUIRED>, and a rule
+# file with a string where a number belongs would not load.  Thresholds live in
+# scaling-policy.yaml.  The quantiles are the ones the brief's SLOs are written
+# in (TTFT p95, inter-token latency p99), not chosen here.
+groups:
+  - name: rag-gpu-pool-leading-indicators
+    rules:
+      # ---- queue: requests waiting for a running slot inside SGLang --------
+      - record: rag:gpu_pool_queue_requests:max
+        expr: max(sglang:num_queue_reqs)
+      - record: rag:gpu_pool_running_requests:sum
+        expr: sum(sglang:num_running_reqs)
+      # ---- KV cache: SGLang's own usage ratio, and the token counts --------
+      - record: rag:gpu_pool_kv_token_usage:max
+        expr: max(sglang:token_usage)
+      - record: rag:gpu_pool_kv_used_ratio:max
+        expr: max(max by (instance) (sglang:kv_used_tokens) / max by (instance) (sglang:max_total_num_tokens))
+      # Full-context requests the measured KV pool holds per replica: the
+      # measured replacement for ADR 0001's "<= 6" upper bound.
+      - record: rag:gpu_pool_full_context_capacity:min
+        expr: min(rag_query_kv_pool_requests_at_context_length)
+      # ---- latency, model side ---------------------------------------------
+      - record: rag:gpu_pool_ttft_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(sglang:time_to_first_token_seconds_bucket[5m])))
+      - record: rag:gpu_pool_itl_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(sglang:inter_token_latency_seconds_bucket[5m])))
+      - record: rag:gpu_pool_queue_time_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(sglang:queue_time_seconds_bucket[5m])))
+      # ---- memory pressure: retractions mean the KV pool ran out -----------
+      - record: rag:gpu_pool_retractions:rate5m
+        expr: sum(rate(sglang:num_retracted_requests_total[5m]))
+      # ---- the small models' share of the card (Phase 2 trigger P2-5) -------
+      - record: rag:gpu_pool_wrapper_memory_bytes:max
+        expr: max(rag_query_gpu_process_memory_bytes{owner="wrapper_process"})
+      - record: rag:gpu_pool_device_memory_total_bytes:min
+        expr: min(rag_query_gpu_device_memory_bytes{kind="total"})
+      # ---- latency and refusals as the student sees them (gateway side) -----
+      - record: rag:gateway_ttft_seconds:p95_5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(gateway_time_to_first_token_seconds_bucket{priority="interactive"}[5m])))
+      - record: rag:gateway_itl_seconds:p99_5m
+        expr: histogram_quantile(0.99, sum by (le) (rate(gateway_inter_token_seconds_bucket[5m])))
+      - record: rag:gateway_interactive_refusal_ratio:5m
+        expr: |
+          sum(rate(gateway_admission_refusals_total{priority="interactive",reason=~"pool_capacity|route_capacity|queue_full|queue_timeout"}[5m]))
+          /
+          clamp_min(sum(rate(gateway_requests_total[5m])), 1e-9)
+      - record: rag:gateway_pool_queue_depth:max
+        expr: max by (pool) (gateway_pool_queue_depth)

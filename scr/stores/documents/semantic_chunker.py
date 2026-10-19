@@ -1,0 +1,375 @@
+"""LangChain Experimental semantic chunking with exact retained-text provenance.
+
+``langchain_experimental.text_splitter.SemanticChunker`` chooses semantic groups.
+It normalizes sentence whitespace and does not expose source offsets or token caps,
+so this adapter aligns each returned group monotonically to the one immutable source
+text, then applies a separately-declared exact tokenizer hard cap.  It never treats
+LangChain's synthetic start indexes as source offsets.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+from hashlib import sha256
+from importlib.metadata import version as package_version
+import json
+import math
+import re
+from time import monotonic
+from typing import Callable, Sequence
+
+from langchain_core.documents import Document
+
+from scr.stores.embeddings.batching import hybrid_gateway_ceilings
+
+
+_SENTENCE_SPLIT_REGEX = r"(?<=[.?!])\s+"
+_VALID_BREAKPOINT_TYPES = frozenset({"percentile", "standard_deviation", "interquartile", "gradient"})
+
+# This splitter embeds its sentence windows through the signed hybrid gateway,
+# so its batch width and per-text token bound are that transport's declared
+# ceilings -- not numbers of this module's own.  They were hardcoded here as 8
+# and 8192 while the hybrid route's declared ceiling is 16 inputs per request, so
+# the semantic ingestion profile issued twice the gateway calls, and twice the
+# ledger units, that one request would have covered.  The single declared
+# ceiling lives in ``scr.stores.embeddings.batching``; a repository test parses
+# this file and fails if a batch number reappears in it.
+_EMBEDDING_CEILINGS = hybrid_gateway_ceilings()
+MAX_SEMANTIC_EMBEDDING_BATCH_TEXTS = _EMBEDDING_CEILINGS.max_texts
+MAX_SEMANTIC_EMBEDDING_TOKENS_PER_TEXT = _EMBEDDING_CEILINGS.max_tokens_per_text
+
+
+@dataclass(frozen=True)
+class SemanticChunkPolicy:
+    """Pinned policy for the LangChain semantic proposal plus final token cap."""
+
+    min_tokens: int = 64
+    min_tokens_mode: str = "advisory"
+    max_tokens: int = 256
+    breakpoint_threshold_type: str = "percentile"
+    breakpoint_threshold_amount: float = 95.0
+    buffer_size: int = 1
+    batch_size: int = MAX_SEMANTIC_EMBEDDING_BATCH_TEXTS
+    max_units: int = 10_000
+    embedding_max_tokens: int = MAX_SEMANTIC_EMBEDDING_TOKENS_PER_TEXT
+    max_characters: int = 4_000_000
+    timeout_seconds: float = 600.0
+
+    def __post_init__(self) -> None:
+        if self.min_tokens_mode != "advisory":
+            raise ValueError("semantic minimum mode must be advisory")
+        if not 0 < self.min_tokens <= self.max_tokens <= 8190:
+            raise ValueError("invalid semantic token bounds")
+        if self.breakpoint_threshold_type not in _VALID_BREAKPOINT_TYPES:
+            raise ValueError("invalid semantic breakpoint type")
+        if not math.isfinite(self.breakpoint_threshold_amount):
+            raise ValueError("invalid semantic breakpoint amount")
+        if self.breakpoint_threshold_type in {"percentile", "gradient"} and not 0 <= self.breakpoint_threshold_amount <= 100:
+            raise ValueError("invalid semantic breakpoint amount")
+        if self.breakpoint_threshold_type in {"standard_deviation", "interquartile"} and self.breakpoint_threshold_amount < 0:
+            raise ValueError("invalid semantic breakpoint amount")
+        if not 0 <= self.buffer_size <= 8 or not 1 <= self.batch_size <= MAX_SEMANTIC_EMBEDDING_BATCH_TEXTS:
+            raise ValueError("invalid semantic buffer or batch")
+        if not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0:
+            raise ValueError("invalid semantic timeout")
+        if (
+            self.max_units < 1
+            or not 1 <= self.embedding_max_tokens <= MAX_SEMANTIC_EMBEDDING_TOKENS_PER_TEXT
+            or self.max_characters < 1
+        ):
+            raise ValueError("invalid semantic resource limit")
+
+
+class SemanticDocumentChunker:
+    """Use the actual LangChain Experimental splitter without losing source truth."""
+
+    def __init__(
+        self,
+        *,
+        embed: Callable[[list[str]], Sequence[Sequence[float]]],
+        token_count: Callable[[str], int],
+        embedding_revision: str,
+        tokenizer_revision: str,
+        policy: SemanticChunkPolicy | None = None,
+    ) -> None:
+        if not embedding_revision or not tokenizer_revision:
+            raise ValueError("pinned embedding and tokenizer revisions are required")
+        self.embed = embed
+        self.token_count = token_count
+        self.policy = policy or SemanticChunkPolicy()
+        self.embedding_revision = embedding_revision
+        self.tokenizer_revision = tokenizer_revision
+        try:
+            self.langchain_experimental_version = package_version("langchain-experimental")
+        except Exception:
+            # Construction is intentionally offline. split() fails closed if
+            # the pinned runtime dependency is unavailable.
+            self.langchain_experimental_version = "unavailable"
+        self.provenance = {
+            "algorithm": "langchain-experimental-semantic-v1",
+            "policy": asdict(self.policy),
+            "post_semantic_hard_cap": "exact-token-v1",
+            "langchain_experimental_version": self.langchain_experimental_version,
+            "embedding_revision": embedding_revision,
+            "tokenizer_revision": tokenizer_revision,
+        }
+        self.fingerprint = sha256(json.dumps(self.provenance, sort_keys=True).encode()).hexdigest()
+
+    def split(self, documents: list[Document]) -> list[Document]:
+        deadline = monotonic() + self.policy.timeout_seconds
+        if not documents:
+            return []
+        self._validate_scope(documents)
+        if self.langchain_experimental_version != "0.4.2":
+            raise ValueError("pinned langchain-experimental version is unavailable")
+        if sum(len(document.page_content) for document in documents) > self.policy.max_characters:
+            raise ValueError("semantic character budget exceeded")
+        text, page_boundaries = _join_documents(documents)
+        if not text.strip():
+            return []
+        if len(re.split(_SENTENCE_SPLIT_REGEX, text)) > self.policy.max_units:
+            raise ValueError("semantic unit budget exceeded")
+        native = _native_semantic_chunker_class()(  # actual upstream class
+            embeddings=_BoundedEmbeddings(
+                self.embed, self.token_count, self.policy.batch_size, self.policy.embedding_max_tokens, deadline
+            ),
+            buffer_size=self.policy.buffer_size,
+            add_start_index=False,
+            breakpoint_threshold_type=self.policy.breakpoint_threshold_type,
+            breakpoint_threshold_amount=self.policy.breakpoint_threshold_amount,
+            sentence_split_regex=_SENTENCE_SPLIT_REGEX,
+            # Character minima are not equivalent to token minima. Avoid
+            # pretending this establishes the policy's advisory min_tokens.
+            min_chunk_size=None,
+        )
+        proposed = native.split_text(text)
+        if _normalize_whitespace(" ".join(proposed)) != _normalize_whitespace(text):
+            raise ValueError("langchain semantic chunks cannot preserve retained text")
+        intervals = _align_native_chunks(text, proposed)
+        capped = _apply_exact_token_cap(text, intervals, self.token_count, self.policy.max_tokens, deadline)
+        result: list[Document] = []
+        for index, (start, end, token_capped, forced_sentence_split) in enumerate(capped):
+            self._check_deadline(deadline)
+            content = text[start:end]
+            if not content:
+                raise ValueError("semantic alignment produced an empty chunk")
+            spans = _source_spans(start, end, page_boundaries)
+            pages = list(dict.fromkeys(span["page"] for span in spans if span["page"] is not None))
+            result.append(Document(page_content=content, metadata={
+                **documents[0].metadata,
+                "page": pages[0] if len(pages) == 1 else None,
+                "pages": pages,
+                "source_spans": spans,
+                "start": start,
+                "end": end,
+                "chunk_index": index,
+                "token_count": self._token_count(content),
+                "boundary_reason": "token_cap" if token_capped else "langchain_semantic",
+                "forced_sentence_split": forced_sentence_split,
+                "chunking": self.provenance,
+                "chunking_fingerprint": self.fingerprint,
+                "text_digest": sha256(content.encode()).hexdigest(),
+            }))
+        if "".join(chunk.page_content for chunk in result) != text:
+            raise ValueError("semantic alignment lost retained text")
+        return result
+
+    def _validate_scope(self, documents: Sequence[Document]) -> None:
+        for key in ("source", "resource_id", "version_id", "owner_user_id", "course_ref", "chapter_ref"):
+            values = {json.dumps(document.metadata.get(key), sort_keys=True) for document in documents}
+            if len(values) > 1:
+                raise ValueError("semantic split requires one source and authorization scope")
+
+    def _token_count(self, text: str) -> int:
+        value = self.token_count(text)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("semantic tokenizer returned an invalid count")
+        return value
+
+    @staticmethod
+    def _check_deadline(deadline: float) -> None:
+        if monotonic() >= deadline:
+            raise TimeoutError("semantic chunking deadline exceeded")
+
+
+class _BoundedEmbeddings:
+    """LangChain ``Embeddings`` facade that preserves signed-provider bounds."""
+
+    def __init__(
+        self, embed: Callable[[list[str]], Sequence[Sequence[float]]], token_count: Callable[[str], int],
+        batch_size: int, embedding_max_tokens: int, deadline: float,
+    ) -> None:
+        self._embed, self._token_count = embed, token_count
+        self._batch_size, self._embedding_max_tokens, self._deadline = batch_size, embedding_max_tokens, deadline
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        if not all(isinstance(text, str) and text for text in texts):
+            raise ValueError("semantic embedding input is invalid")
+        for text in texts:
+            tokens = self._token_count(text)
+            if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+                raise ValueError("semantic tokenizer returned an invalid count")
+            if tokens > self._embedding_max_tokens:
+                raise ValueError("semantic embedding window exceeds token budget")
+        result: list[list[float]] = []
+        dimension: int | None = None
+        for offset in range(0, len(texts), self._batch_size):
+            if monotonic() >= self._deadline:
+                raise TimeoutError("semantic chunking deadline exceeded")
+            batch = texts[offset:offset + self._batch_size]
+            guarded = getattr(self._embed, "embed_with_dispatch_guard", None)
+            if callable(guarded):
+                values = list(guarded(batch, before_dispatch=lambda: SemanticDocumentChunker._check_deadline(self._deadline)))
+            else:
+                values = list(self._embed(batch))
+            if len(values) != len(batch):
+                raise ValueError("semantic embedding count mismatch")
+            for raw in values:
+                try:
+                    vector = [float(value) for value in raw]
+                except (TypeError, ValueError, OverflowError) as error:
+                    raise ValueError("invalid semantic embedding") from error
+                if not vector or not all(math.isfinite(value) for value in vector) or max(abs(value) for value in vector) == 0:
+                    raise ValueError("invalid semantic embedding")
+                dimension = len(vector) if dimension is None else dimension
+                if len(vector) != dimension:
+                    raise ValueError("invalid semantic embedding")
+                result.append(vector)
+        return result
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
+
+
+def _native_semantic_chunker_class():
+    try:
+        from langchain_experimental.text_splitter import SemanticChunker
+    except ImportError as error:
+        raise ValueError("langchain-experimental semantic chunker is unavailable") from error
+    return SemanticChunker
+
+
+def _join_documents(documents: Sequence[Document]) -> tuple[str, list[tuple[int, int, int | None]]]:
+    values: list[str] = []
+    boundaries: list[tuple[int, int, int | None]] = []
+    offset = 0
+    for document in documents:
+        value = document.page_content
+        if not isinstance(value, str):
+            raise ValueError("semantic document text is invalid")
+        page = document.metadata.get("page")
+        if page is not None and (type(page) is not int or page < 0):
+            raise ValueError("invalid source page")
+        values.append(value)
+        boundaries.append((offset, offset + len(value), page))
+        offset += len(value) + 2
+    return "\n\n".join(values), boundaries
+
+
+def _normalize_whitespace(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _align_native_chunks(text: str, chunks: Sequence[object]) -> list[tuple[int, int]]:
+    """Align normalized upstream chunks monotonically, preserving every raw char."""
+    source_tokens = list(re.finditer(r"\S+", text))
+    cursor = 0
+    raw_start = 0
+    intervals: list[tuple[int, int]] = []
+    for chunk in chunks:
+        if not isinstance(chunk, str) or not chunk:
+            raise ValueError("langchain semantic chunk is invalid")
+        native_tokens = re.findall(r"\S+", chunk)
+        if not native_tokens or cursor + len(native_tokens) > len(source_tokens):
+            raise ValueError("langchain semantic chunk cannot align to retained text")
+        expected = [match.group(0) for match in source_tokens[cursor:cursor + len(native_tokens)]]
+        if native_tokens != expected:
+            raise ValueError("langchain semantic chunk cannot align to retained text")
+        cursor += len(native_tokens)
+        raw_end = source_tokens[cursor - 1].end()
+        if raw_end <= raw_start:
+            raise ValueError("langchain semantic chunk alignment is invalid")
+        intervals.append((raw_start, raw_end))
+        raw_start = raw_end
+    if cursor != len(source_tokens):
+        raise ValueError("langchain semantic chunks omit retained text")
+    if intervals:
+        intervals[-1] = (intervals[-1][0], len(text))
+    return intervals
+
+
+def _apply_exact_token_cap(
+    text: str,
+    intervals: Sequence[tuple[int, int]],
+    token_count: Callable[[str], int],
+    maximum: int,
+    deadline: float,
+) -> list[tuple[int, int, bool, bool]]:
+    """Cap LangChain groups without discarding text or needlessly cutting sentences."""
+    result: list[tuple[int, int, bool, bool]] = []
+    for start, end in intervals:
+        current = start
+        while current < end:
+            if monotonic() >= deadline:
+                raise TimeoutError("semantic chunking deadline exceeded")
+            value = _checked_token_count(token_count, text[current:end])
+            if value <= maximum:
+                result.append((current, end, current != start, False))
+                break
+            lo, hi, best = current + 1, end, current
+            while lo <= hi:
+                midpoint = (lo + hi) // 2
+                count = _checked_token_count(token_count, text[current:midpoint])
+                if count <= maximum:
+                    best, lo = midpoint, midpoint + 1
+                else:
+                    hi = midpoint - 1
+            if best == current:
+                raise ValueError("one character exceeds token budget")
+            # SemanticChunker made the group. The cap only selects the last
+            # complete sentence it can retain; word/character fallback is an
+            # explicitly marked within-sentence split.
+            sentence_end = _last_sentence_boundary(text, current, best)
+            if sentence_end is not None and _checked_token_count(token_count, text[current:sentence_end]) <= maximum:
+                result.append((current, sentence_end, True, False))
+                current = sentence_end
+                continue
+            whitespace = text.rfind(" ", current + 1, best)
+            if whitespace > current:
+                best = whitespace + 1
+            while best > current and _checked_token_count(token_count, text[current:best]) > maximum:
+                best -= 1
+            if best == current:
+                raise ValueError("no prefix fits token budget")
+            result.append((current, best, True, True))
+            current = best
+    return result
+
+
+def _checked_token_count(token_count: Callable[[str], int], text: str) -> int:
+    value = token_count(text)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("semantic tokenizer returned an invalid count")
+    return value
+
+
+def _last_sentence_boundary(text: str, start: int, end: int) -> int | None:
+    """Return a natural sentence end in the original text, never decimal punctuation."""
+    candidate = None
+    for match in re.finditer(r"[.?!؟](?:[\"'”)]*)", text[start:end]):
+        boundary = start + match.end()
+        # Do not treat `3.5` (or any punctuation followed by a non-space)
+        # as a sentence end. Check the full source, not a truncated prefix.
+        if boundary < len(text) and not text[boundary].isspace():
+            continue
+        while boundary < end and text[boundary].isspace():
+            boundary += 1
+        candidate = boundary
+    return candidate
+
+
+def _source_spans(start: int, end: int, pages: Sequence[tuple[int, int, int | None]]) -> list[dict[str, int | None]]:
+    return [
+        {"page": page, "start": max(start, page_start), "end": min(end, page_end)}
+        for page_start, page_end, page in pages
+        if max(start, page_start) < min(end, page_end)
+    ]

@@ -1,0 +1,16 @@
+name: press-rc2-local-tests
+services:
+  tests:
+    image: python:3.11-slim
+    network_mode: none
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    working_dir: /workspace
+    volumes:
+      - ../../..:/workspace:ro
+    environment:
+      PYTHONDONTWRITEBYTECODE: '1'
+    command: [python, -m, unittest, discover, -s, test/tools/production, -p, 'test_press_rc2*.py', -v]

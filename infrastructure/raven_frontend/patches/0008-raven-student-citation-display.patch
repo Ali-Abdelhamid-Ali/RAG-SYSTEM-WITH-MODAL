@@ -1,0 +1,198 @@
+diff --git a/apps/web/src/components/features/message/ChatStream.tsx b/apps/web/src/components/features/message/ChatStream.tsx
+index 3e97bb9..e730762 100644
+--- a/apps/web/src/components/features/message/ChatStream.tsx
++++ b/apps/web/src/components/features/message/ChatStream.tsx
+@@ -29,7 +29,6 @@ import { useIsMobile } from "@hooks/use-mobile"
+ import { RavenAssistantStreamBubbles } from "@components/features/rag-chat/RavenAssistantStreamBubbles"
+ import { RavenAnswerCompletionNotice } from "@components/features/rag-chat/RavenAnswerCompletionNotice"
+ import { RavenLibraryCitations } from "@components/features/rag-chat/RavenLibraryCitations"
+-import { RavenLibraryRelevance } from "@components/features/rag-chat/RavenLibraryRelevance"
+ import type { DurableAssistantReply } from "@components/features/rag-chat/ravenAssistantStreamState"
+ 
+ /** Pill stays for this long after the last scroll event, then fades out. */
+@@ -361,7 +360,6 @@ export default function ChatStream({ channelID, pinnedMessagesString, initialMes
+                                                     {libraryCitationEnabled && Boolean(block.is_bot_message) ? (
+                                                         <>
+                                                             <RavenLibraryCitations channelID={channelID} replyMessageID={block.name} />
+-                                                            <RavenLibraryRelevance channelID={channelID} replyMessageID={block.name} />
+                                                         </>
+                                                     ) : null}
+                                                 </div>
+diff --git a/apps/web/src/components/features/rag-chat/RavenLibraryCitations.test.tsx b/apps/web/src/components/features/rag-chat/RavenLibraryCitations.test.tsx
+new file mode 100644
+index 0000000..89b4bfb
+--- /dev/null
++++ b/apps/web/src/components/features/rag-chat/RavenLibraryCitations.test.tsx
+@@ -0,0 +1,54 @@
++import { beforeEach, describe, expect, it, vi } from "vitest"
++import { renderToStaticMarkup } from "react-dom/server"
++import { RavenCitationSources, RavenLibraryCitations } from "./RavenLibraryCitations"
++import { asDisplaySafeCitations } from "./ravenLibraryCitationDisplay"
++
++const hooks = vi.hoisted(() => ({ effects: [] as Array<() => unknown>, updates: [] as unknown[], endpoints: [] as string[], call: vi.fn() }))
++vi.mock("@lib/translate", () => ({ default: (value: string) => value }))
++vi.mock("react", async (original) => ({
++    ...await original<typeof import("react")>(),
++    useEffect: (effect: () => unknown) => hooks.effects.push(effect),
++    useState: (value: unknown) => [typeof value === "function" ? value() : value, (next: unknown) => hooks.updates.push(next)],
++}))
++vi.mock("frappe-react-sdk", () => ({ useFrappePostCall: (endpoint: string) => { hooks.endpoints.push(endpoint); return { call: hooks.call } } }))
++
++beforeEach(() => { hooks.effects.length = 0; hooks.updates.length = 0; hooks.endpoints.length = 0; hooks.call.mockReset() })
++const wire = { label: "S1", title: "WHO World report on vision", page_number_zero_based: 15, rank: 1, scope: "private" }
++
++describe("student citations", () => {
++    it("renders only citation label, document title and actual PDF page", () => {
++        const markup = renderToStaticMarkup(<RavenCitationSources citations={asDisplaySafeCitations([wire])} />)
++        expect(markup).toContain("[S1]")
++        expect(markup).toContain("WHO World report on vision")
++        expect(markup).toContain("Page 16")
++        expect(markup).not.toMatch(/relevance|score|rank|private|title=|data-/i)
++        expect(markup).toContain('aria-label="Sources"')
++    })
++    it("shows true page ranges and never invents a missing page", () => {
++        const rows = asDisplaySafeCitations([
++            { ...wire, page_number_zero_based: null, page_numbers_zero_based: [14, 15, 18] },
++            { ...wire, label: "S2", title: "Unpaginated document", page_number_zero_based: null },
++        ])
++        const markup = renderToStaticMarkup(<RavenCitationSources citations={rows} />)
++        expect(markup).toContain("Page 15–16, 19")
++        expect(markup).toContain("Unpaginated document")
++        expect(markup.match(/Page /g)).toHaveLength(1)
++    })
++    it("does not pass diagnostic fields into DOM, tooltips or accessibility attributes", () => {
++        const unexpected = { label: "S1", title: "Document", page_number_zero_based: 0, rank: 8675309, reranker_score: 987654.321, reranker_relevance: 0.998877, tooltip: "private diagnostic" }
++        const markup = renderToStaticMarkup(<RavenCitationSources citations={[unexpected]} />)
++        expect(markup).toContain("Document")
++        expect(markup).not.toMatch(/8675309|987654|998877|diagnostic|tooltip|rank|score|relevance/i)
++        expect(asDisplaySafeCitations([{ ...wire, reranker_score: 987654.321 }])).toEqual([])
++    })
++    it("loads durable metadata for an already-rendered old reply without an intersection observer", async () => {
++        hooks.call.mockResolvedValue({ message: { state: "available", citations: [wire] } })
++        RavenLibraryCitations({ channelID: "old-thread", replyMessageID: "existing-reply" })
++        for (const effect of hooks.effects) effect()
++        await Promise.resolve()
++        expect(hooks.endpoints).toEqual(["raven_chat_bridge.events.library_citations_for_reply"])
++        expect(hooks.call).toHaveBeenCalledExactlyOnceWith({ channel_id: "old-thread", reply_message_id: "existing-reply" })
++        expect(hooks.updates).toContainEqual([{ label: wire.label, title: wire.title, page_number_zero_based: 15 }])
++        expect(JSON.stringify(hooks.updates)).not.toMatch(/rank|scope|score|relevance/)
++    })
++})
+diff --git a/apps/web/src/components/features/rag-chat/RavenLibraryCitations.tsx b/apps/web/src/components/features/rag-chat/RavenLibraryCitations.tsx
+index 126eba0..36e093b 100644
+--- a/apps/web/src/components/features/rag-chat/RavenLibraryCitations.tsx
++++ b/apps/web/src/components/features/rag-chat/RavenLibraryCitations.tsx
+@@ -1,6 +1,5 @@
+ import { useEffect, useState } from "react"
+ import { useFrappePostCall } from "frappe-react-sdk"
+-import { useIntersectionObserver } from "usehooks-ts"
+ import _ from "@lib/translate"
+ import { asDisplaySafeCitations, citationReadDecision, displayPages, type LibraryCitation } from "./ravenLibraryCitationDisplay"
+ 
+@@ -8,7 +7,7 @@ type FrappeResponse<T> = { message: T }
+ type CitationResponse = { state?: "pending" | "available" | "none"; citations: unknown }
+ 
+ // A chat window can contain many historical bot rows. Cache only the safe
+-// display projection and fetch a reply only after its row becomes visible.
++// display projection. ChatStream already mounts only its virtualized rows.
+ const citationCache = new Map<string, LibraryCitation[]>()
+ 
+ /**
+@@ -19,11 +18,9 @@ const citationCache = new Map<string, LibraryCitation[]>()
+ export const RavenLibraryCitations = ({ channelID, replyMessageID }: { channelID: string; replyMessageID: string }) => {
+     const cacheKey = `${channelID}:${replyMessageID}`
+     const [citations, setCitations] = useState<LibraryCitation[]>(() => citationCache.get(cacheKey) ?? [])
+-    const [visible, setVisible] = useState(false)
+     const [pendingAttempt, setPendingAttempt] = useState(0)
+     const [pendingFinal, setPendingFinal] = useState(false)
+     const [refreshNonce, setRefreshNonce] = useState(0)
+-    const { ref } = useIntersectionObserver({ onChange: setVisible })
+     const { call: loadCitations } = useFrappePostCall<FrappeResponse<CitationResponse>>(
+         "raven_chat_bridge.events.library_citations_for_reply",
+     )
+@@ -35,7 +32,7 @@ export const RavenLibraryCitations = ({ channelID, replyMessageID }: { channelID
+     }, [cacheKey])
+ 
+     useEffect(() => {
+-        if (!visible || citationCache.has(cacheKey) || pendingFinal) return
++        if (citationCache.has(cacheKey) || pendingFinal) return
+         let current = true
+         let retry: ReturnType<typeof setTimeout> | null = null
+         void loadCitations({ channel_id: channelID, reply_message_id: replyMessageID })
+@@ -64,11 +61,11 @@ export const RavenLibraryCitations = ({ channelID, replyMessageID }: { channelID
+             current = false
+             if (retry) clearTimeout(retry)
+         }
+-    }, [cacheKey, channelID, loadCitations, pendingAttempt, pendingFinal, refreshNonce, replyMessageID, visible])
++    }, [cacheKey, channelID, loadCitations, pendingAttempt, pendingFinal, refreshNonce, replyMessageID])
+ 
+     if (citations.length === 0 && pendingFinal) {
+         return (
+-            <div ref={ref} className="ml-3 mt-1 flex items-center gap-2 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" role="status">
++            <div className="ml-3 mt-1 flex items-center gap-2 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" role="status">
+                 <span>{_("Sources are still being finalized.")}</span>
+                 <button
+                     type="button"
+@@ -84,13 +81,18 @@ export const RavenLibraryCitations = ({ channelID, replyMessageID }: { channelID
+             </div>
+         )
+     }
+-    if (citations.length === 0) return <div ref={ref} aria-hidden="true" />
++    return <RavenCitationSources citations={citations} />
++}
++
++/** Student display: durable label, document title and verified PDF page only. */
++export const RavenCitationSources = ({ citations }: { citations: LibraryCitation[] }) => {
++    if (citations.length === 0) return <div aria-hidden="true" />
+     return (
+-        <div ref={ref} className="ml-3 mt-1 flex flex-wrap gap-x-2 gap-y-1 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" aria-label={_("Sources")}>
++        <div className="ml-3 mt-1 flex flex-wrap gap-x-2 gap-y-1 text-p-sm text-ink-gray-5 dark:text-ink-gray-6" aria-label={_("Sources")}>
+             {citations.map((citation) => {
+                 const pages = displayPages(citation.page_number_zero_based, citation.page_numbers_zero_based)
+                 return (
+-                    <span key={`${citation.label}:${citation.rank}`}>
++                    <span key={citation.label}>
+                         <span className="font-medium">[{citation.label}]</span>{" "}
+                         <span>{citation.title}</span>
+                         {pages !== null ? <span>{" · "}{_("Page")} {pages}</span> : null}
+diff --git a/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.test.ts b/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.test.ts
+index 49ea226..1938976 100644
+--- a/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.test.ts
++++ b/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.test.ts
+@@ -6,12 +6,12 @@ describe("Raven library citation presentation", () => {
+         const citations = asDisplaySafeCitations([
+             { label: "S1", title: " Eye anatomy ", page_number_zero_based: 2, rank: 1, scope: "private" },
+         ])
+-        expect(citations).toEqual([{ label: "S1", title: "Eye anatomy", page_number_zero_based: 2, rank: 1, scope: "private" }])
++        expect(citations).toEqual([{ label: "S1", title: "Eye anatomy", page_number_zero_based: 2 }])
+         expect(displayPageNumber(citations[0].page_number_zero_based)).toBe(3)
+         expect(displayPages(null, [0, 1, 2, 4])).toBe("1–3, 5")
+         expect(asDisplaySafeCitations([
+             { label: "S2", title: "Cross-page", page_number_zero_based: null, page_numbers_zero_based: [0, 1], rank: 2, scope: "public" },
+-        ])).toEqual([{ label: "S2", title: "Cross-page", page_number_zero_based: null, page_numbers_zero_based: [0, 1], rank: 2, scope: "public" }])
++        ])).toEqual([{ label: "S2", title: "Cross-page", page_number_zero_based: null, page_numbers_zero_based: [0, 1] }])
+     })
+ 
+     it("drops a malformed or leaky response rather than rendering it beneath a reply", () => {
+diff --git a/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.ts b/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.ts
+index adde5c6..7992e58 100644
+--- a/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.ts
++++ b/apps/web/src/components/features/rag-chat/ravenLibraryCitationDisplay.ts
+@@ -3,8 +3,6 @@ export type LibraryCitation = {
+     title: string
+     page_number_zero_based: number | null
+     page_numbers_zero_based?: number[]
+-    rank: number
+-    scope: "public" | "private"
+ }
+ 
+ const citationKeys = new Set(["label", "title", "page_number_zero_based", "page_numbers_zero_based", "rank", "scope"])
+@@ -28,7 +26,7 @@ export const asDisplaySafeCitations = (value: unknown): LibraryCitation[] => {
+             typeof rank !== "number" || !Number.isInteger(rank) || rank < 1 ||
+             (scope !== "public" && scope !== "private")
+         ) return []
+-        return [{ label, title: title.trim(), page_number_zero_based: page, ...(pages === undefined ? {} : { page_numbers_zero_based: pages }), rank, scope }]
++        return [{ label, title: title.trim(), page_number_zero_based: page, ...(pages === undefined ? {} : { page_numbers_zero_based: pages }) }]
+     })
+ }
+ 

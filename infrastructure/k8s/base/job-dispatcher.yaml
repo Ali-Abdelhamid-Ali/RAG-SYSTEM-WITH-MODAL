@@ -1,0 +1,79 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md.
+#
+# Run mode `job-dispatcher`: claims durable Raven jobs from MariaDB, calls the
+# gateway, delivers results to the Raven bridge.  No HTTP server, so there is no
+# HTTP probe: a hung claim loop is NOT detected by Kubernetes today (no health
+# endpoint exists for this process).
+#
+# One replica.  Claims use SELECT ... FOR UPDATE SKIP LOCKED
+# (scr/DB/crud/jobs.py:964,972,1345,1419), which is designed for concurrent
+# claimers, but more than one dispatcher has never been run or tested in this
+# tree -- every compose file runs one.  Raise only after that is tested.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-job-dispatcher
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-job-dispatcher
+    app.kubernetes.io/component: job-dispatcher
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-job-dispatcher
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rag-job-dispatcher
+        app.kubernetes.io/component: job-dispatcher
+        app.kubernetes.io/part-of: rag-assistant
+    spec:
+      # A generation in flight may use the whole gateway window
+      # (scr/gpu_modal/gateway/config.py:167).
+      terminationGracePeriodSeconds: 660
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: job-dispatcher
+          image: registry.invalid/rag-assistant-app:unpinned
+          # infrastructure/raven_isolated/api.compose.yml:122
+          command: ["python", "-m", "scr.integrations.raven_job_dispatcher"]
+          envFrom:
+            - configMapRef: {name: rag-app-config}
+          env:
+            # scr/DB/config.py:43-51 -- job-dispatcher pool default 2/2.
+            - {name: RAG_RUN_MODE, value: "job-dispatcher"}
+            - {name: RAVEN_NATIVE_PERSISTENCE_ENABLED, value: "true"}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: DATABASE_URL}}
+            - name: RAVEN_CHAT_SERVICE_TOKEN
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_SERVICE_TOKEN}}
+            - name: RAVEN_CHAT_CURSOR_SECRET
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_CURSOR_SECRET}}
+            - name: RAVEN_CHAT_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_REDIS_URL}}
+            - name: RAVEN_STREAM_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_STREAM_REDIS_URL}}
+            - name: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL}}
+            - name: MODEL_GATEWAY_API_KEY
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: MODEL_GATEWAY_API_KEY}}
+            # docs/env-contract.md §2: the dispatcher additionally needs the
+            # bridge callback (URL in rag-app-config, token here).
+            - name: RAVEN_BRIDGE_CALLBACK_TOKEN
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_BRIDGE_CALLBACK_TOKEN}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: service-auth
+              mountPath: /run/service-auth
+              readOnly: true
+      volumes:
+        - name: service-auth
+          secret:
+            secretName: rag-app-service-auth
+            defaultMode: 0400

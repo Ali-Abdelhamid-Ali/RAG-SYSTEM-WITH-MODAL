@@ -1,0 +1,233 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Outbox",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "event_id",
+    "purpose",
+    "event_type",
+    "idempotency_key",
+    "owner_pseudonym",
+    "native_owner",
+    "channel_id",
+    "source_id",
+    "source_revision",
+    "job_id",
+    "payload_digest",
+    "payload_json",
+    "state",
+    "attempt_count",
+    "next_attempt_at",
+    "lease_owner",
+    "lease_until",
+    "fence",
+    "last_code"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 255
+    },
+    {
+      "fieldname": "event_id",
+      "label": "Event Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "purpose",
+      "label": "Purpose",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "event_type",
+      "label": "Event Type",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "idempotency_key",
+      "label": "Idempotency Key",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "owner_pseudonym",
+      "label": "Owner Pseudonym",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "Native Owner",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "channel_id",
+      "label": "Channel Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "source_id",
+      "label": "Source Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "source_revision",
+      "label": "Source Revision",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "job_id",
+      "label": "Job Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "payload_digest",
+      "label": "Payload Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 64
+    },
+    {
+      "fieldname": "payload_json",
+      "label": "Payload Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "attempt_count",
+      "label": "Attempt Count",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "next_attempt_at",
+      "label": "Next Attempt At",
+      "fieldtype": "Datetime",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "lease_owner",
+      "label": "Lease Owner",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    },
+    {
+      "fieldname": "lease_until",
+      "label": "Lease Until",
+      "fieldtype": "Datetime",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "last_code",
+      "label": "Last Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1,
+      "length": 128
+    }
+  ]
+}

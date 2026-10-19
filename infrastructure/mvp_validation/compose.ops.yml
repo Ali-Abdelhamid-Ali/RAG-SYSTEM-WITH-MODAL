@@ -1,0 +1,41 @@
+# Explicit opt-in only; root reviews the Docker socket grant before running.
+# Build the image separately with the approved locally available CLI digest.
+services:
+  ops:
+    profiles: [ops]
+    image: rag-mvp-validation-ops:20261017-rc2
+    pull_policy: never
+    build:
+      context: ../..
+      dockerfile: infrastructure/mvp_validation/Dockerfile.ops
+      args:
+        DOCKER_CLI_IMAGE: ${DOCKER_CLI_IMAGE:-docker:28.5.2-cli@sha256:625d9431a9f54c5a2bc90f24f0e1c3d55b1349fd857dd85035f98c2c9acbdd4d}
+    working_dir: ${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}
+    environment:
+      PYTHON_DOTENV_DISABLED: '1'
+      RAG_BACKUP_LIVE_E2E: '1'
+      RAG_BACKUP_SECRET_MODE: '0644'
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      # Same absolute source/target path lets daemon-side secrets and archive
+      # bind mounts see exactly the synthetic files the runner writes.
+      - type: bind
+        source: ${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}
+        target: ${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}
+        read_only: true
+      - type: bind
+        source: ${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}/.cache/m13/rc2-backup-e2e
+        target: ${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}/.cache/m13/rc2-backup-e2e
+      - type: bind
+        source: ${RAG_OPS_DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+    command:
+      - python
+      - -m
+      - pytest
+      - test/tools/production/test_backup_restore.py::test_backup_and_restore_round_trip_on_two_disposable_stacks
+      - -q
+      - --basetemp=${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}/.cache/m13/rc2-backup-e2e/pytest
+      - -o
+      - cache_dir=${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}/.cache/m13/rc2-backup-e2e/pytest-cache
+      - --junitxml=${RAG_OPS_REPO_ROOT:?set the exact absolute host checkout path}/.cache/m13/rc2-backup-e2e/results.xml

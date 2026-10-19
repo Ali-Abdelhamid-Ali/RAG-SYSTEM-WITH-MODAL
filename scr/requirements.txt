@@ -1,0 +1,52 @@
+# Modal deployment environment (infrastructure/modal/README.md).
+#
+# This file used to restate ~26 packages by hand and had already drifted from
+# the API image it was meant to mirror: `langchain-core` and `langgraph` were
+# open ranges here but exact pins in requirements-api.txt, and
+# `langchain-experimental` was missing entirely even though
+# scr/stores/documents/semantic_chunker.py:104 fails closed on an exact
+# version. It now points at the API image's pin set so the two cannot skew
+# again, and lists only what the Modal path genuinely adds on top.
+#
+# Install from the repository root:
+#   python -m pip install -r scr/requirements.txt
+-r ../requirements-api.txt
+
+# --- Modal-only additions -------------------------------------------------
+# requirements-api.txt deliberately omits the Modal SDK (see its header); the
+# deployment client is the one environment that needs it. Modal Servers
+# require >= 1.5.1 and this repository bounds it below 2.0.
+modal>=1.5.1,<2.0
+
+# Restated for the Modal path even though it already arrives via the pointer
+# above: SemanticChunker's runtime gate
+# (scr/stores/documents/semantic_chunker.py:104) raises
+# "pinned langchain-experimental version is unavailable" on any other version.
+# The pin is identical to requirements-api.txt, so it cannot introduce skew.
+langchain-experimental==0.4.2
+
+# --- Deliberately removed (not used by the Modal deployment path) ---------
+# openpyxl            zero imports anywhere in scr/, test/ or tools/.
+# python-docx         imported only by tests (`import docx`); it is declared in
+#                     requirements-test.txt, which is where it belongs.
+# sentence-transformers  function-local fallback import only
+#                     (stores/embeddings/providers/SentenceTransformerProvider.py:26);
+#                     requirements-api.txt omits it on purpose. Declared as the
+#                     `local-embeddings` extra in scr/pyproject.toml.
+# unstructured        only reachable through langchain_community's
+#                     UnstructuredFileLoader, and loader_router.py:117-125 tells
+#                     the operator to install the extras at deployment time.
+#                     Declared as `local-unstructured` in scr/pyproject.toml.
+#
+# GPU runtimes (torch, FlagEmbedding, huggingface_hub) are NOT installed here.
+# They are imported only inside remote Modal container functions and the GPU
+# service image, and are installed there:
+#   - huggingface_hub (and torch, transformers, llmcompressor, accelerate for
+#     quantization): the inline Modal image specs in scr/gpu_modal/prepare2_modal.py,
+#     from the package lists DOWNLOAD_PACKAGES and QUANTIZE_PACKAGES declared in
+#     scr/gpu_modal/prepare2.py;
+#   - FlagEmbedding (torch comes with the base image):
+#     scr/gpu_modal/query_path_inference/Dockerfile.
+# Nothing installs torchao since 2026-10-11 (the per-app prepare.py scripts that
+# did were deleted), and qwen_vl_utils has no importer (the `local-gpu-legacy`
+# extra in scr/pyproject.toml, kept for reference only).

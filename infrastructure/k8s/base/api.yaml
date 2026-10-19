@@ -1,0 +1,148 @@
+# PREPARED, NOT APPLIED. See infrastructure/k8s/README.md.
+#
+# Run mode `api`: the shared FastAPI app (scr/main.py), CPU-only.  It reaches
+# models only through MODEL_GATEWAY_URL (docs/adr/0002 §1).
+#
+# READINESS -- UNBLOCKED 2026-10-06.  The readiness probe is
+# /v1/health/ready, as the plan specifies.  It used to be permanently 503 (it
+# required three app.state slots that only the never-called
+# configure_rag_services set; README blocker B1).  P2-b rewrote it:
+# scr/main.py `_readiness_probe` now checks the chat and native wiring, the
+# database (SELECT 1 plus the read-only native schema check) and, only when
+# the isolated library runtime is mounted, the library -- and never a model or
+# a GPU.  It can return 200.  The rag-assistant/readiness-blocked-by
+# annotation was removed with the blocker.  progressDeadlineSeconds still makes
+# a rollout whose pods never become Ready fail visibly.
+#
+# BLOCKED -- TRANSPORT.  Signed service auth in `production` refuses plain-HTTP
+# service traffic in both directions (scr/shared/service_auth.py:538-541,
+# 618-622), and this image serves plain HTTP (api.Dockerfile CMD).  See the
+# README's blocker table.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rag-api
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-api
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  # Two, so a rollout or a node loss is not an outage.  Not a capacity figure.
+  replicas: 2
+  # The Kubernetes default, stated so a rollout that never becomes Ready fails
+  # visibly (Progressing=False, reason ProgressDeadlineExceeded).
+  progressDeadlineSeconds: 600
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rag-api
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: rag-assistant
+    spec:
+      # No model-backed request may outlive the gateway's 660 s window
+      # (scr/gpu_modal/gateway/config.py:167); drain at most that long.
+      terminationGracePeriodSeconds: 660
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001   # infrastructure/raven_isolated/api.Dockerfile: USER 10001
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: rag-api
+      containers:
+        - name: api
+          # One image for all four run modes, built from
+          # infrastructure/raven_isolated/api.Dockerfile (the one CI builds).
+          image: registry.invalid/rag-assistant-app:unpinned
+          command: ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef: {name: rag-app-config}
+          env:
+            # scr/DB/config.py:43-51 -- api pool default 5/10.
+            - {name: RAG_RUN_MODE, value: "api"}
+            # Mirrors infrastructure/raven_isolated/api.compose.yml:18.
+            - {name: RAVEN_NATIVE_PERSISTENCE_ENABLED, value: "true"}
+            - name: DATABASE_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: DATABASE_URL}}
+            - name: RAVEN_CHAT_SERVICE_TOKEN
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_SERVICE_TOKEN}}
+            - name: RAVEN_CHAT_CURSOR_SECRET
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_CURSOR_SECRET}}
+            - name: RAVEN_CHAT_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_CHAT_REDIS_URL}}
+            - name: RAVEN_STREAM_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_STREAM_REDIS_URL}}
+            - name: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: RAVEN_SERVICE_AUTH_REPLAY_REDIS_URL}}
+            - name: MODEL_GATEWAY_API_KEY
+              valueFrom: {secretKeyRef: {name: rag-app-secrets, key: MODEL_GATEWAY_API_KEY}}
+          livenessProbe:
+            # scr/routes/base.py:22-24, mounted under /v1 (scr/routes/__init__.py).
+            httpGet: {path: /v1/health/live, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          readinessProbe:
+            # scr/routes/base.py:27-46 -> scr/main.py _readiness_probe (see
+            # header).  Contacts no model and no GPU, so polling it cannot keep
+            # a scale-to-zero Modal container warm.
+            httpGet: {path: /v1/health/ready, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          # Resource requests/limits are deliberately absent: no CPU or memory
+          # measurement of the API exists.  The CPU HPA in autoscaling/ cannot
+          # compute utilisation until requests are set from one.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - name: service-auth
+              mountPath: /run/service-auth
+              readOnly: true
+      volumes:
+        - name: service-auth
+          secret:
+            secretName: rag-app-service-auth
+            defaultMode: 0400
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: rag-api
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/name: rag-api
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: rag-api
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rag-api
+  namespace: rag-assistant
+  labels:
+    app.kubernetes.io/part-of: rag-assistant
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rag-api

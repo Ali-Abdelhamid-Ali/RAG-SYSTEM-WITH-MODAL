@@ -1,0 +1,52 @@
+{
+  "chunk_map_version": "ophthalmology-page-anchor-expansion-draft-v1",
+  "status": "draft_not_frozen",
+  "chunking_note": "One-based physical PDF pages; section anchors reviewed against renders. Not runtime semantic chunks.",
+  "chunks": [
+    {
+      "id": "nei_vision_after_50_2019:p1_reviewed_sections",
+      "source_id": "nei_vision_after_50_2019",
+      "page": 1,
+      "section_anchor": "Aging / Age-related macular degeneration (AMD) / Cataract",
+      "page_text_characters": 1093,
+      "raw_page_text_sha256": "028d39e5095815b45c52382cb5bef22dec39731261598b3ad97603b760271e75",
+      "canonical_page_text_sha256": "028d39e5095815b45c52382cb5bef22dec39731261598b3ad97603b760271e75"
+    },
+    {
+      "id": "nei_vision_after_50_2019:p2_reviewed_sections",
+      "source_id": "nei_vision_after_50_2019",
+      "page": 2,
+      "section_anchor": "Diabetic retinopathy / Glaucoma / Dry eye / What is low vision?",
+      "page_text_characters": 1637,
+      "raw_page_text_sha256": "c4a6cc0f9bd712b90586e595e4a856738614003271cf281c1543a92cd9a7515a",
+      "canonical_page_text_sha256": "f2df2a42da6338fc541624d223742f3aaef55e7a4334a5b2f253792f7fa51270"
+    },
+    {
+      "id": "nei_vision_after_50_2019:p3_reviewed_sections",
+      "source_id": "nei_vision_after_50_2019",
+      "page": 3,
+      "section_anchor": "Low-vision services / Get a dilated eye exam",
+      "page_text_characters": 876,
+      "raw_page_text_sha256": "1d65ceae83633ad8aad20b81432fc7e74d5f11b324c62d1e385bcb7820b3b694",
+      "canonical_page_text_sha256": "6e505482c6f1e2c6e0e0bb50448edf7a31dea2d8fc6a1e40160ff33b0e76f4e6"
+    },
+    {
+      "id": "nei_diabetes_glossary_2019:p1_reviewed_sections",
+      "source_id": "nei_diabetes_glossary_2019",
+      "page": 1,
+      "section_anchor": "Glucose / Low vision / Macula / Macular edema",
+      "page_text_characters": 1812,
+      "raw_page_text_sha256": "d52b94dda82048e87fec59fb00d740a515d780e5f815e3fa62a3b66d01326871",
+      "canonical_page_text_sha256": "d52b94dda82048e87fec59fb00d740a515d780e5f815e3fa62a3b66d01326871"
+    },
+    {
+      "id": "nei_diabetes_glossary_2019:p2_reviewed_sections",
+      "source_id": "nei_diabetes_glossary_2019",
+      "page": 2,
+      "section_anchor": "Ophthalmologist / Optometrist / Pancreas",
+      "page_text_characters": 695,
+      "raw_page_text_sha256": "fae530195f0d7f9b36a68c6210097c198fa0f85e803119380689400c46c4d213",
+      "canonical_page_text_sha256": "2eaefe93e509d94e4238df39ca2d6d6c8595eb1e304e65b52bccc279b13d6ce4"
+    }
+  ]
+}

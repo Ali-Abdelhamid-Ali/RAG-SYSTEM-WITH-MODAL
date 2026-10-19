@@ -1,0 +1,45 @@
+groups:
+  - name: rag-local
+    rules:
+      - alert: RagMetricsTargetDown
+        expr: up{job="rag-local"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Local RAG metrics target unavailable
+          runbook: infrastructure/monitoring/README.md#target-down
+      - alert: RagStageFailures
+        expr: sum by (service, stage) (increase(rag_stage_events_total{event="stage_failure"}[5m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Local RAG stage failed
+          runbook: infrastructure/monitoring/README.md#stage-failure
+  - name: model-gateway
+    rules:
+      - alert: GatewayTargetDown
+        expr: up{job="model-gateway"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: A model gateway replica is not answering /metrics
+          runbook: infrastructure/monitoring/README.md#gateway
+      - alert: GatewayCircuitOpen
+        expr: max by (service, pool) (gateway_circuit_state) == 2
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: An upstream model pool circuit is open; requests are refused fast
+          runbook: infrastructure/monitoring/README.md#gateway
+      - alert: GatewayUpstreamNotReady
+        expr: min by (service, pool) (gateway_upstream_ready) == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: The gateway's last /readyz probe found an upstream pool not ready
+          runbook: infrastructure/monitoring/README.md#gateway
+      - alert: GatewayInteractiveRefusals
+        expr: sum by (service, pool, reason) (increase(gateway_admission_refusals_total{priority="interactive"}[5m])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: Interactive (student-facing) requests were refused before dispatch
+          runbook: infrastructure/monitoring/README.md#gateway

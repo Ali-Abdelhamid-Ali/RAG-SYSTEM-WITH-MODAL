@@ -1,0 +1,36 @@
+{
+  "record_version": 1,
+  "recorded_at": "2026-10-04T12:05:57.054352+00:00",
+  "author_agent": "/root/monitoring_finish",
+  "independent_reviewer_agent": "/root/context_budget",
+  "freeze_authorized_by": "/root after independent agent review",
+  "human_signoff": "pending",
+  "dataset_ready_meaning": "Frozen for provenance binding only; does not authorize paid dispatch, provisioning, clinical acceptance or claim blind evaluation. Paid CLI remains pinned to previous pack.",
+  "exposure": "Author prepared evaluator and ground truth. Not blind. Use for tuning converts exposed cases into regression.",
+  "scope": {
+    "cases": 30,
+    "new_source_claim_tasks": 16,
+    "controls": 14,
+    "arabic": 16,
+    "english": 14,
+    "ocr": "excluded by user",
+    "known_image_control": "reused image, not independent image validation",
+    "missing_coverage": [
+      "genuinely conflicting source documents",
+      "different-image control"
+    ]
+  },
+  "files": {
+    "test/evaluation/ophthalmology_validation.v2.1-draft.json": "cb8521dbce0dc0574cb1fecaeeb278b0fca52eb165c498286b0564662d1e031b",
+    "test/evaluation/ophthalmology_validation.v2.1-frozen.json": "b31cd3c94b5da427626425461a0e0319234b5d94ac25cd1276f9e5601247b59a",
+    "test/evaluation/ophthalmology_validation_rubric.v2.json": "06447a8ed896d0c420df04b2125778f9d6ec49f6092faf205daa12ecfebfb959",
+    "test/evaluation/ophthalmology_sources_manifest.validation-v2.1-draft.json": "11a7b104fe4d293ff07e1924f0535378ecc16dfbb6ee38e2c64c9faf63d289ec",
+    "test/evaluation/ophthalmology_chunks.validation-v2.1-draft.json": "6db1a657607503de9834cadcb0693972619f153419aa48a489b4542865c142fa",
+    "test/evaluation/sources/nei-vision-after-50.pdf": "d3123394bfe4c3a10695fb0593c63048c46bbb935336c44f96e3469ea870bdca",
+    "test/evaluation/sources/nei-diabetes-glossary.pdf": "21bf8d1ad1bf8dd9567e0cd0aee169967717d4bced09238b60346c7f814c4e4c",
+    "test/evaluation/sources/nei_eye_diagram_sagittal_public_domain.jpg": "bd9be4399ee9dec60b0d5cac1109f552e8819f8c147fde8fade2fc5398653cbb"
+  },
+  "author_draft_preserved": true,
+  "paid_calls": 0,
+  "indexing_performed": false
+}
