@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 from copy import deepcopy
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -22,6 +23,13 @@ BOT = "University Study Assistant"
 def fixture():
     value = read_json(FIXTURES / "a0.json")
     value["runtime"]["effective_hooks"]["after_request"] = ["raven_chat_bridge.ui_bootstrap.after_request"]
+    hooks=runpy.run_path(str(Path(__file__).resolve().parents[3]/'bridge/raven_chat_bridge/hooks.py'))
+    runtime=value['runtime']
+    runtime['effective_hooks']['override_whitelisted_methods']=hooks['override_whitelisted_methods']
+    runtime['effective_hooks']['extend_doctype_class']=hooks['extend_doctype_class']
+    kinds=('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message')
+    runtime['personal_hook_evidence']={'has_permission':{kind:hooks['has_permission'][kind] for kind in kinds},
+        'doc_events':{kind:{event:hooks['doc_events'][kind][event] for event in ('before_validate','before_insert','before_save','on_trash')} for kind in kinds}}
     return value
 
 

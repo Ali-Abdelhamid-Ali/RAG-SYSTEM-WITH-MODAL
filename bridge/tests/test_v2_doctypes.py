@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from bridge.tests.v2_double import site as site  # noqa: F401
+from bridge.tests.full_profile_surface import A0, FULL, A0_DOCTYPES, FULL_DOCTYPES, contract, validate_profiles
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / 'bridge/raven_chat_bridge'
@@ -18,7 +19,10 @@ PACKAGE = ROOT / 'bridge/raven_chat_bridge'
 def test_exact_five_native_doctypes_are_worker_only_and_revision_fields_are_64bit():
     paths = list((PACKAGE / 'raven_chat_bridge/doctype').rglob('*.json'))
     definitions = {json.loads(path.read_text())['name']: json.loads(path.read_text()) for path in paths}
-    assert set(definitions) == {'Assistant Outbox', 'Assistant Inbox Receipt', 'Assistant Policy Lock', 'Assistant Answer Vault', 'Assistant Tombstone'}
+    metadata=contract();validate_profiles(metadata)
+    assert set(metadata['doctype_profiles'][A0])==A0_DOCTYPES
+    assert set(metadata['doctype_profiles'][FULL])==FULL_DOCTYPES
+    assert set(definitions)==A0_DOCTYPES|FULL_DOCTYPES
     for definition in definitions.values():
         assert definition['permissions'] == [] and definition['allow_import'] == 0
         assert definition['track_changes'] == 0

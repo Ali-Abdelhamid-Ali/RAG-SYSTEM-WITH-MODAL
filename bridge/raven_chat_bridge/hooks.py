@@ -52,3 +52,26 @@ permission_query_conditions = {}
 for _doctype in ('Assistant Outbox', 'Assistant Inbox Receipt', 'Assistant Policy Lock', 'Assistant Answer Vault', 'Assistant Tombstone'):
     has_permission[_doctype] = 'raven_chat_bridge.doctype_guard.permission'
     permission_query_conditions[_doctype] = 'raven_chat_bridge.doctype_guard.query_conditions'
+
+# Personal native surfaces are installed fail-closed; creation/UI is opt-in.
+extend_doctype_class={'Raven User':['raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin']}
+override_whitelisted_methods={
+    'raven.api.raven_users.get_list':'raven_chat_bridge.personal_native_adapters.get_user_list',
+    'raven.api.raven_channel.get_all_channels':'raven_chat_bridge.personal_native_adapters.get_all_channels',
+    'raven.api.raven_channel.get_channels':'raven_chat_bridge.personal_native_adapters.get_channels',
+    'raven.api.raven_channel.create_direct_message_channel':'raven_chat_bridge.personal_native_adapters.create_direct_message_channel',
+}
+for _doctype in ('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message'):
+    _native=has_permission.get(_doctype)
+    has_permission[_doctype]=([_native] if _native else [])+['raven_chat_bridge.personal_native_adapters.permission']
+    _events=doc_events.setdefault(_doctype,{})
+    for _event in ('before_validate','before_insert','before_save','on_trash'):
+        _prior=_events.get(_event)
+        _prior=_prior if isinstance(_prior,list) else ([_prior] if _prior else [])
+        _events[_event]=['raven_chat_bridge.personal_native_adapters.doc_event']+_prior
+for _doctype,_handler in {'Raven Bot':'bot_query','Raven User':'user_query','Raven Channel':'channel_query',
+        'Raven Message':'message_query','Raven Channel Member':'member_query'}.items():
+    permission_query_conditions[_doctype]='raven_chat_bridge.personal_native_adapters.'+_handler
+for _doctype in ('Assistant Personal Ownership','Assistant Personal Conversation'):
+    has_permission[_doctype]='raven_chat_bridge.doctype_guard.permission'
+    permission_query_conditions[_doctype]='raven_chat_bridge.doctype_guard.query_conditions'

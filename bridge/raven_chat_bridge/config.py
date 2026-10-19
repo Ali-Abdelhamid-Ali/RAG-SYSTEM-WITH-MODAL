@@ -88,3 +88,26 @@ def reject_client_claims():
     fields = getattr(frappe, 'form_dict', None) or {}
     if {'owner', 'owner_user_id', 'owner_pseudonym', 'site', 'source_revision', 'job_id'}.intersection(fields):
         raise frappe.ValidationError('client_owner_forbidden')
+
+
+# Source-level HOLD until C3B search/File/socket/native coverage is accepted.
+PERSONAL_NATIVE_COVERAGE_COMPLETE=False
+
+
+def personal_configured():
+    return enabled('assistant_personal_enabled') and enabled('raven_chat_bridge_enabled')
+
+
+def personal_enabled():
+    return personal_configured() and PERSONAL_NATIVE_COVERAGE_COMPLETE is True
+
+
+def personal_principal(user):
+    key='assistant_personal_pilot_principals'
+    if key not in frappe.conf:return
+    allowed=frappe.conf.get(key)
+    if (type(allowed) is not list or len(allowed)>100 or any(type(item) is not str or not item or len(item)>140 for item in allowed)
+            or len(set(allowed))!=len(allowed)):
+        raise frappe.ValidationError('Personal principal policy invalid')
+    if user not in allowed:
+        raise frappe.PermissionError('Personal assistant unavailable')

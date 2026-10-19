@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const source = fs.readFileSync(process.argv[2], "utf8");
 
-function browser({token = "SYNTHETIC-CSRF", path = "/raven", ok = true} = {}) {
+function browser({token = "SYNTHETIC-CSRF", path = "/raven", ok = true, personal = false} = {}) {
   const calls = [], windows = {}, handlers = {};
   let observers = 0;
   class Element {
@@ -34,12 +34,15 @@ function browser({token = "SYNTHETIC-CSRF", path = "/raven", ok = true} = {}) {
   const document = {readyState: "complete", body: new Element("body"), createElement: tag => new Element(tag),
     addEventListener: (k, fn) => (handlers[k] ||= []).push(fn),
     querySelectorAll: sel => document.body.querySelectorAll(sel)};
-  const window = {csrf_token: token, location: {pathname: path, assign(value) { this.assigned = value; }},
+  const window = {crypto: {randomUUID: () => "ec94dc8b-02a3-48b1-a844-753b6484c660"}, csrf_token: token, location: {pathname: path, assign(value) { this.assigned = value; }},
     addEventListener: (k, fn) => (windows[k] ||= []).push(fn),
     async fetch(url, options) {
       calls.push({url, options});
       let message = {};
       if (url.endsWith("open_assistant")) message = {parent_channel_id: "own-dm", raven_path: "/raven/dm-channel/own-dm"};
+      if (personal && url.endsWith("open_assistant")) message = {personal: true, owner: {assistant_id: "ec94dc8b-02a3-48b1-a844-753b6484c660"}, display_name: "Student Assistant", raven_path: "/raven/dm-channel/own-dm"};
+      if (url.endsWith("list_conversations")) message = {items: [], next_cursor: null};
+      if (url.endsWith("new_conversation")) message = {conversation: {channel_id: "7be6cdd8-62fb-4841-9001-b6856919997b"}, raven_path: "/raven/dm-channel/own-dm/thread/7be6cdd8-62fb-4841-9001-b6856919997b"};
       if (url.endsWith("library_tree")) message = {courses: [{course_id: "C"}]};
       if (url.endsWith("view_answer")) message = {answer: "<img src=x onerror=bad>"};
       return {ok, async json() { return {message}; }};
@@ -90,6 +93,20 @@ function browser({token = "SYNTHETIC-CSRF", path = "/raven", ok = true} = {}) {
   const error = browser({ok: false}); error.run();
   await error.document.body.children.find(x => x.tag === "button").handlers.click[0]();
   assert.equal(error.document.body.children.find(x => x.tag === "output").textContent, "Assistant unavailable.");
+  const personal = browser({personal: true}); personal.run();
+  await personal.document.body.children.find(x => x.tag === "button").handlers.click[0]();
+  const panel = personal.document.body.children.find(x => x.tag === "dialog");
+  assert.equal(panel.children[0].textContent, "Student Assistant");
+  await panel.children.find(x => x.tag === "button" && x.textContent === "محادثة جديدة").handlers.click[0]();
+  assert.ok(personal.calls.some(x => x.url.endsWith("new_conversation")));
+  const row = panel.children.find(x => x.tag === "section").children[0];
+  await row.children.find(x => x.textContent === "فتح المحادثة").handlers.click[0]();
+  assert.ok(personal.window.location.assigned.includes("/thread/"));
+  for (const call of personal.calls) {
+    assert.equal(call.options.mode, "same-origin"); assert.equal(call.options.redirect, "error");
+    assert.equal(call.options.headers.Authorization, undefined);
+    assert.equal(JSON.parse(call.options.body).owner, undefined);
+  }
   const other = browser({path: "/app"}); other.run(); assert.equal(other.document.body.children.length, 0);
   console.log("A0 UI portable fixture passed");
 })().catch(error => { console.error(error); process.exitCode = 1; });

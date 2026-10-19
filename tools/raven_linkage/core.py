@@ -209,10 +209,48 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
                 or not isinstance(hooks["after_request"], list) or not hook_tree_valid(hooks)):
             failures.append("effective_hooks_evidence_invalid")
         else:
-            if any(methods.get("raven.api.raven_channel." + name) for name in ("get_all_channels", "get_channels", "create_direct_message_channel")):
-                failures.append("legacy_channel_override")
+            personal_methods={
+                "raven.api.raven_users.get_list":"raven_chat_bridge.personal_native_adapters.get_user_list",
+                "raven.api.raven_channel.get_all_channels":"raven_chat_bridge.personal_native_adapters.get_all_channels",
+                "raven.api.raven_channel.get_channels":"raven_chat_bridge.personal_native_adapters.get_channels",
+                "raven.api.raven_channel.create_direct_message_channel":"raven_chat_bridge.personal_native_adapters.create_direct_message_channel"}
+            personal_prefix="raven_chat_bridge.personal_native_adapters."
+            for method,target in methods.items():
+                values=[target] if isinstance(target,str) else target
+                if method in personal_methods:
+                    expected=personal_methods[method]
+                    if values not in ([expected],expected):failures.append("legacy_channel_override")
+                elif any(str(item).startswith(personal_prefix) for item in (values if isinstance(values,list) else [])):
+                    failures.append("unreviewed_personal_override")
+            for method,expected in personal_methods.items():
+                if methods.get(method) not in (expected,[expected]):failures.append("runtime_personal_override_missing")
+            extended=hooks["extend_doctype_class"].get("Raven User")
+            if extended not in ("raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin",["raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin"]):
+                failures.append("unreviewed_personal_user_mixin")
+            for group in ("override_doctype_class","extend_doctype_class"):
+                for doctype,targets in hooks[group].items():
+                    for target in flatten_strings(targets):
+                        if target.startswith("raven_chat_bridge.personal_") and not (
+                            group=="extend_doctype_class" and doctype=="Raven User"
+                            and target=="raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin"):
+                            failures.append("unreviewed_personal_class_extension")
             if any(value.get("Raven Message") for value in classes):
                 failures.append("legacy_message_class_wrapper")
+    evidence=status.get('personal_hook_evidence')
+    expected_event='raven_chat_bridge.personal_native_adapters.doc_event'
+    expected_permission='raven_chat_bridge.personal_native_adapters.permission'
+    if not isinstance(evidence,dict):
+        failures.append('personal_hook_evidence_missing')
+    else:
+        for doctype in ('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message'):
+            perms=evidence.get('has_permission',{}).get(doctype)
+            if not isinstance(perms,list) or perms.count(expected_permission)!=1 or perms[-1]!=expected_permission:
+                failures.append('personal_permission_order')
+            for event in ('before_validate','before_insert','before_save','on_trash'):
+                targets=evidence.get('doc_events',{}).get(doctype,{}).get(event)
+                targets=[targets] if isinstance(targets,str) else targets
+                if not isinstance(targets,list) or targets.count(expected_event)!=1:
+                    failures.append('personal_doc_event_missing')
     return sorted(set(failures))
 
 

@@ -350,6 +350,8 @@ def ensure_assistant():
 
 
 def provision_lifecycle_schema():
+    if config.enabled('assistant_personal_enabled'):
+        raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
     specs = {
@@ -372,10 +374,18 @@ def provision_lifecycle_schema():
         raise frappe.ValidationError('Assistant field conflicts')
     if not existing:
         frappe.get_doc({'doctype': 'Custom Field', **spec}).insert(ignore_permissions=True)
+    for doctype,columns in {
+        'Assistant Personal Ownership':['native_owner','student_raven_user','bot_id','bot_raven_user','assistant_id','owner_pseudonym','parent_channel_id'],
+        'Assistant Personal Conversation':['conversation_id','root_message_id','channel_id','creation_key'],
+    }.items():
+        for column in columns:
+            frappe.db.add_unique(doctype,[column],'u_'+storage.identity(doctype,column)[:20])
     policy.provision_site_lock()
 
 
 def before_install():
+    if config.enabled('assistant_personal_enabled'):
+        raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 
 

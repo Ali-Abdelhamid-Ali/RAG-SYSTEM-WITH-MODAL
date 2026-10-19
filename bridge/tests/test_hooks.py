@@ -9,17 +9,21 @@ ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
 def test_exact_spa_loader_without_raven_class_rpc_overrides():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
     assert hooks['after_request'] == ['raven_chat_bridge.ui_bootstrap.after_request']
-    assert 'extend_doctype_class' not in hooks
-    assert not hooks.get('override_whitelisted_methods')
+    assert hooks['extend_doctype_class']=={'Raven User':['raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin']}
+    assert len(hooks['override_whitelisted_methods'])==4
+    assert all(target.startswith('raven_chat_bridge.personal_native_adapters.') for target in hooks['override_whitelisted_methods'].values())
+    assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
     assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
 
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert hooks['doc_events']['Raven Message'] == {'before_insert': 'raven_chat_bridge.raven_message_guard.validate_message',
-        'before_save': 'raven_chat_bridge.raven_message_guard.validate_message', 'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
-        'on_update': 'raven_chat_bridge.events.enqueue_edited_student_message'}
+    messages=hooks['doc_events']['Raven Message']
+    assert messages['after_insert']=='raven_chat_bridge.events.enqueue_student_message'
+    assert messages['on_update']=='raven_chat_bridge.events.enqueue_edited_student_message'
+    for event in ('before_insert','before_save'):
+        assert messages[event]==['raven_chat_bridge.personal_native_adapters.doc_event','raven_chat_bridge.raven_message_guard.validate_message']
     source = (ROOT / 'events.py').read_text()
     assert 'frappe.enqueue' not in source and 'requests' not in source and 'ensure_assistant(' not in source
     assert 'commit(' not in source and 'close(' not in source

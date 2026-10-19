@@ -49,7 +49,14 @@
       "ui_actions",
       "ui_bootstrap",
       "vault",
-      "wsgi_s2s_guard"
+      "wsgi_s2s_guard",
+      "personal_ownership",
+      "personal_conversations",
+      "personal_lifecycle",
+      "personal_visibility",
+      "personal_factories",
+      "personal_entry",
+      "personal_native_adapters"
     ]
   },
   "doctype_modules": [
@@ -63,7 +70,11 @@
     "raven_chat_bridge/doctype/assistant_policy_lock/__init__.py",
     "raven_chat_bridge/doctype/assistant_policy_lock/assistant_policy_lock.py",
     "raven_chat_bridge/doctype/assistant_tombstone/__init__.py",
-    "raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py"
+    "raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py",
+    "raven_chat_bridge/doctype/assistant_personal_ownership/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_ownership/assistant_personal_ownership.py",
+    "raven_chat_bridge/doctype/assistant_personal_conversation/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py"
   ],
   "allowed_internal_dependencies": {
     "api": [],
@@ -95,6 +106,8 @@
     ],
     "events": [
       "config",
+      "personal_native_adapters",
+      "personal_ownership",
       "provisioning",
       "storage",
       "v2_rules"
@@ -130,6 +143,7 @@
     ],
     "lms_entry": [
       "config",
+      "personal_entry",
       "provisioning"
     ],
     "lms_fixture": [],
@@ -169,6 +183,7 @@
     "raven_message_guard": [
       "config",
       "events",
+      "personal_native_adapters",
       "provisioning",
       "storage"
     ],
@@ -206,6 +221,47 @@
     "wsgi_s2s_guard": [],
     "ui_bootstrap": [
       "config"
+    ],
+    "personal_lifecycle": [
+      "personal_ownership"
+    ],
+    "personal_conversations": [
+      "personal_ownership",
+      "storage"
+    ],
+    "personal_visibility": [
+      "config",
+      "personal_conversations",
+      "personal_ownership"
+    ],
+    "personal_ownership": [
+      "config",
+      "personal_conversations",
+      "personal_factories",
+      "personal_lifecycle",
+      "policy",
+      "provisioning",
+      "storage"
+    ],
+    "personal_entry": [
+      "config",
+      "personal_conversations",
+      "personal_factories",
+      "personal_ownership",
+      "policy",
+      "storage"
+    ],
+    "personal_factories": [
+      "personal_conversations",
+      "personal_ownership",
+      "storage"
+    ],
+    "personal_native_adapters": [
+      "config",
+      "personal_factories",
+      "personal_lifecycle",
+      "personal_ownership",
+      "personal_visibility"
     ]
   }
 }

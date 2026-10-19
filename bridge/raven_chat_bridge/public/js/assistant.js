@@ -5,7 +5,7 @@
   if (window.__ravenAssistantA0Loaded === true) return;
   window.__ravenAssistantA0Loaded = true;
   const methods = new Set(["lms_entry.open_assistant", "library_actions.library_tree",
-    "library_actions.save_library_selection", "vault.view_answer"]);
+    "library_actions.save_library_selection", "vault.view_answer", "personal_entry.new_conversation", "personal_entry.list_conversations"]);
   const rpc = async (method, args = {}) => {
     const token = window.csrf_token;
     if (!methods.has(method) || typeof token !== "string" || !token || token.length > 512 || /[\r\n]/.test(token)) {
@@ -21,6 +21,42 @@
     if (!payload || typeof payload !== "object" || !("message" in payload)) throw new Error("Assistant unavailable");
     return payload.message;
   };
+  const nativePath = (path) => typeof path === "string" && /^\/raven\/dm-channel\/[A-Za-z0-9._%:-]+(?:\/thread\/[A-Za-z0-9._%:-]+)?$/.test(path);
+  const personalPanel = async (binding, status) => {
+    const owner = binding.owner;
+    if (!owner || typeof owner.assistant_id !== "string" || !nativePath(binding.raven_path)) throw new Error("Assistant unavailable");
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("aria-label", "محادثات المساعد الشخصي");
+    const title = document.createElement("h2"); title.textContent = binding.display_name;
+    const list = document.createElement("section");
+    const add = document.createElement("button"); add.type = "button"; add.textContent = "محادثة جديدة";
+    const close = document.createElement("button"); close.type = "button"; close.textContent = "إغلاق";
+    close.addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove());
+    const show = (item) => {
+      if (!item || !item.conversation || !nativePath(item.raven_path)) throw new Error("Assistant unavailable");
+      const row = document.createElement("section");
+      const visit = document.createElement("button"); visit.type = "button"; visit.textContent = "فتح المحادثة";
+      visit.addEventListener("click", () => window.location.assign(item.raven_path));
+      const materials = document.createElement("button"); materials.type = "button"; materials.textContent = "مواد المحادثة";
+      materials.disabled = true; materials.textContent = "المواد غير متاحة بعد";
+      row.append(visit, materials); list.append(row);
+    };
+    let requestId = null;
+    add.addEventListener("click", async () => {
+      add.disabled = true;
+      try {
+        if (!requestId) requestId = window.crypto.randomUUID();
+        const item = await rpc("personal_entry.new_conversation", {assistant_id: owner.assistant_id, request_id: requestId});
+        show(item); requestId = null;
+      } catch { status.textContent = "Assistant unavailable."; }
+      finally { add.disabled = false; }
+    });
+    const history = await rpc("personal_entry.list_conversations", {assistant_id: owner.assistant_id, limit: 20});
+    for (const item of history.items) show(item);
+    const notice = document.createElement("p"); notice.textContent = "خدمة الإجابة غير مفعلة بعد.";
+    dialog.append(title, add, list, notice, close); document.body.append(dialog); dialog.showModal();
+  };
   const start = () => {
     const status = document.createElement("output");
     status.setAttribute("aria-live", "polite");
@@ -32,6 +68,7 @@
       try {
         const binding = await rpc("lms_entry.open_assistant");
         if (!/^\/raven\/dm-channel\//.test(binding?.raven_path || "")) return;
+        if (binding.personal === true) { await personalPanel(binding, status); return; }
         const tree = await rpc("library_actions.library_tree", {channel_id: binding.parent_channel_id});
         const dialog = document.createElement("dialog");
         dialog.setAttribute("aria-label", "Choose an assistant course");

@@ -3,15 +3,15 @@ from __future__ import annotations
 import json
 
 from test.contracts.assistant_v2.inventory import ROOT, exposures
+from bridge.tests.full_profile_surface import assert_classified, assert_runtime_surface
 
 
 def test_all_baseline_routes_and_bridge_whitelists_have_explicit_dispositions():
     records = json.loads((ROOT / "contracts/assistant_v2/retired_routes.json").read_text())["exposures"]
     declared = {(r["source"],r["method"],r["route"]):r for r in records}
     assert len(declared) == len(records)
-    for exposure in exposures():
-        key = (exposure["source"],exposure["method"],exposure["route"])
-        assert key in declared, f"Unclassified surface: {key}"
+    assert_runtime_surface()
+    assert_classified(exposures(),baseline=records)
     for record in records:
         assert record["status"] in {"kept","replaced-by","removed"}
         assert record["replacement"]

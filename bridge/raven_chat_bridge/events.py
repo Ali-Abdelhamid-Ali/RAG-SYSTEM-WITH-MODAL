@@ -3,7 +3,7 @@ import hashlib
 
 import frappe
 
-from . import config, provisioning, storage
+from . import config, provisioning, storage, personal_native_adapters as personal, personal_ownership as own
 from .v2_rules import canonical_json, idempotency_key
 
 
@@ -19,6 +19,11 @@ def revision(doc):
 
 
 def require_channel(user, channel_id):
+    if personal.ready():
+        # A0 policy/library/control must not consume personal conversations.
+        if (own.one(own.CONVERSATION,{'channel_id':channel_id},['name'])
+                or own.one(own.OWNERSHIP,{'parent_channel_id':channel_id},['name'])):
+            own.deny()
     provisioning.require_student_eligibility(user)
     config.allowed_principal(user)
     bot = provisioning.service_bot()
@@ -32,6 +37,9 @@ def require_channel(user, channel_id):
 
 
 def _hook(doc, edited=False):
+    # Personal native metadata/roots must never fall through to the A0 wire.
+    if getattr(doc,'message_type',None)!='Text':return
+    if personal.personal_message(doc):return
     try:
         enabled = config.dispatch_enabled()
     except frappe.ValidationError:

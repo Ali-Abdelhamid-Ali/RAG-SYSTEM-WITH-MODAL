@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 7,
+  "endpoint_count": 14,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -14,7 +14,8 @@
       "output_type": null,
       "authorization": "Native authenticated operator; Administrator or current System Manager; read-only GET/POST (POST retains native CSRF); no arbitrary bot selection",
       "output_contract": "No-store runtime metadata: installed Raven version, complete managed bot inventory, resolved hooks, guard presence, A0 flags and queues; no secrets/text",
-      "pilot": "Operator attestation only; never provisions or enables generation"
+      "pilot": "Operator attestation only; never provisions or enables generation",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.library_tree",
@@ -27,7 +28,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current student/channel membership; native enrollment/lesson gates; native current-user metadata only",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.save_library_selection",
@@ -40,7 +42,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current student/channel membership; native lesson tuple gate and exclusive policy mutation lock; approved course only",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.lms_entry.open_assistant",
@@ -53,7 +56,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current eligible Website student and explicit pilot principal; A0/master enabled; one configured non-AI bot",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.vault.view_answer",
@@ -66,7 +70,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; independent view flag, exact owner/channel/source revision, fresh locked native lesson/dependency/tombstone/expiry/pin gates; AES-GCM; actual no-store response",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_chain",
@@ -79,7 +84,8 @@
       "output_type": null,
       "authorization": "Current System Manager only; read-only native metadata projection",
       "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
-      "pilot": "Read-only; no network, provisioning, permits or mutations"
+      "pilot": "Read-only; no network, provisioning, permits or mutations",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_revocation_state",
@@ -92,7 +98,135 @@
       "output_type": null,
       "authorization": "Current System Manager only; read-only native metadata projection",
       "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
-      "pilot": "Read-only; no network, provisioning, permits or mutations"
+      "pilot": "Read-only; no network, provisioning, permits or mutations",
+      "profile": "assistant-v2/a0"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.open_assistant",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Own persistent Owner metadata and native DM path; no model dispatch",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.new_conversation",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "assistant_id, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Own idempotent ordinary native thread projection/path; no model dispatch",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.list_conversations",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "assistant_id, cursor=None, limit=20",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Bounded own conversation metadata/path; no answer text",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_user_list",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native user-list shape with foreign personal identities removed",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_all_channels",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "hide_archived: bool | str=True",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native channel/dm list shape with personal owner scope",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_channels",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "hide_archived: bool | str=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native channel rows with personal owner scope",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.create_direct_message_channel",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "user_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native DM ID, foreign personal bot target denied",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
     }
-  ]
+  ],
+  "native_aliases": [
+    {
+      "route": "raven.api.raven_channel.create_direct_message_channel",
+      "target": "raven_chat_bridge.personal_native_adapters.create_direct_message_channel",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_channel.get_all_channels",
+      "target": "raven_chat_bridge.personal_native_adapters.get_all_channels",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_channel.get_channels",
+      "target": "raven_chat_bridge.personal_native_adapters.get_channels",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_users.get_list",
+      "target": "raven_chat_bridge.personal_native_adapters.get_user_list",
+      "profile": "assistant-full-r1/personal-native"
+    }
+  ],
+  "doctype_profiles": {
+    "assistant-v2/a0": [
+      "Assistant Outbox",
+      "Assistant Inbox Receipt",
+      "Assistant Policy Lock",
+      "Assistant Answer Vault",
+      "Assistant Tombstone"
+    ],
+    "assistant-full-r1/personal-native": [
+      "Assistant Personal Ownership",
+      "Assistant Personal Conversation"
+    ]
+  }
 }
