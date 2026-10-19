@@ -16,6 +16,7 @@ from raven_chat_bridge.v21_models import (
     StagingLease, InferenceTransportPart, StagingReceipt, InferenceCommit, GatewayPrincipal, StagingAbort, StagingCleanupReceipt,
     ReadyAllocationProof, CpuRestageRequest, ReadinessRebindRequest, ReadinessRebindReceipt,
     AncestorNode, AncestryProof, history_reference, derivation_ancestry_digest,
+    AcademicPartReceipt, NativeImagePartReceipt, AcademicCheckpointRequest, AcademicCheckpointDecision, AcademicServicePermit, AcademicCatalog,
     AcademicResource, resource_key, SDKPrincipal, CheckpointRequest, CheckpointDecision, DerivationReceipt, HistoryCertificate,
     BrowserRefreshRequest, BrowserTokenReceipt, PrivateOwnershipAck, PrivateReuseAuthority,
     NativeJobEnvelope, NativeImagePart, AcademicFilePart, TraceRetraction, TraceRetractionReceipt,
@@ -102,7 +103,9 @@ def parse_control(body: bytes) -> FullControl:
 
 def validate_control_principal(request: FullControl, *, principal: SDKPrincipal,
                                registered_owner: Owner | None, bootstrap_registration_permitted: bool = False,
-                               expected_direction: str = "native-to-rag", now_ms: int | None = None) -> None:
+                               expected_direction: str = "native-to-rag", now_ms: int | None = None,
+                               negotiated_contract_set_digest: str | None = None,
+                               expected_contract_set_digest: str | None = None) -> None:
     """SDKPrincipal is built ONLY from successfully verified SDK routing claims.
 
     Registered Owner is resolved server-side, never copied from request.owner.
@@ -117,6 +120,9 @@ def validate_control_principal(request: FullControl, *, principal: SDKPrincipal,
     ):
         deny("principal-mismatch")
     if request.purpose == "library-admin":
+        if any(isinstance(event.payload, (AcademicCheckpointRequest, AcademicCheckpointDecision)) for event in request.events):
+            require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                                       expected_contract_set_digest=expected_contract_set_digest)
         if registered_owner is not None:
             deny("principal-mismatch")
         return
@@ -905,3 +911,173 @@ def validate_academic_original(resource: AcademicResource, data: bytes) -> None:
             deny("academic-lesson-canonical-bytes")
     # PDF structural/page validation is the trusted parser port, never a fabricated lesson PDF.
     # Native producer must select only the declared public field and pinned canonicalizer.
+
+
+# Additive file receipts and academic service comparisons only. No I/O or authority issuance.
+def require_academic_extension(*, negotiated_contract_set_digest: str | None,
+                               expected_contract_set_digest: str | None) -> None:
+    if (type(expected_contract_set_digest) is not str or re_digest(expected_contract_set_digest) is False
+            or negotiated_contract_set_digest != expected_contract_set_digest):
+        deny("academic-extension-not-negotiated")
+
+
+def re_digest(value: str) -> bool:
+    return len(value) == 64 and all(character in "0123456789abcdef" for character in value)
+
+
+def validate_native_part_receipt(receipt: AcademicPartReceipt | NativeImagePartReceipt,
+                                 part: AcademicFilePart | NativeImagePart, *, request_body: bytes,
+                                 request_method: str, request_path: str, request_nonce: str,
+                                 request_principal: SDKPrincipal, response_principal: SDKPrincipal,
+                                 registered_binding: Binding | None,
+                                 negotiated_contract_set_digest: str | None,
+                                 expected_contract_set_digest: str | None) -> str:
+    """Principals/nonce come from actual SDK verification, never response/body claims.
+
+    accepted/duplicate proves only this durable part receipt, never assembled
+    content, native ACK, index readiness, student access or GPU authorization.
+    """
+    require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                               expected_contract_set_digest=expected_contract_set_digest)
+    if type(part) is AcademicFilePart:
+        if type(receipt) is not AcademicPartReceipt or registered_binding is not None:
+            deny("native-part-kind")
+        expected = (part.site, "library-admin", None, None)
+        branch = "academic"
+    elif type(part) is NativeImagePart:
+        if type(receipt) is not NativeImagePartReceipt or registered_binding != part.binding:
+            deny("native-part-binding")
+        expected = (part.resource.site, "library", part.binding.conversation.owner.owner_pseudonym,
+                    part.binding.conversation.channel_id)
+        if receipt.binding_digest != wire_digest(part.binding):
+            deny("native-part-binding")
+        branch = "images"
+    else:
+        deny("native-part-kind")
+    for principal in (request_principal, response_principal):
+        if (principal.site, principal.purpose, principal.owner_pseudonym, principal.channel_id) != expected:
+            deny("native-part-principal")
+    if request_method != "PUT" or request_path != f"/v2/bridge/files/full-r1/{branch}/{part.transfer_id}/parts/{part.part_index}":
+        deny("native-part-path")
+    if type(request_nonce) is not str or not 1 <= len(request_nonce) <= 128 or not request_nonce.isascii() or any(
+        character not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.:-" for character in request_nonce
+    ) or not request_nonce[0].isalnum():
+        deny("native-part-nonce")
+    if type(request_body) is not bytes or len(request_body) > CONTROL_BYTES or request_body != canonical_json(part.model_dump(mode="json")):
+        deny("native-part-request-bytes")
+    validate_native_file_part(part)
+    if (receipt.site, receipt.transfer_id, receipt.part_index, receipt.part_count, receipt.resource_digest,
+        receipt.part_sha256, receipt.byte_length, receipt.request_digest, receipt.request_nonce) != (
+        expected[0], part.transfer_id, part.part_index, part.part_count, wire_digest(part.resource),
+        part.part_sha256, part.byte_length, hashlib.sha256(request_body).hexdigest(), request_nonce
+    ):
+        deny("native-part-receipt-binding")
+    return receipt.outcome
+
+
+def validate_academic_checkpoint_request(request: AcademicCheckpointRequest, *, principal: SDKPrincipal,
+        trusted_catalog: AcademicCatalog, trusted_deployments: Any, expected_ingest_id: str,
+        original_deadline_ms: int, source_observation_digest: str, transfer_manifest_digest: str,
+        now_ms: int, negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        source_current: bool = False, service_registry_authorized: bool = False,
+        c5_activation_authorized: bool = False, used_checkpoint: bool = False, paid_started: bool = False,
+        trusted_ready: dict[str, Any] | None = None) -> None:
+    """Caller supplies trusted catalog/source/assembly/registry, NEVER body-derived.
+
+    C5 activation defaults closed. A source digest or this model is not proof of
+    trusted readiness, actual native authority, a consumed CAS or paid execution.
+    """
+    require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                               expected_contract_set_digest=expected_contract_set_digest)
+    if source_current is not True or service_registry_authorized is not True or c5_activation_authorized is not True:
+        deny("academic-service-closed")
+    if used_checkpoint is not False or paid_started is not False:
+        deny("academic-service-replay")
+    if (principal.site, principal.purpose, principal.owner_pseudonym, principal.channel_id) != (
+        trusted_catalog.site, "library-admin", None, None
+    ):
+        deny("academic-service-principal")
+    if (request.site, request.resource, request.catalog_event_id, request.catalog_digest, request.deployments,
+        request.ingest_id, request.original_deadline_ms, request.source_observation_digest, request.transfer_manifest_digest) != (
+        trusted_catalog.site, trusted_catalog.resource, trusted_catalog.catalog_event_id, wire_digest(trusted_catalog),
+        trusted_deployments, expected_ingest_id, original_deadline_ms, source_observation_digest, transfer_manifest_digest
+    ):
+        deny("academic-service-source-binding")
+    require_time(now_ms=now_ms, issued_at_ms=request.requested_at_ms, expires_at_ms=request.deadline_ms,
+                 maximum_age_ms=1000)
+    if now_ms >= original_deadline_ms:
+        deny("academic-service-deadline")
+    if request.stage == "compute-start":
+        if trusted_ready is not None:
+            deny("academic-service-unexpected-readiness")
+        return
+    keys = {"site", "ingest_id", "resource_digest", "transfer_manifest_digest", "deployment_manifest_digest",
+            "compute_permit_id", "allocation_handle_digest", "ready_receipt_digest", "issued_at_ms", "expires_at_ms",
+            "origin", "state", "paid_invocation_started"}
+    if type(trusted_ready) is not dict or set(trusted_ready) != keys:
+        deny("academic-service-readiness-closed")
+    if (trusted_ready["site"], trusted_ready["ingest_id"], trusted_ready["resource_digest"],
+        trusted_ready["transfer_manifest_digest"], trusted_ready["deployment_manifest_digest"],
+        trusted_ready["compute_permit_id"], trusted_ready["allocation_handle_digest"], trusted_ready["ready_receipt_digest"],
+        trusted_ready["origin"], trusted_ready["state"], trusted_ready["paid_invocation_started"]) != (
+        request.site, request.ingest_id, wire_digest(request.resource), request.transfer_manifest_digest,
+        request.deployment_manifest_digest, request.compute_permit_id, request.allocation_handle_digest,
+        request.ready_receipt_digest, "C5-trusted-owned-ready-registry", "ready-owned-before-embedding", False
+    ) or type(trusted_ready["paid_invocation_started"]) is not bool:
+        deny("academic-service-readiness-binding")
+    if type(trusted_ready["issued_at_ms"]) is not int or type(trusted_ready["expires_at_ms"]) is not int:
+        deny("academic-service-readiness-window")
+    require_time(now_ms=now_ms, issued_at_ms=trusted_ready["issued_at_ms"],
+                 expires_at_ms=trusted_ready["expires_at_ms"], maximum_age_ms=1000)
+    if (not trusted_ready["issued_at_ms"] <= request.requested_at_ms or trusted_ready["expires_at_ms"] > original_deadline_ms
+            or not 0 < trusted_ready["expires_at_ms"] - trusted_ready["issued_at_ms"] <= 1000):
+        deny("academic-service-readiness-window")
+
+
+def validate_academic_checkpoint_decision(decision: AcademicCheckpointDecision,
+                                          request: AcademicCheckpointRequest, *, now_ms: int) -> None:
+    """Transport comparison only; use validate_academic_service_start before action."""
+    if (decision.site, decision.ingest_id, decision.checkpoint_id, decision.request_digest, decision.stage) != (
+        request.site, request.ingest_id, request.checkpoint_id, wire_digest(request), request.stage
+    ) or not request.requested_at_ms <= decision.decided_at_ms <= now_ms < request.deadline_ms:
+        deny("academic-service-decision-binding")
+    if decision.permit is None:
+        return
+    permit = decision.permit
+    if (permit.resource, permit.catalog_digest, permit.source_observation_digest, permit.transfer_manifest_digest,
+        permit.deployment_manifest_digest, permit.original_deadline_ms, permit.required_roles, permit.consumer,
+        permit.readiness_origin, permit.ready_receipt_digest, permit.allocation_handle_digest, permit.compute_permit_id) != (
+        request.resource, request.catalog_digest, request.source_observation_digest, request.transfer_manifest_digest,
+        request.deployment_manifest_digest, request.original_deadline_ms, request.required_roles, request.consumer,
+        request.readiness_origin, request.ready_receipt_digest, request.allocation_handle_digest, request.compute_permit_id
+    ) or permit.start_before_ms > request.deadline_ms:
+        deny("academic-service-permit-binding")
+    require_time(now_ms=now_ms, issued_at_ms=permit.issued_at_ms, expires_at_ms=permit.start_before_ms, maximum_age_ms=1000)
+
+
+def validate_academic_service_start(permit: AcademicServicePermit, request: AcademicCheckpointRequest, *,
+        principal: SDKPrincipal, trusted_catalog: AcademicCatalog, trusted_deployments: Any, expected_ingest_id: str,
+        original_deadline_ms: int, source_observation_digest: str, transfer_manifest_digest: str,
+        now_ms: int, negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        source_current: bool = False, service_registry_authorized: bool = False,
+        c5_activation_authorized: bool = False, used_checkpoint: bool = False, paid_started: bool = False,
+        trusted_ready: dict[str, Any] | None = None) -> None:
+    """Pure pre-CAS comparison, NOT invoke/allocate/ready proof. Default is closed.
+
+    Future C5 must consume (site,ingest,stage,permit/fence) once durably; changing
+    transport_attempt/checkpoint IDs never authorizes a second paid invocation.
+    """
+    validate_academic_checkpoint_request(request, principal=principal, trusted_catalog=trusted_catalog,
+        trusted_deployments=trusted_deployments, expected_ingest_id=expected_ingest_id,
+        original_deadline_ms=original_deadline_ms, source_observation_digest=source_observation_digest,
+        transfer_manifest_digest=transfer_manifest_digest, now_ms=now_ms,
+        negotiated_contract_set_digest=negotiated_contract_set_digest, expected_contract_set_digest=expected_contract_set_digest,
+        source_current=source_current, service_registry_authorized=service_registry_authorized,
+        c5_activation_authorized=c5_activation_authorized, used_checkpoint=used_checkpoint,
+        paid_started=paid_started, trusted_ready=trusted_ready)
+    decision = AcademicCheckpointDecision(contract="assistant-v2.1", profile="full-r1",
+        domain="academic.checkpoint-decision", site=permit.site, ingest_id=permit.ingest_id,
+        checkpoint_id=permit.checkpoint_id, request_digest=permit.request_digest, stage=permit.stage,
+        outcome="allow", permit=permit, code=None, retry={"mode":"never", "remaining_attempts":0,
+            "retry_after_ms":0, "automatic_paid_dispatch":False}, decided_at_ms=permit.issued_at_ms)
+    validate_academic_checkpoint_decision(decision, request, now_ms=now_ms)

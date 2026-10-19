@@ -2070,6 +2070,186 @@ class ReadinessRebindReceipt(Full):
     fresh_generation_required: Literal[True]
 
 
+# Additive academic service extension. No native session or student-shaped Owner.
+def _native_part_receipt_shape(receipt):
+    accepted = receipt.outcome in {"accepted", "duplicate"}
+    if accepted != receipt.persisted or accepted != (receipt.refusal_code is None):
+        fail("native_part_receipt_shape")
+    if accepted and receipt.retry.mode != "never":
+        fail("native_part_receipt_retry")
+    if not accepted:
+        if receipt.retry.mode == "retry-identical-transport" and receipt.refusal_code != "unavailable":
+            fail("native_part_receipt_retry")
+        if receipt.retry.mode == "new-checkpoint" and receipt.refusal_code not in {"expired", "source-changed"}:
+            fail("native_part_receipt_retry")
+    if receipt.part_index >= receipt.part_count:
+        fail("part_position")
+    return receipt
+
+
+class AcademicPartReceipt(Full):
+    domain: Literal["academic.part-receipt"]
+    site: Site
+    transfer_id: Id
+    part_index: Annotated[int, Field(strict=True, ge=0, le=49)]
+    part_count: Annotated[int, Field(strict=True, ge=1, le=50)]
+    resource_digest: Digest
+    part_sha256: Digest
+    byte_length: Annotated[int, Field(strict=True, ge=1, le=524_288)]
+    request_digest: Digest
+    request_nonce: Id
+    outcome: Literal["accepted", "duplicate", "refused"]
+    refusal_code: RefusalCode | None
+    retry: RetryDirective
+    persisted: bool
+    original_complete: Literal[False]
+    native_ack: Literal[False]
+    index_ready: Literal[False]
+
+    @model_validator(mode="after")
+    def receipt(self) -> Self:
+        return _native_part_receipt_shape(self)
+
+
+class NativeImagePartReceipt(Full):
+    domain: Literal["native.image-part-receipt"]
+    site: Site
+    binding_digest: Digest
+    transfer_id: Id
+    part_index: Annotated[int, Field(strict=True, ge=0, le=15)]
+    part_count: Annotated[int, Field(strict=True, ge=1, le=16)]
+    resource_digest: Digest
+    part_sha256: Digest
+    byte_length: Annotated[int, Field(strict=True, ge=1, le=524_288)]
+    request_digest: Digest
+    request_nonce: Id
+    outcome: Literal["accepted", "duplicate", "refused"]
+    refusal_code: RefusalCode | None
+    retry: RetryDirective
+    persisted: bool
+    original_complete: Literal[False]
+    native_ack: Literal[False]
+    index_ready: Literal[False]
+
+    @model_validator(mode="after")
+    def receipt(self) -> Self:
+        return _native_part_receipt_shape(self)
+
+
+class AcademicCheckpointRequest(Full):
+    domain: Literal["academic.checkpoint-request"]
+    site: Site
+    service_identity: Literal["academic-library-worker"]
+    activation: Literal["requires-C5-activation"]
+    ingest_id: Uuid
+    checkpoint_id: Id
+    resource: AcademicResource
+    catalog_event_id: Id
+    catalog_digest: Digest
+    source_observation_digest: Digest
+    transfer_manifest_digest: Digest
+    deployments: DeploymentManifest
+    deployment_manifest_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    required_roles: Annotated[list[Literal["embedding"]], Field(min_length=1, max_length=1)]
+    consumer: Literal["gateway"]
+    original_deadline_ms: Millis
+    requested_at_ms: Millis
+    deadline_ms: Millis
+    transport_attempt: Annotated[int, Field(strict=True, ge=1, le=3)]
+    automatic_paid_dispatch: Literal[False]
+    readiness_origin: Literal["requires-C5-trusted-ready-registry"]
+    ready_receipt_digest: Digest | None
+    allocation_handle_digest: Digest | None
+    compute_permit_id: Id | None
+
+    @model_validator(mode="after")
+    def request(self) -> Self:
+        if self.resource.site != self.site:
+            fail("academic_service_site")
+        if self.deployment_manifest_digest != model_digest(self.deployments) or [role.role for role in self.deployments.roles] != ["embedding"]:
+            fail("academic_service_deployments")
+        if not self.requested_at_ms < self.deadline_ms <= self.original_deadline_ms <= self.requested_at_ms + 300_000 or self.deadline_ms - self.requested_at_ms > 30_000:
+            fail("academic_service_window")
+        ready = (self.ready_receipt_digest, self.allocation_handle_digest, self.compute_permit_id)
+        if (self.stage == "embedding" and any(value is None for value in ready)) or (self.stage == "compute-start" and any(value is not None for value in ready)):
+            fail("academic_service_readiness_shape")
+        return self
+
+
+class AcademicServicePermit(Full):
+    domain: Literal["academic.service-permit"]
+    site: Site
+    service_identity: Literal["academic-library-worker"]
+    activation: Literal["requires-C5-activation"]
+    permit_id: Id
+    checkpoint_id: Id
+    ingest_id: Uuid
+    request_digest: Digest
+    resource: AcademicResource
+    catalog_digest: Digest
+    source_observation_digest: Digest
+    transfer_manifest_digest: Digest
+    deployment_manifest_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    required_roles: Annotated[list[Literal["embedding"]], Field(min_length=1, max_length=1)]
+    consumer: Literal["gateway"]
+    original_deadline_ms: Millis
+    issued_at_ms: Millis
+    start_before_ms: Millis
+    single_use: Literal[True]
+    readiness_origin: Literal["requires-C5-trusted-ready-registry"]
+    ready_receipt_digest: Digest | None
+    allocation_handle_digest: Digest | None
+    compute_permit_id: Id | None
+
+    @model_validator(mode="after")
+    def permit(self) -> Self:
+        if self.site != self.resource.site:
+            fail("academic_service_site")
+        if not self.issued_at_ms < self.start_before_ms <= self.original_deadline_ms or self.start_before_ms - self.issued_at_ms > 1000:
+            fail("academic_service_window")
+        ready = (self.ready_receipt_digest, self.allocation_handle_digest, self.compute_permit_id)
+        if (self.stage == "embedding" and any(value is None for value in ready)) or (self.stage == "compute-start" and any(value is not None for value in ready)):
+            fail("academic_service_readiness_shape")
+        if self.compute_permit_id == self.permit_id:
+            fail("academic_service_fresh_permit")
+        return self
+
+
+class AcademicCheckpointDecision(Full):
+    domain: Literal["academic.checkpoint-decision"]
+    site: Site
+    ingest_id: Uuid
+    checkpoint_id: Id
+    request_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    outcome: Literal["allow", "deny"]
+    permit: AcademicServicePermit | None
+    code: RefusalCode | None
+    retry: RetryDirective
+    decided_at_ms: Millis
+
+    @model_validator(mode="after")
+    def decision(self) -> Self:
+        if self.outcome == "allow":
+            if self.permit is None or self.code is not None or self.retry.mode != "never":
+                fail("academic_service_decision")
+            permit = self.permit
+            if (permit.site, permit.ingest_id, permit.checkpoint_id, permit.request_digest, permit.stage, permit.issued_at_ms) != (
+                self.site, self.ingest_id, self.checkpoint_id, self.request_digest, self.stage, self.decided_at_ms
+            ):
+                fail("academic_service_decision_binding")
+        elif self.permit is not None or self.code is None:
+            fail("academic_service_decision")
+        if self.outcome == "deny":
+            if self.retry.mode == "retry-identical-transport" and self.code != "unavailable":
+                fail("academic_service_retry")
+            if self.retry.mode == "new-checkpoint" and self.code not in {"expired", "source-changed"}:
+                fail("academic_service_retry")
+        return self
+
+
 ControlPayload = Annotated[
     BrowserAuthAuthority | SessionRevoke | NativeJobEnvelope | ConversationMetadata |
     HistoryRead | HistoryCertificate | ViewAuthority | FileReadAuthority | SourceRevocation |
@@ -2077,7 +2257,7 @@ ControlPayload = Annotated[
     ResourceTombstone | IdentityRetirement | Feedback | TraceIntent | Capabilities | StagePermit | EncryptedResult |
     CheckpointRequest | CheckpointDecision | JobStatus | DeadLetterReceipt | DerivationReceipt |
     DeletionReceipt | TraceReceipt | TraceRetraction | TraceRetractionReceipt | AcademicCatalog |
-    AcademicTombstone | ComputeReceipt,
+    AcademicTombstone | ComputeReceipt | AcademicCheckpointRequest | AcademicCheckpointDecision,
     Field(discriminator="domain"),
 ]
 
@@ -2097,10 +2277,11 @@ PURPOSE_BY_DOMAIN = {
     "feedback.record": "native-feedback", "trace.receipt": "chat-metadata", "trace.retract": "chat-metadata",
     "trace.retraction-receipt": "chat-metadata", "capabilities.advertise": "library-admin",
     "academic.catalog": "library-admin", "academic.tombstone": "library-admin", "result.encrypted": "result-write",
+    "academic.checkpoint-request": "library-admin", "academic.checkpoint-decision": "library-admin",
 }
 RAG_TO_NATIVE = {"checkpoint.request", "job.status", "transport.dead-letter", "history.read", "summary.ready",
     "memory.ready", "derivative.deletion", "private.storage-receipt", "private.ready", "trace.export",
-    "trace.receipt", "trace.retraction-receipt", "compute.ready", "result.encrypted"}
+    "trace.receipt", "trace.retraction-receipt", "compute.ready", "result.encrypted", "academic.checkpoint-request"}
 
 
 def payload_binding(payload):
@@ -2114,7 +2295,7 @@ def payload_binding(payload):
 
 
 def payload_owner(payload) -> Owner | None:
-    if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone)):
+    if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision)):
         return None
     binding = payload_binding(payload)
     if binding is not None:
@@ -2162,7 +2343,7 @@ class FullControl(Full):
                 expected_direction = "rag-to-native" if payload.domain in RAG_TO_NATIVE else "native-to-rag"
                 if self.direction != expected_direction:
                     fail("event_direction")
-            if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone)):
+            if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision)):
                 if hasattr(payload, "site") and payload.site != self.site:
                     fail("cross_site")
                 continue

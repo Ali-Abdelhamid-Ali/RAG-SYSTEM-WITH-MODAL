@@ -59,3 +59,30 @@ logout لا تغير ownership أو fingerprint أو AAD القديمة. دخو�
 - AcademicPublicLessonReader: مصدر public field content أو body فقط من Course Lesson بعد current lesson gate. canonical plain-text UTF-8 bytes عبر canonicalizer مثبتة؛ لا instructor_content أو instructor_notes. نقل الأجزاء وحده ليس إذنًا ولا إثبات native ACK. PDF لها ملف وصفحات أصلية، والنص له LessonSpan دون صفحة أو file display name.
 
 لا semester_id في Full لأن LMS Course native لا توفره؛ لا fallback من tuple A0 أو mapping يدوية مصطنعة. course/chapter/lesson/placement/version/generation هي حدود المصدر الحالية. تظل A0 و SDK و native apps دون تعديل.
+
+## إضافة academic service و receipts — عقود فقط
+
+الإضافة لا تغيّر SDK 0.2.1 أو A0 أو Capabilities القديمة. يثبت الطرفان `contract_set_digest` الجديدة كما هي؛ جميع قواعد الإضافة ترفض غياب digest المتوقعة من registry أو اختلاف negotiated digest. لا تُقبل digest متوقعة مشتقة من body. تعني إضافة schema set أن peer قديمة لا تستطيع معالجة domains الجديدة؛ لا fallback. تظل required_features القديمة كما هي دون default جديد.
+
+| Extension route المقترحة، غير منفذة | input الحالية | response الجديدة | SDK principal |
+|---|---|---|---|
+| `PUT /v2/bridge/files/full-r1/academic/{transfer_id}/parts/{part_index}` | AcademicFilePart | AcademicPartReceipt | library-admin، site مطابقة، owner/channel فارغتان |
+| `PUT /v2/bridge/files/full-r1/images/{transfer_id}/parts/{part_index}` | NativeImagePart | NativeImagePartReceipt | library، owner_pseudonym و child channel من Binding المسجلة |
+
+هذه dedicated ports وليست ControlEvent. AcademicServicePermit كذلك لا تُرسل كحدث منفرد؛ تتداخل فقط داخل AcademicCheckpointDecision. لا تُضاف أجزاء bytes أو receipts إلى ControlPayload. حدود الأجزاء الحالية تبقى 512 KiB خامًا، و raw signed canonical JSON يجب ألا يتجاوز 1 MiB، وفق SDK library/library-admin الحالية. لا jobs generic cap أو purpose جديدة أو SDK تعديل.
+
+receipts تردد site/transfer/index/count/resource digest/part SHA/byte length، و SHA للـ raw canonical request و nonce الموثقة من SDK. يقارن المحول method و path كاملتين، و request/response principals الحقيقية، و Binding الصورة المسجلة. تأتي principal والـ nonce من تحقق SDK الناجح، لا من body. replay store و signature verification يظلان تنفيذًا لاحقًا. لا تكفي أرقام متشابهة في receipt لاعتبارها مصادقة.
+
+accepted و duplicate تتطلبان persisted=true و refusal_code=None و retry=never. refused تتطلب persisted=false و refusal code؛ unavailable فقط تتيح retry-identical-transport، و expired/source-changed فقط تتيح new-checkpoint. تظل original_complete و native_ack و index_ready جميعها false في كل النتائج. receipt جزء ليست assembly receipt أو cleanup proof أو source grant أو student read أو vector readiness. Future receiver ينفذ unique exact compare-on-conflict للأجزاء و durable response replay و final assembly؛ هذه pure rules لا تنفذها.
+
+AcademicCheckpointRequest من ownRAG إلى native، و AcademicCheckpointDecision من native إلى ownRAG، تحت POST `/v2/bridge/control` و library-admin، owner/channel فارغتان. service_identity ثابتة academic-library-worker، لكنها ليست principal وحدها: يجب أن تقارن بقواعد registry من composition موثوقة. تتطلب الطلبات resource/catalog/observation/transfer manifest و deployment manifest المطابقين لسجلات المصدر والتجميع والـ registry. لا Owner أو Conversation أو Binding أو SessionAuthority أو fake student في أي نوع خدمة جديد.
+
+stage إما compute-start أو embedding، و required_roles تساوي ['embedding'] و consumer=gateway. الحد الأعلى لـ original deadline هو 300 ثانية عند إنشاء الطلب، ويجب مقارنته بالمهلة الأصلية الثابتة المسجلة لكل ingest؛ لا يصح تمديده مع request جديدة. نافذة الطلب حتى 30 ثانية، لكن القرار/start يتطلب فحص الطلب بحد عمر ثانية، و permit single-use تبدأ خلال ثانية واحدة ولا تتجاوز deadline الأصلية. كل retry هنا نقل فقط، transport_attempt حتى 3 و automatic_paid_dispatch=false؛ لا إعادة فعل مدفوع بسبب retry أو checkpoint ID جديدة.
+
+الـ embedding تتطلب ready receipt digest و allocation handle digest و compute permit ID سابقة معًا. compute-start تمنعها كلها. حقل readiness_origin ثابت `requires-C5-trusted-ready-registry` و activation ثابتة `requires-C5-activation`؛ كلاهما وصف عقد وليس إثبات جاهزية أو موافقة تشغيل. validate_academic_checkpoint_request و validate_academic_service_start مغلقتان افتراضيًا إذا غابت أي من source_current أو service_registry_authorized أو c5_activation_authorized. لا يُضبط أي منها من body أو browser.
+
+عند embedding، تتطلب القاعدة context داخلية منفصلة trusted_ready ذات exact keys، بهوية ingest/resource/transfer/deployment/compute permit/allocation handle/receipt المطابقة، و origin=C5-trusted-owned-ready-registry و state=ready-owned-before-embedding و paid_invocation_started=False حرفيًا، ونافذة إثبات لا تتجاوز ثانية. هذه ليست نوع wire سادسًا أو readiness producer؛ C5 فقط ستوفر registry الفعلية وإثبات origin و lease/fence/billing. لا تقبل digest منفردة أو قاموسًا من body كـ trusted context. لا تفتح هذه الدفعة compute endpoint أو GPU.
+
+قبل أي فعل مستقبلي، يعيد consumer مقارنة native source الحالية والـ registry و permits ثم يستهلك CAS دائمًا على `(site, ingest_id, stage)` وهوية permit/fence. used_checkpoint و paid_started تقرآن من السجل، لا من الطلب؛ paid_started تعني بدء فعل المرحلة الحالية، وليست عدد HTTP ولا وجود تخصيص المرحلة السابقة. بعد compute-start، تسمح embedding فقط بنفس تخصيص جاهز مملوك، ولا تعيد allocate/prepare. تغيير transport_attempt أو permit/checkpoint IDs لا يصنع ميزانية ثانية. pure rules لا تستهلك permit ولا تثبت single invocation أو scale-to-zero؛ ذلك قبول C5 مستقل.
+
+Root قبل source decision نموذج phase-bounded fresh checks مع residual race معلنة تحت READ COMMITTED؛ لا linearizability أو منع phantom inserts شامل. الفحوص الحالية ملاحظات وليست authority مستقلة. كل business boundary و bytes و generation و callback/view يحتاج fresh native authority مناسبة للطالب أو service publication مناسبة للأكاديمي. لا تغيير native writers أو isolation العام ولا SQL جامعة يدويًا. يبقى التفعيل مشروطًا باختبارات native والـ consumers؛ إضافة schemas ليست تفعيلًا.

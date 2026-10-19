@@ -13,6 +13,7 @@ import hashlib
 from contracts.assistant_v21 import models as m
 from contracts.assistant_v21 import rules as r
 from contracts.assistant_v21.goldens import fixtures as f
+from contracts.assistant_v21.goldens.academic_extension_vectors import vectors as academic_extension_vectors
 
 
 def vectors():
@@ -297,6 +298,7 @@ def vectors():
         'old_ready_proof_id': ready_proof['proof_id'], 'new_lease_id': restage['new_lease_id'],
         'allocation_handle_digest': D, 'compute_receipt': rebound_receipt, 'operation': 'cpu-readiness-rebind-only',
         'fresh_generation_required': True})
+    values.update(academic_extension_vectors())
     missing = set(m.SCHEMA_MODELS.values()) - set(values)
     if missing:
         raise ValueError('golden_constructor_missing')

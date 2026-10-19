@@ -85,3 +85,13 @@ CPU readiness-rebind مسموحة مرة واحدة لكل job قبل generation
 AcademicResource لها source_kind صارمة: `native-pdf` لها native_file_id و page_count و MIME PDF فقط؛ `native-lesson-text` لها public_field من content أو body فقط، و canonicalizer_digest و UTF-8 SHA/bytes وعدد Unicode codepoints. لا instructor_content أو instructor_notes، ولا PDF أو صفحة أو اسم ملف مصطنع. LessonSpan تربط offsets و section بالنص العام canonical والـ canonicalizer، وتحتفظ course/chapter/lesson taxonomy. AcademicCatalog تميز سلطة native file عن public lesson body. الأجزاء 512KiB خامًا داخل signed SDK HTTP cap البالغ 1MiB، ثم يُثبت assembled SHA/length و UTF-8 قبل الفهرسة. native reader و current lesson gate وتطبيع النص العام الفعلي تنفيذ لاحق، وليست type validation إثباتًا لصلاحياته.
 
 PrivateResource تبقى PDF فقط. لا يشمل هذا إصدار Full أنواع DOCX أو PPTX أو video أو OCR غير المجردة فعليًا، ولا يدّعي فهرسة جميع المرفقات غير المدعومة.
+
+## إضافة C1 الأكاديمية فوق C4a المقبولة
+
+تضيف هذه الدفعة خمسة أنواع pure wire فقط: AcademicPartReceipt و NativeImagePartReceipt و AcademicCheckpointRequest و AcademicCheckpointDecision و AcademicServicePermit. لا تغير أنواع الطالب القديمة أو required_features أو SDK أو A0. تأتي مرايا Bridge من المصدر نفسه، مع import rewrite المعروفة فقط، وتبقى standalone بلا Frappe أو backend imports. generation الحالية تلتقط schemas الخمسة تلقائيًا؛ vectors الجديدة additive، والاختبارات القديمة تبقى كاملة.
+
+النقل الكبير خارج ControlPayload، بحد raw canonical JSON قدره 1 MiB تحت purpose library/library-admin الموجودة. receipts لا تعلن native ACK أو اكتمال أصل أو index readiness. أحداث checkpoint الخدمية metadata فقط تحت library-admin ولا تحمل Owner أو SessionAuthority. exact contract_set_digest الجديدة مطلوبة من registry الموثوقة؛ عدم التفاوض رفض ولا fallback إلى peer قديمة.
+
+readiness الخدمية default-closed حتى C5: flags و trusted_ready parameters مصدرها trusted composition المستقبلية، وليست body fields أو إثباتًا توفره C1. الاختبارات الإيجابية تستعمل context اصطناعية معلنة لا تقيس GPU أو فواتير أو صحة native ACL. قيم activation/readiness_origin literals لا تمنح تفعيلًا. لا تنفذ هذه الدفعة outbox أو adapter أو HTTP handler أو replay store أو CAS أو readiness registry أو paid invocation. التنفيذ المستقبلي ملزم بضوابط PORTS_AR وموافقة Root واختبارات integration قبل التفعيل.
+
+اختيار phase-bounded freshness مع race المتبقية قرار مصدر معتمد من Root، وليس ادعاء إلغاء لحظي عبر native writers أو linearizability. خدمة ingestion الأكاديمية تبقى منفصلة تمامًا عن حساب الطالب، بينما history/private ownership تظل دائمة عبر logout وفق العقود الأصلية. لا تعديل لشرائح C2/C3/C4a أو consumers ضمن هذه الإضافة.
