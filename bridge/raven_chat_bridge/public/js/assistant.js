@@ -2,11 +2,26 @@
 (() => {
   "use strict";
   if (!/^\/(lms|raven)(\/|$)/.test(window.location.pathname)) return;
-  const rpc = async (method, args = {}) => (await frappe.call({
-    method: `raven_chat_bridge.${method}`, type: "POST", args,
-  })).message;
+  if (window.__ravenAssistantA0Loaded === true) return;
+  window.__ravenAssistantA0Loaded = true;
+  const methods = new Set(["lms_entry.open_assistant", "library_actions.library_tree",
+    "library_actions.save_library_selection", "vault.view_answer"]);
+  const rpc = async (method, args = {}) => {
+    const token = window.csrf_token;
+    if (!methods.has(method) || typeof token !== "string" || !token || token.length > 512 || /[\r\n]/.test(token)) {
+      throw new Error("Assistant unavailable");
+    }
+    const response = await window.fetch(`/api/method/raven_chat_bridge.${method}`, {
+      method: "POST", credentials: "same-origin", mode: "same-origin", redirect: "error", headers: {
+        "Content-Type": "application/json", "Accept": "application/json", "X-Frappe-CSRF-Token": token,
+      }, body: JSON.stringify(args),
+    });
+    if (!response.ok) throw new Error("Assistant unavailable");
+    const payload = await response.json();
+    if (!payload || typeof payload !== "object" || !("message" in payload)) throw new Error("Assistant unavailable");
+    return payload.message;
+  };
   const start = () => {
-    if (!window.frappe || frappe.session?.user === "Guest") return;
     const status = document.createElement("output");
     status.setAttribute("aria-live", "polite");
     const open = document.createElement("button");
@@ -53,7 +68,7 @@
       finally { open.disabled = false; }
     });
     document.body.append(open, status);
-    frappe.realtime?.on("assistant_status", (event) => {
+    window.frappe?.realtime?.on("assistant_status", (event) => {
       if (["accepted", "deferred", "failed", "ready", "expired", "cancelled"].includes(event.status)) {
         status.textContent = `Assistant: ${event.status}`;
       }

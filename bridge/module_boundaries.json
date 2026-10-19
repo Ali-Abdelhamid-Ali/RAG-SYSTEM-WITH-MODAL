@@ -47,6 +47,7 @@
       "timing",
       "transport",
       "ui_actions",
+      "ui_bootstrap",
       "vault",
       "wsgi_s2s_guard"
     ]
@@ -202,6 +203,9 @@
       "v2_models",
       "v2_rules"
     ],
-    "wsgi_s2s_guard": []
+    "wsgi_s2s_guard": [],
+    "ui_bootstrap": [
+      "config"
+    ]
   }
 }
