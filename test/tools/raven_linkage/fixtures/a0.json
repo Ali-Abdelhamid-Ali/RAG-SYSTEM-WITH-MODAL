@@ -236,6 +236,21 @@
       "override_whitelisted_methods": {},
       "override_doctype_class": {},
       "extend_doctype_class": {}
+    },
+    "signer_selfcheck": {
+      "ok": true,
+      "code": "ok",
+      "canonical_vector": true,
+      "versions": {
+        "raven-service-auth": "0.2.1",
+        "http-message-signatures": "2.0.1",
+        "http-sfv": "0.9.9"
+      }
+    },
+    "authorization_mode": "fresh_reads",
+    "flags": {
+      "assistant_generation_enabled": true,
+      "assistant_policy_lock_coverage": false
     }
   }
 }

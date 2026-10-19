@@ -232,8 +232,11 @@ def test_expiry_clears_ciphertext_after_kill_switch(site, tmp_path):
     assert row['state'] == 'expired' and row['ciphertext_b64'] == ''
 
 
-def test_full_signed_control_fixture_scope_text_generation_delivery_receipt_view(site, monkeypatch, tmp_path):
+@pytest.mark.parametrize('mode', ['fresh_reads', 'policy_locks'])
+def test_full_signed_control_fixture_scope_text_generation_delivery_receipt_view(site, monkeypatch, tmp_path, mode):
     """WP3-compatible wire fixture through real standalone signing/verification."""
+    site.f.conf['assistant_authorization_mode'] = mode
+    site.f.conf['assistant_policy_lock_coverage'] = mode == 'policy_locks'
     vault, control, models, rules, result, job = sealed(site, tmp_path)
     auth = importlib.import_module('raven_chat_bridge.service_auth')
     transport = importlib.import_module('raven_chat_bridge.transport')
@@ -303,7 +306,7 @@ def test_view_starts_fresh_read_committed_boundary_before_native_gate(site, tmp_
 
 
 def test_malformed_dispatch_flag_disables_producer_without_breaking_native_save(site):
-    site.f.conf['assistant_generation_enabled'] = 'true'
+    site.f.conf['raven_chat_bridge_enabled'] = 'true'
     site.events.enqueue_student_message(site.f.get_doc('Raven Message', 'q-a'))
     assert not site.rows.get(site.storage.OUTBOX)
 

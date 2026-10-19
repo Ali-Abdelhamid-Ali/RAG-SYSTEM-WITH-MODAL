@@ -175,8 +175,8 @@ class StudentClient:
             raise RestError(self.deny_status)
         return row
 
-    def list(self, doctype, *, filters):
-        rows = self.admin.list(doctype, filters=filters)
+    def list(self, doctype, *, filters, **kwargs):
+        rows = self.admin.list(doctype, filters=filters, **kwargs)
         if self.leak:
             return rows
         return [row for row in rows if self.admin.get(doctype, row["name"]).get("channel_id", row["name"]) == self.channel]
@@ -194,6 +194,42 @@ def verify_pair(api, clients=None):
 def test_two_students_own_access_cross_denial_and_vault_card(api):
     assert verify_pair(api) == []
     assert api.writes == []
+
+
+def test_system_manager_operator_never_needs_generic_student_message_access(api, monkeypatch):
+    # Students retain their own scoped REST clients. Configuration operators
+    # must not need Raven Admin, DM membership or a bypass of the bridge ACL.
+    clients = students(deepcopy(api))
+    original_get, original_list = api.get, api.list
+    def get(doctype, name):
+        if doctype == 'Raven Message':
+            raise RestError(403)
+        return original_get(doctype, name)
+    def listing(doctype, **kwargs):
+        if doctype == 'Raven Message':
+            raise RestError(403)
+        return original_list(doctype, **kwargs)
+    monkeypatch.setattr(api, 'get', get)
+    monkeypatch.setattr(api, 'list', listing)
+    assert verify_pair(api, clients) == []
+
+
+@pytest.mark.parametrize('generation_enabled,allowed', [(False, True), (True, False)])
+def test_generation_off_accepts_only_fixed_unavailable_card(api, generation_enabled, allowed):
+    samples = read_json(FIXTURES / 'samples.json')
+    for row in api.documents['Raven Message']:
+        if row.get('is_bot_message'):
+            row['text'] = 'المساعد غير متاح حاليًا'
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=generation_enabled)
+    assert (failures == []) == allowed
+
+
+@pytest.mark.parametrize('check', [None, {}, {'ok': False}, {'ok': True, 'canonical_vector': False}])
+def test_strict_verifier_requires_successful_installed_signer_check(api, check):
+    status = api.method(STATUS_METHOD)
+    status['signer_selfcheck'] = check
+    assert 'runtime_signer_selfcheck' in verify_config(collect(api, BOT), BOT, status)
 
 
 def test_cross_student_leak_on_generic_rest_and_lists_is_detected(api):

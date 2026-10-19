@@ -74,12 +74,14 @@
       "config",
       "policy",
       "provisioning",
+      "service_auth",
       "storage",
       "v2_models"
     ],
     "config": [],
     "control": [
       "config",
+      "events",
       "policy",
       "storage",
       "transport",

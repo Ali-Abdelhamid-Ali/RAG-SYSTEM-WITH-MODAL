@@ -82,8 +82,8 @@ def begin_fresh():
 
     Worker and explicit session RPC boundaries call this before any business
     mutation. READ COMMITTED ensures native LMS helpers cannot reuse a snapshot
-    created before the policy lock was obtained. Site shared locks then prevent
-    covered policy mutations throughout the operation.
+    created before a native gate. fresh_reads adds native row locks without a
+    coverage claim; policy_locks also serializes attested covered mutations.
     """
     frappe.db.rollback()
     frappe.db.sql('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED')

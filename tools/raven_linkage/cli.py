@@ -61,7 +61,8 @@ def main(command: str, argv=None) -> int:
                 if len(bots) == 1 and bots[0].get("raven_user"):
                     students = [Client(args.site, load_token(env, file)) for env, file in (
                         ("RAVEN_STUDENT_A_TOKEN", args.student_a_token_file), ("RAVEN_STUDENT_B_TOKEN", args.student_b_token_file))]
-                    failures.extend(verify_students(api, students, samples["students"], bots[0], samples["student_roles"]))
+                    failures.extend(verify_students(api, students, samples["students"], bots[0], samples["student_roles"],
+                        generation_enabled=status.get('flags', {}).get('assistant_generation_enabled', True)))
                 print(json.dumps({"verified": not failures, "failures": sorted(set(failures))}))
                 return 1 if failures else 0
         print(json.dumps(result, sort_keys=True))
