@@ -21,7 +21,7 @@ def probe(site, monkeypatch):
     site.f.conf['assistant_service_bot'] = row['name']
     site.f.session.user = 'operator'
     hooks = importlib.import_module('raven_chat_bridge.hooks')
-    resolved = {'doc_events': hooks.doc_events, 'after_request': [], 'override_whitelisted_methods': {},
+    resolved = {'doc_events': hooks.doc_events, 'after_request': hooks.after_request, 'override_whitelisted_methods': {},
                 'override_doctype_class': {}, 'extend_doctype_class': {}}
     monkeypatch.setattr(site.f, 'get_hooks', lambda name, default=None: resolved.get(name, default), raising=False)
     monkeypatch.setitem(sys.modules, 'raven', SimpleNamespace(__version__='3.0.0'))
@@ -90,3 +90,14 @@ def test_installed_raven_upgrade_is_reported_and_refused(probe, monkeypatch):
 def test_ambient_tracing_is_reported_and_refused(probe, monkeypatch):
     monkeypatch.setenv('LANGSMITH_TRACING', 'true')
     assert 'runtime_tracing_enabled' in verify_config(collect(probe.api, probe.label), probe.label, status(probe))
+
+
+@pytest.mark.parametrize('value', [[], ['raven_chat_bridge.ui_bootstrap.after_request'] * 2])
+def test_loader_hook_required_exactly_once(probe, value):
+    probe.hooks['after_request'] = value
+    assert 'runtime_spa_loader_hook' in verify_config(collect(probe.api, probe.label), probe.label, status(probe))
+
+
+def test_new_loader_does_not_allow_other_bridge_after_request_hook(probe):
+    probe.hooks['after_request'] = ['raven_chat_bridge.ui_bootstrap.after_request', 'raven_chat_bridge.other_hook']
+    assert 'legacy_hook_after_request' in verify_config(collect(probe.api, probe.label), probe.label, status(probe))

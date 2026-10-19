@@ -6,12 +6,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
 
 
-def test_no_after_request_or_raven_class_rpc_overrides():
+def test_exact_spa_loader_without_raven_class_rpc_overrides():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert 'after_request' not in hooks
+    assert hooks['after_request'] == ['raven_chat_bridge.ui_bootstrap.after_request']
     assert 'extend_doctype_class' not in hooks
     assert not hooks.get('override_whitelisted_methods')
-    assert hooks['web_include_js'] == ['/assets/raven_chat_bridge/js/assistant.js']
+    assert not hooks.get('web_include_js')
     assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
 
 

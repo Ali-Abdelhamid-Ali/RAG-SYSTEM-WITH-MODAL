@@ -16,6 +16,7 @@ BOT_FIELDS = {**dict.fromkeys(BOT_OFF, 0), "model_provider": "Local LLM", "model
 # Password field spelling is discovered from the installed DocType, never guessed.
 OPENAI_KEYS = {"api_key", "openai_api_key"}
 STAFF_ROLES = {"System Manager", "Instructor", "Moderator", "Course Creator", "Batch Evaluator", "Academics User", "Education Manager", "Raven Admin"}
+SPA_LOADER_HOOK = "raven_chat_bridge.ui_bootstrap.after_request"
 FORBIDDEN_HOOKS = {
     "after_request": ("raven_chat_bridge.",),
     "override_whitelisted_methods": ("raven_chat_bridge.managed_visibility.",),
@@ -196,8 +197,12 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
         failures.append("effective_hooks_evidence_missing")
     else:
         for hook, prefixes in FORBIDDEN_HOOKS.items():
-            if any(item.startswith(prefixes) for item in flatten_strings(hooks[hook])):
+            if any(item.startswith(prefixes) and not (hook == "after_request" and item == SPA_LOADER_HOOK)
+                   for item in flatten_strings(hooks[hook])):
                 failures.append("legacy_hook_" + hook)
+        loader_hooks = hooks["after_request"]
+        if not isinstance(loader_hooks, list) or loader_hooks.count(SPA_LOADER_HOOK) != 1:
+            failures.append("runtime_spa_loader_hook")
         methods = hooks["override_whitelisted_methods"]
         classes = [hooks[key] for key in ("override_doctype_class", "extend_doctype_class")]
         if (not isinstance(methods, dict) or any(not isinstance(value, dict) for value in classes)

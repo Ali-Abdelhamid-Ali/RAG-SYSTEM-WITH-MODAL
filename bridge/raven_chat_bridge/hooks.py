@@ -11,7 +11,7 @@ after_migrate = 'raven_chat_bridge.provisioning.after_migrate'
 before_uninstall = 'raven_chat_bridge.provisioning.before_uninstall'
 # Native batch-retry ACL guard; no inbound S2S/auth middleware.
 before_request = ['raven_chat_bridge.raven_message_guard.before_request']
-web_include_js = ['/assets/raven_chat_bridge/js/assistant.js']
+after_request = ['raven_chat_bridge.ui_bootstrap.after_request']
 
 doc_events = {
     'User': {'validate': 'raven_chat_bridge.provisioning.keep_bridge_student_website_user'},

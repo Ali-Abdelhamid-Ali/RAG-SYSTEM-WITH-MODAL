@@ -25,22 +25,114 @@ if sys.platform == 'linux':
 resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
 resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
 from pypdf import PdfReader
-count = len(PdfReader(sys.stdin.buffer, strict=True).pages)
+from pypdf.errors import PdfReadError
+try:
+    reader = PdfReader(sys.stdin.buffer, strict=True)
+    if reader.is_encrypted:
+        raise SystemExit(21)
+    count = len(reader.pages)
+except (PdfReadError, ValueError, TypeError):
+    raise SystemExit(20)
 if not 1 <= count <= 200:
-    raise SystemExit(1)
+    raise SystemExit(22)
 print(count)
 """
 
 
+class PdfProbeRefusal(Exception):
+    def __init__(self, code):
+        if code not in ('pdf_invalid', 'pdf_encrypted', 'pdf_page_limit', 'pdf_timeout'):
+            raise ValueError('pdf_probe_unavailable')
+        self.code = code
+        super().__init__(code)
+
+
 def _page_count(stream):
-    probe = subprocess.run([sys.executable, '-I', '-c', _PDF_PROBE], stdin=stream, stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL, timeout=3, check=False, close_fds=True, env={'PATH': os.defpath})
-    if probe.returncode or not probe.stdout.strip().isdigit() or len(probe.stdout) > 4:
-        raise ValueError('size_limit')
+    try:
+        probe = subprocess.run([sys.executable, '-I', '-c', _PDF_PROBE], stdin=stream, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=3, check=False, close_fds=True, env={'PATH': os.defpath})
+    except subprocess.TimeoutExpired:
+        raise PdfProbeRefusal('pdf_timeout') from None
+    expected = {20: 'pdf_invalid', 21: 'pdf_encrypted', 22: 'pdf_page_limit'}
+    if probe.returncode in expected:
+        raise PdfProbeRefusal(expected[probe.returncode])
+    if probe.returncode or len(probe.stdout) > 4 or not probe.stdout.strip().isdigit():
+        raise RuntimeError('pdf_probe_unavailable')
     count = int(probe.stdout)
     if not 1 <= count <= 200:
-        raise ValueError('size_limit')
+        raise RuntimeError('pdf_probe_unavailable')
     return count
+
+
+def _probe_key(resource, digest):
+    return storage.identity('pdf-probe', config.site(), resource.model_dump(mode='json'), resource.resource_version, digest)
+
+
+def _probe_payload(resource, digest, size, pages=None):
+    payload = {'resource': resource.model_dump(mode='json'), 'source_digest': digest, 'byte_length': size}
+    if pages is not None:
+        payload['page_count'] = pages
+    raw = canonical_json(payload)
+    if len(raw) > 2048:
+        raise ValueError('pdf_probe_metadata_limit')
+    return raw
+
+
+def _checked_probe(row, resource, digest, size):
+    if row is None:
+        return None
+    if (row['site'] != config.site() or row['purpose'] != 'library-admin' or row['event_type'] != 'pdf-probe'
+            or type(row['attempt_count']) is not int or not 1 <= row['attempt_count'] <= 3
+            or row['state'] not in ('probe_retry', 'probe_refused', 'probe_validated')):
+        policy.deny()
+    pages = None
+    if row['state'] == 'probe_validated':
+        payload = json.loads(row['payload_json'])
+        pages = payload.get('page_count')
+        if type(pages) is not int or not 1 <= pages <= 200 or row['last_code'] != 'pdf_probe_ok':
+            policy.deny()
+    elif row['last_code'] not in ('pdf_invalid', 'pdf_encrypted', 'pdf_page_limit', 'pdf_timeout'):
+        policy.deny()
+    if row['state'] == 'probe_retry' and (row['last_code'] != 'pdf_timeout' or row['attempt_count'] >= 3):
+        policy.deny()
+    raw = _probe_payload(resource, digest, size, pages)
+    if row['payload_json'] != raw.decode() or row['payload_digest'] != sha256(raw):
+        policy.deny()
+    return row
+
+
+def _current_resource(resource, file_name, courses):
+    if (not any(item[0] == resource and item[1] == file_name
+                for course in courses for item in policy.resources(None, course))
+            or frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': resource.resource_id})):
+        policy.deny()
+
+
+def _save_probe(resource, file_name, courses, digest, size, previous_attempts, *, pages=None, refusal=None):
+    storage.begin_fresh()
+    key = _probe_key(resource, digest)
+    with policy.gate():
+        _current_resource(resource, file_name, courses)
+        old = _checked_probe(storage.row(storage.OUTBOX, key, lock=True), resource, digest, size)
+        if (old['attempt_count'] if old else 0) != previous_attempts:
+            policy.deny()
+        attempt = previous_attempts + 1
+        state, code = 'probe_validated', 'pdf_probe_ok'
+        delay = 0
+        if refusal is not None:
+            code = refusal.code
+            state = 'probe_retry' if code == 'pdf_timeout' and attempt < 3 else 'probe_refused'
+            delay = (60, 300)[attempt - 1] if state == 'probe_retry' else 0
+        raw = _probe_payload(resource, digest, size, pages)
+        values = dict(site=config.site(), event_id=key, purpose='library-admin', event_type='pdf-probe',
+            idempotency_key=key, payload_digest=sha256(raw), payload_json=raw.decode(), state=state,
+            attempt_count=attempt, next_attempt_at=storage.utc(storage.now_ms() + delay * 1000), fence=0, last_code=code)
+        if old:
+            storage.update(storage.OUTBOX, key, values)
+        else:
+            storage.insert(storage.OUTBOX, key, **values)
+    # Never commit/close while a native policy gate is active.
+    storage.release_connection()
 
 
 def _queue(event, file_name=None):
@@ -110,6 +202,7 @@ def reconcile():
     current = {}
     deadline = time.monotonic() + 6
     created = 0
+    probes = 0
     with policy.gate():
         courses = frappe.conf.get('assistant_pilot_courses', [])
         if not isinstance(courses, list) or len(courses) > 8:
@@ -155,13 +248,43 @@ def reconcile():
         meta, path = attachments[0]
         if meta['size'] > 26_214_400:
             continue
-        # Parse metadata only in isolated files worker; no extraction/OCR.
-        with open(path, 'rb') as stream:
-            pages = _page_count(stream)
-            stream.seek(0)
-            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        if not 1 <= pages <= 200:
+        # Hash the authorized source first so refusals bind exact bytes/version.
+        with open(path, 'rb') as source:
+            digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        storage.begin_fresh()
+        with policy.gate():
+            _current_resource(resource, file_name, courses)
+            probe = _checked_probe(storage.row(storage.OUTBOX, _probe_key(resource, digest), lock=True), resource, digest, meta['size'])
+        storage.release_connection()
+        previous_attempts = probe['attempt_count'] if probe else 0
+        if probe and probe['state'] == 'probe_refused':
             continue
+        if probe and probe['state'] == 'probe_retry' and storage.milliseconds(probe['next_attempt_at']) > storage.now_ms():
+            complete = False
+            continue
+        if probe and probe['state'] == 'probe_validated':
+            pages = json.loads(probe['payload_json'])['page_count']
+        else:
+            if probes >= 2 or time.monotonic() >= deadline:
+                complete = False
+                break
+            probes += 1
+            refusal = None
+            with open(path, 'rb') as source:
+                try:
+                    pages = _page_count(source)
+                except PdfProbeRefusal as error:
+                    refusal = error
+                # Bind BOTH success and refusal to the exact descriptor parsed.
+                source.seek(0)
+                if hashlib.file_digest(source, 'sha256').hexdigest() != digest:
+                    policy.deny()
+            if refusal is not None:
+                _save_probe(resource, file_name, courses, digest, meta['size'], previous_attempts, refusal=refusal)
+                if refusal.code == 'pdf_timeout' and previous_attempts < 2:
+                    complete = False
+                continue
+            _save_probe(resource, file_name, courses, digest, meta['size'], previous_attempts, pages=pages)
         catalog = CatalogVersion(catalog_id=identity, catalog_version=resource.resource_version, resource=resource,
             source_digest=digest, byte_length=meta['size'], page_count=pages, upload_id=identity,
             part_count=(meta['size'] + 1_048_575) // 1_048_576, generation=resource.resource_version)

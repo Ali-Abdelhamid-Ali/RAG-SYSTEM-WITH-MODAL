@@ -20,7 +20,9 @@ BOT = "University Study Assistant"
 
 @pytest.fixture
 def fixture():
-    return read_json(FIXTURES / "a0.json")
+    value = read_json(FIXTURES / "a0.json")
+    value["runtime"]["effective_hooks"]["after_request"] = ["raven_chat_bridge.ui_bootstrap.after_request"]
+    return value
 
 
 @pytest.fixture
@@ -574,3 +576,16 @@ def test_direct_plan_script_dry_run_without_pythonpath(tmp_path):
     result = subprocess.run([sys.executable, "-I", str(script), "--dry-run", "--fixture", str(FIXTURES / "a0.json")], cwd=tmp_path, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"dry_run": True, "changes": [], "blockers": []}
+
+
+@pytest.mark.parametrize('hooks', [[], ['raven_chat_bridge.ui_bootstrap.after_request'] * 2])
+def test_spa_loader_requires_one_exact_hook(api, hooks):
+    status = api.method(STATUS_METHOD)
+    status['effective_hooks']['after_request'] = hooks
+    assert 'runtime_spa_loader_hook' in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_loader_exception_does_not_weaken_other_hook_guards(api):
+    status = api.method(STATUS_METHOD)
+    status['effective_hooks']['after_request'].append('raven_chat_bridge.unknown.after_request')
+    assert 'legacy_hook_after_request' in verify_config(collect(api, BOT), BOT, status)
