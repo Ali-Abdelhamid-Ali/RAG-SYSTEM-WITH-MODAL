@@ -14,6 +14,7 @@ from contracts.assistant_v21 import models as m
 from contracts.assistant_v21 import rules as r
 from contracts.assistant_v21.goldens import fixtures as f
 from contracts.assistant_v21.goldens.academic_extension_vectors import vectors as academic_extension_vectors
+from contracts.assistant_v21.goldens.resource_lifecycle_extension_vectors import vectors as resource_lifecycle_extension_vectors
 
 
 def vectors():
@@ -299,6 +300,7 @@ def vectors():
         'allocation_handle_digest': D, 'compute_receipt': rebound_receipt, 'operation': 'cpu-readiness-rebind-only',
         'fresh_generation_required': True})
     values.update(academic_extension_vectors())
+    values.update(resource_lifecycle_extension_vectors())
     missing = set(m.SCHEMA_MODELS.values()) - set(values)
     if missing:
         raise ValueError('golden_constructor_missing')

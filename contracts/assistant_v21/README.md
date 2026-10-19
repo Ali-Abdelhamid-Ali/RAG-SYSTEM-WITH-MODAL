@@ -95,3 +95,20 @@ PrivateResource تبقى PDF فقط. لا يشمل هذا إصدار Full أنو
 readiness الخدمية default-closed حتى C5: flags و trusted_ready parameters مصدرها trusted composition المستقبلية، وليست body fields أو إثباتًا توفره C1. الاختبارات الإيجابية تستعمل context اصطناعية معلنة لا تقيس GPU أو فواتير أو صحة native ACL. قيم activation/readiness_origin literals لا تمنح تفعيلًا. لا تنفذ هذه الدفعة outbox أو adapter أو HTTP handler أو replay store أو CAS أو readiness registry أو paid invocation. التنفيذ المستقبلي ملزم بضوابط PORTS_AR وموافقة Root واختبارات integration قبل التفعيل.
 
 اختيار phase-bounded freshness مع race المتبقية قرار مصدر معتمد من Root، وليس ادعاء إلغاء لحظي عبر native writers أو linearizability. خدمة ingestion الأكاديمية تبقى منفصلة تمامًا عن حساب الطالب، بينما history/private ownership تظل دائمة عبر logout وفق العقود الأصلية. لا تعديل لشرائح C2/C3/C4a أو consumers ضمن هذه الإضافة.
+
+
+## إضافة دورة حياة الموارد — مصدر العقود فقط
+
+تضيف هذه الدفعة `PrivateIngestRequest` و `PrivateIngestPermit` و `PrivateIngestDecision`، و `AcademicCleanupReceipt` و `AcademicIndexReadyReceipt`. تبقى العقود والقواعد السابقة كما هي؛ المستهلك الجديد يستخدم `validate_resource_lifecycle_control` مع بصمة مجموعة عقود متفاوض عليها ومطابقة للنسخة المثبتة، وليس مسار A0 احتياطيًا.
+
+طلب الفهرسة الخاصة مستقل عن أي سؤال أو Job أو Binding. يحمل Owner ومعرّفات الأسرة والعصر والمورد والرفع والفهرسة وبصمات التخزين و ACK الملكية والاستخراج والنشر. إصدار الشهادة يحتاج SessionAuthority حالية من السياق الأصلي الموثوق، لا معرّفات الطلب بوصفها سلطة. نقل الطلب والقرار يستخدم purpose الموجود `library` وقناة المالك الأم؛ الشهادة متداخلة داخل القرار وليست ControlEvent مستقلة. المراحل محصورة في `compute-start` و `embedding`، والدور `embedding` فقط، ولا إذن generation. لا تفترض هذه العقود أن extraction مدفوعة؛ يمكن إنجاز فحص PDF والاستخراج على CPU قبل طلب بدء النموذج.
+
+تبدأ ميزانية المرحلة قبل أول قراءة native وقبل انتظار الأقفال. تستقبل القاعدة `phase_started_ms` من المتحكم الموثوق، وتقيّد الاستخدام بثانية واحدة من تلك البداية، ومن انتهاء الجلسة والموعد الأصلي. تجديد شهادة الجلسة أو تغيير checkpoint أو transport_attempt لا يعيد تشغيل الميزانية ولا يبيح بدءًا مدفوعًا ثانيًا. لا توجد دعوى linearizability أو ضمان معاملة مشتركة بين الجامعة و ownRAG.
+
+الموارد الخاصة دائمة للمالك؛ الجلسة مؤقتة. دخول المالك نفسه من جديد يمكن أن يصدر طلبًا وشهادة جديدين لنفس المورد والموعد الأصلي المسموح، دون تغيير AAD أو الأصل أو سجل الملكية. انتهاء الجلسة يمنع بدءًا جديدًا ولا يحذف corpus أو history. `PrivateReady` الحالية تبقى إيصال الفهرسة الفعلية اللاحق؛ العقد الجديد لا يصدرها تلقائيًا.
+
+الإيصالان الأكاديميان يستخدمان `library-admin` بلا Owner أو قناة، من principal التوقيع الذي تحقّق SDK منه ومن سجل منتج موثوق مستقل. `service_identity` داخل الرسالة وحدها ليست صلاحية. cleanup تربط النسخة القديمة وحدث tombstone وبصمته ومعرّف العملية وجيلها، مع انعدام البقايا المحددة؛ لا تدّعي حذف أصل الجامعة. index-ready تربط النسخة الحالية وحدث catalog وبصمته وبصمات النقل والاستخراج والـ parser/chunker/embedding/tokenizer و artifact. operation_fence هو جيل العملية في المصدر، وليس fence محاولة HTTP محلية.
+
+قواعد الإيصالين تقارن سجل حقائق C5 موثوقًا مستقلًا (`origin`, `receipt`, `checked_at_ms`, `expires_at_ms`) مع المحتوى كاملًا ومع Source/Event/CAS الحاليين. لا يجوز إنشاء trusted_facts من جسم الرسالة أو اعتبار التوقيع دليلًا على Qdrant. يمكن الاحتفاظ بإيصال قديم مطابق، لكن المقارنة تتطلب إعادة تحقق حديثة من حقائقه في سجل المنتج ومن المصدر والسياج، لا تمديد timestamp الرسالة. يجب أن تكون نافذة هذا التحقق ≤ 1 ثانية. duplicate مقبول سابقًا يعيد النتيجة المحفوظة خارج انتقال الحالة؛ receipt_consumed يمنع تنفيذ انتقال ثانٍ.
+
+كل قواعد البدء والجاهزية تبقى مغلقة افتراضيًا: C5 activation و registry authority و current source و CAS يجب أن تأتي من حقائق المستهلك الفعلية، لا من payload أو defaultTrue. لا يوجد SDK جديد أو purpose جديد أو رفع لحدود HTTP. AcademicPartReceipt تبقى `index_ready=False`، و ACK النقل لا يسمح restage أو ready. لا تدّعي اختبارات هذه العقود إثبات GPU أو تنظيف فهرس أو native acceptance؛ تنفيذ المنتج والمستهلك والـ replay/CAS والتشفير والتحقق الفعلي للتوقيع مراحل لاحقة.

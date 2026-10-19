@@ -2250,6 +2250,182 @@ class AcademicCheckpointDecision(Full):
         return self
 
 
+# Additive resource-lifecycle extension. Models never establish physical facts.
+class PrivateIngestRequest(Full):
+    domain: Literal["private.ingest-request"]
+    owner: Owner
+    family_id: Uuid
+    session_epoch: Revision
+    resource: PrivateResource
+    upload_id: Uuid
+    ingest_id: Uuid
+    checkpoint_id: Id
+    storage_receipt_digest: Digest
+    ownership_ack_digest: Digest
+    extraction_manifest_digest: Digest
+    deployments: DeploymentManifest
+    deployment_manifest_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    required_roles: Annotated[list[Literal["embedding"]], Field(min_length=1, max_length=1)]
+    consumer: Literal["gateway"]
+    original_deadline_ms: Millis
+    requested_at_ms: Millis
+    deadline_ms: Millis
+    transport_attempt: Annotated[int, Field(strict=True, ge=1, le=3)]
+    activation: Literal["requires-C5-activation"]
+    readiness_origin: Literal["requires-C5-trusted-ready-registry"]
+    ready_receipt_digest: Digest | None
+    allocation_handle_digest: Digest | None
+    compute_permit_id: Id | None
+    automatic_paid_dispatch: Literal[False]
+
+    @model_validator(mode="after")
+    def request(self) -> Self:
+        check_resource_owner(self.resource, self.owner)
+        if self.deployment_manifest_digest != model_digest(self.deployments) or [role.role for role in self.deployments.roles] != ["embedding"]:
+            fail("private_ingest_deployments")
+        if not self.requested_at_ms < self.deadline_ms <= self.original_deadline_ms <= self.requested_at_ms + 300_000 or self.deadline_ms - self.requested_at_ms > 30_000:
+            fail("private_ingest_window")
+        ready = (self.ready_receipt_digest, self.allocation_handle_digest, self.compute_permit_id)
+        if (self.stage == "embedding" and any(value is None for value in ready)) or (self.stage == "compute-start" and any(value is not None for value in ready)):
+            fail("private_ingest_readiness_shape")
+        return self
+
+
+class PrivateIngestPermit(Full):
+    domain: Literal["private.ingest-permit"]
+    current_session: SessionAuthority
+    resource: PrivateResource
+    upload_id: Uuid
+    ingest_id: Uuid
+    checkpoint_id: Id
+    permit_id: Id
+    request_digest: Digest
+    storage_receipt_digest: Digest
+    ownership_ack_digest: Digest
+    extraction_manifest_digest: Digest
+    deployment_manifest_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    required_roles: Annotated[list[Literal["embedding"]], Field(min_length=1, max_length=1)]
+    consumer: Literal["gateway"]
+    original_deadline_ms: Millis
+    issued_at_ms: Millis
+    start_before_ms: Millis
+    single_use: Literal[True]
+    activation: Literal["requires-C5-activation"]
+    readiness_origin: Literal["requires-C5-trusted-ready-registry"]
+    ready_receipt_digest: Digest | None
+    allocation_handle_digest: Digest | None
+    compute_permit_id: Id | None
+
+    @model_validator(mode="after")
+    def permit(self) -> Self:
+        check_resource_owner(self.resource, self.current_session.owner)
+        if not self.current_session.issued_at_ms <= self.issued_at_ms < self.start_before_ms <= min(self.current_session.expires_at_ms, self.original_deadline_ms) or self.start_before_ms - self.issued_at_ms > 1000:
+            fail("private_ingest_window")
+        ready = (self.ready_receipt_digest, self.allocation_handle_digest, self.compute_permit_id)
+        if (self.stage == "embedding" and any(value is None for value in ready)) or (self.stage == "compute-start" and any(value is not None for value in ready)):
+            fail("private_ingest_readiness_shape")
+        if self.permit_id == self.compute_permit_id:
+            fail("private_ingest_fresh_permit")
+        return self
+
+
+class PrivateIngestDecision(Full):
+    domain: Literal["private.ingest-decision"]
+    owner: Owner
+    family_id: Uuid
+    session_epoch: Revision
+    resource: PrivateResource
+    ingest_id: Uuid
+    checkpoint_id: Id
+    request_digest: Digest
+    stage: Literal["compute-start", "embedding"]
+    outcome: Literal["allow", "deny"]
+    permit: PrivateIngestPermit | None
+    code: RefusalCode | None
+    retry: RetryDirective
+    decided_at_ms: Millis
+
+    @model_validator(mode="after")
+    def decision(self) -> Self:
+        check_resource_owner(self.resource, self.owner)
+        if self.outcome == "allow":
+            if self.permit is None or self.code is not None or self.retry.mode != "never":
+                fail("private_ingest_decision")
+            permit = self.permit
+            if (permit.current_session.owner, permit.current_session.family_id, permit.current_session.session_epoch,
+                permit.resource, permit.ingest_id, permit.checkpoint_id, permit.request_digest, permit.stage, permit.issued_at_ms) != (
+                self.owner, self.family_id, self.session_epoch, self.resource, self.ingest_id, self.checkpoint_id,
+                self.request_digest, self.stage, self.decided_at_ms
+            ):
+                fail("private_ingest_decision_binding")
+        elif self.permit is not None or self.code is None:
+            fail("private_ingest_decision")
+        if self.outcome == "deny":
+            if self.retry.mode == "retry-identical-transport" and self.code != "unavailable":
+                fail("private_ingest_retry")
+            if self.retry.mode == "new-checkpoint" and self.code not in {"expired", "source-changed"}:
+                fail("private_ingest_retry")
+        return self
+
+
+class AcademicCleanupReceipt(Full):
+    domain: Literal["academic.cleanup-receipt"]
+    site: Site
+    service_identity: Literal["academic-library-worker"]
+    receipt_id: Id
+    resource: AcademicResource
+    source_event_id: Id
+    source_idempotency_key: Digest
+    operation_id: Id
+    operation_fence: Revision
+    tombstone_digest: Digest
+    state: Literal["complete"]
+    remaining_old_vectors: Literal[0]
+    remaining_active_resource_rows: Literal[0]
+    remaining_readable_parts: Literal[0]
+    observed_at_ms: Millis
+
+    @model_validator(mode="after")
+    def scope(self) -> Self:
+        if self.site != self.resource.site or self.operation_fence < self.resource.catalog_generation:
+            fail("academic_cleanup_scope")
+        return self
+
+
+class AcademicIndexReadyReceipt(Full):
+    domain: Literal["academic.index-ready"]
+    site: Site
+    service_identity: Literal["academic-library-worker"]
+    receipt_id: Id
+    ingest_id: Uuid
+    resource: AcademicResource
+    source_event_id: Id
+    source_idempotency_key: Digest
+    operation_id: Id
+    operation_fence: Revision
+    catalog_digest: Digest
+    transfer_manifest_digest: Digest
+    extraction_manifest_digest: Digest
+    parser_digest: Digest
+    chunker_digest: Digest
+    embedding_digest: Digest
+    tokenizer_digest: Digest
+    schema_version: Revision
+    artifact_fingerprint: Digest
+    indexed_chunk_count: Annotated[int, Field(strict=True, ge=1, le=100_000)]
+    remaining_index_tasks: Literal[0]
+    state: Literal["ready"]
+    observed_at_ms: Millis
+
+    @model_validator(mode="after")
+    def scope(self) -> Self:
+        if self.site != self.resource.site or self.operation_fence != self.resource.catalog_generation:
+            fail("academic_index_scope")
+        return self
+
+
 ControlPayload = Annotated[
     BrowserAuthAuthority | SessionRevoke | NativeJobEnvelope | ConversationMetadata |
     HistoryRead | HistoryCertificate | ViewAuthority | FileReadAuthority | SourceRevocation |
@@ -2257,7 +2433,8 @@ ControlPayload = Annotated[
     ResourceTombstone | IdentityRetirement | Feedback | TraceIntent | Capabilities | StagePermit | EncryptedResult |
     CheckpointRequest | CheckpointDecision | JobStatus | DeadLetterReceipt | DerivationReceipt |
     DeletionReceipt | TraceReceipt | TraceRetraction | TraceRetractionReceipt | AcademicCatalog |
-    AcademicTombstone | ComputeReceipt | AcademicCheckpointRequest | AcademicCheckpointDecision,
+    AcademicTombstone | ComputeReceipt | AcademicCheckpointRequest | AcademicCheckpointDecision |
+    PrivateIngestRequest | PrivateIngestDecision | AcademicCleanupReceipt | AcademicIndexReadyReceipt,
     Field(discriminator="domain"),
 ]
 
@@ -2278,10 +2455,13 @@ PURPOSE_BY_DOMAIN = {
     "trace.retraction-receipt": "chat-metadata", "capabilities.advertise": "library-admin",
     "academic.catalog": "library-admin", "academic.tombstone": "library-admin", "result.encrypted": "result-write",
     "academic.checkpoint-request": "library-admin", "academic.checkpoint-decision": "library-admin",
+    "private.ingest-request": "library", "private.ingest-decision": "library",
+    "academic.cleanup-receipt": "library-admin", "academic.index-ready": "library-admin",
 }
 RAG_TO_NATIVE = {"checkpoint.request", "job.status", "transport.dead-letter", "history.read", "summary.ready",
     "memory.ready", "derivative.deletion", "private.storage-receipt", "private.ready", "trace.export",
-    "trace.receipt", "trace.retraction-receipt", "compute.ready", "result.encrypted", "academic.checkpoint-request"}
+    "trace.receipt", "trace.retraction-receipt", "compute.ready", "result.encrypted", "academic.checkpoint-request",
+    "private.ingest-request", "academic.cleanup-receipt", "academic.index-ready"}
 
 
 def payload_binding(payload):
@@ -2295,7 +2475,7 @@ def payload_binding(payload):
 
 
 def payload_owner(payload) -> Owner | None:
-    if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision)):
+    if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision, AcademicCleanupReceipt, AcademicIndexReadyReceipt)):
         return None
     binding = payload_binding(payload)
     if binding is not None:
@@ -2343,7 +2523,7 @@ class FullControl(Full):
                 expected_direction = "rag-to-native" if payload.domain in RAG_TO_NATIVE else "native-to-rag"
                 if self.direction != expected_direction:
                     fail("event_direction")
-            if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision)):
+            if isinstance(payload, (Capabilities, AcademicCatalog, AcademicTombstone, AcademicCheckpointRequest, AcademicCheckpointDecision, AcademicCleanupReceipt, AcademicIndexReadyReceipt)):
                 if hasattr(payload, "site") and payload.site != self.site:
                     fail("cross_site")
                 continue
@@ -2406,6 +2586,9 @@ class FullResponse(Full):
 
 
 SCHEMA_MODELS = {
+    "private_ingest_request": PrivateIngestRequest, "private_ingest_permit": PrivateIngestPermit,
+    "private_ingest_decision": PrivateIngestDecision, "academic_cleanup_receipt": AcademicCleanupReceipt,
+    "academic_index_ready_receipt": AcademicIndexReadyReceipt,
     "binding": Binding, "session_authority": SessionAuthority, "conversation": Conversation,
     "selection": Selection, "citation": SourceCitation, "deployment_manifest": DeploymentManifest,
     "prompt_manifest": PromptManifest, "native_turn_authority": NativeTurnAuthority,

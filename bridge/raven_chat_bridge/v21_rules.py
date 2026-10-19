@@ -13,6 +13,8 @@ from typing import Any
 
 from raven_chat_bridge.v21_models import (
     CONTROL_BYTES, INFERENCE_BYTES, PART_BODY_BYTES, MAX_TOTAL_IMAGE_BYTES, MAX_PROMPT_BYTES,
+    PrivateIngestRequest, PrivateIngestPermit, PrivateIngestDecision, AcademicCleanupReceipt, AcademicIndexReadyReceipt,
+    AcademicTombstone, PrivateResource,
     StagingLease, InferenceTransportPart, StagingReceipt, InferenceCommit, GatewayPrincipal, StagingAbort, StagingCleanupReceipt,
     ReadyAllocationProof, CpuRestageRequest, ReadinessRebindRequest, ReadinessRebindReceipt,
     AncestorNode, AncestryProof, history_reference, derivation_ancestry_digest,
@@ -1081,3 +1083,217 @@ def validate_academic_service_start(permit: AcademicServicePermit, request: Acad
         outcome="allow", permit=permit, code=None, retry={"mode":"never", "remaining_attempts":0,
             "retry_after_ms":0, "automatic_paid_dispatch":False}, decided_at_ms=permit.issued_at_ms)
     validate_academic_checkpoint_decision(decision, request, now_ms=now_ms)
+
+
+# Opt-in resource lifecycle comparisons. Never a physical proof, CAS or GPU call.
+def validate_resource_lifecycle_control(request: FullControl, *, principal: SDKPrincipal,
+        registered_owner: Owner | None, expected_direction: str,
+        negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        producer_registry_authorized: bool = False) -> None:
+    """New consumers MUST use this wrapper for the four additive domains.
+
+    principal comes only from successful SDK verification of canonical HTTP bytes;
+    producer_registry_authorized comes from the server key/producer registry, not
+    service_identity/body claims. Old concrete validators remain unchanged.
+    """
+    extension = (PrivateIngestRequest, PrivateIngestDecision, AcademicCleanupReceipt, AcademicIndexReadyReceipt)
+    if any(isinstance(event.payload, extension) for event in request.events):
+        require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                                   expected_contract_set_digest=expected_contract_set_digest)
+    if any(isinstance(event.payload, (AcademicCleanupReceipt, AcademicIndexReadyReceipt)) for event in request.events):
+        if producer_registry_authorized is not True:
+            deny("lifecycle-producer-closed")
+    for event in request.events:
+        if event.idempotency_key != event_key(event.payload):
+            deny("event-digest")
+    validate_control_principal(request, principal=principal, registered_owner=registered_owner,
+        expected_direction=expected_direction, negotiated_contract_set_digest=negotiated_contract_set_digest,
+        expected_contract_set_digest=expected_contract_set_digest)
+
+
+def validate_private_ingest_request(request: PrivateIngestRequest, *, principal: SDKPrincipal,
+        registered_owner: Owner, current_session: SessionAuthority, registered_resource: PrivateResource,
+        storage_receipt: PrivateStorageReceipt, ownership_ack: PrivateOwnershipAck,
+        trusted_deployments: Any, extraction_manifest_digest: str, expected_upload_id: str,
+        expected_ingest_id: str, original_deadline_ms: int, phase_started_ms: int, now_ms: int,
+        current_epoch: int, family_revoked: bool,
+        negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        resource_current: bool = False, storage_registry_authorized: bool = False,
+        c5_activation_authorized: bool = False, checkpoint_used: bool = True,
+        paid_stage_started: bool = True, trusted_ready: dict[str, Any] | None = None) -> None:
+    """Independent upload admission; no chat/job/Binding is manufactured.
+
+    All registered_* / trusted_* values and booleans are server-side facts. C5
+    consumes the ingest/stage/checkpoint once under a durable CAS before action.
+    paid_stage_started refers to this stage, not a prior compute-start allocation.
+    """
+    require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                               expected_contract_set_digest=expected_contract_set_digest)
+    if resource_current is not True or storage_registry_authorized is not True or c5_activation_authorized is not True:
+        deny("private-ingest-closed")
+    if checkpoint_used is not False or paid_stage_started is not False:
+        deny("private-ingest-replay")
+    if type(phase_started_ms) is not int or not phase_started_ms <= now_ms < phase_started_ms + 1000:
+        deny("private-ingest-phase-expired")
+    require_session(current_session, now_ms=now_ms, owner=registered_owner,
+                    current_epoch=current_epoch, family_revoked=family_revoked)
+    if current_session.issued_at_ms < phase_started_ms:
+        deny("private-ingest-session-not-fresh")
+    if (principal.site, principal.purpose, principal.owner_pseudonym, principal.channel_id) != (
+        registered_owner.site, "library", registered_owner.owner_pseudonym, registered_owner.parent_channel_id
+    ):
+        deny("private-ingest-principal")
+    if (request.owner, request.family_id, request.session_epoch, request.resource, request.upload_id,
+        request.ingest_id, request.original_deadline_ms, request.deployments, request.extraction_manifest_digest) != (
+        registered_owner, current_session.family_id, current_session.session_epoch, registered_resource,
+        expected_upload_id, expected_ingest_id, original_deadline_ms, trusted_deployments, extraction_manifest_digest
+    ):
+        deny("private-ingest-binding")
+    validate_ownership_ack(ownership_ack, storage_receipt)
+    if (storage_receipt.owner, storage_receipt.upload_id, storage_receipt.resource_id, storage_receipt.resource_version,
+        storage_receipt.storage_receipt_id, storage_receipt.original_sha256, storage_receipt.byte_length,
+        storage_receipt.page_count, ownership_ack.native_ownership_ack_id, request.storage_receipt_digest,
+        request.ownership_ack_digest) != (
+        registered_owner, request.upload_id, registered_resource.resource_id, registered_resource.resource_version,
+        registered_resource.storage_receipt_id, registered_resource.original_sha256, registered_resource.byte_length,
+        registered_resource.page_count, registered_resource.native_ownership_ack_id, wire_digest(storage_receipt), wire_digest(ownership_ack)
+    ):
+        deny("private-ingest-storage-binding")
+    require_time(now_ms=now_ms, issued_at_ms=request.requested_at_ms,
+                 expires_at_ms=min(request.deadline_ms, original_deadline_ms), maximum_age_ms=1000)
+    if request.stage == "compute-start":
+        if trusted_ready is not None:
+            deny("private-ingest-unexpected-ready")
+        return
+    expected = {"origin": "C5-trusted-owned-ready-registry", "state": "ready-owned-before-embedding",
+        "owner_digest": wire_digest(registered_owner), "family_id": current_session.family_id,
+        "session_epoch": current_session.session_epoch, "upload_id": request.upload_id,
+        "ingest_id": request.ingest_id, "resource_digest": wire_digest(request.resource),
+        "storage_receipt_digest": request.storage_receipt_digest, "ownership_ack_digest": request.ownership_ack_digest,
+        "extraction_manifest_digest": request.extraction_manifest_digest,
+        "deployment_manifest_digest": request.deployment_manifest_digest, "compute_permit_id": request.compute_permit_id,
+        "allocation_handle_digest": request.allocation_handle_digest, "ready_receipt_digest": request.ready_receipt_digest,
+        "paid_stage_started": False}
+    if type(trusted_ready) is not dict or set(trusted_ready) != set(expected) | {"issued_at_ms", "expires_at_ms"}:
+        deny("private-ingest-ready-closed")
+    if any(type(trusted_ready[key]) is not type(value) or trusted_ready[key] != value for key, value in expected.items()):
+        deny("private-ingest-ready-binding")
+    require_time(now_ms=now_ms, issued_at_ms=trusted_ready["issued_at_ms"],
+                 expires_at_ms=trusted_ready["expires_at_ms"], maximum_age_ms=1000)
+    if not 0 < trusted_ready["expires_at_ms"] - trusted_ready["issued_at_ms"] <= 1000 or trusted_ready["expires_at_ms"] > original_deadline_ms:
+        deny("private-ingest-ready-window")
+
+
+def validate_private_ingest_permit(permit: PrivateIngestPermit, request: PrivateIngestRequest, **context: Any) -> None:
+    """Pure pre-consumption check; context is exactly the request rule's arguments.
+
+    Native phase start is supplied from BEFORE the first native query/lock wait.
+    Session refresh cannot restart that budget or extend the original ingest end.
+    """
+    validate_private_ingest_request(request, **context)
+    if permit.current_session != context["current_session"]:
+        deny("private-ingest-permit-session")
+    fields = ("resource", "upload_id", "ingest_id", "checkpoint_id", "storage_receipt_digest",
+        "ownership_ack_digest", "extraction_manifest_digest", "deployment_manifest_digest", "stage", "required_roles",
+        "consumer", "original_deadline_ms", "activation", "readiness_origin", "ready_receipt_digest",
+        "allocation_handle_digest", "compute_permit_id")
+    if any(getattr(permit, field) != getattr(request, field) for field in fields) or permit.request_digest != wire_digest(request):
+        deny("private-ingest-permit-binding")
+    if not context["phase_started_ms"] <= permit.issued_at_ms <= context["now_ms"] or permit.start_before_ms > min(
+        context["phase_started_ms"] + 1000, request.deadline_ms, request.original_deadline_ms
+    ):
+        deny("private-ingest-permit-phase")
+    require_time(now_ms=context["now_ms"], issued_at_ms=permit.issued_at_ms,
+                 expires_at_ms=permit.start_before_ms, maximum_age_ms=1000)
+
+
+def validate_private_ingest_decision(decision: PrivateIngestDecision, request: PrivateIngestRequest, *, now_ms: int) -> None:
+    """Correlation only. An allow is unusable without validate_private_ingest_permit.
+
+    A deny never grants starts; transport retry directives never grant paid retry.
+    """
+    fields = ("owner", "family_id", "session_epoch", "resource", "ingest_id", "checkpoint_id", "stage")
+    if any(getattr(decision, field) != getattr(request, field) for field in fields) or decision.request_digest != wire_digest(request):
+        deny("private-ingest-decision-binding")
+    if not request.requested_at_ms <= decision.decided_at_ms <= now_ms < request.deadline_ms:
+        deny("private-ingest-decision-window")
+    if decision.permit is not None:
+        permit = decision.permit
+        fields = ("resource", "upload_id", "ingest_id", "checkpoint_id", "storage_receipt_digest", "ownership_ack_digest",
+            "extraction_manifest_digest", "deployment_manifest_digest", "stage", "required_roles", "consumer",
+            "original_deadline_ms", "activation", "readiness_origin", "ready_receipt_digest", "allocation_handle_digest", "compute_permit_id")
+        if any(getattr(permit, field) != getattr(request, field) for field in fields) or permit.start_before_ms > request.deadline_ms:
+            deny("private-ingest-permit-binding")
+        require_time(now_ms=now_ms, issued_at_ms=permit.issued_at_ms, expires_at_ms=permit.start_before_ms, maximum_age_ms=1000)
+
+
+def _resource_lifecycle_receipt_guard(receipt: AcademicCleanupReceipt | AcademicIndexReadyReceipt, *,
+        principal: SDKPrincipal, trusted_facts: dict[str, Any] | None, now_ms: int,
+        negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        source_current: bool, producer_registry_authorized: bool, c5_activation_authorized: bool,
+        cas_authorized: bool, receipt_consumed: bool) -> None:
+    """Facts MUST be read from the trusted C5 producer registry, never the payload.
+
+    CAS/replay booleans represent trusted local Source/Event state. The caller
+    still performs a durable compare-and-transition; this function mutates nothing.
+    Duplicate accepted receipts return a prior result outside this transition.
+    """
+    require_academic_extension(negotiated_contract_set_digest=negotiated_contract_set_digest,
+                               expected_contract_set_digest=expected_contract_set_digest)
+    if any(value is not True for value in (source_current, producer_registry_authorized, c5_activation_authorized, cas_authorized)):
+        deny("academic-lifecycle-closed")
+    if receipt_consumed is not False:
+        deny("academic-lifecycle-replay")
+    if (principal.site, principal.purpose, principal.owner_pseudonym, principal.channel_id) != (receipt.site, "library-admin", None, None):
+        deny("academic-lifecycle-principal")
+    expected = {"origin": "C5-trusted-academic-lifecycle-registry", "receipt": receipt.model_dump(mode="json")}
+    if type(trusted_facts) is not dict or set(trusted_facts) != set(expected) | {"checked_at_ms", "expires_at_ms"}:
+        deny("academic-lifecycle-facts")
+    # Reject bool/int equivalence and non-JSON records even in a trusted adapter.
+    if canonical_json({key: trusted_facts[key] for key in expected}) != canonical_json(expected):
+        deny("academic-lifecycle-facts")
+    require_time(now_ms=now_ms, issued_at_ms=trusted_facts["checked_at_ms"],
+                 expires_at_ms=trusted_facts["expires_at_ms"], maximum_age_ms=1000)
+    if not receipt.observed_at_ms <= trusted_facts["checked_at_ms"] or not 0 < trusted_facts["expires_at_ms"] - trusted_facts["checked_at_ms"] <= 1000:
+        deny("academic-lifecycle-observation-expired")
+
+
+def validate_academic_cleanup_receipt(receipt: AcademicCleanupReceipt, *, principal: SDKPrincipal,
+        trusted_tombstone: AcademicTombstone, expected_source_event_id: str,
+        trusted_facts: dict[str, Any] | None, now_ms: int,
+        negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        source_current: bool = False, producer_registry_authorized: bool = False,
+        c5_activation_authorized: bool = False, cas_authorized: bool = False, receipt_consumed: bool = True) -> None:
+    """No ACK/signature/body alone authorizes C4a acknowledge_withdrawal/restage."""
+    _resource_lifecycle_receipt_guard(receipt, principal=principal, trusted_facts=trusted_facts, now_ms=now_ms,
+        negotiated_contract_set_digest=negotiated_contract_set_digest, expected_contract_set_digest=expected_contract_set_digest,
+        source_current=source_current, producer_registry_authorized=producer_registry_authorized,
+        c5_activation_authorized=c5_activation_authorized, cas_authorized=cas_authorized, receipt_consumed=receipt_consumed)
+    if (receipt.site, receipt.resource, receipt.source_event_id, receipt.source_idempotency_key,
+        receipt.operation_id, receipt.operation_fence, receipt.tombstone_digest) != (
+        trusted_tombstone.site, trusted_tombstone.resource, expected_source_event_id, event_key(trusted_tombstone),
+        trusted_tombstone.tombstone_id, trusted_tombstone.generation, wire_digest(trusted_tombstone)
+    ):
+        deny("academic-cleanup-binding")
+
+
+def validate_academic_index_ready_receipt(receipt: AcademicIndexReadyReceipt, *, principal: SDKPrincipal,
+        trusted_catalog: AcademicCatalog, expected_source_event_id: str, expected_ingest_id: str,
+        transfer_manifest_digest: str, extraction_manifest_digest: str,
+        trusted_facts: dict[str, Any] | None, now_ms: int,
+        negotiated_contract_set_digest: str | None, expected_contract_set_digest: str | None,
+        source_current: bool = False, producer_registry_authorized: bool = False,
+        c5_activation_authorized: bool = False, cas_authorized: bool = False, receipt_consumed: bool = True) -> None:
+    """Actual index facts, Source/Event CAS and post-HTTP source check are required."""
+    _resource_lifecycle_receipt_guard(receipt, principal=principal, trusted_facts=trusted_facts, now_ms=now_ms,
+        negotiated_contract_set_digest=negotiated_contract_set_digest, expected_contract_set_digest=expected_contract_set_digest,
+        source_current=source_current, producer_registry_authorized=producer_registry_authorized,
+        c5_activation_authorized=c5_activation_authorized, cas_authorized=cas_authorized, receipt_consumed=receipt_consumed)
+    if (receipt.site, receipt.resource, receipt.source_event_id, receipt.source_idempotency_key, receipt.ingest_id,
+        receipt.operation_id, receipt.operation_fence, receipt.catalog_digest, receipt.transfer_manifest_digest,
+        receipt.extraction_manifest_digest) != (
+        trusted_catalog.site, trusted_catalog.resource, expected_source_event_id, event_key(trusted_catalog), expected_ingest_id,
+        trusted_catalog.catalog_event_id, trusted_catalog.resource.catalog_generation, wire_digest(trusted_catalog),
+        transfer_manifest_digest, extraction_manifest_digest
+    ):
+        deny("academic-index-binding")
