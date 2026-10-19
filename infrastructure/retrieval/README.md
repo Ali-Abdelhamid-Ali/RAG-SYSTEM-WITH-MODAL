@@ -138,9 +138,9 @@ verification environment: CPU `torch==2.14.1+cpu`, `transformers==4.57.6`,
 these pins and verifies installed versions and CPU-only Torch. Installation
 uses `--no-index --require-hashes`; HF/Transformers stay offline at runtime,
 the service runs as UID/GID 10001, and deployment mounts weights read-only.
-The lock/wheelhouse are release inputs, absent in this network-disabled
-worktree. WP7 owns their generation, security scan and SBOM. No production
-builder needs Hub/pip access.
+The lock and wheelhouse are release inputs; the wheelhouse is absent in this
+network-disabled worktree. WP7 owns their generation, security scan and SBOM. The offline image
+installation needs no Hub/pip access.
 
 Tests need no downloaded models: tiny random XLM-R models and safetensors
 heads/tokenizers are built in temporary test directories. They replace
@@ -308,3 +308,49 @@ Internal CA verification uses `SSL_CERT_FILE`; proxies and redirects stay disabl
 Unknown classes, missing approvals, origin/pin mismatches and malformed responses
 fail closed. No prompts or passages enter traces/logs. Recommission gateway egress,
 Modal readiness/retention, quotas and real latency before enabling this option.
+
+## Reproducible release wheelhouse
+
+From the repository root on an approved **connected** builder/server, with Python
+3.12 and pip already installed, produce the offline input with:
+
+```sh
+python3.12 tools/release/build_wheelhouse.py --lock infrastructure/retrieval/requirements-lock.txt --wheelhouse infrastructure/retrieval/wheelhouse --python-version 312 --platform manylinux2014_x86_64 --platform manylinux_2_17_x86_64
+python3.12 tools/release/build_wheelhouse.py --verify-only
+```
+
+The tool uses PyPI plus `https://download.pytorch.org/whl/cpu`, CPython `cp312`,
+Linux x86_64 manylinux2014/2_17, binary wheels only, and `--require-hashes`.
+Pure Python and compatible abi3 wheels are accepted. Every locked package must
+have exactly one wheel; unknown packages, wrong versions/targets, non-wheels,
+symlinks, missing packages and hash mismatches refuse publication. Output must
+be absent (choose a fresh path for rebuilds). A failed download leaves no final
+bundle. `MANIFEST.sha256` lists wheel hashes in filename order without timestamps.
+Verification needs only the standard library and never uses the network. The
+lock is the trust anchor: a manifest alone does not authenticate a bundle.
+
+The checked-in lock already has hashes; they are preserved here, not re-resolved
+in the network-disabled workspace. Availability and compatibility of every
+pinned wheel still require a successful connected build. If the lock needs
+regeneration, use a reviewed Linux x86_64 Python 3.12 builder with `pip-tools`
+already installed, then review the full lock diff before producing artifacts:
+
+```sh
+python3.12 -m piptools compile --generate-hashes --no-emit-index-url --no-emit-trusted-host --resolver=backtracking --index-url=https://pypi.org/simple --extra-index-url=https://download.pytorch.org/whl/cpu --pip-args='--only-binary=:all: --platform=manylinux2014_x86_64 --platform=manylinux_2_17_x86_64 --python-version=3.12 --implementation=cp --abi=cp312' --output-file=infrastructure/retrieval/requirements-lock.txt infrastructure/retrieval/requirements-input.txt
+```
+
+For an explicitly untrusted bootstrap only, `--allow-unhashed` permits missing
+hashes, prints a warning, and writes observed hashes to `OBSERVED.sha256` beside
+the manifest. Existing lock hashes still must match. Observed hashes are evidence
+for review, not approval: add reviewed hashes to the lock and rebuild normally.
+Default verification, Docker builds and release CI refuse an unhashed lock.
+No production path passes this flag.
+
+The tag workflow uploads `retrieval-wheelhouse-${GITHUB_SHA}` and the image job
+fetches and verifies that exact artifact. `build_images.py` verifies against the
+**committed** lock and copies the generated bundle into its isolated Git snapshot
+before building; uncommitted source changes cannot authorize different wheels.
+Docker verifies the manifest and lock before offline installation, and gives an
+explicit refusal when the wheelhouse or manifest is absent. Transfer the whole
+wheelhouse directory plus its reviewed lock to an offline server; run the same
+`--verify-only` command before building with the reviewed Python base digest.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -12,9 +13,11 @@ from pathlib import Path
 
 try:
     from .build_manifest import oci_digest
+    from .build_wheelhouse import verify as verify_wheelhouse
     from .export_app_repo import ROOT, canonical, file_digest, git
 except ImportError:
     from build_manifest import oci_digest
+    from build_wheelhouse import verify as verify_wheelhouse
     from export_app_repo import ROOT, canonical, file_digest, git
 
 DOCKERFILES = {'api': 'infrastructure/images/api.Dockerfile', 'gateway': 'scr/gpu_modal/gateway/Dockerfile',
@@ -29,6 +32,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo', type=Path, default=ROOT)
     parser.add_argument('--commit', required=True)
+    parser.add_argument('--wheelhouse', type=Path, help='verified retrieval wheels; defaults to the repository wheelhouse')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--python-base', required=True, help='reviewed python:3.12 base pinned by sha256')
     parser.add_argument('--sbom-generator', required=True, help='reviewed BuildKit SBOM generator image pinned by sha256')
@@ -51,6 +55,16 @@ def main() -> None:
             tar.extractall(src, filter='data')
         if any(not (src / filename).is_file() for filename in DOCKERFILES.values()):
             raise ValueError('required A0 image Dockerfile missing')
+        # Generated wheels are absent from git archive. Bind external artifacts to
+        # the committed lock before adding them to the isolated build context.
+        wheelhouse = args.wheelhouse or args.repo / 'infrastructure/retrieval/wheelhouse'
+        lock = src / 'infrastructure/retrieval/requirements-lock.txt'
+        verify_wheelhouse(lock, wheelhouse)
+        staged_wheels = src / 'infrastructure/retrieval/wheelhouse'
+        if staged_wheels.exists():
+            raise ValueError('wheelhouse must be a generated release input, not tracked source')
+        shutil.copytree(wheelhouse, staged_wheels)
+        verify_wheelhouse(lock, staged_wheels)
         images = []
         for role, dockerfile in DOCKERFILES.items():
             destination = args.out / f'{role}.oci.tar'

@@ -1,4 +1,5 @@
 """Image builder integration uses a real Git snapshot and a fake Docker CLI."""
+import hashlib
 import json
 import subprocess
 import sys
@@ -12,8 +13,8 @@ from tools.release.export_app_repo import canonical, digest
 from .test_manifest import image_archive
 
 
-@pytest.mark.parametrize('retrieval', [False, True])
-def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monkeypatch, retrieval):
+@pytest.mark.parametrize(('retrieval', 'wheel_state'), [(False, 'valid'), (True, 'valid'), (True, 'tampered'), (True, 'missing')])
+def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monkeypatch, retrieval, wheel_state):
     repo = tmp_path / 'repo'
     repo.mkdir()
     for role, name in builder.DOCKERFILES.items():
@@ -22,9 +23,20 @@ def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monk
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('FROM scratch\n')
+    lock = repo / 'infrastructure/retrieval/requirements-lock.txt'
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    wheel_bytes = b'locked fixture wheel'
+    wheel_hash = hashlib.sha256(wheel_bytes).hexdigest()
+    lock.write_text(f'demo==1.0 --hash=sha256:{wheel_hash}\n')
     for args in (['init', '-q'], ['add', '.'], ['-c', 'user.name=test', '-c', 'user.email=test@invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'fixture']):
         subprocess.run(['git', '-C', str(repo), *args], check=True)
     commit = subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip()
+    wheelhouse = repo / 'infrastructure/retrieval/wheelhouse'
+    wheelhouse.mkdir()
+    (wheelhouse / 'demo-1.0-py3-none-any.whl').write_bytes(wheel_bytes)
+    (wheelhouse / 'MANIFEST.sha256').write_text(f'{wheel_hash}  demo-1.0-py3-none-any.whl\n')
+    # A changed working-tree lock must never authorize artifacts for the commit.
+    lock.write_text('uncommitted==9.9\n')
     (repo / 'uncommitted-canary').write_text('must not enter image context')
     out = tmp_path / 'out'
     base = 'python:3.12-slim@sha256:' + 'a' * 64
@@ -42,6 +54,9 @@ def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monk
         if command[:3] == ('docker', 'buildx', 'build'):
             context = Path(command[-1])
             assert not (context / 'uncommitted-canary').exists()
+            staged = context / 'infrastructure/retrieval/wheelhouse'
+            assert (staged / 'demo-1.0-py3-none-any.whl').read_bytes() == wheel_bytes
+            assert (context / 'infrastructure/retrieval/requirements-lock.txt').read_text().startswith('demo==1.0 --hash=')
             assert f'org.opencontainers.image.revision={commit}' in command
             assert base in command[command.index('--build-arg') + 1]
             if '--output' in command:
@@ -65,6 +80,16 @@ def test_build_binds_frozen_context_and_tests_the_same_oci_config(tmp_path, monk
     monkeypatch.setattr(builder.subprocess, 'check_output', output)
     if not retrieval:
         with pytest.raises(ValueError, match="required A0 image Dockerfile missing"):
+            builder.main()
+        assert calls == []
+        return
+    if wheel_state != 'valid':
+        wheel = wheelhouse / 'demo-1.0-py3-none-any.whl'
+        if wheel_state == 'tampered':
+            wheel.write_bytes(b'tampered')
+        else:
+            wheel.unlink()
+        with pytest.raises(ValueError):
             builder.main()
         assert calls == []
         return
