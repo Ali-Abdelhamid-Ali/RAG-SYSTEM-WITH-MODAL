@@ -351,7 +351,7 @@ def ensure_assistant():
 
 def provision_lifecycle_schema():
     personal_generic.activation_preflight()
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled():
         raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
@@ -392,11 +392,14 @@ def provision_lifecycle_schema():
     frappe.db.add_index('Assistant Full Session', ['site', 'native_owner', 'session_epoch'], 'assistant_full_owner_epoch')
     frappe.db.add_index('Assistant Full Auth Grant', ['family_id', 'issued_at_ms'], 'assistant_full_grant_rate')
     frappe.db.add_index('Assistant Full Auth Event', ['state', 'lease_until_ms'], 'assistant_full_auth_due')
+    frappe.db.add_unique('Assistant Full Source', ['site','alias'], 'assistant_full_source_alias')
+    frappe.db.add_index('Assistant Full Source', ['site','kind','native_name','parent_alias'], 'assistant_full_source_reverse')
+    frappe.db.add_index('Assistant Full Source', ['site','state','catalog_generation'], 'assistant_full_source_state')
     policy.provision_site_lock()
 
 
 def before_install():
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled():
         raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 

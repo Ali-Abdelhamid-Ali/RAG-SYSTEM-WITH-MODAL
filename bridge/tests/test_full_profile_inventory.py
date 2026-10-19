@@ -80,7 +80,7 @@ def test_root_compatibility_modules_are_relative_links_to_canonical_source():
                      'personal_factories','personal_entry','personal_native_adapters','private_doctypes',
                      'personal_subjects','personal_messages','personal_queries','personal_search','personal_files',
                      'personal_file_api','personal_generic','personal_realtime',
-                     'full_browser','full_sessions','full_control','v21_models','v21_rules'):
+                     'full_browser','full_sessions','full_control','v21_models','v21_rules','full_sources','full_academic'):
             path=root/'raven_chat_bridge'/(name+'.py')
             assert path.is_symlink()
             assert path.readlink()==Path('../bridge/raven_chat_bridge')/(name+'.py')

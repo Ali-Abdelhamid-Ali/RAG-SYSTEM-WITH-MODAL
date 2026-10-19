@@ -76,3 +76,11 @@ parity is proved against canonical source and the generated provenance.
 ## C2A Full auth — مصدر غير مفعّل
 
 Full auth native نصف مستقل بعقد assistant-v2.1/full-r1، مع master/auth gates مغلقة وC3 native coverage hold. لا تمثل bootstrap/renew/logout تنفيذ consumers أو قبول capabilities كاملة. ملكية C3 دائمة؛ session rows وgrants/revokes منفصلة. المرايا v21 مستقلة runtime، وتصدّر pure contracts/assistant_v21 للاختبارات فقط دون backend أوconfig أوlinks. لا dependency أوSDK جديدة، ولا بناء أوتثبيت أوتشغيل في هذه الدفعة.
+
+## C4a: ملاحظات مصدر داخلية فقط
+
+تقرأ وحدتا `full_sources` و `full_academic` graph عامة محدودة، مع رفض EC-DEMO و aliases وسجل Source خاص. تنتجان أنواع C1 الخاصة بـ academic catalog و tombstone و file parts داخليًا فقط، مع `content_grant=False`. لا تضيف هذه الدفعة RPC أو outbox أو StagePermit أو GPU أو backend consumer.
+
+`StudentScopeSnapshot` ملاحظة وليست certificate أو grant. يجب حسم primary/range/phantom semantics وتفعيل body ports في C4b قبل إصدار صلاحيات العمل. أصل PDF يبقى Native File؛ أما public lesson text فتستخدم codepoint offsets بلا PDF أو صفحات مصطنعة. سجلات index CAS لا تثبت Qdrant ولا atomic transaction بين DB و Qdrant. إيصال cleanup الداخلي port مستقبلي موثوق، وليس native ACK أو دليل حذف vectors.
+
+تظل master/source switches مغلقة افتراضيًا. الحدود الحالية PDF بحجم 25 MiB و 200 صفحة و parts بحجم 512 KiB؛ والنص العام 512 KiB. لا تشمل الدفعة DOCX أو PPTX أو video أو OCR أو instructor content. الاختبارات المحمولة تستخدم named doubles ولا تثبت native permissions أو parser image الفعلي. لم يشغّل المؤلف المصدر أو الاختبارات؛ قبول native مرحلة مستقلة.

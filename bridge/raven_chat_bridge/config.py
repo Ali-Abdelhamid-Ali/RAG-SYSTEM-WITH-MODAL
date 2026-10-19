@@ -121,3 +121,8 @@ def full_auth_configured():
 def full_auth_enabled():
     # Full and personal coverage are separate holds. Neither defaults to enabled.
     return full_auth_configured() and personal_enabled()
+
+
+def full_sources_enabled():
+    # Internal observations only. No Full RPC/compute activation is implied.
+    return enabled('assistant_full_enabled') and enabled('assistant_full_sources_enabled') and enabled('raven_chat_bridge_enabled')

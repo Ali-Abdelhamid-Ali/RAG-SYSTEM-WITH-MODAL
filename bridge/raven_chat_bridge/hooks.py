@@ -89,3 +89,7 @@ doc_events['DocShare']={event:'raven_chat_bridge.personal_generic.docshare_guard
 doc_events['*']={event:'raven_chat_bridge.personal_files.reference_guard' for event in ('before_insert','before_validate','before_save','before_update_after_submit')}
 permission_query_conditions.update({'File':'raven_chat_bridge.personal_native_adapters.file_query','Raven Mention':'raven_chat_bridge.personal_native_adapters.mention_query','Raven Message Reaction':'raven_chat_bridge.personal_native_adapters.reaction_query','Raven Pinned Messages':'raven_chat_bridge.personal_native_adapters.pin_query','Raven Message Links':'raven_chat_bridge.personal_native_adapters.link_query','Assistant Personal File':'raven_chat_bridge.doctype_guard.query_conditions'})
 has_permission['Assistant Personal File']='raven_chat_bridge.doctype_guard.permission'
+
+# C4a source ledger uses the same closed generic native read/list guards.
+has_permission['Assistant Full Source'] = 'raven_chat_bridge.doctype_guard.permission'
+permission_query_conditions['Assistant Full Source'] = 'raven_chat_bridge.doctype_guard.query_conditions'

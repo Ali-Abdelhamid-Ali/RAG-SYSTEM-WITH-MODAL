@@ -127,6 +127,10 @@ def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):
         names = set(wheel.namelist())
         assert 'raven_chat_bridge/hooks.py' in names
         assert 'raven_chat_bridge/patches.txt' in names
+        assert 'raven_chat_bridge/full_sources.py' in names
+        assert 'raven_chat_bridge/full_academic.py' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.json' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.py' in names
         assert 'raven_chat_bridge/v21_models.py' in names
         assert 'contracts/assistant_v21/models.py' in names
         assert 'contracts/assistant_v21/rules.py' in names

@@ -8,6 +8,8 @@ SOURCE=BASE/'raven_chat_bridge'
 A0='assistant-v2/a0'
 FULL='assistant-full-r1/personal-native'
 AUTH='assistant-full-r1/auth-native'
+SOURCES='assistant-full-r1/sources-core'
+SOURCE_DOCTYPES=frozenset({'Assistant Full Source'})
 AUTH_NAMES=frozenset({'full_browser.bootstrap','full_browser.renew','full_browser.logout'})
 AUTH_DOCTYPES=frozenset({'Assistant Full Session','Assistant Full Auth Grant','Assistant Full Auth Event'})
 A0_NAMES=frozenset({'commissioning.linkage_status','commissioning.acceptance_chain',
@@ -118,11 +120,12 @@ def validate_profiles(metadata=None,baseline=None):
     for route in CORE_ALIASES:
         old=[r for r in baseline if r['method']=='RPC-ALIAS' and r['route']==route]
         assert len(old)==1 and old[0]['status']=='removed'
-    assert set(metadata['doctype_profiles'])=={A0,FULL,C3B,AUTH}
+    assert set(metadata['doctype_profiles'])=={A0,FULL,C3B,AUTH,SOURCES}
     assert set(metadata['doctype_profiles'][A0])==A0_DOCTYPES and len(metadata['doctype_profiles'][A0])==5
     assert set(metadata['doctype_profiles'][FULL])==FULL_DOCTYPES and len(metadata['doctype_profiles'][FULL])==2
     assert set(metadata['doctype_profiles'][C3B])==C3B_DOCTYPES and len(metadata['doctype_profiles'][C3B])==1
     assert set(metadata['doctype_profiles'][AUTH])==AUTH_DOCTYPES and len(metadata['doctype_profiles'][AUTH])==3
+    assert set(metadata['doctype_profiles'][SOURCES])==SOURCE_DOCTYPES
     return declared
 
 

@@ -1188,6 +1188,9 @@
     ],
     "assistant-full-r1/personal-native-c3b": [
       "Assistant Personal File"
+    ],
+    "assistant-full-r1/sources-core": [
+      "Assistant Full Source"
     ]
   },
   "native_extensions": {

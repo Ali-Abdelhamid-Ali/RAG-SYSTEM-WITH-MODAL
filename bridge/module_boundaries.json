@@ -70,7 +70,9 @@
       "personal_files",
       "personal_file_api",
       "personal_generic",
-      "personal_realtime"
+      "personal_realtime",
+      "full_sources",
+      "full_academic"
     ]
   },
   "allowed_internal_dependencies": {
@@ -345,6 +347,21 @@
     "personal_queries": [
       "config",
       "personal_ownership"
+    ],
+    "full_sources": [
+      "config",
+      "full_sessions",
+      "policy",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_academic": [
+      "files",
+      "full_sources",
+      "storage",
+      "v21_models",
+      "v21_rules"
     ]
   },
   "doctype_modules": [
@@ -370,6 +387,8 @@
     "raven_chat_bridge/doctype/assistant_full_auth_event/__init__.py",
     "raven_chat_bridge/doctype/assistant_full_auth_event/assistant_full_auth_event.py",
     "raven_chat_bridge/doctype/assistant_personal_file/__init__.py",
-    "raven_chat_bridge/doctype/assistant_personal_file/assistant_personal_file.py"
+    "raven_chat_bridge/doctype/assistant_personal_file/assistant_personal_file.py",
+    "raven_chat_bridge/doctype/assistant_full_source/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.py"
   ]
 }
