@@ -6,8 +6,9 @@ import pytest
 from bridge.tests.v2_double import site as site  # noqa: F401
 
 
-def test_personal_master_flag_cannot_open_unaccepted_coverage(site):
+def test_personal_master_flag_cannot_open_missing_implementation(site,monkeypatch):
     c=importlib.import_module('raven_chat_bridge.config')
+    monkeypatch.setattr(c,'PERSONAL_NATIVE_COVERAGE_COMPLETE',False)
     site.f.conf.update(assistant_personal_enabled=1,raven_chat_bridge_enabled=1)
     assert c.personal_configured() is True
     assert c.personal_enabled() is False
@@ -55,3 +56,10 @@ def test_conversation_list_limit_is_strict_before_query(site,monkeypatch,limit):
 def test_native_deeplink_encodes_ids_instead_of_accepting_url(site):
     e=importlib.import_module('raven_chat_bridge.personal_entry')
     assert e._path(NS(parent_channel_id='parent/a'),NS(channel_id='root?x'))=='/raven/dm-channel/parent%2Fa/thread/root%3Fx'
+
+
+def test_implemented_guards_do_not_enable_runtime_master_by_default(site):
+    c=importlib.import_module('raven_chat_bridge.config')
+    assert c.PERSONAL_NATIVE_COVERAGE_COMPLETE is True
+    assert 'assistant_personal_enabled' not in site.f.conf
+    assert c.personal_enabled() is False

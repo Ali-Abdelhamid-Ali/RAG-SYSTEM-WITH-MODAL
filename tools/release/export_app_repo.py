@@ -85,7 +85,7 @@ def selected(name: str) -> str | None:
     if not name.startswith('bridge/'):
         return None
     relative = name.removeprefix('bridge/')
-    if relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/', 'tests/')) or relative == f'vendor/{SDK}':
+    if relative == 'realtime/handlers.js' or relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/', 'tests/')) or relative == f'vendor/{SDK}':
         return relative
     return None
 
@@ -206,7 +206,7 @@ def verify_export(root: Path) -> dict:
     if entries != revision['files'] or digest(canonical(entries)) != revision['tree_sha256']:
         raise ValueError('export file digests/tree hash mismatch')
     required = {'pyproject.toml', 'MANIFEST.in', 'raven_chat_bridge/hooks.py', 'raven_chat_bridge/modules.txt',
-                'raven_chat_bridge/patches.txt', f'vendor/{SDK}', 'SBOM.cdx.json'}
+                'raven_chat_bridge/patches.txt', 'realtime/handlers.js', 'raven_chat_bridge/realtime/handlers.js', f'vendor/{SDK}', 'SBOM.cdx.json'}
     names = {e['path'] for e in entries}
     if not required <= names or not all(any(n.startswith(prefix) for n in names) for prefix in ('deploy/', 'contracts/', 'tests/', 'raven_chat_bridge/public/')):
         raise ValueError('incomplete app export')

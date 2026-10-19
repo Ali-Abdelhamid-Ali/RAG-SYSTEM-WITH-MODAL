@@ -18,7 +18,9 @@ def test_exact_profiles_signatures_aliases_and_a0_dispositions_remain_distinct()
     census.assert_classified(current_exposures())
     assert census.A0_NAMES.isdisjoint(census.FULL_NAMES)
     assert len(census.A0_NAMES)==len(census.FULL_NAMES)==7
-    assert len(census.AUTH_NAMES)==3 and census.AUTH_NAMES.isdisjoint(census.A0_NAMES|census.FULL_NAMES)
+    assert len(census.C3B_NAMES)==49 and len(census.AUTH_NAMES)==3
+    groups=[census.A0_NAMES,census.FULL_NAMES,census.C3B_NAMES,census.AUTH_NAMES]
+    assert all(left.isdisjoint(right) for index,left in enumerate(groups) for right in groups[index+1:])
 
 
 def test_new_unclassified_rpc_is_not_a_full_prefix_exception():
@@ -75,7 +77,10 @@ def test_root_compatibility_modules_are_relative_links_to_canonical_source():
     root=census.BASE.parent
     if (root/'bridge').is_dir() and (root/'raven_chat_bridge').is_dir():
         for name in ('personal_ownership','personal_conversations','personal_lifecycle','personal_visibility',
-                     'personal_factories','personal_entry','personal_native_adapters','full_browser','full_sessions','full_control','v21_models','v21_rules'):
+                     'personal_factories','personal_entry','personal_native_adapters','private_doctypes',
+                     'personal_subjects','personal_messages','personal_queries','personal_search','personal_files',
+                     'personal_file_api','personal_generic','personal_realtime',
+                     'full_browser','full_sessions','full_control','v21_models','v21_rules'):
             path=root/'raven_chat_bridge'/(name+'.py')
             assert path.is_symlink()
             assert path.readlink()==Path('../bridge/raven_chat_bridge')/(name+'.py')

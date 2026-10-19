@@ -131,11 +131,15 @@ def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):
         assert 'contracts/assistant_v21/models.py' in names
         assert 'contracts/assistant_v21/rules.py' in names
         assert wheel.read('raven_chat_bridge/v21_models.py')==wheel.read('contracts/assistant_v21/models.py')
+        assert wheel.read('raven_chat_bridge/realtime/handlers.js')==(ROOT/'bridge/raven_chat_bridge/realtime/handlers.js').read_bytes()
         assert not any(n.startswith(('scr/', 'infrastructure/', 'tests/', 'vendor/', 'deploy/')) for n in names)
     with tarfile.open(next(output.glob('*.tar.gz'))) as tar:
         names = {m.name.split('/', 1)[1] for m in tar if '/' in m.name}
         assert {'vendor/' + SDK, 'SOURCE-REVISION.json', 'SBOM.cdx.json', 'contracts/endpoint_contracts.json'} <= names
         assert not any(n.startswith(('scr/', 'infrastructure/')) for n in names)
+        for relative in ('realtime/handlers.js','raven_chat_bridge/realtime/handlers.js'):
+            member=next(m for m in tar if m.name.endswith('/'+relative) and m.name.split('/',1)[1]==relative)
+            assert tar.extractfile(member).read()==(ROOT/'bridge'/relative).read_bytes()
 
 
 def test_exported_full_contracts_are_pure_and_mirrors_remain_exact(app, tmp_path):

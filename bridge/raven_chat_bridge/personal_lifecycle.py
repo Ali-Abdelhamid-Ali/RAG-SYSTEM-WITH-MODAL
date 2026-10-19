@@ -10,7 +10,7 @@ from types import MappingProxyType
 
 import frappe
 
-from . import personal_ownership as ownership
+from . import personal_ownership as ownership,personal_subjects as subjects,personal_realtime as realtime,personal_queries as queries
 
 _ISSUER=object()
 _CAPABILITY=ContextVar('assistant_personal_native_lifecycle',default=None)
@@ -99,6 +99,16 @@ def _matches(doc,cap,permtype,user):
 
 
 class PersonalRavenUserMixin:
+    def on_trash(self):
+        if realtime.managed(self):ownership.deny()
+        return super().on_trash()
+
+    @staticmethod
+    def get_list(query):return query.where(queries.criterion('Raven User',frappe.qb.DocType('Raven User')))
+
+    def notify_update(self):
+        if not realtime.notify(self):return super().notify_update()
+
     def has_permission(self,permtype='read',*,debug=False,user=None):
         cap=_CAPABILITY.get()
         if cap is not None and _matches(self,cap,permtype,user):
@@ -151,6 +161,7 @@ def _write_display(binding,display,operation):
 def create_reserved_bot(binding,display):
     """UUID native unique label; human Raven User display has a second lease."""
     ownership.identifier(binding.bot_id)
+    subjects.no_shares(subjects.ownership_targets(binding))
     with _issued(binding,'create',binding.bot_id):
         bot=frappe.get_doc({'doctype':'Raven Bot','bot_name':binding.bot_id,'is_ai_bot':0,
             'bot_functions':[],'allow_bot_to_write_documents':0,'enable_file_search':0,
@@ -163,6 +174,7 @@ def create_reserved_bot(binding,display):
             ownership.deny()
     # Creation lease is revoked before display-only permission is issued.
     _write_display(binding,display,'provision-display')
+    subjects.no_shares(subjects.ownership_targets(binding))
     return bot
 
 

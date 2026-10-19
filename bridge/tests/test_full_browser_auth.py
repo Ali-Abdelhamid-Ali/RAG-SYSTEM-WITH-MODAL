@@ -53,9 +53,10 @@ def test_renew_requires_matching_existing_family_and_preserves_deadline(auth_sit
     assert len(s.rows[s.full_sessions.GRANT])==2
 
 
-def test_master_and_coverage_hold_are_both_closed_by_default(site,monkeypatch):
+def test_master_defaults_off_and_explicit_coverage_hold_denies(site,monkeypatch):
     config=importlib.import_module('raven_chat_bridge.config')
     assert config.full_auth_enabled() is False
+    monkeypatch.setattr(config,'PERSONAL_NATIVE_COVERAGE_COMPLETE',False)
     site.f.conf.update(assistant_full_enabled=True,assistant_full_auth_enabled=True,assistant_personal_enabled=True)
     assert config.full_auth_configured() is True and config.full_auth_enabled() is False
     assert config.PERSONAL_NATIVE_COVERAGE_COMPLETE is False
