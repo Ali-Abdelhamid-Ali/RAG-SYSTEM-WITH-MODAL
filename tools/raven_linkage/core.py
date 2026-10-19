@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from uuid import UUID
+from pathlib import Path
 
 from tools.raven_linkage.client import LinkageError, RestError
 
@@ -16,6 +17,11 @@ BOT_FIELDS = {**dict.fromkeys(BOT_OFF, 0), "model_provider": "Local LLM", "model
 # Password field spelling is discovered from the installed DocType, never guessed.
 OPENAI_KEYS = {"api_key", "openai_api_key"}
 STAFF_ROLES = {"System Manager", "Instructor", "Moderator", "Course Creator", "Batch Evaluator", "Academics User", "Education Manager", "Raven Admin"}
+_PERSONAL_REGISTRY=json.loads((Path(__file__).resolve().parents[2]/'bridge/endpoint_contracts.json').read_text())
+PERSONAL_METHODS={row['route']:row['target'] for row in _PERSONAL_REGISTRY['native_aliases']}
+PERSONAL_EXTENSIONS=_PERSONAL_REGISTRY['native_extensions']
+PERSONAL_AFTER=_PERSONAL_REGISTRY['native_after_request']
+PERSONAL_AUTH=_PERSONAL_REGISTRY['native_auth_hooks']
 SPA_LOADER_HOOK = "raven_chat_bridge.ui_bootstrap.after_request"
 FORBIDDEN_HOOKS = {
     "after_request": ("raven_chat_bridge.",),
@@ -197,7 +203,7 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
         failures.append("effective_hooks_evidence_missing")
     else:
         for hook, prefixes in FORBIDDEN_HOOKS.items():
-            if any(item.startswith(prefixes) and not (hook == "after_request" and item == SPA_LOADER_HOOK)
+            if any(item.startswith(prefixes) and not (hook == "after_request" and item in PERSONAL_AFTER)
                    for item in flatten_strings(hooks[hook])):
                 failures.append("legacy_hook_" + hook)
         loader_hooks = hooks["after_request"]
@@ -209,33 +215,34 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
                 or not isinstance(hooks["after_request"], list) or not hook_tree_valid(hooks)):
             failures.append("effective_hooks_evidence_invalid")
         else:
-            personal_methods={
-                "raven.api.raven_users.get_list":"raven_chat_bridge.personal_native_adapters.get_user_list",
-                "raven.api.raven_channel.get_all_channels":"raven_chat_bridge.personal_native_adapters.get_all_channels",
-                "raven.api.raven_channel.get_channels":"raven_chat_bridge.personal_native_adapters.get_channels",
-                "raven.api.raven_channel.create_direct_message_channel":"raven_chat_bridge.personal_native_adapters.create_direct_message_channel"}
-            personal_prefix="raven_chat_bridge.personal_native_adapters."
+            personal_methods=PERSONAL_METHODS
             for method,target in methods.items():
                 values=[target] if isinstance(target,str) else target
                 if method in personal_methods:
-                    expected=personal_methods[method]
-                    if values not in ([expected],expected):failures.append("legacy_channel_override")
-                elif any(str(item).startswith(personal_prefix) for item in (values if isinstance(values,list) else [])):
-                    failures.append("unreviewed_personal_override")
-            for method,expected in personal_methods.items():
-                if methods.get(method) not in (expected,[expected]):failures.append("runtime_personal_override_missing")
-            extended=hooks["extend_doctype_class"].get("Raven User")
-            if extended not in ("raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin",["raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin"]):
-                failures.append("unreviewed_personal_user_mixin")
-            for group in ("override_doctype_class","extend_doctype_class"):
+                    if values!=[personal_methods[method]]:failures.append('legacy_channel_override')
+                elif any(str(item).startswith('raven_chat_bridge.personal_') for item in (values if isinstance(values,list) else [])):
+                    failures.append('unreviewed_personal_override')
+            for method,target in personal_methods.items():
+                if methods.get(method) not in (target,[target]):failures.append('runtime_personal_override_missing')
+            for doctype,targets in PERSONAL_EXTENSIONS.items():
+                actual=hooks['extend_doctype_class'].get(doctype)
+                if actual not in (targets,targets[0]):failures.append('unreviewed_personal_class_extension')
+            for group in ('override_doctype_class','extend_doctype_class'):
                 for doctype,targets in hooks[group].items():
                     for target in flatten_strings(targets):
-                        if target.startswith("raven_chat_bridge.personal_") and not (
-                            group=="extend_doctype_class" and doctype=="Raven User"
-                            and target=="raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin"):
-                            failures.append("unreviewed_personal_class_extension")
-            if any(value.get("Raven Message") for value in classes):
-                failures.append("legacy_message_class_wrapper")
+                        if target.startswith('raven_chat_bridge.personal_') and not (
+                            group=='extend_doctype_class' and target in PERSONAL_EXTENSIONS.get(doctype,[])):
+                            failures.append('unreviewed_personal_class_extension')
+            for value in classes:
+                actual=value.get('Raven Message')
+                if actual and actual not in (PERSONAL_EXTENSIONS['Raven Message'],PERSONAL_EXTENSIONS['Raven Message'][0]):
+                    failures.append('legacy_message_class_wrapper')
+            for target in PERSONAL_AFTER:
+                if hooks['after_request'].count(target)!=1:failures.append('runtime_personal_after_request')
+            auth=hooks.get('auth_hooks')
+            if not isinstance(auth,list) or any(auth.count(target)!=1 for target in PERSONAL_AUTH) or any(
+                    target.startswith('raven_chat_bridge.') and target not in PERSONAL_AUTH for target in (auth or []) if isinstance(target,str)):
+                failures.append('runtime_personal_auth_fence')
     evidence=status.get('personal_hook_evidence')
     expected_event='raven_chat_bridge.personal_native_adapters.doc_event'
     expected_permission='raven_chat_bridge.personal_native_adapters.permission'

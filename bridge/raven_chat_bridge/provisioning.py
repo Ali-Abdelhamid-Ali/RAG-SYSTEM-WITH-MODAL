@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import frappe
 
-from . import config, events, lms_compatibility, pilot_scope, policy, storage
+from . import config, events, lms_compatibility, pilot_scope, policy, storage, personal_generic
 
 STUDENT_USER_FIELD = "student_user"
 
@@ -350,6 +350,7 @@ def ensure_assistant():
 
 
 def provision_lifecycle_schema():
+    personal_generic.activation_preflight()
     if config.enabled('assistant_personal_enabled'):
         raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""

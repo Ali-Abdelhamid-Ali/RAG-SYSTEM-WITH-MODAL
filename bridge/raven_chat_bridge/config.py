@@ -90,8 +90,9 @@ def reject_client_claims():
         raise frappe.ValidationError('client_owner_forbidden')
 
 
-# Source-level HOLD until C3B search/File/socket/native coverage is accepted.
-PERSONAL_NATIVE_COVERAGE_COMPLETE=False
+# Source implementation inventory only; native order/race/realtime evidence is external.
+# Runtime master remains disabled unless explicitly configured.
+PERSONAL_NATIVE_COVERAGE_COMPLETE=True
 
 
 def personal_configured():

@@ -125,10 +125,20 @@ def test_same_student_display_does_not_become_unique_native_bot_label(site,monke
     monkeypatch.setattr(site.f,'get_doc',lambda payload:Bot(payload))
     monkeypatch.setattr(lifecycle,'_write_display',lambda binding,display,operation:displays.append((binding.bot_id,display,operation)))
     for bot_id in [BOT,'a277b7d0-e6e8-4612-9383-6c038a6057e1']:
-        binding=SimpleNamespace(bot_id=bot_id)
+        binding=SimpleNamespace(name=ASSISTANT,bot_id=bot_id,bot_raven_user=bot_id,parent_channel_id=None)
         lifecycle.create_reserved_bot(binding,'Same Name Assistant')
     assert lifecycle._CAPABILITY.get() is None
     assert len(set(native_names))==2
     assert [x[1] for x in displays]==['Same Name Assistant','Same Name Assistant']
     assert all(x[2]=='provision-display' for x in displays)
     assert all(operation=='create' and bot_id==display for bot_id,operation,display in scopes)
+
+
+def test_reserved_bot_orphan_share_refuses_before_native_insert(site,monkeypatch):
+    lifecycle,binding,_=setup_native_shape(site,monkeypatch)
+    def shares(kind,**kwargs):
+        assert kind=='DocShare' and kwargs['for_update'] is True and kwargs['cache'] is False
+        return [{'name':'orphan'}]
+    monkeypatch.setattr(site.f.db,'get_values',shares)
+    monkeypatch.setattr(site.f,'get_doc',lambda *args,**kwargs:pytest.fail('native insert must not start'))
+    with pytest.raises(site.f.PermissionError):lifecycle.create_reserved_bot(binding,'Same Name Assistant')

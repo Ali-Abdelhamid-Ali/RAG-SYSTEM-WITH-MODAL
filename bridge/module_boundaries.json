@@ -8,7 +8,8 @@
       "v2_models",
       "v2_rules",
       "transport_tls",
-      "service_auth"
+      "service_auth",
+      "private_doctypes"
     ],
     "native": [
       "api",
@@ -56,7 +57,15 @@
       "personal_visibility",
       "personal_factories",
       "personal_entry",
-      "personal_native_adapters"
+      "personal_native_adapters",
+      "personal_subjects",
+      "personal_messages",
+      "personal_queries",
+      "personal_search",
+      "personal_files",
+      "personal_file_api",
+      "personal_generic",
+      "personal_realtime"
     ]
   },
   "doctype_modules": [
@@ -74,7 +83,9 @@
     "raven_chat_bridge/doctype/assistant_personal_ownership/__init__.py",
     "raven_chat_bridge/doctype/assistant_personal_ownership/assistant_personal_ownership.py",
     "raven_chat_bridge/doctype/assistant_personal_conversation/__init__.py",
-    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py"
+    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py",
+    "raven_chat_bridge/doctype/assistant_personal_file/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_file/assistant_personal_file.py"
   ],
   "allowed_internal_dependencies": {
     "api": [],
@@ -102,6 +113,7 @@
       "vault"
     ],
     "doctype_guard": [
+      "private_doctypes",
       "storage"
     ],
     "events": [
@@ -176,6 +188,7 @@
       "config",
       "events",
       "lms_compatibility",
+      "personal_generic",
       "pilot_scope",
       "policy",
       "storage"
@@ -223,7 +236,10 @@
       "config"
     ],
     "personal_lifecycle": [
-      "personal_ownership"
+      "personal_ownership",
+      "personal_queries",
+      "personal_realtime",
+      "personal_subjects"
     ],
     "personal_conversations": [
       "personal_ownership",
@@ -232,7 +248,8 @@
     "personal_visibility": [
       "config",
       "personal_conversations",
-      "personal_ownership"
+      "personal_ownership",
+      "private_doctypes"
     ],
     "personal_ownership": [
       "config",
@@ -254,6 +271,7 @@
     "personal_factories": [
       "personal_conversations",
       "personal_ownership",
+      "personal_subjects",
       "storage"
     ],
     "personal_native_adapters": [
@@ -261,7 +279,59 @@
       "personal_factories",
       "personal_lifecycle",
       "personal_ownership",
+      "personal_queries",
       "personal_visibility"
+    ],
+    "personal_generic": [
+      "personal_files",
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "private_doctypes"
+    ],
+    "personal_search": [
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_realtime": [
+      "config",
+      "personal_generic",
+      "personal_messages",
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "personal_visibility"
+    ],
+    "personal_files": [
+      "config",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "personal_visibility",
+      "storage"
+    ],
+    "private_doctypes": [],
+    "personal_file_api": [
+      "personal_files",
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_messages": [
+      "personal_files",
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_subjects": [
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_visibility",
+      "private_doctypes"
+    ],
+    "personal_queries": [
+      "config",
+      "personal_ownership"
     ]
   }
 }

@@ -25,6 +25,8 @@ def fixture():
     value["runtime"]["effective_hooks"]["after_request"] = ["raven_chat_bridge.ui_bootstrap.after_request"]
     hooks=runpy.run_path(str(Path(__file__).resolve().parents[3]/'bridge/raven_chat_bridge/hooks.py'))
     runtime=value['runtime']
+    runtime['effective_hooks']['after_request']=hooks['after_request']
+    runtime['effective_hooks']['auth_hooks']=hooks['auth_hooks']
     runtime['effective_hooks']['override_whitelisted_methods']=hooks['override_whitelisted_methods']
     runtime['effective_hooks']['extend_doctype_class']=hooks['extend_doctype_class']
     kinds=('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message')

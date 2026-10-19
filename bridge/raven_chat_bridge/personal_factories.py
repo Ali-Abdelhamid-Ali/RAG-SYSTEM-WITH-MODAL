@@ -7,7 +7,7 @@ from dataclasses import dataclass,field
 
 import frappe
 
-from . import personal_ownership as o,personal_conversations as conversations,storage
+from . import personal_ownership as o,personal_conversations as conversations,storage,personal_subjects as subjects
 
 _ISSUER=object()
 _CURRENT=ContextVar('assistant_personal_factory',default=None)
@@ -132,6 +132,7 @@ def admit(doc,operation):
 
 
 def create_parent(binding):
+    subjects.no_shares(subjects.ownership_targets(binding))
     with _scope(binding,'parent-dm') as cap:
         bot=frappe.get_doc('Raven Bot',binding.bot_id,for_update=True)
         channel=bot.create_direct_message_channel(binding.native_owner)
@@ -141,6 +142,7 @@ def create_parent(binding):
         # an arbitrary client channel and final topology must still pass.
         result=conversations.parent(binding)
         if result.name!=channel:o.deny()
+        subjects.no_shares(subjects.ownership_targets(binding))
         return channel
 
 
@@ -154,6 +156,7 @@ def new_conversation(binding,request_id):
         ownership_id=binding.name,ownership_version=binding.ownership_version,site=binding.site,
         native_owner=binding.native_owner,parent_channel_id=binding.parent_channel_id,
         root_message_id=root,channel_id=root,creation_key=key,state='pending')
+    subjects.no_shares(subjects.conversation_targets(record))
     with _scope(binding,'conversation',record):
         message=frappe.get_doc({'doctype':'Raven Message','channel_id':binding.parent_channel_id,
             'message_type':'System','text':'محادثة جديدة','json':json.dumps({'event':ROOT_EVENT}),
@@ -162,6 +165,7 @@ def new_conversation(binding,request_id):
         from raven.api.threads import create_thread
         result=create_thread(message_id=root)
         if result!={'channel_id':binding.parent_channel_id,'thread_id':root}:o.deny()
+    subjects.no_shares(subjects.conversation_targets(record))
     record.state='active'
     conversations.validate(record,binding)
     with storage.trusted():record.save(ignore_permissions=True)

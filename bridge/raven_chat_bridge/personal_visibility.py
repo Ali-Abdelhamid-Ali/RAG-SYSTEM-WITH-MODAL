@@ -5,10 +5,12 @@ active-owner grant; its narrow integration seam remains required separately.
 """
 import frappe
 
+from .private_doctypes import NATIVE_PERSONAL_DOCTYPES
+
 from . import config, personal_conversations as conversations, personal_ownership as ownership
 
 FIELDS=['name','native_owner','bot_id','bot_raven_user','state']
-KINDS={'Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message'}
+KINDS=NATIVE_PERSONAL_DOCTYPES
 
 
 def value(doc,key):

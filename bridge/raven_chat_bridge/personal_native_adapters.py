@@ -1,7 +1,7 @@
 """Exact native metadata adapters. No arbitrary RPC proxy or broad role grant."""
 import frappe
 
-from . import config,personal_visibility as v,personal_ownership as o,personal_factories,personal_lifecycle
+from . import config,personal_visibility as v,personal_ownership as o,personal_factories,personal_lifecycle,personal_queries as queries
 
 NATIVE_OVERRIDES={
  'raven.api.raven_users.get_list':'raven_chat_bridge.personal_native_adapters.get_user_list',
@@ -12,7 +12,7 @@ NATIVE_OVERRIDES={
 
 def ready():
     exists=getattr(frappe.db,'table_exists',None)
-    return bool(callable(exists) and exists(o.OWNERSHIP) and exists(o.CONVERSATION))
+    return bool(callable(exists) and exists(o.OWNERSHIP,cached=False) and exists(o.CONVERSATION,cached=False))
 
 
 def _admit(doc,operation):
@@ -91,21 +91,9 @@ def create_direct_message_channel(user_id:str):
 
 
 def _query(doctype,user=None):
-    """Additional managed-only conditions; native conditions remain composed."""
+    """Same current authority and relational predicate as the v2 QB seam."""
     if not ready():return ''
-    actor=user or frappe.session.user
-    quoted=frappe.db.escape(actor)
-    # A noneligible caller keeps ordinary University rows, never personal ones.
-    try:o.session_owner();eligible=config.personal_enabled() and actor==frappe.session.user
-    except frappe.PermissionError:eligible=False
-    denied=("p.native_owner <> "+quoted+" OR p.state <> 'active'") if eligible else '1=1'
-    condition={
-      'Raven Bot':'p.bot_id = `tabRaven Bot`.name',
-      'Raven User':'p.bot_raven_user = `tabRaven User`.name',
-      'Raven Channel':'p.parent_channel_id = `tabRaven Channel`.name OR EXISTS (SELECT 1 FROM `tabAssistant Personal Conversation` c WHERE c.ownership_id=p.name AND c.channel_id=`tabRaven Channel`.name)',
-      'Raven Message':'p.parent_channel_id = `tabRaven Message`.channel_id OR EXISTS (SELECT 1 FROM `tabAssistant Personal Conversation` c WHERE c.ownership_id=p.name AND (c.channel_id=`tabRaven Message`.channel_id OR c.root_message_id=`tabRaven Message`.name))',
-      'Raven Channel Member':'p.parent_channel_id = `tabRaven Channel Member`.channel_id OR p.bot_raven_user=`tabRaven Channel Member`.user_id OR EXISTS (SELECT 1 FROM `tabAssistant Personal Conversation` c WHERE c.ownership_id=p.name AND c.channel_id=`tabRaven Channel Member`.channel_id)'}[doctype]
-    return 'NOT EXISTS (SELECT 1 FROM `tabAssistant Personal Ownership` p WHERE ('+condition+') AND ('+denied+'))'
+    return queries.native_condition(doctype,user)
 
 
 def bot_query(user=None):return _query('Raven Bot',user)
@@ -113,3 +101,20 @@ def user_query(user=None):return _query('Raven User',user)
 def channel_query(user=None):return _query('Raven Channel',user)
 def message_query(user=None):return _query('Raven Message',user)
 def member_query(user=None):return _query('Raven Channel Member',user)
+
+
+def file_query(user=None):
+    if not ready():return ''
+    return queries.native_condition('File',user)
+
+
+def mention_query(user=None):return reference_query('Raven Mention','parent',user)
+def reaction_query(user=None):return reference_query('Raven Message Reaction','message',user)
+def pin_query(user=None):return reference_query('Raven Pinned Messages','message_id',user)
+def link_query(user=None):return reference_query('Raven Message Links','parent',user)
+
+
+def reference_query(kind,field,user):
+    if not ready():return ''
+    condition=_query('Raven Message',user)
+    return '`tab'+kind+'`.`'+field+'` IN (SELECT name FROM `tabRaven Message` WHERE '+condition+')'

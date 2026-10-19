@@ -1,6 +1,7 @@
 """Tiny native hooks and dedicated queue/watchdog registration contracts."""
 import ast
 import runpy
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
@@ -8,10 +9,11 @@ ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
 
 def test_exact_spa_loader_without_raven_class_rpc_overrides():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert hooks['after_request'] == ['raven_chat_bridge.ui_bootstrap.after_request']
-    assert hooks['extend_doctype_class']=={'Raven User':['raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin']}
-    assert len(hooks['override_whitelisted_methods'])==4
-    assert all(target.startswith('raven_chat_bridge.personal_native_adapters.') for target in hooks['override_whitelisted_methods'].values())
+    registry=json.loads((ROOT.parent/'endpoint_contracts.json').read_text())
+    assert hooks['after_request']==registry['native_after_request']
+    assert hooks['auth_hooks']==registry['native_auth_hooks']
+    assert hooks['extend_doctype_class']==registry['native_extensions']
+    assert hooks['override_whitelisted_methods']=={row['route']:row['target'] for row in registry['native_aliases']}
     assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
     assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}

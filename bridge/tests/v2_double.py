@@ -132,6 +132,28 @@ def site(monkeypatch, tmp_path):
     f.get_meta = lambda dt: types.SimpleNamespace(has_field=lambda field: False)
     f.publish_realtime = lambda name, value, **kw: realtime.append((name, value, kw))
     f.enqueue = lambda *a, **kw: trace.append(('enqueue', a, kw))
+    class NativeDocument:
+        def has_permission(self,*args,**kwargs):return False
+    model=types.ModuleType('frappe.model');document=types.ModuleType('frappe.model.document')
+    document.Document=NativeDocument
+    monkeypatch.setitem(sys.modules,'frappe.model',model)
+    monkeypatch.setitem(sys.modules,'frappe.model.document',document)
+    f.DoesNotExistError=type('DoesNotExistError',(Exception,),{})
+    native_current_values=f.db.get_values
+    def current_values(doctype,filters=None,fieldname=None,**kwargs):
+        assert kwargs.get('for_update') is True and kwargs.get('cache') is False
+        assert kwargs.get('as_dict') is True
+        assert type(kwargs.get('limit')) is int and kwargs['limit']>0
+        if doctype!='DocShare':
+            # Preserve the existing commissioned fresh-read fixture implementation.
+            # This is delegation, not a new generic get_all or permission fallback.
+            return native_current_values(doctype,filters,fieldname,**kwargs)
+        assert isinstance(filters,dict) and set(filters)=={'share_doctype','share_name'}
+        assert fieldname==['name'] and kwargs['limit']==1
+        selected=[row for row in rows.get(doctype,{}).values() if matches(row,filters)]
+        return [{field:row.get(field) for field in fieldname} for row in selected[:kwargs['limit']]]
+    f.db.get_values=current_values
+
     monkeypatch.setitem(sys.modules, 'frappe', f)
     # Explicit framework dependency double: this venv has no Frappe/Werkzeug.
     wrappers = types.ModuleType('werkzeug.wrappers')
