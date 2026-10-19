@@ -1,0 +1,27 @@
+{
+  "binding": {
+    "site": "motc.albasarcamp.org",
+    "owner_pseudonym": "09b2e5d9a9fce1243f04872a77c9fd2209cb4f1782096832564e2b49d01c4cbb",
+    "channel_id": "49ebhemv8s",
+    "source_id": "5bd0pgoifi",
+    "source_revision": 1792385199942057,
+    "job_id": "67f34af8-ca9b-5778-85d3-de545aa6c1a5"
+  },
+  "resource": {
+    "course_id": "cb6ed63604753fe887cd93cf3476187deaaf1923fb72ae908cabbedb4f4f6e78",
+    "kind": "academic",
+    "lesson_id": "740058f1e04efec7a11e9f7a97fec5c88f24145818a794a0e3e72b9e222b5bc3",
+    "placement_id": "1303d08e8f76af583aec843bf0198dd9ab406dc34ebe7c9ce15d5106c5dc584d",
+    "resource_id": "5d1204beeb43b5356f7e57a133df0259f31926568d766c94837f73a328b9faa4",
+    "resource_version": 1792378234229789,
+    "semester_id": "f094d59c74ca9d54512a38bf46ee5eddc1d60437b20cd6e60a45c9db64b274ad",
+    "site": "motc.albasarcamp.org"
+  },
+  "native_source_enrollment_resources_authorized": true,
+  "native_policy_version": "1",
+  "backend_policy_version": "generation-disabled",
+  "native_hash": "2f635054e735bc43edc8d2b7328c391ffc4528e6bf1a73fad1c430e1239237c2",
+  "backend_hash": "3883be17d086bff573b76966078bfe23f7ea70b2f72ea7e9e1e09c27ea4cf3db",
+  "backend_policy_reproduces_hash": true,
+  "native_hash_matches": false
+}

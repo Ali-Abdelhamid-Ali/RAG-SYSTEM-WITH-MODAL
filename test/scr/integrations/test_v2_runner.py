@@ -1,21 +1,24 @@
 import asyncio
 import base64
+import json
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import select
 
-from contracts.assistant_v2.models import CheckpointRequest, Decision, EncryptedResult, ErrorCode, GenerationProvenance, PromptDependency, Receipt
-from contracts.assistant_v2.rules import result_aad, sha256, validate_result_digests
-from scr.DB.crud.jobs import bound_job, db_now
+from contracts.assistant_v2.models import AcademicTuple, Binding, CheckpointRequest, Decision, EncryptedResult, ErrorCode, GenerationProvenance, PromptDependency, Receipt, ScopeSnapshot, StagePermit
+from contracts.assistant_v2.rules import canonical_json, result_aad, sha256, validate_result_digests
+from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now
 from scr.DB.models.assistant_v2 import DerivativeText, Permit, Result
 from scr.permits.service import PermitService
 from scr.runner.dispatcher import Dispatcher
+from scr.shared.assistant_v2 import stage_hash
 from test.scr.v2_support import academic, binding, deployment, envelope, event_for, now_ms, pins, request
 
 
-async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False):
+async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -58,7 +61,7 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
                 deployment=req.manifest.deployment, upstream_status=200, execution_id='fc-TEST') if provenance else None
             return world.sealer.seal(result_id=req.request_id, manifest=req.manifest,
                                      plaintext=b"TEST answer canary", now_ms=now_ms(), provenance=metadata)
-    dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=pins(), deployment=deployment())
+    dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=runner_pins or pins(), deployment=deployment())
     world.exchange_direct(request([event_for(envelope())]))
     task = asyncio.create_task(dispatcher.run_once())
     seen = set()
@@ -76,9 +79,61 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
                     ack = world.exchange_direct(request([event_for(decision, "chat-metadata")], purpose="chat-metadata")).acks[0]
                     assert ack.outcome == "accepted"
                 else:
+                    # Reproduce the native hash check rather than echoing the
+                    # runner's digest as an unconditional grant.
+                    if event.stage in {'scope', 'text-rerank'}:
+                        assert event.dependency_hash == stage_hash(event.binding, event.stage, envelope().scope.policy_version, event.dependencies)
                     world.allow(event)
     await asyncio.wait_for(task, 2)
     return calls
+
+
+def test_commissioning2_exact_scope_hashes_reproduce_native_policy_identity(world, monkeypatch):
+    evidence = json.loads((Path(__file__).parent / 'fixtures/scope_hash_commissioning2.json').read_text())
+    resource = AcademicTuple.model_validate(evidence['resource'])
+    b = Binding.model_validate(evidence['binding'])
+    deps = [PromptDependency(dependency_id=resource.resource_id, kind='chunk',
+        digest=sha256(canonical_json(resource.model_dump(mode='json'))), version=resource.resource_version, resource=resource)]
+    assert stage_hash(b, 'scope', evidence['backend_policy_version'], deps) == evidence['backend_hash']
+    assert stage_hash(b, 'scope', evidence['native_policy_version'], deps) == evidence['native_hash']
+    assert evidence['native_hash'] == '2f635054e735bc43edc8d2b7328c391ffc4528e6bf1a73fad1c430e1239237c2'
+    assert evidence['backend_hash'] == '3883be17d086bff573b76966078bfe23f7ea70b2f72ea7e9e1e09c27ea4cf3db'
+    job = envelope(binding=b, course_id=resource.course_id, scope=ScopeSnapshot(contract='lms-access-v1',
+        policy_version=evidence['native_policy_version'], checked_at_ms=now_ms(), allowed=[resource]))
+    with world.sessions.begin() as session:
+        RagChatJobRepository(session).accept(job)
+    searches = []
+    class Retrieval:
+        def search(self, *, question, scope):
+            searches.append(scope)
+            return []  # Stop after proving the scope grant enabled retrieval.
+    dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=None, gateway=None,
+        pins=pins().model_copy(update={'policy_version': evidence['backend_policy_version']}), deployment=deployment())
+    original = dispatcher.permits.request
+    def native_checkpoint(claim, **kwargs):
+        cp = original(claim, **kwargs)
+        assert kwargs['policy_version'] == evidence['native_policy_version']
+        assert cp.dependency_hash == stage_hash(b, 'scope', evidence['native_policy_version'], cp.dependencies) == evidence['native_hash']
+        issued = now_ms()
+        permit = StagePermit(contract='assistant-v2', permit_id='commissioning-scope', checkpoint_id=cp.checkpoint_id,
+            binding=b, stage='scope', dependency_hash=cp.dependency_hash, policy_version='1', consumer='runner',
+            issued_at_ms=issued, start_before_ms=issued + 1000)
+        with world.sessions.begin() as session:
+            PermitService.decide(session, Decision(checkpoint_id=cp.checkpoint_id, binding=b, stage='scope',
+                dependency_hash=cp.dependency_hash, outcome='allow', permit=permit))
+        return cp
+    monkeypatch.setattr(dispatcher.permits, 'request', native_checkpoint)
+    assert asyncio.run(dispatcher.run_once())
+    assert len(searches) == 1 and searches[0].any_of == [resource]
+
+
+@pytest.mark.parametrize('configured_version', ['generation-disabled', '1', 'policy-a'])
+def test_generation_configuration_cannot_change_native_hash_or_manifest_policy(world, configured_version):
+    configured = pins().model_copy(update={'policy_version': configured_version})
+    assert asyncio.run(run_world(world, runner_pins=configured)) == ['search', 'text', 'rerank', 'gateway']
+    result = next(e for e in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(e, EncryptedResult))
+    assert result.manifest.pins.policy_version == envelope().scope.policy_version
+    assert configured.policy_version == configured_version  # no process-global pin mutation
 
 
 def test_runner_requires_every_gate_and_stores_only_ciphertext(world, caplog):

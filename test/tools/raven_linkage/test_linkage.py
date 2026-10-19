@@ -208,6 +208,8 @@ def test_system_manager_operator_never_needs_generic_student_message_access(api,
     def listing(doctype, **kwargs):
         if doctype == 'Raven Message':
             raise RestError(403)
+        if doctype == 'Raven Channel Member':
+            return []  # Production intentionally hides operator member rows.
         return original_list(doctype, **kwargs)
     monkeypatch.setattr(api, 'get', get)
     monkeypatch.setattr(api, 'list', listing)
@@ -220,9 +222,59 @@ def test_generation_off_accepts_only_fixed_unavailable_card(api, generation_enab
     for row in api.documents['Raven Message']:
         if row.get('is_bot_message'):
             row['text'] = 'المساعد غير متاح حاليًا'
+            row['content'] = row['text']  # Raven's native duplicate fixed content.
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
         generation_enabled=generation_enabled)
     assert (failures == []) == allowed
+
+
+def test_explicit_card_id_uses_owner_get_when_filtered_bot_list_is_empty(api, monkeypatch):
+    clients = students(api)
+    for client in clients:
+        original = client.list
+        monkeypatch.setattr(client, 'list', lambda doctype, *, filters, _list=original, **kw:
+            [] if filters.get('is_bot_message') else _list(doctype, filters=filters, **kw))
+    assert verify_pair(api, clients) == []
+
+
+@pytest.mark.parametrize('generation_enabled', [False, True])
+def test_explicit_denied_student_silence_only_allowed_with_generation_off(api, generation_enabled):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][1].pop('bot_message')
+    samples['students'][1]['expect_bot_message'] = False
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=generation_enabled)
+    assert ('student_2_bot_message_missing' in failures) is generation_enabled
+
+
+def test_default_still_requires_a_bot_card_when_generation_is_off(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][1].pop('bot_message')
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=False)
+    assert 'student_2_bot_message_missing' in failures
+
+
+@pytest.mark.parametrize('field,value', [('content', 'SYNTHETIC PRIVATE ANSWER'), ('file', '/private/files/private.txt'),
+    ('image', 'private-image'), ('link_preview', 'private-preview')])
+def test_fixed_status_card_refuses_extra_private_content(api, field, value):
+    samples = read_json(FIXTURES / 'samples.json')
+    api.documents['Raven Message'][0].update(text='المساعد غير متاح حاليًا', **{field: value})
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
+        generation_enabled=False)
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
+
+
+@pytest.mark.parametrize('field,value', [('channel_id', 'dm-b'), ('bot', 'outsider'), ('is_bot_message', 0)])
+def test_explicit_card_id_still_requires_the_correct_owner_channel_and_bot(api, field, value):
+    api.documents['Raven Message'][0][field] = value
+    if field == 'channel_id':
+        with pytest.raises(RestError):
+            verify_pair(api)
+    else:
+        assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
 
 
 @pytest.mark.parametrize('check', [None, {}, {'ok': False}, {'ok': True, 'canonical_vector': False}])

@@ -188,6 +188,18 @@
         "bot": "service-bot",
         "creation": "2026-10-19T00:00:00Z",
         "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}"
+      },
+      {
+        "name": "source-a",
+        "channel_id": "dm-a",
+        "is_bot_message": 0,
+        "text": "Synthetic source question"
+      },
+      {
+        "name": "source-b",
+        "channel_id": "dm-b",
+        "is_bot_message": 0,
+        "text": "Synthetic source question"
       }
     ],
     "Raven Channel Member": [

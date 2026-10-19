@@ -237,3 +237,14 @@ Press/Raven/LMS/MariaDB/Qdrant/Modal verification, actual log collection,
 job-scoped fault/barrier commissioning and a production cleanup receipt remain
 required operator/owner gates. Fixture PASS and existing A0 offline PASS do not
 close those gates.
+
+# Deployment Error Log window
+
+Run `python -m tools.acceptance_v2.error_log --evidence <commissioning-evidence.json>`
+to classify the report's `phase4` Error Log window (or a standalone object with
+`error_count_before`, `error_count_after`, `error_groups: [{method, n}]`). The
+command outputs counts only. Exact `Session Stopped` rows are counted separately;
+any other error fails the gate. Incomplete counts also fail. Exit codes are
+0 for a clean classified window, 1 for a failed gate, and 2 for invalid input.
+The recorded phase-4 delta of 63 therefore remains FAIL: 62 session stops and
+one other error. This read-only gate does not change errors or acceptance evidence.

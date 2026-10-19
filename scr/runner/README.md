@@ -25,8 +25,12 @@ code 2; there is no successful empty process or legacy fallback.
 `raven_job_dispatcher.run(dispatcher, stop=...)` also supports explicit composition.
 
 The runner requires the exact `prompt.TEMPLATE_VERSION/TEMPLATE_DIGEST`.
-All model/tokenizer/image/embedding/reranker/policy and approved deployment
-pins remain explicit operator inputs. There are no production region, account,
+Model/tokenizer/image/embedding/reranker/policy-digest and approved deployment
+pins remain explicit operator inputs. Per-job `policy_version` comes from the
+bridge's `scope.policy_version` for stage hashes, checkpoint rows and prompt
+manifest pins; generation mode must never replace native policy identity.
+Fresh native gates still refuse changed policy versions. Strict gateway
+deployment approvals remain independently enforced. There are no production region, account,
 model-digest or secret defaults. Gateway owns tokenizer/context/budget admission
 and consumes the generation permit at actual start. The optional
 `HttpGenerationGateway` signs only HTTPS `/v1/chat/completions`, bounds raw

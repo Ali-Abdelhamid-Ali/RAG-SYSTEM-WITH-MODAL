@@ -6,12 +6,14 @@
     {
       "user": "student-a@example.invalid",
       "channel": "dm-a",
-      "message": "message-a"
+      "message": "source-a",
+      "bot_message": "message-a"
     },
     {
       "user": "student-b@example.invalid",
       "channel": "dm-b",
-      "message": "message-b"
+      "message": "source-b",
+      "bot_message": "message-b"
     }
   ]
 }

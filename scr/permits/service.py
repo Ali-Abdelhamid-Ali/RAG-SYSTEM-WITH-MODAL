@@ -1,6 +1,7 @@
 """SQL-backed native checkpoint decisions and authoritative permit consumption."""
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 
 from sqlalchemy import select, text, update
@@ -10,6 +11,15 @@ from contracts.assistant_v2.rules import ContractRefusal, validate_start
 from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
 from scr.DB.models.assistant_v2 import Checkpoint, Permit
 from scr.shared.assistant_v2 import stable_id
+
+
+class PolicyVersionMismatch(ContractRefusal):
+    """Local diagnostic only; the wire refusal retains its closed error code."""
+
+    def __init__(self, *, native_version, backend_version):
+        super().__init__(ErrorCode.PURPOSE_DENIED)
+        self.args = (f"policy_version_mismatch native_policy_version={native_version} "
+                     f"backend_policy_version={backend_version}",)
 
 
 def checkpoint_wire(row, binding):
@@ -93,7 +103,11 @@ class PermitService:
         p = decision.permit
         if cp.stage == "generation" and job.rag_library_selection_digest != cp.dependency_hash:
             raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
-        if p.policy_version != cp.policy_version or p.stage in {"delivery", "view"}:
+        if p.policy_version != cp.policy_version:
+            mismatch = PolicyVersionMismatch(native_version=p.policy_version, backend_version=cp.policy_version)
+            logging.getLogger('rag.api').warning('%s', mismatch)
+            raise mismatch
+        if p.stage in {"delivery", "view"}:
             raise ContractRefusal(ErrorCode.PURPOSE_DENIED)
         validate_start(p, now_ms=millis(now), binding=b, stage=cp.stage, digest=cp.dependency_hash,
                        consumer="gateway" if cp.stage == "generation" else "runner", used=False)

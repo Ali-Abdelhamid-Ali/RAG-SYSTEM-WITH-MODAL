@@ -2,11 +2,11 @@ from datetime import timedelta
 
 import pytest
 
-from contracts.assistant_v2.models import Decision, ErrorCode, PromptDependency
+from contracts.assistant_v2.models import Decision, ErrorCode, PromptDependency, StagePermit
 from contracts.assistant_v2.rules import ContractRefusal
 from scr.DB.crud.jobs import bound_job, db_now
 from scr.DB.models.assistant_v2 import Permit
-from scr.permits.service import PermitService
+from scr.permits.service import PermitService, PolicyVersionMismatch
 from scr.runner.contracts import stage_hash
 from test.scr.v2_support import binding, now_ms
 
@@ -28,6 +28,23 @@ def test_single_use_at_authoritative_sql_start(world):
     with pytest.raises(ContractRefusal) as caught:
         service.consume(permit, **args)
     assert caught.value.code == ErrorCode.PERMIT_USED
+
+
+def test_policy_mismatch_names_only_native_and_backend_versions_and_never_grants(world, caplog):
+    service, claim, cp = checkpoint(world)
+    issued = now_ms()
+    permit = StagePermit(contract='assistant-v2', permit_id='test-policy-mismatch', checkpoint_id=cp.checkpoint_id,
+        binding=cp.binding, stage=cp.stage, dependency_hash=cp.dependency_hash, policy_version='1',
+        issued_at_ms=issued, start_before_ms=issued + 1000, consumer='runner')
+    decision = Decision(checkpoint_id=cp.checkpoint_id, binding=cp.binding, stage=cp.stage,
+        dependency_hash=cp.dependency_hash, outcome='allow', permit=permit)
+    with world.sessions.begin() as session, pytest.raises(PolicyVersionMismatch) as error:
+        service.decide(session, decision)
+    assert str(error.value) == 'policy_version_mismatch native_policy_version=1 backend_policy_version=policy-a'
+    assert caplog.messages == [str(error.value)]
+    assert error.value.code == ErrorCode.PURPOSE_DENIED
+    with world.sessions() as session:
+        assert session.get(Permit, (cp.binding.site, permit.permit_id)) is None
 
 
 def test_stale_permit_cannot_use_caller_clock_to_reopen_window(world):

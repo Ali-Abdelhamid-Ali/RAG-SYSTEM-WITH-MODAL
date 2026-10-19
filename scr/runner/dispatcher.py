@@ -31,7 +31,8 @@ class Dispatcher:
 
     async def checkpoint(self, claim, *, stage, dependencies, digest):
         for _refresh in range(3):
-            cp = self.permits.request(claim, stage=stage, digest=digest, dependencies=dependencies, policy_version=self.pins.policy_version)
+            cp = self.permits.request(claim, stage=stage, digest=digest, dependencies=dependencies,
+                                      policy_version=claim.envelope.scope.policy_version)
             for _poll in range(200):
                 with self.sessions() as session:
                     now = millis(db_now(session))
@@ -71,13 +72,16 @@ class Dispatcher:
             return False
         b, envelope = claim.envelope.binding, claim.envelope
         try:
+            # Native policy identity is independent of generation deployment or
+            # mode. Fresh checkpoints still refuse a stale native snapshot.
+            pins = self.pins.model_copy(update={"policy_version": envelope.scope.policy_version})
             # Envelope scope is provenance only. The native worker must confirm
             # this whole tuple set with current primary reads after our claim.
             tuples = envelope.scope.allowed
             scope_deps = [PromptDependency(dependency_id=t.resource_id,
                 kind="chunk", digest=sha256(canonical_json(t.model_dump(mode="json"))), version=t.resource_version,
                 resource=t) for t in tuples]
-            scope_hash = stage_hash(b, "scope", self.pins.policy_version, scope_deps)
+            scope_hash = stage_hash(b, "scope", pins.policy_version, scope_deps)
             scope_permit = await self.checkpoint(claim, stage="scope", dependencies=scope_deps, digest=scope_hash)
             self.permits.consume(scope_permit, binding=b, stage="scope", dependency_hash=scope_hash, now_ms=0)
             scope = TupleFilter(site=b.site, owner_pseudonym=b.owner_pseudonym, any_of=tuples)
@@ -90,8 +94,8 @@ class Dispatcher:
             question = PromptDependency(dependency_id=b.source_id, kind="question", digest=envelope.question_digest, version=b.source_revision)
             dependencies = [question, *sorted(candidates, key=lambda d: d.dependency_id)]
             manifest = PromptManifest(contract="assistant-v2", binding=b, dependencies=dependencies,
-                pins=self.pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest)
-            text_hash = stage_hash(b, "text-rerank", self.pins.policy_version, dependencies)
+                pins=pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest)
+            text_hash = stage_hash(b, "text-rerank", pins.policy_version, dependencies)
             text_permit = await self.checkpoint(claim, stage="text-rerank", dependencies=dependencies, digest=text_hash)
             # WP4 consumes this permit before decryption. Require SQL evidence
             # before using the returned bytes or sending anything to rerank.

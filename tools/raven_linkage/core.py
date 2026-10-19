@@ -248,7 +248,9 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
         if (channel.get("is_direct_message") != 1 or channel.get("is_thread") not in (0, False)
                 or {channel.get("dm_user_1"), channel.get("dm_user_2")} != pair):
             failures.append(label + "_dm_pair")
-        members = admin.list("Raven Channel Member", filters={"channel_id": sample["channel"]}, fields=["name", "user_id"])
+        # The operator projection deliberately hides private DM membership.
+        # Only the already authenticated participant may inspect this pair.
+        members = api.list("Raven Channel Member", filters={"channel_id": sample["channel"]}, fields=["name", "user_id"])
         if len(members) != 2 or {row.get("user_id") for row in members} != pair:
             failures.append(label + "_dm_members")
         # Prove own history is accessible; cross checks alone could pass on a broken ACL.
@@ -279,13 +281,23 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
         # System Manager is the configuration operator, not a DM participant.
         # Raven correctly denies their generic message reads. Read each control
         # through its authenticated owner; never elevate the operator's DM ACL.
-        latest = api.list("Raven Message", filters={"channel_id": sample["channel"], "is_bot_message": 1, "bot": bot["raven_user"]}, order_by="creation desc, name desc", limit=1)
-        if not latest:
+        # Native list projections can hide bot rows even when an owner GET is
+        # authorized. A supplied card ID is read through that same owner; never
+        # trust the sample's contents or fall back to an operator read.
+        card_id = sample.get("bot_message")
+        latest = ([{"name": card_id}] if card_id else api.list("Raven Message",
+            filters={"channel_id": sample["channel"], "is_bot_message": 1, "bot": bot["raven_user"]},
+            order_by="creation desc, name desc", limit=1))
+        # An explicitly identified negative student may be silent when native
+        # authorization refuses submission before any backend job is created.
+        expect_bot = not (generation_enabled is False and sample.get("expect_bot_message") is False)
+        if not latest and expect_bot:
             failures.append(label + "_bot_message_missing")
-        else:
+        elif latest:
             message = api.get("Raven Message", latest[0]["name"])
             unavailable = (generation_enabled is False and message.get('text') == 'المساعد غير متاح حاليًا'
-                and not any(message.get(key) for key in ('file', 'content', 'image', 'link_preview')))
+                and message.get('content') in (None, '', 'المساعد غير متاح حاليًا')
+                and not any(message.get(key) for key in ('file', 'image', 'link_preview')))
             if (message.get("bot") != bot["raven_user"] or message.get("is_bot_message") != 1
                     or message.get("channel_id") != sample["channel"] or not (is_reference_card(message) or unavailable)):
                 failures.append(label + "_plaintext_or_invalid_reference_card")
