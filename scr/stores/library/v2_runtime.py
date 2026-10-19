@@ -1,6 +1,7 @@
 """Host3 runner composition. Native checkpoints remain the authorization authority."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -19,7 +20,8 @@ from .tuple_schema import EmbeddingSchema, RetrievalRefused
 
 def build_ports(*, session_factory, permit_consumer, pins, writable=False, register=None):
     """Explicit operator pins and isolated credentials; no downloads/fallbacks."""
-    configuration = parse_json(Path(os.environ["ASSISTANT_RETRIEVAL_MANIFEST_FILE"]).read_bytes())
+    configuration_bytes = Path(os.environ["ASSISTANT_RETRIEVAL_MANIFEST_FILE"]).read_bytes()
+    configuration = parse_json(configuration_bytes)
     embedding = LocalPins(**configuration["embedding"])
     reranking = LocalPins(**configuration["reranker"])
     if embedding.model_digest != pins.embedding_digest or reranking.model_digest != pins.reranker_digest:
@@ -39,4 +41,6 @@ def build_ports(*, session_factory, permit_consumer, pins, writable=False, regis
     engine = session_factory.kw["bind"]
     store = EncryptedTextStore(repository=SQLChunkRepository(engine.begin), keys=lookup.decrypt_keys(site), active_key_id=key_id,
         permits=permit_consumer, permit_digest=lambda manifest: stage_hash(manifest.binding, "text-rerank", manifest.pins.policy_version, manifest.dependencies), register=register)
-    return {"retrieval": RunnerRetrieval(boundary=boundary, embeddings=embeddings, reranker=reranker), "text_store": store, "boundary": boundary, "embeddings": embeddings}
+    retrieval = RunnerRetrieval(boundary=boundary, embeddings=embeddings, reranker=reranker)
+    retrieval.manifest_sha256 = hashlib.sha256(configuration_bytes).hexdigest()
+    return {"retrieval": retrieval, "text_store": store, "boundary": boundary, "embeddings": embeddings}

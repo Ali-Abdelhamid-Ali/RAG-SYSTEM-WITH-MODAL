@@ -12,7 +12,8 @@ from starlette.responses import Response
 
 from contracts.assistant_v2.models import CONTROL_BYTES, ErrorCode, FilePart, FileResponse
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256, validate_control_bytes
-from scr.shared.service_auth import ServicePurpose, http_sfv, sign_http_request
+from scr.exchange.evidence import EvidenceReader, capabilities
+from scr.shared.service_auth import ServicePurpose, http_sfv, sign_http_request, signed_body_limit
 from scr.shared.v2_http import refusal_response
 
 router = APIRouter()
@@ -24,16 +25,16 @@ def signature_nonce(facts):
 
 
 def signed_response(request, model=None, *, code=None):
+    facts = request.state.assistant_request_facts
     if code is not None:
         response = refusal_response(code)
         body = response.body
     else:
-        body = canonical_json(model.model_dump(mode="json"))
+        body = canonical_json(model if isinstance(model, dict) else model.model_dump(mode="json"))
         response = Response(body, media_type="application/json")
-    if len(body) > CONTROL_BYTES:
+    if len(body) > min(CONTROL_BYTES, signed_body_limit(ServicePurpose.RESULT_WRITE, method=facts.method, path=facts.path)):
         response = refusal_response(ErrorCode.SIZE_LIMIT)
         body = response.body
-    facts = request.state.assistant_request_facts
     p = request.state.raven_service_auth_principal
     settings = request.app.state.assistant_response_settings
     headers = sign_http_request(replace(facts, body=body, headers={}),
@@ -46,6 +47,64 @@ def signed_response(request, model=None, *, code=None):
             response.headers[name] = value
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+def evidence_selector(request):
+    pairs = list(request.query_params.multi_items())
+    if len(pairs) != 2 or {key for key, _ in pairs} != {'source_id', 'source_revision'}:
+        raise ContractRefusal(ErrorCode.INVALID_CONTRACT)
+    values = dict(pairs)
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', values['source_id']) or not re.fullmatch(r'[1-9][0-9]{0,18}', values['source_revision']):
+        raise ContractRefusal(ErrorCode.INVALID_CONTRACT)
+    return dict(source_id=values['source_id'], source_revision=int(values['source_revision']))
+
+
+async def read_evidence(request, *, selector, projection=None):
+    try:
+        reader = EvidenceReader(request.app.state.assistant_exchange.sessions)
+        result = await run_in_threadpool(reader.job, request.state.raven_service_auth_principal, **selector)
+        response = signed_response(request, result[projection] if projection else result)
+        if (projection == 'negative' and not result['negative']['terminal']) or (projection is None and result['state'] not in {'failed', 'expired', 'cancelled', 'uncertain'} and not (result['result'] and result['receipt']['receipt_id'])):
+            response.status_code = 202
+        return response
+    except ContractRefusal as error:
+        if error.code == ErrorCode.NOT_AUTHORIZED and selector.get('source_id'):
+            response = signed_response(request, {'state': 'pending'})
+            response.status_code = 202
+            return response
+        return signed_response(request, code=error.code)
+
+
+@router.get('/v2/bridge/evidence/capabilities')
+async def evidence_capabilities(request: Request):
+    if request.query_params:
+        return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
+    return signed_response(request, capabilities())
+
+
+@router.get('/v2/bridge/evidence')
+async def evidence_source(request: Request):
+    try:
+        return await read_evidence(request, selector=evidence_selector(request))
+    except ContractRefusal as error:
+        return signed_response(request, code=error.code)
+
+
+@router.get('/v2/bridge/evidence/negative')
+async def evidence_negative(request: Request):
+    try:
+        return await read_evidence(request, selector=evidence_selector(request), projection='negative')
+    except ContractRefusal as error:
+        return signed_response(request, code=error.code)
+
+
+@router.get('/v2/bridge/evidence/jobs/{job_id}')
+async def evidence_job(request: Request, job_id: str):
+    if request.query_params or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', job_id):
+        return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
+    return await read_evidence(request, selector={'job_id': job_id})
+
+
 
 
 @router.post("/v2/bridge/control")

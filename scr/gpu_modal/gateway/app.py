@@ -36,6 +36,7 @@ from starlette.datastructures import Headers, MutableHeaders
 
 from contracts.assistant_v2.models import ErrorCode, Refusal
 from contracts.assistant_v2.rules import canonical_json
+from scr.gpu_modal.manifest import load_manifest
 from scr.observability import (
     configure_observability_identity,
     configure_safe_namespace_logging,
@@ -78,6 +79,19 @@ LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
 EMBEDDING_MODEL = "bge-m3"
 RERANKER_MODEL = "bge-reranker-v2-m3"
+
+
+def _deployment_evidence():
+    try:
+        manifest = load_manifest()
+        manifest.require_ready()
+    except ValueError:
+        return {'deployment': None}
+    fields = ('app_name', 'deployment_id', 'workspace', 'model_id', 'content_manifest_sha256',
+              'tokenizer_sha256', 'image_digest', 'template_digest', 'policy_version', 'policy_digest',
+              'compute_region', 'routing_region', 'gpu', 'min_containers', 'max_containers',
+              'buffer_containers', 'target_concurrency', 'max_concurrency')
+    return {'deployment': {key: getattr(manifest, key) for key in fields}}
 HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
 
 REQUESTS = Counter("gateway_requests_total", "Gateway requests", ("route", "status"))
@@ -126,6 +140,10 @@ class _AllocationRefused(HTTPException):
     """The paid-call guard refused.  Not an upstream failure: no breaker event."""
 
 
+class _CanaryDispatchRefused(HTTPException):
+    """Local one-request drill; must not trip a shared upstream breaker."""
+
+
 def _graceful_error(error: HTTPException) -> HTTPException:
     """The one implemented fallback: the same explicit, fast, structured error.
 
@@ -166,7 +184,7 @@ def _upstream_failure(request: Request, permit: BreakerPermit, pool_label: str, 
     the fallback policy.
     """
 
-    if isinstance(error, _AllocationRefused) or error.status_code < 500:
+    if isinstance(error, (_AllocationRefused, _CanaryDispatchRefused)) or error.status_code < 500:
         return error
     permit.failure()
     return _fallback(request, pool_label, _failure_reason(error.status_code), error)
@@ -638,6 +656,13 @@ async def _post_with_cold_start_retry(
             )
             if service == MEDMO_MODEL:
                 await consume_at_dispatch(request)
+                # Operator-commissioned exact inference ID, never a browser tag
+                # or a global outage switch. The durable permit is already used.
+                target = request.app.state.canary_refuse_request_id
+                if target and request.state.generation_envelope.request_id == target:
+                    request.app.state.canary_refuse_request_id = None
+                    raise _CanaryDispatchRefused(503, 'Canary generation dispatch refused',
+                        headers={'X-RAG-Dispatch-State': 'not-dispatched'})
             upstream = await request.app.state.http.send(built, stream=stream)
         except httpx.HTTPError as error:
             _gateway_stage(
@@ -1136,6 +1161,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         app.state.settings = active_settings
         app.state.permit_consumer = permit_consumer
         app.state.result_sealer = result_sealer
+        app.state.canary_refuse_request_id = os.getenv('ASSISTANT_CANARY_REFUSE_REQUEST_ID') or None
         budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
         if budget_flag not in {"true", "false"}:
             raise RuntimeError("invalid evaluation budget enable flag")
@@ -1306,6 +1332,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     for label, state in states.items()
                 },
                 "services": _service_map(app.state.settings),
+                **_deployment_evidence(),
             },
             status_code=200 if ready else 503,
         )
@@ -1404,6 +1431,15 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                         raise ValueError
                 except (KeyError, IndexError, TypeError, ValueError):
                     raise _error(503, "Generation response unavailable") from None
+                envelope = request.state.generation_envelope
+                request.state.generation_provenance = {
+                    'gateway_request_id': request.state.request_id, 'permit_id': envelope.permit.permit_id,
+                    'model_id': envelope.manifest.pins.model_id, 'model_digest': envelope.manifest.pins.model_digest,
+                    'deployment': envelope.manifest.deployment.model_dump(mode='json'),
+                    'upstream_status': upstream.status_code,
+                    # May be absent on Servers. Never invent a platform ID.
+                    'execution_id': upstream.headers.get('x-modal-call-id'),
+                }
                 return JSONResponse(await seal_result(request, answer.encode("utf-8")), headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:

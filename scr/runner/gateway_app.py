@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from contracts.assistant_v2.models import Binding, PromptManifest, StagePermit
+from contracts.assistant_v2.models import Binding, GenerationProvenance, PromptManifest, StagePermit
 from scr.DB.database import create_session_factory
 from scr.exchange.results import SqlResultSealer
 from scr.gpu_modal.gateway.app import create_app as gateway_app
@@ -26,9 +26,10 @@ class GatewaySealingAdapter:
     def __init__(self, service):
         self.service = service
 
-    def seal(self, *, result_id, manifest, plaintext, now_ms):
+    def seal(self, *, result_id, manifest, plaintext, now_ms, provenance=None):
         return self.service.seal(result_id=result_id, manifest=PromptManifest.model_validate(manifest.model_dump(mode="json")),
-                                 plaintext=plaintext, now_ms=now_ms)
+                                 plaintext=plaintext, now_ms=now_ms,
+                                 provenance=GenerationProvenance.model_validate(provenance.model_dump(mode="json")) if provenance else None)
 
 
 def create_app():

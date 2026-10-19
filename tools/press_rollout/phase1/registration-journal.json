@@ -1,0 +1,635 @@
+{
+  "builds_before": [
+    {
+      "group": "bench-0004",
+      "name": "2b42sm028k",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "3dloe2g8g8",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "4d4re4huvb",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "53m1c9553l",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "56na945sf9",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "5accluanov",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "6118fi1vt3",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "7vquo3hf4a",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "8ih84qp9mp",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "9a8vms8r8c",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "aoo95742cd",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "b3r9bcgqhp",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "b4mk86m5uc",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "c59b3sied4",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "erh33dmgd1",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "h2bpl7upk9",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "hduaasp9ph",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "j056i98un3",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "l97gikpuvn",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "ml6o18tukb",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "mp27o8egb0",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "mtttlcp5g9",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "n06ejvjmdq",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "nrn8d0vg8q",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "oshm4t06u9",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "otghnke864",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "p236d29075",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "p7s62qbilo",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "r26qartoqd",
+      "status": "Success"
+    },
+    {
+      "group": "bench-0004",
+      "name": "vcuopgv0kj",
+      "status": "Failure"
+    },
+    {
+      "group": "bench-0004",
+      "name": "vh3er0dh5c",
+      "status": "Success"
+    }
+  ],
+  "candidate_and_build_inventory_unchanged": true,
+  "candidates_before": [
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000001"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000002"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000003"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000004"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000005"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000006"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000007"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000008"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000009"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000010"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000011"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000012"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000013"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000014"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000015"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000016"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000017"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000018"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000019"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000020"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000021"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000022"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000023"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000024"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000025"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000026"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000027"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000028"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000029"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000030"
+    },
+    {
+      "group": "bench-0004",
+      "name": "deploy-0004-000031"
+    }
+  ],
+  "collected_at": "2026-10-18T23:27:17.691633+00:00",
+  "deploy_marker": "",
+  "group_change": {
+    "request": {
+      "body": {
+        "apps": [
+          {
+            "app": "frappe",
+            "enable_auto_deploy": 0,
+            "name": "ocgt5rtl37",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-frappe-001",
+            "title": "Frappe"
+          },
+          {
+            "app": "erpnext",
+            "enable_auto_deploy": 0,
+            "name": "ocg7rv60ak",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-erpnext-001",
+            "title": "ERPNext"
+          },
+          {
+            "app": "payments",
+            "enable_auto_deploy": 0,
+            "name": "ocgtfli6db",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-payments-001",
+            "title": "Payments"
+          },
+          {
+            "app": "hrms",
+            "enable_auto_deploy": 0,
+            "name": "ocgr5foc86",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-hrms-001",
+            "title": "HRMS"
+          },
+          {
+            "app": "education",
+            "enable_auto_deploy": 0,
+            "name": "ocgqd9r72j",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-education-001",
+            "title": "Education"
+          },
+          {
+            "app": "lms",
+            "enable_auto_deploy": 0,
+            "name": "ocgve7tsl6",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-lms-001",
+            "title": "LMS"
+          },
+          {
+            "app": "crm",
+            "enable_auto_deploy": 0,
+            "name": "ocgb3ehmsv",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-crm-001",
+            "title": "CRM"
+          },
+          {
+            "app": "builder",
+            "enable_auto_deploy": 0,
+            "name": "or5k4t658q",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-builder-002",
+            "title": "Builder"
+          },
+          {
+            "app": "blog",
+            "enable_auto_deploy": 0,
+            "name": "3oncm7vkbo",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-blog-001",
+            "title": "Blog"
+          },
+          {
+            "app": "raven",
+            "enable_auto_deploy": 0,
+            "name": "4sqqpiicqi",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-raven-001",
+            "title": "Raven"
+          },
+          {
+            "app": "wiki",
+            "enable_auto_deploy": 0,
+            "name": "a2lm7cafri",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-wiki-001",
+            "title": "Wiki"
+          },
+          {
+            "app": "insights",
+            "enable_auto_deploy": 0,
+            "name": "qk9ut3u53c",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-insights-001",
+            "title": "Insights"
+          },
+          {
+            "app": "motc_portal",
+            "enable_auto_deploy": 0,
+            "name": "mhgn78fim1",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-motc_portal-002",
+            "title": "MOTC Portal"
+          },
+          {
+            "app": "eye_college",
+            "enable_auto_deploy": 0,
+            "name": "phqs4m6t7o",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-eye_college-002",
+            "title": "Eye College"
+          },
+          {
+            "app": "motc_web_chat",
+            "enable_auto_deploy": 0,
+            "name": "md6a5ouqrb",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-motc_web_chat-001",
+            "title": "MOTC Web Chat"
+          },
+          {
+            "app": "raven_chat_bridge",
+            "enable_auto_deploy": 0,
+            "name": "6716po7gk4",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-raven_chat_bridge-005",
+            "title": "Raven Chat Bridge"
+          }
+        ]
+      },
+      "method": "PUT",
+      "path": "/api/resource/Release%20Group/bench-0004"
+    },
+    "rollback": {
+      "body": {
+        "apps": [
+          {
+            "app": "frappe",
+            "enable_auto_deploy": 0,
+            "name": "ocgt5rtl37",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-frappe-001",
+            "title": "Frappe"
+          },
+          {
+            "app": "erpnext",
+            "enable_auto_deploy": 0,
+            "name": "ocg7rv60ak",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-erpnext-001",
+            "title": "ERPNext"
+          },
+          {
+            "app": "payments",
+            "enable_auto_deploy": 0,
+            "name": "ocgtfli6db",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-payments-001",
+            "title": "Payments"
+          },
+          {
+            "app": "hrms",
+            "enable_auto_deploy": 0,
+            "name": "ocgr5foc86",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-hrms-001",
+            "title": "HRMS"
+          },
+          {
+            "app": "education",
+            "enable_auto_deploy": 0,
+            "name": "ocgqd9r72j",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-education-001",
+            "title": "Education"
+          },
+          {
+            "app": "lms",
+            "enable_auto_deploy": 0,
+            "name": "ocgve7tsl6",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-lms-001",
+            "title": "LMS"
+          },
+          {
+            "app": "crm",
+            "enable_auto_deploy": 0,
+            "name": "ocgb3ehmsv",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-crm-001",
+            "title": "CRM"
+          },
+          {
+            "app": "builder",
+            "enable_auto_deploy": 0,
+            "name": "or5k4t658q",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-builder-002",
+            "title": "Builder"
+          },
+          {
+            "app": "blog",
+            "enable_auto_deploy": 0,
+            "name": "3oncm7vkbo",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-blog-001",
+            "title": "Blog"
+          },
+          {
+            "app": "raven",
+            "enable_auto_deploy": 0,
+            "name": "4sqqpiicqi",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-raven-001",
+            "title": "Raven"
+          },
+          {
+            "app": "wiki",
+            "enable_auto_deploy": 0,
+            "name": "a2lm7cafri",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-wiki-001",
+            "title": "Wiki"
+          },
+          {
+            "app": "insights",
+            "enable_auto_deploy": 0,
+            "name": "qk9ut3u53c",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-insights-001",
+            "title": "Insights"
+          },
+          {
+            "app": "motc_portal",
+            "enable_auto_deploy": 0,
+            "name": "mhgn78fim1",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-motc_portal-002",
+            "title": "MOTC Portal"
+          },
+          {
+            "app": "eye_college",
+            "enable_auto_deploy": 0,
+            "name": "phqs4m6t7o",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-eye_college-002",
+            "title": "Eye College"
+          },
+          {
+            "app": "motc_web_chat",
+            "enable_auto_deploy": 0,
+            "name": "md6a5ouqrb",
+            "pin_to_deployed_release": 0,
+            "source": "SRC-motc_web_chat-001",
+            "title": "MOTC Web Chat"
+          },
+          {
+            "app": "raven_chat_bridge",
+            "enable_auto_deploy": 0,
+            "name": "6716po7gk4",
+            "pin_to_deployed_release": 1,
+            "source": "SRC-raven_chat_bridge-004",
+            "title": "Raven Chat Bridge"
+          }
+        ]
+      },
+      "method": "PUT",
+      "path": "/api/resource/Release%20Group/bench-0004"
+    },
+    "status": "verified"
+  },
+  "other_group_apps_unchanged": true,
+  "releases": [
+    {
+      "app": "raven_chat_bridge",
+      "hash": "0852283ba05cdd0f570aa9d5b8d5c129cfd8c8a0",
+      "name": "mjan3usk6p",
+      "source": "SRC-raven_chat_bridge-005",
+      "status": "Draft",
+      "team": "p26rlkkd0f"
+    }
+  ],
+  "request": {
+    "body": {
+      "app": "raven_chat_bridge",
+      "app_title": "Raven Chat Bridge",
+      "branch": "press-app/a0",
+      "enabled": 0,
+      "github_installation_id": "171433867",
+      "public": 0,
+      "repository": "RAG-SYSTEM-MVP-UNI",
+      "repository_owner": "bdcbiz",
+      "repository_url": "https://github.com/bdcbiz/RAG-SYSTEM-MVP-UNI",
+      "team": "p26rlkkd0f",
+      "versions": [
+        {
+          "version": "Version 16"
+        }
+      ]
+    },
+    "method": "POST",
+    "path": "/api/resource/App%20Source"
+  },
+  "rollback_order": [
+    "restore_original_group_app_source",
+    "DELETE new App Release(s)",
+    "DELETE new App Source"
+  ],
+  "rollback_source_identity": {
+    "app": "raven_chat_bridge",
+    "branch": "press-app/a0",
+    "repository_url": "https://github.com/bdcbiz/RAG-SYSTEM-MVP-UNI"
+  },
+  "server_script_inventory": "API 403; Script Manager role absent; SSH unavailable; preserved controller hooks reviewed",
+  "source": {
+    "app": "raven_chat_bridge",
+    "branch": "press-app/a0",
+    "enabled": 0,
+    "github_installation_id": "171433867",
+    "last_github_poll_failed": 0,
+    "name": "SRC-raven_chat_bridge-005",
+    "repository_url": "https://github.com/bdcbiz/RAG-SYSTEM-MVP-UNI",
+    "team": "p26rlkkd0f",
+    "versions": [
+      {
+        "__unsaved": 1,
+        "creation": "2026-10-19 03:27:18.344925",
+        "docstatus": 0,
+        "doctype": "App Source Version",
+        "idx": 1,
+        "modified": "2026-10-19 03:27:18.344925",
+        "modified_by": "deploy-bot@albasarcamp.org",
+        "name": "miv2amue4g",
+        "owner": "deploy-bot@albasarcamp.org",
+        "parent": "SRC-raven_chat_bridge-005",
+        "parentfield": "versions",
+        "parenttype": "App Source",
+        "version": "Version 16"
+      }
+    ]
+  },
+  "status": "phase1_registration_verified",
+  "webhooks": []
+}

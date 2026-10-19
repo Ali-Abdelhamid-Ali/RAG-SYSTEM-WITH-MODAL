@@ -16,7 +16,7 @@ from typing import Protocol
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
-from scr.gpu_modal.gateway.assistant_v2 import EncryptedResult, InferenceRequest, StagePermit
+from scr.gpu_modal.gateway.assistant_v2 import EncryptedResult, GenerationProvenance, InferenceRequest, StagePermit
 from scr.gpu_modal.manifest import load_manifest
 
 
@@ -90,8 +90,9 @@ async def seal_result(request: Request, plaintext: bytes) -> dict:
     """Return only a contract-valid ciphertext result; never queue plaintext."""
     envelope = request.state.generation_envelope
     try:
+        provenance = GenerationProvenance.model_validate(request.state.generation_provenance)
         sealed = request.app.state.result_sealer.seal(result_id=envelope.request_id,
-            manifest=envelope.manifest, plaintext=plaintext, now_ms=int(time.time()*1000))
+            manifest=envelope.manifest, plaintext=plaintext, now_ms=int(time.time()*1000), provenance=provenance)
         if inspect.isawaitable(sealed):
             sealed = await sealed
         raw = sealed.model_dump(mode='json') if hasattr(sealed, 'model_dump') else sealed
@@ -99,8 +100,10 @@ async def seal_result(request: Request, plaintext: bytes) -> dict:
         aad = {key: getattr(result, key) for key in ('contract', 'result_id', 'dependency_hash', 'algorithm',
                'key_id', 'created_at_ms', 'expires_at_ms')}
         aad['binding'] = result.binding.model_dump(mode='json')
+        if result.provenance is not None:
+            aad['provenance'] = result.provenance.model_dump(mode='json')
         aad_bytes = json.dumps(aad, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
-        if (result.manifest != envelope.manifest or result.binding != envelope.manifest.binding
+        if (result.provenance != provenance or result.manifest != envelope.manifest or result.binding != envelope.manifest.binding
                 or result.result_id != envelope.request_id or result.dependency_hash != envelope.dependency_hash
                 or hashlib.sha256(aad_bytes).hexdigest() != result.aad_digest
                 or hashlib.sha256(base64.b64decode(result.ciphertext_b64, validate=True)).hexdigest() != result.ciphertext_digest):

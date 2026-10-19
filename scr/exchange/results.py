@@ -25,7 +25,7 @@ class SqlResultSealer:
         self.sessions = session_factory
         self.key_lookup = key_lookup
 
-    def seal(self, *, result_id, manifest, plaintext, now_ms):  # noqa: ARG002 -- protocol clock is never authoritative
+    def seal(self, *, result_id, manifest, plaintext, now_ms, provenance=None):  # noqa: ARG002 -- protocol clock is never authoritative
         if not isinstance(plaintext, bytes) or not plaintext or len(plaintext) > 65_535:
             raise ContractRefusal(ErrorCode.SIZE_LIMIT)
         with self.sessions.begin() as session:
@@ -47,7 +47,7 @@ class SqlResultSealer:
             # reservation. Nothing leaves this service before outbox commit.
             nonce = os.urandom(12)
             fields = dict(contract="assistant-v2", result_id=result_id, event_id=stable_id("result-event", result_id),
-                          binding=manifest.binding, manifest=manifest, dependency_hash=digest, key_id=key_id,
+                          binding=manifest.binding, manifest=manifest, provenance=provenance, dependency_hash=digest, key_id=key_id,
                           nonce_b64=base64.b64encode(nonce).decode(), created_at_ms=millis(now), expires_at_ms=millis(expiry),
                           ciphertext_b64="AAAA", ciphertext_digest="0" * 64, aad_digest="0" * 64)
             provisional = EncryptedResult(**fields)
@@ -58,8 +58,10 @@ class SqlResultSealer:
 
 
 def result_wire(row, binding):
-    return EncryptedResult(contract="assistant-v2", result_id=row.result_id, event_id=row.event_id, binding=binding,
-                           manifest=row.manifest_json, dependency_hash=row.dependency_hash, algorithm=row.algorithm,
+    manifest = dict(row.manifest_json)
+    provenance = manifest.pop("_generation_provenance", None)
+    return EncryptedResult(provenance=provenance, contract="assistant-v2", result_id=row.result_id, event_id=row.event_id, binding=binding,
+                           manifest=manifest, dependency_hash=row.dependency_hash, algorithm=row.algorithm,
                            key_id=row.key_id, nonce_b64=base64.b64encode(row.nonce).decode(),
                            ciphertext_b64=base64.b64encode(row.ciphertext).decode(), ciphertext_digest=row.ciphertext_digest,
                            aad_digest=row.aad_digest, created_at_ms=millis(row.created_at), expires_at_ms=millis(row.expires_at))
@@ -77,7 +79,8 @@ def persist_result(session, claim, result):
         Permit.consumed_at.is_not(None)))
     deps = session.scalars(select(Dependency).where(Dependency.site == b.site, Dependency.job_id == b.job_id,
         Dependency.source_revision == b.source_revision, Dependency.dependency_hash == result.dependency_hash)).all()
-    if used is None or len(deps) != len(result.manifest.dependencies) or at(result.expires_at_ms) > min([job.expires_at, *(d.expires_at for d in deps)]):
+    if (used is None or (result.provenance is not None and result.provenance.permit_id != used.permit_id)
+            or len(deps) != len(result.manifest.dependencies) or at(result.expires_at_ms) > min([job.expires_at, *(d.expires_at for d in deps)])):
         raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
     existing = session.scalar(select(Result).where(Result.site == b.site, Result.job_id == b.job_id).with_for_update())
     if existing is not None:
@@ -87,7 +90,9 @@ def persist_result(session, claim, result):
     stream = stream_record(session, b.site, b.owner_pseudonym, b.channel_id)
     stream.stream_sequence += 1
     session.add(Result(**binding_fields(b), result_id=result.result_id, event_id=result.event_id,
-                       manifest_json=result.manifest.model_dump(mode="json"), dependency_hash=result.dependency_hash,
+                       manifest_json={**result.manifest.model_dump(mode="json"),
+                           **({"_generation_provenance": result.provenance.model_dump(mode="json")} if result.provenance else {})},
+                       dependency_hash=result.dependency_hash,
                        algorithm=result.algorithm, key_id=result.key_id, nonce=base64.b64decode(result.nonce_b64),
                        ciphertext=base64.b64decode(result.ciphertext_b64), ciphertext_digest=result.ciphertext_digest,
                        aad_digest=result.aad_digest, state="pending", stream_sequence=stream.stream_sequence,

@@ -14,7 +14,11 @@ def test_v1_route_disposition(world, row):
         return
     response = world.client.request(row["method"], path)
     if row["status"] == "kept":
-        assert path.startswith("/v1/health/") and response.status_code in {200, 503}
+        if row.get('added_in') == 'EVIDENCE-HOOKS':
+            assert path.startswith('/v2/bridge/evidence') and response.status_code == 401
+            assert response.json()['code'] == 'auth_invalid'
+        else:
+            assert path.startswith("/v1/health/") and response.status_code in {200, 503}
     else:
         assert response.status_code in {404, 410}
         assert response.json()["code"] == "retired_route"

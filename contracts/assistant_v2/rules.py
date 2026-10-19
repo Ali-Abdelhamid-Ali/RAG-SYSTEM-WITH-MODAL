@@ -103,12 +103,15 @@ def validate_inference_bytes(body: bytes) -> InferenceRequest:
 
 
 def result_aad(result: EncryptedResult) -> bytes:
-    return canonical_json({
+    aad = {
         "contract": result.contract, "result_id": result.result_id,
         "binding": result.binding.model_dump(mode="json"), "dependency_hash": result.dependency_hash,
         "algorithm": result.algorithm, "key_id": result.key_id,
         "created_at_ms": result.created_at_ms, "expires_at_ms": result.expires_at_ms,
-    })
+    }
+    if result.provenance is not None:
+        aad["provenance"] = result.provenance.model_dump(mode="json")
+    return canonical_json(aad)
 
 
 def validate_result_digests(result: EncryptedResult) -> None:

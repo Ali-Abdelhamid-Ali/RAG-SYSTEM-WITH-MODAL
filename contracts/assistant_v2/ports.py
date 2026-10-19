@@ -29,6 +29,6 @@ class GenerationGateway(Protocol):
 
 
 class ResultSealer(Protocol):
-    def seal(self, *, result_id: str, manifest: PromptManifest, plaintext: bytes, now_ms: int) -> EncryptedResult:
+    def seal(self, *, result_id: str, manifest: PromptManifest, plaintext: bytes, now_ms: int, provenance=None) -> EncryptedResult:
         """WP3/WP5: isolated per-site Vault key; fresh AES-GCM nonce; AAD binding."""
         ...

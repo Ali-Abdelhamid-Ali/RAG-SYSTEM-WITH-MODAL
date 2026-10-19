@@ -301,7 +301,8 @@ class SignedServiceAuthMiddleware:
         path = scope.get("path", "")
         is_control = path == "/v2/bridge/control" and scope.get("method") == "POST"
         is_file = path.startswith("/v2/bridge/files/") and scope.get("method") == "PUT"
-        if not is_control and not is_file:
+        is_evidence = (path == "/v2/bridge/evidence" or path.startswith("/v2/bridge/evidence/")) and scope.get("method") == "GET"
+        if not is_control and not is_file and not is_evidence:
             await self.app(scope, receive, send)
             return
         principal = None
@@ -312,7 +313,8 @@ class SignedServiceAuthMiddleware:
                 raise ServiceAuthConfigurationError("v2 requires signed authentication")
             headers = _validated_headers(scope.get("headers", ()))
             purpose = ServicePurpose(headers.get(PURPOSE_HEADER, ""))
-            allowed = {ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN} if is_control else {ServicePurpose.LIBRARY_ADMIN}
+            allowed = ({ServicePurpose.EVIDENCE} if is_evidence else
+                {ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN} if is_control else {ServicePurpose.LIBRARY_ADMIN})
             if purpose not in allowed:
                 raise ServiceAuthError("purpose denied")
             if headers.get("content-encoding") or headers.get("transfer-encoding"):
@@ -327,6 +329,8 @@ class SignedServiceAuthMiddleware:
                 response = refusal_response(ErrorCode.SIZE_LIMIT, 413)
                 await response(scope, receive, send)
                 return
+            if is_evidence and body:
+                raise ServiceAuthError("evidence body denied")
             facts = _service_request_from_scope(scope, body)
             # Refuse encoded aliases before a framework can normalize them.
             if facts.path != path or (is_control and facts.query):
@@ -372,6 +376,8 @@ class _RoutePolicy:
 
 
 def service_route_policy(path):
+    if path == "/v2/bridge/evidence" or path.startswith("/v2/bridge/evidence/"):
+        return _RoutePolicy(ServicePurpose.EVIDENCE, True)
     if path == "/v2/bridge/control":
         return _RoutePolicy(ServicePurpose.JOBS, True)
     if path.startswith("/v2/bridge/files/"):

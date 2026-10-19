@@ -120,3 +120,15 @@ def test_hmac_uses_exact_get_target_and_new_nonce(monkeypatch):
     assert instance.opener.calls[0][0].full_url == "https://audit.example.invalid/v2/acceptance/chain?source_id=a%26b"
     assert kwargs["nonce"] != captured[1][1]["nonce"]
     assert kwargs["owner_user_id"] == "audit-owner" and kwargs["channel_id"] == "audit-channel"
+
+
+def test_evidence_signs_reviewed_source_owner_and_channel_with_dedicated_purpose(monkeypatch):
+    captured = []
+    monkeypatch.setattr(transport.ServiceAuthSettings, 'from_keyring_file', lambda **_kwargs: SimpleNamespace(signing_key=lambda **_kw: object()))
+    monkeypatch.setattr(transport, 'sign_http_request', lambda facts, **kwargs: captured.append(kwargs) or {})
+    instance = client(Response(b'{}'), {'origin': 'https://audit.example.invalid',
+        'keyring_file': '/run/secrets/audit.json', 'purpose': 'evidence', 'owner_pseudonym': 'generic', 'channel_id': 'generic'})
+    instance.send({'target': 'api', 'method': 'GET', 'path': '/v2/bridge/evidence',
+        'claims': {'owner_pseudonym': '${native_owner}', 'channel_id': '${native_channel}'}},
+        {'site': 'motc.albasarcamp.org', 'native_owner': 'owner-a', 'native_channel': 'channel-a'})
+    assert captured[0]['owner_user_id'] == 'owner-a' and captured[0]['channel_id'] == 'channel-a'

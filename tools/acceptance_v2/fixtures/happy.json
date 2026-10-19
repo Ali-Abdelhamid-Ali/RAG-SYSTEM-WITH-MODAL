@@ -1,5 +1,5 @@
 {
-  "notice": "SYNTHETIC sanitized REST recordings; proposed evidence hooks are NOT implemented by current A0. Never use as a live plan.",
+  "notice": "SYNTHETIC sanitized REST recordings. Native chain and backend evidence routes are implemented; independent platform, barrier and collection evidence still require commissioning. Never use as a live plan.",
   "plan": {
     "schema": "acceptance-v2-plan",
     "synthetic": true,
@@ -34,7 +34,9 @@
       "user_a": "acceptance-a@example.invalid",
       "user_b": "acceptance-b@example.invalid",
       "channel_a": "11111111-1111-4111-8111-111111111111",
-      "channel_b": "22222222-2222-4222-8222-222222222222"
+      "channel_b": "22222222-2222-4222-8222-222222222222",
+      "owner_a": "9999999999999999999999999999999999999999999999999999999999999999",
+      "owner_b": "8888888888888888888888888888888888888888888888888888888888888888"
     },
     "targets": {
       "admin": {
@@ -61,14 +63,14 @@
       "evidence": {
         "origin": "https://evidence.example.invalid",
         "keyring_file": "/run/secrets/acceptance-audit.json",
-        "purpose": "chat-metadata",
+        "purpose": "evidence",
         "owner_pseudonym": "acceptance-audit",
         "channel_id": "acceptance-audit"
       },
       "modal_audit": {
         "origin": "https://modal-audit.example.invalid",
         "keyring_file": "/run/secrets/acceptance-audit.json",
-        "purpose": "chat-metadata",
+        "purpose": "evidence",
         "owner_pseudonym": "acceptance-audit",
         "channel_id": "acceptance-audit"
       }
@@ -114,7 +116,7 @@
       },
       "view_a": {
         "target": "student_a",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"
@@ -122,7 +124,7 @@
       },
       "view_b": {
         "target": "student_b",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"
@@ -130,7 +132,7 @@
       },
       "view_revoked_a": {
         "target": "student_a",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"
@@ -139,10 +141,7 @@
       "capabilities": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/capabilities",
-        "params": {
-          "run_id": "${run_id}"
-        }
+        "path": "/v2/bridge/evidence/capabilities"
       },
       "canary_state": {
         "target": "admin",
@@ -163,19 +162,27 @@
       "chain": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/chain",
+        "path": "/v2/bridge/evidence",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "source_revision": "${source_a_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "negative_b": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/negative_b",
+        "path": "/v2/bridge/evidence/negative",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_b}"
+          "source_id": "${source_b}",
+          "source_revision": "${source_b_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_b}",
+          "channel_id": "${channel_b}"
         }
       },
       "revocation_barrier": {
@@ -192,8 +199,8 @@
         "method": "GET",
         "path": "/api/method/raven_chat_bridge.commissioning.acceptance_revocation_state",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_revoke}"
+          "source_id": "${source_revoke}",
+          "source_revision": "${source_revoke_revision}"
         }
       },
       "failure": {
@@ -275,7 +282,8 @@
         "method": "GET",
         "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
         "params": {
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "source_revision": "${source_a_revision}"
         }
       }
     },
@@ -532,10 +540,7 @@
       "request": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/capabilities",
-        "params": {
-          "run_id": "${run_id}"
-        }
+        "path": "/v2/bridge/evidence/capabilities"
       },
       "status": 200,
       "body": {
@@ -764,10 +769,14 @@
       "request": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/chain",
+        "path": "/v2/bridge/evidence",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "source_revision": "${source_a_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 202,
@@ -777,10 +786,14 @@
       "request": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/chain",
+        "path": "/v2/bridge/evidence",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "source_revision": "${source_a_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -939,10 +952,14 @@
             "max_concurrency": 1
           },
           "execution_id": "fc-0000000000000001",
-          "seal_verified": true,
+          "seal_verified": false,
           "manifest_digest": "3333333333333333333333333333333333333333333333333333333333333333",
           "result_id": "66666666-6666-4666-8666-666666666666",
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "digests_verified": true,
+          "provenance_in_aad": true,
+          "aad_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ciphertext_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
       }
     },
@@ -952,7 +969,8 @@
         "method": "GET",
         "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
         "params": {
-          "source_id": "${source_a}"
+          "source_id": "${source_a}",
+          "source_revision": "${source_a_revision}"
         }
       },
       "status": 200,
@@ -1000,6 +1018,16 @@
           "channel_id": "${channel_a}",
           "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
           "source_id": "${source_a}"
+        },
+        "sealed_result": {
+          "result_id": "66666666-6666-4666-8666-666666666666",
+          "dependency_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+          "aad_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ciphertext_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "provenance": {
+            "gateway_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            "permit_id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+          }
         }
       }
     },
@@ -1048,7 +1076,7 @@
     {
       "request": {
         "target": "student_a",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"
@@ -1086,10 +1114,14 @@
       "request": {
         "target": "evidence",
         "method": "GET",
-        "path": "/v2/acceptance/negative_b",
+        "path": "/v2/bridge/evidence/negative",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_b}"
+          "source_id": "${source_b}",
+          "source_revision": "${source_b_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_b}",
+          "channel_id": "${channel_b}"
         }
       },
       "status": 200,
@@ -1107,7 +1139,7 @@
     {
       "request": {
         "target": "student_b",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"
@@ -1173,8 +1205,8 @@
         "method": "GET",
         "path": "/api/method/raven_chat_bridge.commissioning.acceptance_revocation_state",
         "params": {
-          "run_id": "${run_id}",
-          "source_id": "${source_revoke}"
+          "source_id": "${source_revoke}",
+          "source_revision": "${source_revoke_revision}"
         }
       },
       "status": 200,
@@ -1188,7 +1220,7 @@
     {
       "request": {
         "target": "student_a",
-        "method": "GET",
+        "method": "POST",
         "path": "/api/method/raven_chat_bridge.vault.view_answer",
         "params": {
           "vault_id": "${vault_id}"

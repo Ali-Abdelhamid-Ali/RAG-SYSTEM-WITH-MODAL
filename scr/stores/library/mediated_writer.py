@@ -29,6 +29,7 @@ class WriterLedger(Protocol):
     def check_fence(self, fence: str) -> None: ...
     def mark_purged(self, fence: str) -> None: ...
     def resume(self, fence: str) -> None: ...
+    def evidence(self, *, scope: TupleFilter) -> list[dict]: ...
 
 
 class DerivativePurger(Protocol):
@@ -95,3 +96,23 @@ class MediatedWriter:
         self._ledger.check_fence(fence)
         self._ledger.mark_purged(fence)
         self._ledger.resume(fence)  # Deleted generation stays tombstoned.
+
+    def evidence(self, *, scope: TupleFilter):
+        """Observe every registered vector schema and SQL fence without writes."""
+        scope = checked_scope(scope)
+        before = self._ledger.evidence(scope=scope)
+        resources = [version['resource'] for item in before for version in item['versions']]
+        complete_scope = TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=resources)
+        count = 0
+        for boundary in self._purge_boundaries:
+            for hybrid in (False, True):
+                for kind in ('academic', 'private'):
+                    subset = [resource for resource in complete_scope.any_of if resource.kind == kind]
+                    if subset:
+                        count += boundary.count(collection=boundary.schema.collection(kind, hybrid=hybrid),
+                            scope=TupleFilter(site=scope.site, owner_pseudonym=scope.owner_pseudonym, any_of=subset), hybrid=hybrid)
+        after = self._ledger.evidence(scope=scope)
+        if before != after:
+            raise RetrievalRefused('evidence_snapshot_changed')
+        return {'resources': after, 'vector_count': count,
+                'readback_verified': count == 0 and all(item['writer_fenced'] and item['producers_drained'] for item in after)}

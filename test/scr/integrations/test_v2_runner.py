@@ -6,17 +6,16 @@ import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from sqlalchemy import select
 
-from contracts.assistant_v2.models import CheckpointRequest, Decision, EncryptedResult, ErrorCode, PromptDependency, Receipt
-from contracts.assistant_v2.rules import canonical_json, result_aad, sha256, validate_result_digests
+from contracts.assistant_v2.models import CheckpointRequest, Decision, EncryptedResult, ErrorCode, GenerationProvenance, PromptDependency, Receipt
+from contracts.assistant_v2.rules import result_aad, sha256, validate_result_digests
 from scr.DB.crud.jobs import bound_job, db_now
 from scr.DB.models.assistant_v2 import DerivativeText, Permit, Result
 from scr.permits.service import PermitService
-from scr.runner.contracts import stable_id
 from scr.runner.dispatcher import Dispatcher
 from test.scr.v2_support import academic, binding, deployment, envelope, event_for, now_ms, pins, request
 
 
-async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False):
+async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -54,8 +53,11 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
                 raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
             calls.append("gateway")
             service.consume(req.permit, binding=req.manifest.binding, stage="generation", dependency_hash=req.dependency_hash, now_ms=now_ms())
-            return world.sealer.seal(result_id=stable_id("result", req.request_id), manifest=req.manifest,
-                                     plaintext=b"TEST answer canary", now_ms=now_ms())
+            metadata = GenerationProvenance(gateway_request_id='gateway-http-a', permit_id=req.permit.permit_id,
+                model_id=req.manifest.pins.model_id, model_digest=req.manifest.pins.model_digest,
+                deployment=req.manifest.deployment, upstream_status=200, execution_id='fc-TEST') if provenance else None
+            return world.sealer.seal(result_id=req.request_id, manifest=req.manifest,
+                                     plaintext=b"TEST answer canary", now_ms=now_ms(), provenance=metadata)
     dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=pins(), deployment=deployment())
     world.exchange_direct(request([event_for(envelope())]))
     task = asyncio.create_task(dispatcher.run_once())

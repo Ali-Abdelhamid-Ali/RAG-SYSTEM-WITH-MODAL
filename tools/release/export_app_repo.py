@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
 SDK = 'raven_service_auth-0.2.0-py3-none-any.whl'
-SDK_SHA256 = 'ea971905d60c33c3916886dfa1be136432c057c0f05835c2995afd1c007ed726'
+SDK_SHA256 = 'db0afc09a8600f854e2ce15782d70cb0eb0512d82d9b7470b5d059af4d4c6fc5'
 PROVENANCE = 'SOURCE-REVISION.json'
 SECRET_PATTERNS = (
     rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----',

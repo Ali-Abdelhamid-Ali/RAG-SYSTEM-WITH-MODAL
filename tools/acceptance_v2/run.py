@@ -39,6 +39,9 @@ def validate_plan(plan):
                     or request["data"].get("text") != "${question}"
                     or request["data"].get("channel_id") != ("${channel_b}" if role == "student_b" else "${channel_a}")):
                 raise Refused("student_post_contract_invalid")
+        elif name in {'view_a', 'view_b', 'view_revoked_a'}:
+            if request['method'] != 'POST':
+                raise Refused('native_view_requires_post')
         elif request["method"] != "GET":
             raise Refused("evidence_must_be_read_only")
         if name not in NATIVE_OPERATIONS and not name.startswith("post_"):

@@ -353,6 +353,17 @@
           "title": "Dependency Hash",
           "type": "string"
         },
+        "provenance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenerationProvenance"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "algorithm": {
           "const": "AES-256-GCM",
           "default": "AES-256-GCM",
@@ -492,6 +503,70 @@
         "outcome"
       ],
       "title": "EventAck",
+      "type": "object"
+    },
+    "GenerationProvenance": {
+      "additionalProperties": false,
+      "description": "Gateway observations authenticated with the ciphertext's AES-GCM AAD.\n\nPlatform IDs remain absent when the authenticated upstream supplies none;\nthese observations do not substitute for independent platform/network audit.",
+      "properties": {
+        "gateway_request_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Gateway Request Id",
+          "type": "string"
+        },
+        "permit_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Permit Id",
+          "type": "string"
+        },
+        "model_id": {
+          "const": "medmo-8b-fp8",
+          "title": "Model Id",
+          "type": "string"
+        },
+        "model_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Model Digest",
+          "type": "string"
+        },
+        "deployment": {
+          "$ref": "#/$defs/Deployment"
+        },
+        "upstream_status": {
+          "maximum": 299,
+          "minimum": 200,
+          "title": "Upstream Status",
+          "type": "integer"
+        },
+        "execution_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Execution Id"
+        }
+      },
+      "required": [
+        "gateway_request_id",
+        "permit_id",
+        "model_id",
+        "model_digest",
+        "deployment",
+        "upstream_status"
+      ],
+      "title": "GenerationProvenance",
       "type": "object"
     },
     "JobStatus": {

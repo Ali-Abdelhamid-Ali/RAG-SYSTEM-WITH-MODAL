@@ -88,7 +88,8 @@ def store_result(result, job):
             binding = result.binding.model_dump(mode='json')
             storage.insert(storage.VAULT, vault_id, vault_id=vault_id, native_owner=job['native_owner'], **binding,
                 result_id=result.result_id, card_id=card_id, dependency_hash=result.dependency_hash,
-                manifest_json=result.manifest.model_dump_json(), algorithm=result.algorithm, key_id=result.key_id,
+                manifest_json=json.dumps({**result.manifest.model_dump(mode='json'),
+                    **({'_generation_provenance': result.provenance.model_dump(mode='json')} if result.provenance else {})}), algorithm=result.algorithm, key_id=result.key_id,
                 nonce_b64=result.nonce_b64, ciphertext_b64=result.ciphertext_b64, ciphertext_digest=result.ciphertext_digest,
                 aad_digest=result.aad_digest, created_at=storage.utc(result.created_at_ms), expires_at=storage.utc(result.expires_at_ms),
                 state='ready', delivery_receipt_id=receipt_id)
@@ -118,7 +119,8 @@ def store_result(result, job):
 
 def _from_vault(row):
     manifest = json.loads(row['manifest_json'])
-    return EncryptedResult(contract='assistant-v2', event_id=row['result_id'], result_id=row['result_id'],
+    provenance = manifest.pop('_generation_provenance', None)
+    return EncryptedResult(provenance=provenance, contract='assistant-v2', event_id=row['result_id'], result_id=row['result_id'],
         binding=manifest['binding'], manifest=manifest, dependency_hash=row['dependency_hash'], algorithm=row['algorithm'],
         key_id=row['key_id'], nonce_b64=row['nonce_b64'], ciphertext_b64=row['ciphertext_b64'], ciphertext_digest=row['ciphertext_digest'],
         aad_digest=row['aad_digest'], created_at_ms=storage.milliseconds(row['created_at']), expires_at_ms=storage.milliseconds(row['expires_at']))

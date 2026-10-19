@@ -86,6 +86,7 @@ def legacy_development_mode_enabled() -> bool:
 
 
 class ServicePurpose(StrEnum):
+    EVIDENCE = "evidence"
     JOBS = "jobs"
     CHAT_METADATA = "chat-metadata"
     NATIVE_FEEDBACK = "native-feedback"

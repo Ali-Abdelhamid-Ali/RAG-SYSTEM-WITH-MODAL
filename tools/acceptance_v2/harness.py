@@ -303,10 +303,21 @@ class Harness:
             and modal.get("run_id") == self.context["run_id"] and modal.get("started_at_ms", 0) >= self.started_ms
             and modal.get("completed_at_ms", 0) >= modal["started_at_ms"] and modal.get("network_destination_verified") is True)
         self.journal.ids("modal", {"execution_id": modal["execution_id"], **modal["deployment"]})
+        native_seal = native.get('sealed_result') or {}
+        native_aad_bound = (result.get('digests_verified') is True and result.get('provenance_in_aad') is True
+            and all(is_digest(result.get(key)) and result[key] == native_seal.get(key) for key in ('aad_digest', 'ciphertext_digest'))
+            and native_seal.get('result_id') == result.get('result_id')
+            and native_seal.get('dependency_hash') == result.get('dependency_hash')
+            and (native_seal.get('provenance') or {}).get('gateway_request_id') == gateway.get('http_request_id')
+            and (native_seal.get('provenance') or {}).get('permit_id') == generation.get('permit_id'))
         self.require("sealed_result", result.get("request_id") == gateway["request_id"] and result.get("permit_id") == generation["permit_id"]
             and result.get("result_id") == gateway["request_id"]
             and result.get("dependency_hash") == generation["dependency_hash"] and result.get("deployment") == modal["deployment"]
-            and result.get("execution_id") == modal["execution_id"] and result.get("seal_verified") is True
+            and result.get("execution_id") == modal["execution_id"]
+            # AAD/digest validation alone cannot verify an AEAD tag. For the
+            # native evidence hook, the mandatory real Vault view below proves
+            # decryption with that AAD; do not fabricate a seal_verified flag.
+            and native_aad_bound
             and result.get("manifest_digest") == gateway.get("manifest_digest") and is_digest(result.get("manifest_digest")))
         receipt = chain["receipt"]
         self.require("receipt_card", receipt.get("result_id") == result.get("result_id") and bool(result.get("result_id"))

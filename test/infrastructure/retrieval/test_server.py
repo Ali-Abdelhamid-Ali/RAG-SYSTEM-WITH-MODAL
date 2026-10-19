@@ -305,10 +305,49 @@ def test_configured_hybrid_accepts_gateway_model_with_all_local_pins():
 
 
 def test_runtime_versions_pinned_offline_and_reviewed_metadata_in_image():
-    requirements = Path('infrastructure/retrieval/requirements.in').read_text()
+    requirements = Path('infrastructure/retrieval/requirements-input.txt').read_text()
     docker = Path('infrastructure/retrieval/Dockerfile').read_text()
     for pin in ('torch==2.14.1+cpu', 'transformers==4.57.6', 'safetensors==0.8.0'):
         assert pin in requirements
-    assert '-c /build/requirements.in' in docker
+    assert '-c /build/requirements-input.txt' in docker
     assert 'COPY infrastructure/retrieval/MODEL_PINS.json' in docker
     assert 'HF_HUB_OFFLINE=1' in docker and 'TRANSFORMERS_OFFLINE=1' in docker
+
+
+def test_readiness_fingerprints_the_loaded_configuration_bytes(monkeypatch, tmp_path):
+    from infrastructure.retrieval import server
+    artifacts = {'models': {name: {'files': {'tokenizer.json': 'a' * 64}} for name in ('bge-m3', 'bge-reranker-v2-m3')}}
+    configuration = {}
+    for role, model in [('embedding', 'bge-m3'), ('reranker', 'bge-reranker-v2-m3')]:
+        files = artifacts['models'][model]['files']
+        configuration[role] = {'model': model, 'model_digest': hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+                               'tokenizer_digest': files['tokenizer.json']}
+    raw = json.dumps(configuration, indent=3).encode() + b'\n'
+    manifest_file = tmp_path / 'manifest.json'
+    manifest_file.write_bytes(raw)
+    credential = tmp_path / 'credential'
+    credential.write_text('a' * 40)
+    monkeypatch.setenv('ASSISTANT_RETRIEVAL_MANIFEST_FILE', str(manifest_file))
+    monkeypatch.setenv('RETRIEVAL_TOKEN_FILE', str(credential))
+    monkeypatch.setenv('RETRIEVAL_MODELS_ROOT', str(tmp_path))
+    monkeypatch.setenv('RETRIEVAL_MANIFEST_SHA256', 'b' * 64)
+    monkeypatch.setattr(server, 'verify_models', lambda *_args: artifacts)
+    class Lane:
+        def __init__(self, *_args):
+            pass
+        async def receive(self, **_kwargs):
+            pass
+        def close(self):
+            pass
+    monkeypatch.setattr(server, 'ProcessLane', Lane)
+    monkeypatch.setattr(server, 'Scheduler', lambda *_args: FakeScheduler())
+    app = server.create_app()
+    with TestClient(app) as client:
+        response = client.get('/health/ready')
+        assert response.status_code == 200
+        assert response.json()['manifest_sha256'] == hashlib.sha256(raw).hexdigest()
+        assert response.json() == client.get('/readyz').json()
+        assert response.headers['cache-control'] == 'no-store'
+        manifest_file.write_bytes(b'replaced-after-loading')
+        assert client.get('/readyz').json()['manifest_sha256'] == hashlib.sha256(raw).hexdigest()
+    assert app.state.ready is False

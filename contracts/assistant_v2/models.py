@@ -9,7 +9,7 @@ import hashlib
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 CONTROL_BYTES = 1_048_576
 CONTROL_EVENTS = 25
@@ -278,6 +278,21 @@ class Decision(WireModel):
         return self
 
 
+class GenerationProvenance(WireModel):
+    """Gateway observations authenticated with the ciphertext's AES-GCM AAD.
+
+    Platform IDs remain absent when the authenticated upstream supplies none;
+    these observations do not substitute for independent platform/network audit.
+    """
+    gateway_request_id: Opaque
+    permit_id: Opaque
+    model_id: Literal["medmo-8b-fp8"]
+    model_digest: Digest
+    deployment: Deployment
+    upstream_status: Annotated[int, Field(strict=True, ge=200, le=299)]
+    execution_id: Opaque | None = None
+
+
 class EncryptedResult(WireModel):
     contract: Literal["assistant-v2"]
     type: Literal["result"] = "result"
@@ -286,6 +301,7 @@ class EncryptedResult(WireModel):
     binding: Binding
     manifest: PromptManifest
     dependency_hash: Digest
+    provenance: GenerationProvenance | None = None
     algorithm: Literal["AES-256-GCM"] = "AES-256-GCM"
     key_id: Opaque
     nonce_b64: Annotated[str, Field(pattern=r"^[A-Za-z0-9+/]{16}$")]
@@ -295,8 +311,21 @@ class EncryptedResult(WireModel):
     created_at_ms: Millis
     expires_at_ms: Millis
 
+    @model_serializer(mode="wrap")
+    def omit_absent_provenance(self, handler):
+        # Preserve old encrypted-result bytes and idempotency digests on replay.
+        value = handler(self)
+        if self.provenance is None:
+            value.pop("provenance", None)
+        return value
+
     @model_validator(mode="after")
     def bound_result(self) -> Self:
+        if self.provenance is not None and (
+                self.provenance.model_id != self.manifest.pins.model_id
+                or self.provenance.model_digest != self.manifest.pins.model_digest
+                or self.provenance.deployment != self.manifest.deployment):
+            raise ValueError("deployment_mismatch")
         if self.binding != self.manifest.binding:
             raise ValueError("dependency_mismatch")
         if not 0 < self.expires_at_ms - self.created_at_ms <= DERIVATIVE_TTL_SECONDS * 1000:

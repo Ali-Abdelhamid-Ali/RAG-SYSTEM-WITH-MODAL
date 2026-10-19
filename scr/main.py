@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -22,6 +23,8 @@ from scr.exchange.service import ExchangeService
 from scr.integrations.service_auth import SignedServiceAuthMiddleware, close_service_auth, initialize_service_auth
 from scr.operational_metrics import configure_private_exporter, shutdown_private_exporter
 from scr.shared.service_auth import ServiceAuthSettings, ServicePurpose
+from scr.stores.library.sql_v2 import resource_evidence
+from scr.stores.library.tuple_schema import RetrievalRefused
 from scr.trace_export import refuse_trace_configuration
 
 LOGGER = logging.getLogger("rag.api")
@@ -35,7 +38,7 @@ async def _lifespan(app):
         await initialize_service_auth(app)
         try:
             incoming = app.state.raven_service_auth_settings
-            if incoming.mode != "signed" or any(k.purpose not in {ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN} for k in incoming.keys):
+            if incoming.mode != "signed" or any(k.purpose not in {ServicePurpose.JOBS, ServicePurpose.CHAT_METADATA, ServicePurpose.LIBRARY_ADMIN, ServicePurpose.EVIDENCE} for k in incoming.keys):
                 raise RuntimeError("inbound_keyring_scope_invalid")
             app.state.assistant_response_settings = ServiceAuthSettings.from_keyring_file(
                 environment=incoming.environment, authority=incoming.authority,
@@ -78,6 +81,17 @@ def create_app(*, exchange=None, library=None, auth_settings=None, replay_store=
         app.state.raven_service_auth_replay_store = replay_store
         app.state.assistant_response_settings = response_settings
     app.include_router(router)
+
+    @app.get('/v2/bridge/evidence/library/{resource_id}')
+    async def evidence_library(request: Request, resource_id: str):
+        if request.query_params or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', resource_id):
+            return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
+        try:
+            payload = await run_in_threadpool(resource_evidence, request.app.state.assistant_exchange.sessions,
+                site=request.state.raven_service_auth_principal.site, resource_id=resource_id)
+            return signed_response(request, payload)
+        except RetrievalRefused:
+            return signed_response(request, code=ErrorCode.NOT_AUTHORIZED)
 
     @app.exception_handler(HTTPException)
     async def http_error(_request, error):

@@ -9,7 +9,115 @@ import os
 
 import frappe
 
-from . import config, provisioning
+from . import config, policy, provisioning, storage
+from .v2_models import Binding, GenerationProvenance, PromptManifest
+
+
+def _operator():
+    if 'System Manager' not in frappe.get_roles(frappe.session.user):
+        raise frappe.PermissionError('Assistant evidence is not authorized')
+
+
+def _evidence(payload):
+    response_type = importlib.import_module('werkzeug.wrappers').Response
+    return response_type(json.dumps({'message': payload}, default=str).encode('utf-8'), content_type='application/json',
+                         headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+
+
+def _rows(doctype, filters, fields):
+    rows = frappe.get_all(doctype, filters={'site': config.site(), **filters}, fields=fields, limit_page_length=101)
+    if len(rows) > 100:
+        raise frappe.PermissionError('Assistant evidence unavailable')
+    return rows
+
+
+def _chain(source_id, source_revision):
+    try:
+        revision = int(source_revision)
+        if revision < 1 or str(revision) != str(source_revision):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise frappe.PermissionError('Assistant evidence unavailable') from None
+    sources = _rows(storage.OUTBOX, {'event_type': 'submit', 'source_id': source_id, 'source_revision': revision},
+        ['name', 'event_id', 'job_id', 'source_id', 'source_revision', 'channel_id', 'native_owner', 'payload_digest', 'state', 'attempt_count'])
+    if len(sources) != 1:
+        raise frappe.PermissionError('Assistant evidence unavailable')
+    source = sources[0]
+    binding = Binding(site=config.site(), owner_pseudonym=policy.opaque('owner', source['native_owner']),
+        channel_id=source['channel_id'], source_id=source_id, source_revision=revision, job_id=source['job_id'])
+    b = binding.model_dump(mode='json')
+    inbox = _rows(storage.INBOX, {'job_id': binding.job_id, 'source_revision': revision},
+        ['name', 'record_kind', 'checkpoint_id', 'stage', 'permit_id', 'permit_consumed_at', 'committed_at',
+         'dependency_hash', 'result_id', 'vault_id', 'card_id', 'outcome', 'refusal_code'])
+    receipts = [row for row in inbox if row['record_kind'] == 'receipt']
+    receipt = receipts[0] if len(receipts) == 1 else {}
+    gate = 'unavailable'
+    vault = None
+    sealed_metadata = None
+    if receipt.get('vault_id'):
+        # Inspect the local encrypted manifest for a fresh native gate. Never
+        # decrypt, mint a permit, update a receipt, enqueue or contact Host3.
+        vault = storage.row(storage.VAULT, receipt['vault_id'])
+        if vault and vault['state'] == 'ready' and storage.milliseconds(vault['expires_at']) > storage.now_ms():
+            manifest = json.loads(vault['manifest_json'])
+            provenance = manifest.pop('_generation_provenance', None)
+            provenance = GenerationProvenance.model_validate(provenance).model_dump(mode='json') if provenance is not None else None
+            manifest = PromptManifest.model_validate(manifest)
+            sealed_metadata = {'result_id': vault['result_id'], 'dependency_hash': vault['dependency_hash'],
+                'ciphertext_digest': vault['ciphertext_digest'], 'aad_digest': vault['aad_digest'],
+                'provenance': provenance}
+            try:
+                with policy.gate() as version:
+                    if manifest.binding != binding:
+                        policy.deny()
+                    policy.authorize(binding, source['native_owner'], manifest.dependencies)
+                    gate = 'allow' if version == manifest.pins.policy_version else 'refused'
+            except frappe.PermissionError:
+                gate = 'refused'
+        else:
+            gate = 'refused'
+    delivery = [row for row in inbox if row['record_kind'] == 'permit' and row['stage'] == 'delivery']
+    cards = frappe.get_all('Raven Message', filters={'name': receipt.get('card_id'), 'is_bot_message': 1}, fields=['name'], limit_page_length=2) if receipt.get('card_id') else []
+    # A card is reference-only only if its exact stored text matches the
+    # deterministic format; do not return that text to this audit endpoint.
+    reference_only = False
+    if len(cards) == 1 and vault:
+        card = storage.row('Raven Message', cards[0]['name'])
+        try:
+            reference_only = (card['channel_id'] == binding.channel_id
+                and receipt['card_id'] == storage.identity('card', binding.job_id, binding.source_revision)
+                and json.loads(card['text']) == {'type': 'assistant_answer_reference', 'answer_id': receipt['vault_id'],
+                'job_id': binding.job_id, 'status': 'ready'})
+        except (ValueError, TypeError, KeyError):
+            pass
+    return {'binding': b,
+        'outbox': {**b, **{k: source[k] for k in ('event_id', 'payload_digest', 'state', 'attempt_count')}, 'outbox_id': source['name']},
+        'receipt': {**b, **{k: receipt.get(k) for k in ('result_id', 'vault_id', 'card_id', 'dependency_hash', 'outcome', 'committed_at')},
+            'receipt_id': receipt.get('name'), 'receipt_count': len(receipts), 'card_count': len(cards),
+            'reference_only': reference_only, 'current_gate': gate},
+        'delivery_gate': {**b, **{k: delivery[0].get(k) if len(delivery) == 1 else None
+            for k in ('checkpoint_id', 'permit_id', 'dependency_hash', 'permit_consumed_at')}},
+        'native_checkpoints': [{k: row.get(k) for k in ('checkpoint_id', 'stage', 'permit_id', 'dependency_hash', 'outcome', 'committed_at', 'permit_consumed_at')}
+            for row in inbox if row['record_kind'] == 'permit'],
+        'sealed_result': sealed_metadata,
+        'revocation_barrier': {'held': False, 'supported': False}, 'content_free': True}
+
+
+@frappe.whitelist(methods=['GET'])
+def acceptance_chain(source_id, source_revision):
+    _operator()
+    storage.begin_fresh()
+    return _evidence(_chain(source_id, source_revision))
+
+
+@frappe.whitelist(methods=['GET'])
+def acceptance_revocation_state(source_id, source_revision):
+    _operator()
+    storage.begin_fresh()
+    chain = _chain(source_id, source_revision)
+    return _evidence({'binding': chain['binding'], 'source_id': source_id,
+        'next_release': chain['receipt']['current_gate'], 'barrier': chain['revocation_barrier'],
+        'checkpoints': chain['native_checkpoints'], 'content_free': True})
 
 
 def _strings(value):

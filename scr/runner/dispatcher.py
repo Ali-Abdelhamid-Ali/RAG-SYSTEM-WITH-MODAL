@@ -112,6 +112,7 @@ class Dispatcher:
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
                 job.rag_library_selection_digest = digest
                 job.rag_library_selection_json = canonical_json(manifest.model_dump(mode="json")).decode()
+                job.ack_json = {'retrieval_manifest_sha256': getattr(self.retrieval, 'manifest_sha256', None)}
                 # WP4 must provide authoritative retention metadata. No default
                 # expiry may extend a chunk by copying it into a new prompt.
                 expiry_by_id = {}

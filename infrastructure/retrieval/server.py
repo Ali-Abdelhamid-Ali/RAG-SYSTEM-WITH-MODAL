@@ -29,7 +29,9 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
                 credential = Path(os.environ['RETRIEVAL_TOKEN_FILE']).read_text().strip()
                 if len(credential) < 32:
                     raise ValueError('retrieval credential unavailable')
-                configuration = json.loads(Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE']).read_bytes())
+                configuration_bytes = Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE']).read_bytes()
+                configuration = json.loads(configuration_bytes)
+                app.state.manifest_sha256 = hashlib.sha256(configuration_bytes).hexdigest()
                 artifacts = verify_models(Path(os.environ['RETRIEVAL_MODELS_ROOT']), os.environ['RETRIEVAL_MANIFEST_SHA256'])
                 for role, model in (('embedding', 'bge-m3'), ('reranker', 'bge-reranker-v2-m3')):
                     files = artifacts['models'][model]['files']
@@ -58,6 +60,9 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.ready = False
+    # Tests may inject a configuration; production fingerprints the bytes
+    # actually loaded and validated above, never the caller's expected digest.
+    app.state.manifest_sha256 = hashlib.sha256(json.dumps(configuration, sort_keys=True, separators=(',', ':')).encode()).hexdigest() if configuration else None
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(_request, _error):
@@ -69,9 +74,11 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
         return {'status': 'ok'}
 
     @app.get('/readyz')
+    @app.get('/health/ready')
     async def ready():
         available = app.state.ready and getattr(scheduler, 'healthy', True)
-        return JSONResponse({'status': 'ready' if available else 'unavailable'}, status_code=200 if available else 503)
+        return JSONResponse({'status': 'ready' if available else 'unavailable', 'manifest_sha256': app.state.manifest_sha256},
+                            status_code=200 if available else 503, headers={'Cache-Control': 'no-store'})
 
     async def handle(route, request):
         if not app.state.ready or not getattr(scheduler, 'healthy', True):

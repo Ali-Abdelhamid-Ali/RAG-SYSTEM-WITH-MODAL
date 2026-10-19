@@ -159,3 +159,28 @@ def test_purge_covers_every_registered_embedding_schema_and_both_profiles():
     writer = MediatedWriter(boundary=boundary, ledger=Ledger(), derivatives=Derivatives(), purge_boundaries=(boundary, old))
     writer.purge(scope=scope(), generation=1)
     assert all(target.count(collection=target.schema.collection("academic", hybrid=h), scope=scope(), hybrid=h) == 0 for target in (boundary, old) for h in (False, True))
+
+
+def test_evidence_counts_all_schemas_without_purging_or_claiming_undrained_success():
+    from copy import deepcopy
+    writer, boundary, client, ledger, derivatives = writer_setup()
+    snapshot = [{'versions': [{'resource': scope().any_of[0].model_dump(mode='json')}],
+                 'writer_fenced': True, 'producers_drained': True}]
+    ledger.evidence = lambda **kwargs: deepcopy(snapshot)
+    writer.publish(collection=SCHEMA.collection('academic'), scope=scope(), generation=1, points=[point()])
+    before = list(ledger.events)
+    result = writer.evidence(scope=scope())
+    assert result['vector_count'] == 1 and result['readback_verified'] is False
+    assert ledger.events == before and derivatives.calls == []
+    boundary.delete(collection=SCHEMA.collection('academic'), scope=scope())
+    assert writer.evidence(scope=scope())['readback_verified'] is True
+    snapshot[0]['producers_drained'] = False
+    assert writer.evidence(scope=scope())['readback_verified'] is False
+
+
+def test_evidence_refuses_a_changing_fence_snapshot():
+    writer, _, _, ledger, _ = writer_setup()
+    replies = iter([[{'versions': [{'resource': scope().any_of[0].model_dump(mode='json')}], 'writer_fenced': True, 'producers_drained': True}], []])
+    ledger.evidence = lambda **kwargs: next(replies)
+    with pytest.raises(RetrievalRefused, match='snapshot_changed'):
+        writer.evidence(scope=scope())

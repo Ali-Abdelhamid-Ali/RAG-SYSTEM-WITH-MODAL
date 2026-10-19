@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -150,9 +151,9 @@ def test_wire_snapshot_matches_wp1_contract_when_available():
 
     from scr.gpu_modal.gateway import assistant_v2
 
-    source = Path(__file__).resolve().parents[4].parent / 'wp1-contracts/contracts/assistant_v2/models.py'
-    if not source.exists():
-        pytest.skip('WP1 worktree not available; snapshot is packaged independently')
+    # The integrated contract is authoritative; a sibling WP worktree can be
+    # stale after an approved cross-package contract extension.
+    source = Path(__file__).resolve().parents[4] / 'contracts/assistant_v2/models.py'
     ours = {node.name: ast.dump(node, include_attributes=False) for node in ast.parse(Path(assistant_v2.__file__).read_text()).body
             if isinstance(node, ast.ClassDef)}
     theirs = {node.name: ast.dump(node, include_attributes=False) for node in ast.parse(source.read_text()).body
@@ -177,3 +178,39 @@ def test_permit_binds_the_exact_assembled_prompt_not_only_its_dependencies():
     with TestClient(create_app(_gateway_settings(), transport=_transport(requests))) as client:
         result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
     assert result.status_code == 403 and requests == []
+
+
+def test_gateway_observations_are_bound_into_sealed_metadata_without_inventing_platform_ids(caplog):
+    body = inference_body(prompt='EVIDENCE_PRIVATE_PROMPT_CANARY')
+    requests = []
+    with TestClient(create_app(_gateway_settings(), transport=_transport(requests), permit_consumer=MemoryPermitConsumer(),
+                              result_sealer=SyntheticResultSealer())) as client:
+        response = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
+        readiness = client.get('/readyz').json()
+    assert response.status_code == 200
+    provenance = response.json()['provenance']
+    assert response.json()['result_id'] == body['request_id']
+    assert provenance['gateway_request_id'] == response.headers['x-request-id']
+    assert provenance['permit_id'] == body['permit']['permit_id']
+    assert provenance['model_digest'] == body['manifest']['pins']['model_digest']
+    assert provenance['deployment'] == body['manifest']['deployment'] and provenance['upstream_status'] == 200
+    assert provenance['execution_id'] is None
+    assert readiness['deployment']['content_manifest_sha256'] == provenance['model_digest']
+    assert body['prompt'] not in caplog.text and 'synthetic answer' not in caplog.text + response.text
+
+
+def test_one_exact_canary_refusal_consumes_permit_and_never_falls_back(monkeypatch, caplog):
+    body, unrelated = inference_body(prompt='EVIDENCE_PRIVATE_PROMPT_CANARY'), inference_body()
+    monkeypatch.setenv('ASSISTANT_CANARY_REFUSE_REQUEST_ID', body['request_id'])
+    requests, consumer = [], MemoryPermitConsumer()
+    app = create_app(replace(_gateway_settings(), breaker_failure_threshold=1), transport=_transport(requests), permit_consumer=consumer, result_sealer=SyntheticResultSealer())
+    with TestClient(app) as client:
+        refused = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
+        assert refused.status_code == 503 and not any(r.method == 'POST' for r in requests)
+        assert refused.headers['x-rag-dispatch-state'] == 'not-dispatched'
+        assert 'x-rag-fallback' not in refused.headers
+        assert all(pool['circuit'] == 'closed' for pool in client.get('/readyz').json()['pools'].values())
+        assert body['permit']['permit_id'] in consumer.used and app.state.canary_refuse_request_id is None
+        assert client.post('/v1/chat/completions', headers=_auth_headers(), json=unrelated).status_code == 200
+    assert sum(r.method == 'POST' for r in requests) == 1
+    assert body['prompt'] not in caplog.text + refused.text

@@ -72,7 +72,10 @@
     "browser_submit": [],
     "commissioning": [
       "config",
-      "provisioning"
+      "policy",
+      "provisioning",
+      "storage",
+      "v2_models"
     ],
     "config": [],
     "control": [

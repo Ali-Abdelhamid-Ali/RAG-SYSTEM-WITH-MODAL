@@ -55,12 +55,14 @@ def inference_body(legacy=None, *, prompt='q', stream=False):
 
 class SyntheticResultSealer:
     """Interface fake only: deterministic opaque bytes, no real key or plaintext."""
-    def seal(self, *, result_id, manifest, plaintext, now_ms):
+    def seal(self, *, result_id, manifest, plaintext, now_ms, provenance=None):
         wire = manifest.model_dump(mode='json')
         digest = hashlib.sha256(json.dumps(wire, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
         aad = dict(contract='assistant-v2', result_id=result_id, binding=manifest.binding.model_dump(mode='json'),
                    dependency_hash=digest, algorithm='AES-256-GCM', key_id='synthetic-test-only',
                    created_at_ms=now_ms, expires_at_ms=now_ms+60000)
+        if provenance is not None:
+            aad['provenance'] = provenance.model_dump(mode='json')
         ciphertext = hashlib.sha256(plaintext).digest()
         return dict(**aad, event_id='synthetic-event', manifest=wire,
                     nonce_b64=base64.b64encode(b'0'*12).decode(), ciphertext_b64=base64.b64encode(ciphertext).decode(),

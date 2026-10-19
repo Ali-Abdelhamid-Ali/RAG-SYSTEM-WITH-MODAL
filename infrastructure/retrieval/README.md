@@ -125,7 +125,7 @@ cannot authenticate the retrieval service.
 
 Build only on WP7's connected, approved builder with a Python 3.12 image
 **digest** via `--build-arg PYTHON_BASE=...@sha256:...`. Generate a complete
-transitive `requirements-lock.txt` with hashes from `requirements.in` and stage
+transitive `requirements-lock.txt` with hashes from `requirements-input.txt` and stage
 its exact wheels under `wheelhouse/`. The runtime pins match the conversion
 verification environment: CPU `torch==2.14.1+cpu`, `transformers==4.57.6`,
 `safetensors==0.8.0`; no FlagEmbedding. The Dockerfile constrains the lock to

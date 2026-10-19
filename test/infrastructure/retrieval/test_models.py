@@ -251,7 +251,7 @@ def test_reviewed_release_pins_and_pickle_runtime_absent():
     assert files['colbert_linear.safetensors'] == '54ba4b81b391b1c1cc5d83dfa02fa759926805b515c23a01b74958ff0381a846'
     assert files['sparse_linear.safetensors'] == 'ab8c9d57e2f2546418d5729a073764ab35e3f5c559c4346913651db32d9980d3'
     source = Path('infrastructure/retrieval/models.py').read_text()
-    requirements = Path('infrastructure/retrieval/requirements.in').read_text()
+    requirements = Path('infrastructure/retrieval/requirements-input.txt').read_text()
     assert 'FlagEmbedding' not in source + requirements
     assert 'torch.load(' not in source
 

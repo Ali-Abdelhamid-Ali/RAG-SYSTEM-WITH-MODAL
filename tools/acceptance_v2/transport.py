@@ -115,9 +115,12 @@ class Live:
             auth = ServiceAuthSettings.from_keyring_file(environment="production", authority=parsed.netloc,
                 keyring_file=config["keyring_file"], replay_redis_url="redis://unused.invalid/0")
             purpose = ServicePurpose(config["purpose"])
+            if path.startswith('/v2/bridge/evidence') and purpose != ServicePurpose.EVIDENCE:
+                raise Refused('dedicated_evidence_purpose_required')
             facts = ServiceAuthRequest("GET", "https", parsed.netloc, path, query, {}, b"")
+            claims = spec.get('claims', config)
             headers.update(sign_http_request(facts, key=auth.signing_key(purpose=purpose, site=context["site"]),
-                owner_user_id=config["owner_pseudonym"], channel_id=config["channel_id"], nonce=secrets.token_urlsafe(24)))
+                owner_user_id=claims["owner_pseudonym"], channel_id=claims["channel_id"], nonce=secrets.token_urlsafe(24)))
         elif target not in {"api", "gateway", "retrieval"} or path not in {"/readyz", "/v1/health/ready"}:
             raise Refused("evidence_hmac_required")
         try:

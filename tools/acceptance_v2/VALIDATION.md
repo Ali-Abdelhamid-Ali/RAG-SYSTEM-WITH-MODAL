@@ -1,3 +1,83 @@
+# EVIDENCE-HOOKS validation update
+
+The original WP10 handoff below is historical. This follow-up changes runtime
+readers, the optional sealed-provenance contract, corresponding packaged copies,
+fixtures, and the vendored shared-auth wheel. Hook inventory, security limits and
+remaining operator work are in [EVIDENCE-HOOKS.md](EVIDENCE-HOOKS.md).
+
+```sh
+PY='/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python'
+"$PY" -m pytest test bridge/tests -q
+```
+
+**4874 passed, 0 failed, 282 skipped, 3 xfailed, 1 xpassed; 4 subtests passed.**
+The skips include 261 disposable-MariaDB tests, missing local ML/tokenizer
+artifacts, sandbox TCP listeners and the absent Raven source cache. No live
+MariaDB, Press, native Frappe, model execution, network or production acceptance
+is claimed. A subsequent drill-isolation review added explicit protection from
+shared circuit-breaker/fallback effects; its final targeted verification was:
+
+```sh
+"$PY" -m pytest test/scr/gpu_modal/gateway/test_permits.py -q
+```
+
+**40 passed, 0 failed.** The canary test uses a breaker threshold of one, observes
+zero generation POSTs for the tagged request, a closed shared breaker, no fallback
+header, a consumed permit, a cleared in-worker flag and a successful unrelated ID.
+
+```sh
+"$PY" -m ruff check $(git diff --name-only -- '*.py' | rg -v '^tools/press_rollout/') scr/exchange/evidence.py test/scr/integrations/test_evidence.py bridge/tests/test_evidence_hooks.py --output-format concise
+make lint-ratchet PY="$PY"
+git diff --check
+```
+
+Ruff **0 findings** on changed Python files/new hooks; boundary ratchet **PASS,
+105/105**, no increase, zero private/unmapped imports or business cycles;
+whitespace check **PASS**. Existing parallel `tools/press_rollout` edits are
+excluded from this WP's Ruff invocation and were not modified by this WP.
+Python 3.14 syntax compilation passed for **81** changed/new Python files; no
+Python 3.14 dependency installation or native bench runtime is claimed.
+
+```sh
+"$PY" tools/acceptance_v2/run.py --dry-run --output /tmp/evidence-hooks-strict-dryrun
+```
+
+**26 assertions PASS, 0 FAIL**, fixture mode, `production_accepted=false`.
+The fixture now checks matching native/API AAD and ciphertext digests and the
+actual Vault view; a self-reported `seal_verified` boolean cannot pass that check.
+
+No tests were deleted. Legacy absence/route-inventory tests retain their old
+refusal checks and enumerate only the added protected audit readers. Provenance
+tampering fails real AES-GCM decryption; unknown writers prevent drain proof.
+The retrieval input file was renamed `requirements.in` ->
+`requirements-input.txt` (pins unchanged), with Docker/test references updated
+and the new file explicitly included in the dependency security inventory. This
+fixes three inherited full-suite failures without bypassing the security guard.
+
+The shared environment has no `pip`, so the normal offline-wheel shell script
+could not build. No installation/download was attempted. The available local
+setuptools backend built the SDK directly from the script's staged `scr/shared`
+source, with `SOURCE_DATE_EPOCH=1720000000`. Vendored wheel SHA256 is
+`db0afc09a8600f854e2ce15782d70cb0eb0512d82d9b7470b5d059af4d4c6fc5`;
+Bridge metadata and the exporter pin were refreshed. Release/source-parity tests
+passed (**210 passed, 1 skipped**).
+
+Definition of done:
+
+- [x] Protected read-only native chain/current-gate and Host3 evidence readers.
+- [x] Gateway manifest/request provenance authenticated in AES-GCM and persisted.
+- [x] One exact canary dispatch refusal; zero fallback/shared breaker effects.
+- [x] Loaded retrieval manifest fingerprint and writer/index/drain metadata.
+- [x] Harness uses actual paths, native revisions/POST view and native AAD proof.
+- [x] Tests/gates, packaged auth source parity, no commit or live mutation.
+- [ ] Commission an actual revocation hold and native canary/cleanup projection.
+- [ ] Finish catalog-to-index completion and wire writer vector readback into the
+      operator collector; API SQL snapshots correctly report unknown vector count.
+- [ ] Independently corroborate Modal execution/account/network and complete
+      metadata log collection; approve production pins and execute live acceptance.
+
+---
+
 # WP10 validation handoff
 
 Only new `tools/acceptance_v2/**`, `test/tools/acceptance_v2/**` and

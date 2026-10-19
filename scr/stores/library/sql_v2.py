@@ -6,7 +6,7 @@ from datetime import timedelta
 
 from sqlalchemy import delete, select
 
-from contracts.assistant_v2.models import TupleFilter
+from contracts.assistant_v2.models import AcademicTuple, PrivateTuple, TupleFilter
 from scr.DB.clock import at, db_now
 from scr.DB.models.library_v2 import DerivativeText, EncryptedChunkRow, TombstoneRow, TupleCatalogRow, WriterSlotRow
 from scr.DB.models.rag_library import RagLibraryJob
@@ -17,6 +17,11 @@ from .tuple_schema import RetrievalRefused, checked_scope, tuple_tag
 class SQLWriterLedger:
     def __init__(self, sessions):
         self.sessions = sessions
+
+    def evidence(self, *, scope):
+        scope = checked_scope(scope)
+        return [resource_evidence(self.sessions, site=scope.site, resource_id=resource_id)
+                for resource_id in sorted({resource.resource_id for resource in scope.any_of})]
 
     @staticmethod
     def _rows(session, scope):
@@ -154,3 +159,49 @@ def register_texts(sessions, *, resource, rows):
                 resource_json=resource.model_dump(mode='json'), digest=row.chunk_digest, generation=catalog.generation,
                 key_id=row.key_id, nonce=row.nonce, ciphertext=row.ciphertext, state='active',
                 created_at=at(row.created_at_ms), expires_at=at(row.expires_at_ms)))
+
+
+def resource_evidence(sessions, *, site, resource_id):
+    """Bounded read-only drain/tombstone counters; SQL never invents vector counts.
+
+    Tuple catalog active != index-ready. A separate writer readback is required
+    to claim vector_count=0. Unknown producer slots always prevent drain proof.
+    """
+    from sqlalchemy import func  # noqa: PLC0415 -- SQL projection only
+    with sessions() as session:
+        tuples = session.scalars(select(TupleCatalogRow).where(TupleCatalogRow.site == site).limit(1001)).all()
+        slots = session.scalars(select(WriterSlotRow).where(WriterSlotRow.site == site,
+            WriterSlotRow.state.in_(['in-flight', 'unknown'])).limit(1001)).all()
+        jobs = session.scalars(select(RagLibraryJob).where(RagLibraryJob.v2_site == site,
+            RagLibraryJob.v2_resource_id == resource_id, RagLibraryJob.kind == 'v2-catalog').limit(101)).all()
+        texts = session.scalars(select(DerivativeText.resource_json).where(DerivativeText.site == site).limit(10001)).all()
+        if len(tuples) > 1000 or len(slots) > 1000 or len(jobs) > 100 or len(texts) > 10000:
+            raise RetrievalRefused('evidence_limit')
+        relevant = [row for row in tuples if row.resource_json['resource_id'] == resource_id]
+        if not relevant:
+            raise RetrievalRefused('catalog_binding_unavailable')
+        try:
+            resources = [(AcademicTuple if row.resource_json.get('kind') == 'academic' else PrivateTuple)
+                         .model_validate(row.resource_json).model_dump(mode='json') for row in relevant]
+        except ValueError:
+            raise RetrievalRefused('catalog_binding_unavailable') from None
+        active = [slot for slot in slots if any(resource in resources for resource in slot.scope_json['any_of'])]
+        tombstone = session.get(TombstoneRow, (site, resource_id))
+        tags = [row.tuple_tag for row in relevant]
+        chunk_count = session.scalar(select(func.count()).select_from(EncryptedChunkRow).where(
+            EncryptedChunkRow.tenant == site, EncryptedChunkRow.tuple_tag.in_(tags)))
+        return {'content_free': True, 'site': site, 'resource_id': resource_id,
+            'versions': [{'resource': resource, 'version_id': row.tuple_tag,
+                'generation': row.generation, 'catalog_version': row.catalog_version, 'state': row.state, 'fence': row.fence}
+                for row, resource in zip(relevant, resources, strict=True)],
+            'index_jobs': [{'job_id': str(row.id), 'upload_id': row.v2_upload_id, 'state': row.state,
+                'version_id': next((entry.tuple_tag for entry in relevant if entry.resource_json == (row.v2_catalog_json or {}).get('resource')), None),
+                'pdf_sha256': (row.v2_catalog_json or {}).get('source_digest'), 'generation': row.v2_generation} for row in jobs],
+            'state': tombstone.state if tombstone else 'active',
+            'tombstone': {key: getattr(tombstone, key) for key in ('generation', 'catalog_version', 'journal_digest')} if tombstone else None,
+            'writer_fenced': bool(tombstone and all(row.state in {'deleting', 'purged'} and row.generation >= tombstone.generation for row in relevant)),
+            'in_flight_writers': sum(slot.state == 'in-flight' for slot in active),
+            'unknown_writers': sum(slot.state == 'unknown' for slot in active),
+            'producers_drained': not active,
+            'text_count': sum(resource in resources for resource in texts), 'encrypted_chunk_count': chunk_count,
+            'vector_count': None, 'readback_verified': False}

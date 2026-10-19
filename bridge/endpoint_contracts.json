@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 5,
+  "endpoint_count": 7,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -67,6 +67,32 @@
       "authorization": "Native session + POST CSRF; independent view flag, exact owner/channel/source revision, fresh locked native lesson/dependency/tombstone/expiry/pin gates; AES-GCM; actual no-store response",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
       "pilot": "Explicit A0 allowlists; empty denies"
+    },
+    {
+      "endpoint": "raven_chat_bridge.commissioning.acceptance_chain",
+      "source": "raven_chat_bridge/commissioning.py",
+      "input_signature": "source_id, source_revision",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Current System Manager only; read-only native metadata projection",
+      "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
+      "pilot": "Read-only; no network, provisioning, permits or mutations"
+    },
+    {
+      "endpoint": "raven_chat_bridge.commissioning.acceptance_revocation_state",
+      "source": "raven_chat_bridge/commissioning.py",
+      "input_signature": "source_id, source_revision",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Current System Manager only; read-only native metadata projection",
+      "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
+      "pilot": "Read-only; no network, provisioning, permits or mutations"
     }
   ]
 }

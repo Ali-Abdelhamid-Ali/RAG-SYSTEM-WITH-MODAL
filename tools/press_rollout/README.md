@@ -1,5 +1,26 @@
 # Press rollout (WP8)
 
+Phase 1 live inventory (Python 3.12+, credentials loaded from the operator's
+private `press.env` into the environment):
+
+```bash
+python tools/press_rollout/preflight.py --live --output tools/press_rollout/phase1/preflight-after.json
+python tools/press_rollout/phase1_rollback.py
+```
+
+`--live` uses the discovered university objects and the `X-Press-Team` header;
+it performs GETs only and returns 2 while the build gate is blocked. The
+`phase1/` artifacts record the two registration requests, implicit App Release,
+before/after metadata, exact rollback requests and pending configuration plan.
+`phase1/plan.json` is a separate, **unapplied phase-specific plan**, not input
+for the full-rollout `apply.py`. Source polling is disabled; the existing group
+row was switched to the exported source with automatic deployment off.
+`phase1_rollback.py` defaults to printing requests; `--yes` restores the old
+group source and deletes the new release/source after drift/dependency checks.
+`--remove-app --yes` instead removes the pre-existing bridge row entirely and
+is not the baseline-preserving rollback. Do not use either after phase 2 starts.
+Neither rollback command was applied during phase 1.
+
 Standard-library Python 3.12+, also compatible with bench Python 3.14. No server
 execution, package installation or network is needed to review a plan. The Arabic
 [runbook](../../infrastructure/production/RUNBOOK.md) is the operator sequence.

@@ -1,0 +1,23 @@
+{
+  "collected_at": "2026-10-18T23:32:23.249949+00:00",
+  "checks": {
+    "source_branch_and_team": true,
+    "release_full_pin": true,
+    "group_only_source_change": true,
+    "other_group_apps_unchanged": true,
+    "workers_unchanged": true,
+    "bench_gunicorn_limits_unchanged": true,
+    "site_apps_binding_unchanged": true,
+    "candidate_and_build_unchanged": true,
+    "no_new_candidate": true,
+    "no_new_build": true
+  },
+  "tests": {
+    "press_rollout": 45,
+    "ruff": "passed",
+    "diff_check": "passed"
+  },
+  "phase1_complete": true,
+  "build_authorized": false,
+  "plan_sha256": "c2850054ccdc1b1e50d521a9f213d340f9c35943de2274bab41e69f4fd694395"
+}

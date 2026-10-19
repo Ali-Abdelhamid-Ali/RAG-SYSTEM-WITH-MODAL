@@ -1,0 +1,237 @@
+{
+  "status": "templates_only_not_authorized_or_executed_in_phase1",
+  "disk_precondition": "fresh df bytes <=5min; used<=75%; free>=max(100GiB,2*build_peak+20GiB); ERP/registry and explicit builder; independent cleanup report",
+  "general_preconditions": [
+    "AI-off and legacy isolation; exported artifact provenance and wheel hashes; Server Scripts admin inventory; preserved/live source hash comparison; resource budget and cap rollback baseline; worker timeout policy; rehearsal; verified off-host backup and isolated restore; preserve Vault keys and latest tombstones"
+  ],
+  "expected_candidate_pins": [
+    {
+      "app": "frappe",
+      "source": "SRC-frappe-001",
+      "release": "jqb1msfsla",
+      "hash": "c1f1e8ec3708750d7254f7f99d869ffb9886f19f"
+    },
+    {
+      "app": "erpnext",
+      "source": "SRC-erpnext-001",
+      "release": "ffpdbj4ijo",
+      "hash": "12cd563fb9a79731f75ae2a45b1446a0a2dd9e74"
+    },
+    {
+      "app": "payments",
+      "source": "SRC-payments-001",
+      "release": "mpjrhdj528",
+      "hash": "eb8779e09df91314410a6730efea5fdfc08f2d73"
+    },
+    {
+      "app": "hrms",
+      "source": "SRC-hrms-001",
+      "release": "hffb9sfo82",
+      "hash": "7e0fba4bf11a63ac7b21a717610e235310815c1a"
+    },
+    {
+      "app": "education",
+      "source": "SRC-education-001",
+      "release": "ik4706jbjq",
+      "hash": "22e0910d8b4188f17b76e58d7b434354ce5a0e58"
+    },
+    {
+      "app": "lms",
+      "source": "SRC-lms-001",
+      "release": "brs8hblg2f",
+      "hash": "87168fc7b2f24559e474ea4702cf1aa63b0db4e8"
+    },
+    {
+      "app": "crm",
+      "source": "SRC-crm-001",
+      "release": "2sljvnla55",
+      "hash": "0adc6715d79b7647d1bcecf41f5d2cf928253b4b"
+    },
+    {
+      "app": "builder",
+      "source": "SRC-builder-002",
+      "release": "or2nglcdop",
+      "hash": "41987c064da4650e6901b5da82b7c76add452ebf"
+    },
+    {
+      "app": "blog",
+      "source": "SRC-blog-001",
+      "release": "3ok3jqnkkn",
+      "hash": "64bea2772218557c608b651bc1e9b743fe6ab130"
+    },
+    {
+      "app": "raven",
+      "source": "SRC-raven-001",
+      "release": "6q2787t1u1",
+      "hash": "fac2b927982cd2fb84c032715ebd6e4aafc9ea3f"
+    },
+    {
+      "app": "wiki",
+      "source": "SRC-wiki-001",
+      "release": "qaqdfe2jre",
+      "hash": "fb47b3988e5bdc5ba70f0120f50638481c1d0fba"
+    },
+    {
+      "app": "insights",
+      "source": "SRC-insights-001",
+      "release": "jkuudp6ie6",
+      "hash": "555bec4cbb6428a1dddeb20e606f7481bdccf279"
+    },
+    {
+      "app": "motc_portal",
+      "source": "SRC-motc_portal-002",
+      "release": "b4761312cr",
+      "hash": "795a5ee5849a3e8405c23cba8784b2ef2c00c825"
+    },
+    {
+      "app": "eye_college",
+      "source": "SRC-eye_college-002",
+      "release": "vgtbb8os0g",
+      "hash": "961fab4efe74671dec2620bed3f9341978bbf955"
+    },
+    {
+      "app": "motc_web_chat",
+      "source": "SRC-motc_web_chat-001",
+      "release": "5duussa9kl",
+      "hash": "5b833e423534e51053da5cdde2b0cb70600df107"
+    },
+    {
+      "app": "raven_chat_bridge",
+      "source": "SRC-raven_chat_bridge-005",
+      "release": "mjan3usk6p",
+      "hash": "0852283ba05cdd0f570aa9d5b8d5c129cfd8c8a0"
+    }
+  ],
+  "steps": [
+    {
+      "id": "configure-before-candidate",
+      "plan": "plan.json",
+      "action": "Apply reviewed phase1 plan only after its preconditions, using real before projections; observe Agent Jobs and actual processes/cgroups.",
+      "precondition": "All configuration plan preconditions and verified baseline backups pass; both group and existing bench calls are reviewed; then verify real processes and cgroups."
+    },
+    {
+      "id": "candidate",
+      "request": {
+        "method": "POST",
+        "path": "/api/method/run_doc_method",
+        "body": {
+          "dt": "Release Group",
+          "dn": "bench-0004",
+          "method": "create_deploy_candidate",
+          "args": {
+            "apps_to_update": [
+              {
+                "app": "raven_chat_bridge",
+                "source": "SRC-raven_chat_bridge-005",
+                "release": "mjan3usk6p"
+              }
+            ]
+          }
+        }
+      },
+      "verify": "Read new candidate; require exact expected_candidate_pins (15 unchanged + bridge), all feature/dependency/package/environment settings reviewed privately; capture NEW_CANDIDATE without printing secrets. No group-wide deploy API."
+    },
+    {
+      "id": "build-only",
+      "request_template": {
+        "method": "POST",
+        "path": "/api/resource/Deploy%20Candidate%20Build",
+        "body": {
+          "deploy_candidate": "$NEW_CANDIDATE",
+          "group": "bench-0004",
+          "build_server": "erp.taile7a930.ts.net",
+          "platform": "x86_64",
+          "deploy_after_build": 0,
+          "patch_build": 0,
+          "run_build": 1
+        }
+      },
+      "precondition": "Recheck disk gate immediately before POST. after_insert starts build; no POST in phase1. Verify builder/platform/support against live schema.",
+      "verify": "Build Success; image digest exists in registry; candidate pins unchanged; capture NEW_BUILD."
+    },
+    {
+      "id": "rehearsal",
+      "actions": [
+        "Isolated staging with no real secrets; install, migrate, pip check, DM/Vault/revoke; second rebuild proves workers/resources persistence.",
+        "Prove worker and resource persistence after the second rehearsal rebuild before deploying to the university."
+      ]
+    },
+    {
+      "id": "backup",
+      "request": {
+        "method": "POST",
+        "path": "/api/method/press.api.site.backup",
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "with_files": true
+        }
+      },
+      "verify": "Success, off-host file hashes and tested restore; hold AI-off and maintenance/writer exclusion through deployment, installation and migration."
+    },
+    {
+      "id": "deploy-bench",
+      "request_template": {
+        "method": "POST",
+        "path": "/api/resource/Deploy",
+        "body": {
+          "group": "bench-0004",
+          "candidate": "$NEW_CANDIDATE",
+          "benches": [
+            {
+              "server": "erp.taile7a930.ts.net"
+            }
+          ]
+        }
+      },
+      "verify": "New university bench Active, expected image digest and App Release pins; only university group/server. Creating the bench alone does not move the site."
+    },
+    {
+      "id": "move-university-site",
+      "request": {
+        "method": "POST",
+        "path": "/api/method/press.api.site.update",
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "skip_failing_patches": false,
+          "skip_backups": false
+        }
+      },
+      "precondition": "Source-review and resolve Site Update destination selection; prove its only eligible destination is NEW_BENCH for NEW_CANDIDATE. Stop on ambiguity.",
+      "verify": "Site.bench equals NEW_BENCH, group bench-0004; successful Site Update and Agent Job IDs, preserve automatic migration evidence."
+    },
+    {
+      "id": "install-app",
+      "request": {
+        "method": "POST",
+        "path": "/api/method/press.api.site.install_app",
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "app": "raven_chat_bridge"
+        }
+      },
+      "verify": "Successful Agent Job and Site App inventory show raven_chat_bridge on the intended bench."
+    },
+    {
+      "id": "migrate",
+      "request": {
+        "method": "POST",
+        "path": "/api/method/press.api.site.migrate",
+        "body": {
+          "name": "motc.albasarcamp.org",
+          "skip_failing_patches": false
+        }
+      },
+      "precondition": "Execute once for the installed bridge schema; if the required migration already ran in the same workflow, attach verified job/patch-ledger evidence instead of repeating.",
+      "verify": "Agent Job Success and bridge schema/patch head correct; HTTP acceptance is insufficient."
+    },
+    {
+      "id": "postflight",
+      "verify": [
+        "Actual gunicorn2, threads4; one ai_chat(timeout360) and assistant_files(timeout120); correct consumed typo key plus standard key=1.",
+        "Effective CPU/memory cgroups match plan, persist after second rebuild; no other group/apps changed.",
+        "LMS/Raven/ping/TLS and private DM/Vault/view/revoke pass; no public Redis; performance acceptance reports WP9/WP10.",
+        "AI remains off until separate pilot allowlist criteria pass; schema-compatible rollback retains current Vault/tombstones."
+      ]
+    }
+  ]
+}

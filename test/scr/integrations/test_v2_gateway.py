@@ -1,6 +1,6 @@
 import pytest
+
 from scr.runner.gateway import HttpGenerationGateway
-from test.scr.v2_support import World
 
 
 @pytest.mark.parametrize('endpoint', ['http://gateway.test/v1/chat/completions', 'https://gateway.test/v1/chat/completions?url=other', 'https://name:secret@gateway.test/v1/chat/completions', 'https://gateway.test/v1/chat/completions#fragment', 'https://gateway.test/other'])
@@ -13,8 +13,10 @@ def test_gateway_client_sends_frozen_envelope_and_accepts_only_sealed_matching_r
     import asyncio
     import secrets
     from dataclasses import replace
+
     import httpx
     from sqlalchemy import select
+
     from contracts.assistant_v2.models import EncryptedResult, InferenceRequest
     from contracts.assistant_v2.rules import canonical_json, parse_json, sha256
     from scr.DB.models.assistant_v2 import Permit
@@ -29,7 +31,7 @@ def test_gateway_client_sends_frozen_envelope_and_accepts_only_sealed_matching_r
     with world.sessions() as session:
         row = session.scalar(select(Permit).where(Permit.stage == 'generation'))
         permit = permit_wire(row, result.binding)
-    invocation = InferenceRequest(contract='assistant-v2', request_id='TEST-request', manifest=result.manifest,
+    invocation = InferenceRequest(contract='assistant-v2', request_id=result.result_id, manifest=result.manifest,
         dependency_hash=result.dependency_hash, permit=permit, prompt=prompt, prompt_digest=sha256(prompt.encode()), deadline_ms=now_ms()+1000)
     calls = []
     def endpoint(req):

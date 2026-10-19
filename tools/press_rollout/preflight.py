@@ -7,4 +7,12 @@ else:
     from core import main
 
 if __name__ == "__main__":
+    import sys
+
+    if "--live" in sys.argv:
+        if __package__:
+            from .phase1_live import main as live_main
+        else:
+            from phase1_live import main as live_main
+        raise SystemExit(live_main())
     raise SystemExit(main("preflight"))

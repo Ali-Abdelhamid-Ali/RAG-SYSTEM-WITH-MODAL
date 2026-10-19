@@ -5,6 +5,13 @@ integrated A0 tree does not yet expose all required evidence. Live acceptance is
 blocked, and this runner fails before canary writes on that tree.** No production
 message, Modal request, deployment or acceptance is claimed by the fixtures.
 
+**Runtime hook update:** native chain/current-gate projections, dedicated signed
+evidence GETs, authenticated sealed generation provenance, readiness pins and
+writer evidence readers are now implemented. See [EVIDENCE-HOOKS.md](EVIDENCE-HOOKS.md)
+for exact paths, key purpose, storage framing and remaining operator gates.
+Independent Modal/network/log audit and a real revocation hold remain required;
+capabilities never advertise them as implemented.
+
 The runner is Python 3.12/3.14 compatible, using stdlib and repository clients.
 It installs nothing. It never starts a backend server, runs remote shell commands,
 enables Raven AI, changes gateway settings or contacts OpenAI. The config refusal
@@ -113,8 +120,8 @@ other non-success statuses as failure. There are no POST retries or redirects.
 
 The fixture REST transcripts are explicitly **synthetic sanitized recordings**,
 not captures from motc. They match full target/method/path/params/body and model
-both pending and terminal responses. They contain proposed audit responses for
-hooks that do not yet exist. `fixtures/manifest.toml` has fictitious workspace,
+both pending and terminal responses. They contain synthetic audit responses, including proposed collector responses
+that still require commissioning. `fixtures/manifest.toml` has fictitious workspace,
 region, deployment and image pins; it is not a deployable approval artifact.
 
 ## Existing evidence: code inventory
@@ -122,26 +129,27 @@ region, deployment and image pins; it is not a deployable approval artifact.
 | Component | Existing source / exposed evidence | Missing for live proof |
 |---|---|---|
 | Linkage | `bridge/raven_chat_bridge/commissioning.py:linkage_status`; operator GET/POST, one bot inventory, Raven version, resolved hooks, native guard, A0 flags/queues | OpenAI settings are read separately via native Raven Settings REST; password contents are never used |
-| Source | `bridge/raven_chat_bridge/events.py:revision/_hook`; native Raven Message REST returns name/modified; Assistant Outbox stores source/job/event/revision/payload digest | Operator-only content-free projection of protected Assistant DocTypes |
-| Native checkpoints | `bridge/raven_chat_bridge/control.py:decision/checkpoint_event`, `storage.INBOX` | Projection of checkpoint/permit/stage/hash/policy/issued/consumed metadata |
-| Native delivery | `bridge/raven_chat_bridge/vault.py:store_result/_queue_receipt/_local_permit`, `storage.VAULT/INBOX/OUTBOX` | Read-only native outbox/receipt/card/delivery-gate snapshot; never generic Vault content |
+| Source | `bridge/raven_chat_bridge/events.py:revision/_hook`; native Raven Message REST returns name/modified; Assistant Outbox stores source/job/event/revision/payload digest | Implemented `commissioning.acceptance_chain`; protected System Manager GET, exact source/revision |
+| Native checkpoints | `bridge/raven_chat_bridge/control.py:decision/checkpoint_event`, `storage.INBOX` | Native permit IDs/times are projected; Host3 evidence GET supplies authoritative policy/window/consumption metadata |
+| Native delivery | `bridge/raven_chat_bridge/vault.py:store_result/_queue_receipt/_local_permit`, `storage.VAULT/INBOX/OUTBOX` | Implemented native outbox/receipt/card/current-gate and sealed-digest snapshot; never generic Vault content |
 | Student view | `bridge/raven_chat_bridge/vault.py:view_answer` GET, returns `{message:{vault_id,status,answer}}`, native session and no-store response | Does not return a view audit/request ID; expose a content-free audit ID if required for wider acceptance |
-| Backend job/stages | `scr/DB/models/rag_chat_job.py`, `assistant_v2.py:Checkpoint/Permit/Result/Dependency`; `scr/exchange/service.py`, `scr/permits/service.py`; `scr/runner/dispatcher.py` | No mounted audit GET. `scr/main.py` mounts control/files plus health only; do not use removed v1/browser routes |
+| Backend job/stages | `scr/DB/models/rag_chat_job.py`, `assistant_v2.py:Checkpoint/Permit/Result/Dependency`; `scr/exchange/service.py`, `scr/permits/service.py`; `scr/runner/dispatcher.py` | Mounted dedicated evidence-purpose GETs under `/v2/bridge/evidence`; full collector/barrier evidence remains uncommissioned |
 | API readiness | `scr/main.py:/v1/health/ready` (also chat alias); checks schema/replay continuity | Already usable; no inference provenance in its body |
-| Gateway readiness | `scr/gpu_modal/gateway/app.py:/readyz`; upstream verification/circuit/services, `probe=upstream` | No approved deployment/model-digest projection; a shallow `unverified` pool is insufficient |
-| Gateway generation | `scr/runner/dispatcher.py` creates InferenceRequest ID; `scr/runner/gateway.py` signs it; `gateway/app.py` generates HTTP request ID and sends `X-Request-ID`; `gateway/permits.py:seal_result` binds result to inference request | No durable audit mapping inference ID -> HTTP ID -> platform execution. Logs alone do not supply all bindings |
+| Gateway readiness | `scr/gpu_modal/gateway/app.py:/readyz`; upstream verification/circuit/services, `probe=upstream` | Approved manifest pins are projected; a shallow `unverified` pool remains insufficient |
+| Gateway generation | `scr/runner/dispatcher.py` creates InferenceRequest ID; `scr/runner/gateway.py` signs it; `gateway/app.py` generates HTTP request ID and sends `X-Request-ID`; `gateway/permits.py:seal_result` binds result to inference request | Inference/result -> HTTP request ID is now sealed and persisted. Platform execution remains null if upstream supplies none; independent corroboration is still required |
 | Modal pins | `scr/gpu_modal/manifest.py`, `infrastructure/modal/manifest.toml`, `query_path_inference/{generation_http,http_server,runtime}.py` | Production approval fields are empty; need authenticated account/deployment/execution corroboration. Content-manifest SHA256 is the WP5 `model_digest`, not a claim that it is a single weights-file hash |
-| Sealed metadata | `contracts/assistant_v2/models.py:PromptManifest/EncryptedResult`; `scr/exchange/results.py:SqlResultSealer` | Manifest pins/deployment are sealed already. Platform execution ID is not currently in sealed result metadata; this is a contract/audit change, not a tiny GET-only patch |
-| Local retrieval | `infrastructure/retrieval/server.py:/readyz`, `verify_models` at startup; `scr/stores/library/{retrieval_v2,tuple_schema,qdrant_boundary,indexing_v2}.py` | `/readyz` returns status only, not loaded manifest SHA256; no index-ready audit projection |
-| Writer/delete | `scr/stores/library/{mediated_writer,sql_v2}.py`, `SQLWriterLedger.pause/drained/mark_purged`, `SQLDerivativePurger`; native `files.py:_journal/_tombstone` | Content-free tombstone generation/writer fence/drain/purge/readback receipt, plus native Vault cleanup confirmation |
+| Sealed metadata | `contracts/assistant_v2/models.py:PromptManifest/EncryptedResult`; `scr/exchange/results.py:SqlResultSealer` | Manifest pins/deployment are sealed already. Optional observed platform ID and gateway provenance are bound into AES-GCM AAD; independent account/network/execution proof remains required |
+| Local retrieval | `infrastructure/retrieval/server.py:/readyz`, `verify_models` at startup; `scr/stores/library/{retrieval_v2,tuple_schema,qdrant_boundary,indexing_v2}.py` | Readiness now returns loaded configuration SHA256. Library evidence projects actual job/version IDs; active catalog alone never means index-ready |
+| Writer/delete | `scr/stores/library/{mediated_writer,sql_v2}.py`, `SQLWriterLedger.pause/drained/mark_purged`, `SQLDerivativePurger`; native `files.py:_journal/_tombstone` | SQL and mediated-writer evidence readers expose fence/drain/counts; operator collector integration and native Vault cleanup confirmation remain required |
 | Existing offline flow | `test/end_to_end/test_a0_offline_flow.py` | Kept green. Its inference/native/SQL doubles are not production evidence |
 
 ## Required hooks / requests to owners
 
 The proposed paths below appear **only in this harness's fixture plan**. They
 are not represented as deployed endpoints. Plan operation names are stable;
-owners may choose different protected paths and update the reviewed plan. No
-`scr/` or `bridge/` files were changed: the missing work spans native protected
+owners may choose different protected paths and update the reviewed plan. The original WP10 implementation changed no
+`scr/` or `bridge/` files. EVIDENCE-HOOKS subsequently added the readers listed
+in [EVIDENCE-HOOKS.md](EVIDENCE-HOOKS.md). The remaining work is explicit: the missing work spans native protected
 records, durable audit mapping, contracts and Modal corroboration, so it cannot
 honestly be supplied as a tiny read-only endpoint in WP10's scope.
 

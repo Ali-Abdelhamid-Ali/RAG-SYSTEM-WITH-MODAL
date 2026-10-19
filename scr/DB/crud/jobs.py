@@ -184,6 +184,7 @@ class RagChatJobRepository:
             row.question = None
             row.answer_content = None
             row.rag_library_selection_json = None
+            row.ack_json = None
             row.state = "expired"
             row.lease_fence += 1
         # Keep only minimal binding/receipt metadata for anti-resurrection.

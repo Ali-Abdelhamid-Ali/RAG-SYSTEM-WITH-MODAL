@@ -21,6 +21,7 @@ def scenario():
 
 
 def record(scenario, suffix):
+    suffix = {'/chain': '/v2/bridge/evidence', '/negative_b': '/v2/bridge/evidence/negative', '/capabilities': '/v2/bridge/evidence/capabilities'}.get(suffix, suffix)
     return next(row for row in reversed(scenario["records"]) if row["request"]["path"].endswith(suffix) and row["body"])
 
 
@@ -129,7 +130,7 @@ def test_full_recorded_flow_and_private_content_free_artifacts(scenario, tmp_pat
     ("result.deployment.workspace", "other-workspace", "sealed_result"),
     ("result.manifest_digest", "1" * 64, "sealed_result"),
     ("result.execution_id", "other-execution", "sealed_result"),
-    ("result.seal_verified", False, "sealed_result"),
+    ("result.provenance_in_aad", False, "sealed_result"),
     ("receipt.result_id", "other-result", "receipt_card"),
     ("receipt.card_count", 2, "receipt_card"),
     ("receipt.reference_only", False, "receipt_card"),
@@ -353,3 +354,19 @@ def test_native_evidence_accepts_normal_frappe_message_envelope(scenario, tmp_pa
     row["body"] = {"message": row["body"]}
     report, _, _ = execute(scenario, tmp_path, strict=True)
     assert report["status"] == "PASS"
+
+
+@pytest.mark.parametrize('tamper', [False, True])
+def test_native_aad_evidence_requires_same_ciphertext_before_real_vault_view(scenario, tmp_path, tamper):
+    chain = record(scenario, '/chain')['body']
+    native = record(scenario, 'commissioning.acceptance_chain')['body']
+    result = chain['result']
+    result.update(seal_verified=False, digests_verified=True, provenance_in_aad=True, aad_digest='a' * 64, ciphertext_digest='b' * 64)
+    native['sealed_result'] = {'result_id': result['result_id'], 'dependency_hash': result['dependency_hash'],
+        'aad_digest': 'a' * 64, 'ciphertext_digest': ('c' if tamper else 'b') * 64,
+        'provenance': {'gateway_request_id': chain['gateway']['http_request_id'], 'permit_id': result['permit_id']}}
+    report, _, _ = execute(scenario, tmp_path)
+    if tamper:
+        assert failed(report, 'sealed_result')
+    else:
+        assert report['status'] == 'PASS'

@@ -1125,6 +1125,76 @@
       "status": "kept",
       "replacement": "private health metadata only; live schema/replay readiness",
       "replacement_test": "test/scr/integrations/test_v2_http.py; retired data 404/410"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.acceptance_chain",
+      "owner": "WP2",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "System Manager read-only evidence",
+      "replacement_test": "bridge/tests/test_evidence_hooks.py; legacy paths remain 404/410 or absent"
+    },
+    {
+      "source": "bridge/raven_chat_bridge/commissioning.py",
+      "method": "RPC",
+      "route": "raven_chat_bridge.commissioning.acceptance_revocation_state",
+      "owner": "WP2",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "System Manager read-only evidence",
+      "replacement_test": "bridge/tests/test_evidence_hooks.py; legacy paths remain 404/410 or absent"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/capabilities",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/negative",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/exchange/http.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/jobs/{job_id}",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/main.py",
+      "method": "GET",
+      "route": "/v2/bridge/evidence/library/{resource_id}",
+      "owner": "WP3",
+      "status": "kept",
+      "added_in": "EVIDENCE-HOOKS",
+      "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
+      "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
     }
   ]
 }

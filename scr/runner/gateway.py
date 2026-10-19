@@ -48,7 +48,8 @@ class HttpGenerationGateway:
                 raise ContractRefusal(Refusal.model_validate(payload).code)
             result = EncryptedResult.model_validate(payload)
             validate_result_digests(result)
-            if result.manifest != request.manifest or result.dependency_hash != request.dependency_hash:
+            if (result.result_id != request.request_id or result.manifest != request.manifest or result.dependency_hash != request.dependency_hash
+                    or (result.provenance is not None and result.provenance.permit_id != request.permit.permit_id)):
                 raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
             return result
         except ContractRefusal:
