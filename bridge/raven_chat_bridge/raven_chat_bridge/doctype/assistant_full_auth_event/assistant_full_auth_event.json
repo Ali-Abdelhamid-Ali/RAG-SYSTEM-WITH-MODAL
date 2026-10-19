@@ -1,0 +1,131 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Auth Event",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "family_id",
+    "owner_json",
+    "event_id",
+    "event_digest",
+    "event_json",
+    "state",
+    "attempts",
+    "fence",
+    "lease_until_ms",
+    "expires_at_ms"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "family_id",
+      "label": "Family Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_json",
+      "label": "Owner Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_id",
+      "label": "Event Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "event_digest",
+      "label": "Event Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_json",
+      "label": "Event Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "pending\nsending\nacked\nrefused\ncancelled\ndead-letter"
+    },
+    {
+      "fieldname": "attempts",
+      "label": "Attempts",
+      "fieldtype": "Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "lease_until_ms",
+      "label": "Lease Until Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

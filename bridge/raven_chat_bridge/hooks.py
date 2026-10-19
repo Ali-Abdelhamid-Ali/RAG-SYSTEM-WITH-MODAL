@@ -75,3 +75,15 @@ for _doctype,_handler in {'Raven Bot':'bot_query','Raven User':'user_query','Rav
 for _doctype in ('Assistant Personal Ownership','Assistant Personal Conversation'):
     has_permission[_doctype]='raven_chat_bridge.doctype_guard.permission'
     permission_query_conditions[_doctype]='raven_chat_bridge.doctype_guard.query_conditions'
+
+# Full auth-only native session observers; no generic credential/helper interception.
+on_session_creation = ['raven_chat_bridge.full_sessions.on_session_creation']
+on_logout = ['raven_chat_bridge.full_sessions.on_logout']
+for _event in ('on_update', 'on_trash'):
+    _prior = doc_events.setdefault('User', {}).get(_event, [])
+    _prior = _prior if isinstance(_prior, list) else ([_prior] if _prior else [])
+    doc_events['User'][_event] = _prior + ['raven_chat_bridge.full_sessions.revoke_user']
+for _doctype in ('Assistant Full Session', 'Assistant Full Auth Grant', 'Assistant Full Auth Event'):
+    has_permission[_doctype] = 'raven_chat_bridge.doctype_guard.permission'
+    permission_query_conditions[_doctype] = 'raven_chat_bridge.doctype_guard.query_conditions'
+scheduler_events['cron']['* * * * *'].append('raven_chat_bridge.full_control.tick')

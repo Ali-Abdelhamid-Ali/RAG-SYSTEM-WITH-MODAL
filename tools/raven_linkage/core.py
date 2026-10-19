@@ -251,6 +251,28 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
                 targets=[targets] if isinstance(targets,str) else targets
                 if not isinstance(targets,list) or targets.count(expected_event)!=1:
                     failures.append('personal_doc_event_missing')
+    full_auth = status.get('full_auth')
+    if full_auth is not None:
+        fields = {'configured','enabled','implemented_scope','full_capabilities_ready','on_session_creation','on_logout','user_events'}
+        if (not isinstance(full_auth,dict) or set(full_auth)!=fields
+                or type(full_auth.get('configured')) is not bool or type(full_auth.get('enabled')) is not bool
+                or full_auth.get('implemented_scope')!='native-auth-only' or full_auth.get('full_capabilities_ready') is not False):
+            failures.append('full_auth_scope_invalid')
+        else:
+            for hook,target in {'on_session_creation':'raven_chat_bridge.full_sessions.on_session_creation',
+                                'on_logout':'raven_chat_bridge.full_sessions.on_logout'}.items():
+                values=full_auth[hook]
+                if not isinstance(values,list) or values.count(target)!=1 or any(
+                    isinstance(value,str) and value.startswith('raven_chat_bridge.full_') and value!=target for value in values):
+                    failures.append('full_auth_native_hook_invalid')
+            if not isinstance(full_auth['user_events'],dict) or set(full_auth['user_events'])!={'on_update','on_trash'}:
+                failures.append('full_auth_user_hook_invalid')
+            else:
+                for values in full_auth['user_events'].values():
+                    values=[values] if isinstance(values,str) else values
+                    target='raven_chat_bridge.full_sessions.revoke_user'
+                    if not isinstance(values,list) or values.count(target)!=1:
+                        failures.append('full_auth_user_hook_invalid')
     return sorted(set(failures))
 
 

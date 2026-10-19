@@ -350,7 +350,7 @@ def ensure_assistant():
 
 
 def provision_lifecycle_schema():
-    if config.enabled('assistant_personal_enabled'):
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured():
         raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
@@ -380,11 +380,22 @@ def provision_lifecycle_schema():
     }.items():
         for column in columns:
             frappe.db.add_unique(doctype,[column],'u_'+storage.identity(doctype,column)[:20])
+    for doctype, fields in {
+        'Assistant Full Session': [('site', 'family_id')],
+        'Assistant Full Auth Grant': [('site', 'transaction_id'), ('site', 'code_digest')],
+        'Assistant Full Auth Event': [('site', 'event_id')],
+    }.items():
+        for columns in fields:
+            frappe.db.add_unique(doctype, list(columns), 'u_' + storage.identity(doctype, *columns)[:20])
+    frappe.db.add_index('Assistant Full Session', ['site', 'native_owner', 'sid_digest', 'state'], 'assistant_full_sid')
+    frappe.db.add_index('Assistant Full Session', ['site', 'native_owner', 'session_epoch'], 'assistant_full_owner_epoch')
+    frappe.db.add_index('Assistant Full Auth Grant', ['family_id', 'issued_at_ms'], 'assistant_full_grant_rate')
+    frappe.db.add_index('Assistant Full Auth Event', ['state', 'lease_until_ms'], 'assistant_full_auth_due')
     policy.provision_site_lock()
 
 
 def before_install():
-    if config.enabled('assistant_personal_enabled'):
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured():
         raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 

@@ -1,0 +1,121 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Auth Grant",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "transaction_id",
+    "family_id",
+    "session_epoch",
+    "code_digest",
+    "authority_digest",
+    "authority_json",
+    "state",
+    "issued_at_ms",
+    "expires_at_ms"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "transaction_id",
+      "label": "Transaction Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "family_id",
+      "label": "Family Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "session_epoch",
+      "label": "Session Epoch",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "code_digest",
+      "label": "Code Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "authority_digest",
+      "label": "Authority Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "authority_json",
+      "label": "Authority Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "pending\nacked\nrefused\nrevoked\nexpired"
+    },
+    {
+      "fieldname": "issued_at_ms",
+      "label": "Issued At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

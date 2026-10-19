@@ -21,7 +21,7 @@ def probe(site, monkeypatch):
     site.f.conf['assistant_service_bot'] = row['name']
     site.f.session.user = 'operator'
     hooks = importlib.import_module('raven_chat_bridge.hooks')
-    resolved = {'doc_events': hooks.doc_events, 'after_request': hooks.after_request, 'override_whitelisted_methods': hooks.override_whitelisted_methods,
+    resolved = {'on_session_creation':hooks.on_session_creation,'on_logout':hooks.on_logout, 'doc_events': hooks.doc_events, 'after_request': hooks.after_request, 'override_whitelisted_methods': hooks.override_whitelisted_methods,
                 'override_doctype_class': {}, 'extend_doctype_class': hooks.extend_doctype_class,
                 'has_permission':hooks.has_permission}
     monkeypatch.setattr(site.f, 'get_hooks', lambda name, default=None: resolved.get(name, default), raising=False)

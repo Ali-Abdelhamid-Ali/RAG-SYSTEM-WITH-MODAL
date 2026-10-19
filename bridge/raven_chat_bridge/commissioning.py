@@ -248,6 +248,11 @@ def linkage_status(bot_name=None):
     blocked = bool(bot and not getattr(bot, 'bot_functions', None) and guarded)
     payload = {'schema_version': 1, 'profile': frappe.conf.get('assistant_profile'), 'raven_version': version,
         'signer_selfcheck': selfcheck(), 'authorization_mode': config.authorization_mode(),
+        'full_auth': {'configured':config.full_auth_configured(), 'enabled':config.full_auth_enabled(),
+            'implemented_scope':'native-auth-only', 'full_capabilities_ready':False,
+            'on_session_creation':frappe.get_hooks('on_session_creation',[]) or [],
+            'on_logout':frappe.get_hooks('on_logout',[]) or [],
+            'user_events':{event:events.get('User',{}).get(event,[]) for event in ('on_update','on_trash')}},
         'personal_hook_evidence':personal_evidence, 'personal_configured':config.personal_configured(),
         'personal_principal_policy':'configured-list' if 'assistant_personal_pilot_principals' in frappe.conf else 'current-native-students',
         'personal_metadata_enabled': config.personal_enabled(), 'personal_dispatch_enabled': False,

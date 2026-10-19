@@ -6,12 +6,15 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-BRIDGE = ROOT / "bridge"
+BRIDGE = Path(__file__).resolve().parents[1]
+CANONICAL = BRIDGE / "contracts/assistant_v21"
+if not CANONICAL.is_dir():
+    CANONICAL = BRIDGE.parent / "contracts/assistant_v21"
+assert (CANONICAL / "models.py").is_file()
 
 
 def test_v21_mirror_bytes_and_only_local_import_rewrite():
-    canonical = ROOT / "contracts/assistant_v21"
+    canonical = CANONICAL
     package = BRIDGE / "raven_chat_bridge"
     assert (canonical / "models.py").read_bytes() == (package / "v21_models.py").read_bytes()
     assert (canonical / "rules.py").read_bytes().replace(

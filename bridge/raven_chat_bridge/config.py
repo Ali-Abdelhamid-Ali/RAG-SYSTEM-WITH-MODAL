@@ -111,3 +111,12 @@ def personal_principal(user):
         raise frappe.ValidationError('Personal principal policy invalid')
     if user not in allowed:
         raise frappe.PermissionError('Personal assistant unavailable')
+
+
+def full_auth_configured():
+    return enabled('assistant_full_enabled') and enabled('assistant_full_auth_enabled') and enabled('raven_chat_bridge_enabled')
+
+
+def full_auth_enabled():
+    # Full and personal coverage are separate holds. Neither defaults to enabled.
+    return full_auth_configured() and personal_enabled()

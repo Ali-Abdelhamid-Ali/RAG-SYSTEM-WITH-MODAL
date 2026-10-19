@@ -14,7 +14,7 @@ def test_exact_spa_loader_without_raven_class_rpc_overrides():
     assert all(target.startswith('raven_chat_bridge.personal_native_adapters.') for target in hooks['override_whitelisted_methods'].values())
     assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
-    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
+    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick']}}
 
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():

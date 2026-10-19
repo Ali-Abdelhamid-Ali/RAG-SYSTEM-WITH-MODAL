@@ -8,7 +8,9 @@
       "v2_models",
       "v2_rules",
       "transport_tls",
-      "service_auth"
+      "service_auth",
+      "v21_models",
+      "v21_rules"
     ],
     "native": [
       "api",
@@ -56,7 +58,10 @@
       "personal_visibility",
       "personal_factories",
       "personal_entry",
-      "personal_native_adapters"
+      "personal_native_adapters",
+      "full_browser",
+      "full_sessions",
+      "full_control"
     ]
   },
   "doctype_modules": [
@@ -74,7 +79,13 @@
     "raven_chat_bridge/doctype/assistant_personal_ownership/__init__.py",
     "raven_chat_bridge/doctype/assistant_personal_ownership/assistant_personal_ownership.py",
     "raven_chat_bridge/doctype/assistant_personal_conversation/__init__.py",
-    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py"
+    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py",
+    "raven_chat_bridge/doctype/assistant_full_session/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_session/assistant_full_session.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_grant/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_grant/assistant_full_auth_grant.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_event/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_event/assistant_full_auth_event.py"
   ],
   "allowed_internal_dependencies": {
     "api": [],
@@ -262,6 +273,33 @@
       "personal_lifecycle",
       "personal_ownership",
       "personal_visibility"
+    ],
+    "v21_models": [],
+    "v21_rules": [
+      "v21_models"
+    ],
+    "full_browser": [
+      "full_sessions",
+      "full_control",
+      "storage",
+      "v21_models"
+    ],
+    "full_sessions": [
+      "config",
+      "personal_ownership",
+      "storage",
+      "v21_models",
+      "v21_rules",
+      "full_control"
+    ],
+    "full_control": [
+      "config",
+      "full_sessions",
+      "service_auth",
+      "storage",
+      "transport_tls",
+      "v21_models",
+      "v21_rules"
     ]
   }
 }

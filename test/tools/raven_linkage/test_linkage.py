@@ -597,3 +597,16 @@ def test_loader_exception_does_not_weaken_other_hook_guards(api):
     status = api.method(STATUS_METHOD)
     status['effective_hooks']['after_request'].append('raven_chat_bridge.unknown.after_request')
     assert 'legacy_hook_after_request' in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_full_auth_metadata_scope_and_exact_hooks_are_not_capability_acceptance(api):
+    status=api.method(STATUS_METHOD)
+    status['full_auth']={'configured':False,'enabled':False,'implemented_scope':'native-auth-only',
+        'full_capabilities_ready':False,'on_session_creation':['raven_chat_bridge.full_sessions.on_session_creation'],
+        'on_logout':['raven_chat_bridge.full_sessions.on_logout'],
+        'user_events':{'on_update':['raven_chat_bridge.full_sessions.revoke_user'],'on_trash':['raven_chat_bridge.full_sessions.revoke_user']}}
+    assert not any(code.startswith('full_auth_') for code in verify_config(collect(api,BOT),BOT,status))
+    status['full_auth']['on_logout'].append('raven_chat_bridge.full_sessions.unreviewed')
+    assert 'full_auth_native_hook_invalid' in verify_config(collect(api,BOT),BOT,status)
+    status['full_auth']['full_capabilities_ready']=True
+    assert 'full_auth_scope_invalid' in verify_config(collect(api,BOT),BOT,status)

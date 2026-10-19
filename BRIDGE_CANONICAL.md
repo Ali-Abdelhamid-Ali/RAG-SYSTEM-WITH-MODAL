@@ -72,3 +72,7 @@ physical exported repo and proves build/install/migrate/rebuild discovery,
 remove those links in a separate change and retire the opt-in command. The old
 `BRIDGE_SOURCE_PROVENANCE.json` records the initial import only; current release
 parity is proved against canonical source and the generated provenance.
+
+## C2A Full auth — مصدر غير مفعّل
+
+Full auth native نصف مستقل بعقد assistant-v2.1/full-r1، مع master/auth gates مغلقة وC3 native coverage hold. لا تمثل bootstrap/renew/logout تنفيذ consumers أو قبول capabilities كاملة. ملكية C3 دائمة؛ session rows وgrants/revokes منفصلة. المرايا v21 مستقلة runtime، وتصدّر pure contracts/assistant_v21 للاختبارات فقط دون backend أوconfig أوlinks. لا dependency أوSDK جديدة، ولا بناء أوتثبيت أوتشغيل في هذه الدفعة.

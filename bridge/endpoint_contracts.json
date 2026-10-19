@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 14,
+  "endpoint_count": 17,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -192,6 +192,48 @@
       "output_contract": "Native DM ID, foreign personal bot target denied",
       "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
       "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.bootstrap",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "transaction_id, pkce_challenge, state_digest, nonce_digest",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.renew",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "transaction_id, pkce_challenge, state_digest, nonce_digest, family_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.logout",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "family_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
     }
   ],
   "native_aliases": [
@@ -227,6 +269,11 @@
     "assistant-full-r1/personal-native": [
       "Assistant Personal Ownership",
       "Assistant Personal Conversation"
+    ],
+    "assistant-full-r1/auth-native": [
+      "Assistant Full Session",
+      "Assistant Full Auth Grant",
+      "Assistant Full Auth Event"
     ]
   }
 }
