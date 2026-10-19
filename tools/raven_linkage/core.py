@@ -248,10 +248,11 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
         if (channel.get("is_direct_message") != 1 or channel.get("is_thread") not in (0, False)
                 or {channel.get("dm_user_1"), channel.get("dm_user_2")} != pair):
             failures.append(label + "_dm_pair")
-        # The operator projection deliberately hides private DM membership.
-        # Only the already authenticated participant may inspect this pair.
+        # Raven's owner-authenticated member projection exposes only the owner's
+        # row, not the service bot. The DM pair above and bot card below prove
+        # bot participation without expanding native member permissions.
         members = api.list("Raven Channel Member", filters={"channel_id": sample["channel"]}, fields=["name", "user_id"])
-        if len(members) != 2 or {row.get("user_id") for row in members} != pair:
+        if len(members) != 1 or members[0].get("user_id") != raven_users[0]["name"]:
             failures.append(label + "_dm_members")
         # Prove own history is accessible; cross checks alone could pass on a broken ACL.
         own = api.list("Raven Message", filters={"channel_id": sample["channel"]})

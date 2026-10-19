@@ -209,19 +209,9 @@
         "user_id": "raven-a"
       },
       {
-        "name": "member-a-service-bot",
-        "channel_id": "dm-a",
-        "user_id": "service-bot"
-      },
-      {
         "name": "member-b-raven-b",
         "channel_id": "dm-b",
         "user_id": "raven-b"
-      },
-      {
-        "name": "member-b-service-bot",
-        "channel_id": "dm-b",
-        "user_id": "service-bot"
       }
     ]
   },

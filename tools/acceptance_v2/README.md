@@ -63,6 +63,13 @@ The collection also requires zero backend-initiated Frappe connections.
 
 ## Sequence and native data
 
+With `assistant_generation_enabled=false`, the terminal unavailable refusal
+occurs at the **Bridge permit decision**, before the gateway, by design. A
+generation checkpoint may exist, but no generation permit or gateway request ID
+is expected in that mode. Acceptance must verify the terminal refusal/status
+card through its authenticated owner without requiring a gateway request ID;
+this mode does not prove generation execution or the full Modal/Vault chain.
+
 1. Read operator-only `linkage_status`, Raven Settings, gateway `/readyz` with
    `probe=upstream`, local retrieval `/readyz`, API `/v1/health/ready`, required
    evidence capabilities, and the two token identities. Health URL spellings come

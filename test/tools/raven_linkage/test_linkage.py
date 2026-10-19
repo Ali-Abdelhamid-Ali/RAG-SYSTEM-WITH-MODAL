@@ -196,6 +196,41 @@ def test_two_students_own_access_cross_denial_and_vault_card(api):
     assert api.writes == []
 
 
+@pytest.mark.parametrize("owner", ["a", "b"])
+@pytest.mark.parametrize("visible_users", [
+    [], ["service-bot"], ["outsider"], ["raven-a", "raven-b"],
+    ["{owner}", "{owner}"], ["{owner}", "service-bot"],
+    ["{owner}", "outsider"], [None],
+])
+def test_owner_member_projection_refuses_missing_foreign_duplicate_and_bot_rows(api, owner, visible_users):
+    channel = "dm-" + owner
+    rows = api.documents["Raven Channel Member"]
+    rows[:] = [row for row in rows if row["channel_id"] != channel]
+    rows.extend({"name": f"visible-{index}", "channel_id": channel,
+                 "user_id": user.replace("{owner}", "raven-" + owner) if user else None}
+                for index, user in enumerate(visible_users))
+    label = "student_1" if owner == "a" else "student_2"
+    assert verify_pair(api) == [label + "_dm_members"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("is_direct_message", 0), ("is_direct_message", None),
+    ("is_thread", 1), ("is_thread", None),
+    ("dm_user_1", "raven-b"), ("dm_user_2", "outsider"),
+])
+def test_single_owner_member_row_does_not_prove_private_service_bot_dm(api, field, value):
+    api.documents["Raven Channel"][0][field] = value
+    assert verify_pair(api) == ["student_1_dm_pair"]
+
+
+def test_single_owner_member_row_still_requires_service_bot_message(api):
+    samples = read_json(FIXTURES / "samples.json")
+    samples["students"][0].pop("bot_message")
+    api.documents["Raven Message"] = [row for row in api.documents["Raven Message"] if row["name"] != "message-a"]
+    assert verify_students(api, students(api), samples["students"], api.documents["Raven Bot"][0],
+                           samples["student_roles"]) == ["student_1_bot_message_missing"]
+
+
 def test_system_manager_operator_never_needs_generic_student_message_access(api, monkeypatch):
     # Students retain their own scoped REST clients. Configuration operators
     # must not need Raven Admin, DM membership or a bypass of the bridge ACL.

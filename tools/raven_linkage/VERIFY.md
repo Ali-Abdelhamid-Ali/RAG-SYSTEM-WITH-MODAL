@@ -1,7 +1,13 @@
 Strict verification keeps the operator outside student DM permissions. Each
 student token must match the sampled user before reading that student's DM,
-two member rows, source message and bot card. No operator membership read or
-ACL expansion is required.
+exactly their own member row, source message and bot card. Raven hides the bot's
+member row from the owner; bot participation is proved by the owner-readable
+service-bot card. Empty, duplicate or additional visible member rows fail.
+The channel must have `is_direct_message=1`, `is_thread=0` and the owner/service
+bot `dm_user_1`/`dm_user_2` pair (either order), matching provisioning and its
+`events.require_channel` guard. These are the real fields, not `is_ai_thread`.
+No operator membership read or ACL expansion is required. The synthetic member
+fixture models this owner-visible projection, not the complete native table.
 
 In each `--samples` student object, `message` identifies an existing source
 message. Optional `bot_message` identifies an existing reference/status card;
