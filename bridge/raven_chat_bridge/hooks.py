@@ -93,3 +93,9 @@ has_permission['Assistant Personal File']='raven_chat_bridge.doctype_guard.permi
 # C4a source ledger uses the same closed generic native read/list guards.
 has_permission['Assistant Full Source'] = 'raven_chat_bridge.doctype_guard.permission'
 permission_query_conditions['Assistant Full Source'] = 'raven_chat_bridge.doctype_guard.query_conditions'
+
+# Full academic transport is separately opt-in; no new LMS writer interception.
+for _doctype in ('Assistant Full Academic Event','Assistant Full Academic Transfer'):
+    has_permission[_doctype]='raven_chat_bridge.doctype_guard.permission'
+    permission_query_conditions[_doctype]='raven_chat_bridge.doctype_guard.query_conditions'
+scheduler_events['cron']['* * * * *'].append('raven_chat_bridge.full_academic_outbox.tick')

@@ -14,7 +14,7 @@ python tools/release/export_app_repo.py --verify --out /tmp/raven-app
 
 Outputs are physical files: app package (hooks/modules/patches/public/DocTypes),
 `deploy/`, bridge tests and their fixtures, `contracts/`, project metadata and
-only the reviewed `raven_service_auth-0.2.0` wheel. `contracts/assistant_v2/`
+only the reviewed `raven_service_auth-0.2.1` wheel. `contracts/assistant_v2/`
 from WP1 is included when present at that revision. No backend, infrastructure,
 `.env*`, links or recognized credentials are accepted. The scanner checks
 private keys, common provider tokens and literal credential assignments; it is
@@ -84,3 +84,22 @@ Full auth native نصف مستقل بعقد assistant-v2.1/full-r1، مع master
 `StudentScopeSnapshot` ملاحظة وليست certificate أو grant. يجب حسم primary/range/phantom semantics وتفعيل body ports في C4b قبل إصدار صلاحيات العمل. أصل PDF يبقى Native File؛ أما public lesson text فتستخدم codepoint offsets بلا PDF أو صفحات مصطنعة. سجلات index CAS لا تثبت Qdrant ولا atomic transaction بين DB و Qdrant. إيصال cleanup الداخلي port مستقبلي موثوق، وليس native ACK أو دليل حذف vectors.
 
 تظل master/source switches مغلقة افتراضيًا. الحدود الحالية PDF بحجم 25 MiB و 200 صفحة و parts بحجم 512 KiB؛ والنص العام 512 KiB. لا تشمل الدفعة DOCX أو PPTX أو video أو OCR أو instructor content. الاختبارات المحمولة تستخدم named doubles ولا تثبت native permissions أو parser image الفعلي. لم يشغّل المؤلف المصدر أو الاختبارات؛ قبول native مرحلة مستقلة.
+
+## C4b-1: نقل أكاديمي غير مفعّل
+
+تضيف full_file_transport و full_academic_outbox خدمة metadata/parts منفصلة عن C2 AuthEvent. تتطلب preview/confirm/status طلب native POST حقيقية و CSRF و Origin و User/SID و System Manager حديثة؛ لا تمنح selectors أو Admin role صلاحية الطالب. preview تستعمل قراءتي C4a فقط وتسمح alias-ledger writes، بلا publish/withdraw قبل mass forecast وموافقة confirm المطابقة. الحدود: 8 مصادر و 50 MiB و 30 ثانية تحضير؛ كل مصدر يحرر معاملته قبل التالي. apply metadata نهائية ≤ ثانية مع rollback كامل عند تغير/تجاوز.
+
+الأجزاء 512 KiB تحت SDK HTTP cap الحالي 1 MiB. Part receipts تستخدم library purpose الفعلية، و control response تبقى result-write. outbox/transfer metadata فقط؛ claim/fence/slot commit قبل CPU/HTTP، و Source→Event→Transfer lock order. حتى 3 consumed attempt slots لكل event/part و original deadline ثابتة 300 ثانية؛ ليس هذا عداد HTTP فعليًا. verified part ACK لا تثبت assembly أو native ACK أو حذف vectors أو readiness؛ لا تستدعى cleanup/index-ready من النقل. تغير المصدر يلغي النقل ويحتاج preview/confirm جديدة، دون mass withdraw تلقائي.
+
+جميع gates مغلقة افتراضيًا، ولا worker تصدر Student أو service GPU permit. C1/A0/C2/C3/C4a cores بلا تعديل. لا native business-app writes أو paid calls. الاختبارات المصدرية والـ SDK synthetic crypto ليست native acceptance. C4b-2 و UI و consumers و result writer ليست جزء هذه الدفعة.
+
+
+### تصحيح مراجعة C4b-1: النقل وfreshness وترتيب الأقفال
+
+الـhelper الجديدة تعتمد صراحة على `httpx==0.28.1` وتستعمل AsyncHTTPX مع deadline تعاونية واحدة 12 ثانية تشمل انتظار headers وقراءة body. لا redirects أو proxy environment أو retries، وTLS وhostname verification يبقيان إلزاميين. تظل DNS executor shutdown وtransport cleanup حدّين معروفين قد يتجاوزان deadline؛ لا ادعاء hard wallclock 12 ثانية. يُرفض استدعاء sync wrapper من event loop قائمة قبل إنشاء coroutine أو HTTP. تكرار أسماء response headers دون اعتبار حالة الأحرف يرفض قبل دمجها أو التحقق من التوقيع؛ لا تعديل SDK.
+
+تُعاد قراءة native graph وpublic body أو File لنفس catalog snapshot بعد HTTP وقبل تسوية ACK. تغير المصدر يلغي event القديمة ولا يقدّم transfer cursor. Tombstone لا تعيد قراءة أصل مسحوب أو تحييه. سبق وصول metadata إلى peer لا يمكن محوه بإلغاء ledger محلية؛ ACK هنا ما يزال إيصال نقل فقط.
+
+تأخذ preparation native Course وgraph قبل Source. تأخذ confirm جميع Course anchors الموجودة بترتيب ثابت قبل فحص native النهائي وSource CAS وEvent وTransfer. تكرار native checks داخل C4a يحدث تحت anchors المحجوزة نفسها؛ لا انتظار Course جديدة بعد Source. غياب Course ملاحظة محدودة، لا range lock أو phantom-proof grant. هذه orchestration لا تغيّر native writers أوعزل الجامعة، ولا تدّعي linearizability. تُحرر المعاملة قبل كل HTTP.
+
+اختبارات هذه الدلتا تستخدم actual SDK0.2.1 بمفاتيح synthetic وHTTP fake فقط، وتثبت الوصول إلى HTTP وpeer verify وresponse signing والرفض المحدد لكل mutation. slow headers وdrip body وTLS handshake وsocket cleanup تُختبر عبر TLS loopback صناعية داخل Compose المعزولة، لا ضد الجامعة. fixtures تستعمل site متسقة دون تعديل goldens أو تخفيف binding. المصدر غير مفعّل، ولم ينفذ المؤلف هذه الاختبارات أو قبولًا native.

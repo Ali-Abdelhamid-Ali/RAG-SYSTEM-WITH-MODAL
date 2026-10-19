@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 66,
+  "endpoint_count": 69,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -860,6 +860,48 @@
       "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
       "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
       "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.preview",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "scope_ids",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "plan digest/counts only; no source withdrawal",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.confirm",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "scope_ids, plan_digest, confirm_mass_withdrawal=False",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "durable plan IDs/counts only after exact forecast confirmation",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.status",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "plan_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "bounded transport state counts; never vector/native ACK proof",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
     }
   ],
   "native_aliases": [
@@ -1191,6 +1233,10 @@
     ],
     "assistant-full-r1/sources-core": [
       "Assistant Full Source"
+    ],
+    "assistant-full-r1/academic-transport": [
+      "Assistant Full Academic Event",
+      "Assistant Full Academic Transfer"
     ]
   },
   "native_extensions": {

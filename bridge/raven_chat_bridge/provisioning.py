@@ -351,7 +351,7 @@ def ensure_assistant():
 
 def provision_lifecycle_schema():
     personal_generic.activation_preflight()
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled():
         raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
@@ -395,11 +395,16 @@ def provision_lifecycle_schema():
     frappe.db.add_unique('Assistant Full Source', ['site','alias'], 'assistant_full_source_alias')
     frappe.db.add_index('Assistant Full Source', ['site','kind','native_name','parent_alias'], 'assistant_full_source_reverse')
     frappe.db.add_index('Assistant Full Source', ['site','state','catalog_generation'], 'assistant_full_source_state')
+    frappe.db.add_unique('Assistant Full Academic Event',['site','event_id'],'assistant_full_academic_event_id')
+    frappe.db.add_index('Assistant Full Academic Event',['site','plan_id'],'assistant_full_academic_plan')
+    frappe.db.add_index('Assistant Full Academic Event',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_academic_due')
+    frappe.db.add_index('Assistant Full Academic Transfer',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_transfer_due')
+    frappe.db.add_index('Assistant Full Academic Transfer',['event_name'],'assistant_full_transfer_event')
     policy.provision_site_lock()
 
 
 def before_install():
-    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled():
         raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 

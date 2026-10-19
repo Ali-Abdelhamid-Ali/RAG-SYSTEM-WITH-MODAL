@@ -18,8 +18,8 @@ def test_exact_profiles_signatures_aliases_and_a0_dispositions_remain_distinct()
     census.assert_classified(current_exposures())
     assert census.A0_NAMES.isdisjoint(census.FULL_NAMES)
     assert len(census.A0_NAMES)==len(census.FULL_NAMES)==7
-    assert len(census.C3B_NAMES)==49 and len(census.AUTH_NAMES)==3
-    groups=[census.A0_NAMES,census.FULL_NAMES,census.C3B_NAMES,census.AUTH_NAMES]
+    assert len(census.C3B_NAMES)==49 and len(census.AUTH_NAMES)==3 and len(census.ACADEMIC_NAMES)==3
+    groups=[census.A0_NAMES,census.FULL_NAMES,census.C3B_NAMES,census.AUTH_NAMES,census.ACADEMIC_NAMES]
     assert all(left.isdisjoint(right) for index,left in enumerate(groups) for right in groups[index+1:])
 
 
@@ -80,7 +80,7 @@ def test_root_compatibility_modules_are_relative_links_to_canonical_source():
                      'personal_factories','personal_entry','personal_native_adapters','private_doctypes',
                      'personal_subjects','personal_messages','personal_queries','personal_search','personal_files',
                      'personal_file_api','personal_generic','personal_realtime',
-                     'full_browser','full_sessions','full_control','v21_models','v21_rules','full_sources','full_academic'):
+                     'full_browser','full_sessions','full_control','v21_models','v21_rules','full_sources','full_academic','full_file_transport','full_academic_outbox'):
             path=root/'raven_chat_bridge'/(name+'.py')
             assert path.is_symlink()
             assert path.readlink()==Path('../bridge/raven_chat_bridge')/(name+'.py')

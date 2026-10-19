@@ -1,0 +1,191 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Academic Event",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "plan_id",
+    "source_alias",
+    "resource_version",
+    "catalog_generation",
+    "selector_json",
+    "state",
+    "attempts",
+    "fence",
+    "lease_until_ms",
+    "next_eligible_ms",
+    "expires_at_ms",
+    "safe_code",
+    "scope_digest",
+    "event_id",
+    "event_digest",
+    "event_json"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "plan_id",
+      "label": "Plan Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "source_alias",
+      "label": "Source Alias",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "resource_version",
+      "label": "Resource Version",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "catalog_generation",
+      "label": "Catalog Generation",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "selector_json",
+      "label": "Selector Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "pending\nsending\nacked\nrefused\ncancelled\ndead-letter"
+    },
+    {
+      "fieldname": "attempts",
+      "label": "Attempts",
+      "fieldtype": "Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "lease_until_ms",
+      "label": "Lease Until Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "next_eligible_ms",
+      "label": "Next Eligible Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "safe_code",
+      "label": "Safe Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "scope_digest",
+      "label": "Scope Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_id",
+      "label": "Event Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "event_digest",
+      "label": "Event Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_json",
+      "label": "Event Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

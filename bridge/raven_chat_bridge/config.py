@@ -126,3 +126,14 @@ def full_auth_enabled():
 def full_sources_enabled():
     # Internal observations only. No Full RPC/compute activation is implied.
     return enabled('assistant_full_enabled') and enabled('assistant_full_sources_enabled') and enabled('raven_chat_bridge_enabled')
+
+
+def full_academic_transport_enabled():
+    return full_sources_enabled() and enabled('assistant_full_academic_transport_enabled')
+
+
+def full_contract_set_digest():
+    value=frappe.conf.get('assistant_full_contract_set_digest')
+    if type(value) is not str or len(value)!=64 or any(c not in '0123456789abcdef' for c in value):
+        raise frappe.ValidationError('Full contract manifest unavailable')
+    return value

@@ -8,6 +8,9 @@ SOURCE=BASE/'raven_chat_bridge'
 A0='assistant-v2/a0'
 FULL='assistant-full-r1/personal-native'
 AUTH='assistant-full-r1/auth-native'
+ACADEMIC='assistant-full-r1/academic-transport'
+ACADEMIC_NAMES=frozenset({'full_academic_outbox.preview','full_academic_outbox.confirm','full_academic_outbox.status'})
+ACADEMIC_DOCTYPES=frozenset({'Assistant Full Academic Event','Assistant Full Academic Transfer'})
 SOURCES='assistant-full-r1/sources-core'
 SOURCE_DOCTYPES=frozenset({'Assistant Full Source'})
 AUTH_NAMES=frozenset({'full_browser.bootstrap','full_browser.renew','full_browser.logout'})
@@ -105,9 +108,9 @@ def validate_profiles(metadata=None,baseline=None):
     metadata=contract() if metadata is None else metadata
     baseline=retired() if baseline is None else baseline
     records=metadata['endpoints'];declared={row['endpoint']:row for row in records}
-    assert len(declared)==len(records)==metadata['endpoint_count']==66
-    assert all(row['profile'] in {A0,FULL,C3B,AUTH} and row['allow_guest'] is False for row in records)
-    for profile,names in ((A0,A0_NAMES),(FULL,FULL_NAMES),(C3B,C3B_NAMES),(AUTH,AUTH_NAMES)):
+    assert len(declared)==len(records)==metadata['endpoint_count']==69
+    assert all(row['profile'] in {A0,FULL,C3B,AUTH,ACADEMIC} and row['allow_guest'] is False for row in records)
+    for profile,names in ((A0,A0_NAMES),(FULL,FULL_NAMES),(C3B,C3B_NAMES),(AUTH,AUTH_NAMES),(ACADEMIC,ACADEMIC_NAMES)):
         assert {row['endpoint'] for row in records if row['profile']==profile}=={'raven_chat_bridge.'+name for name in names}
     kept={r['route'] for r in baseline if r['method']=='RPC' and r['status']=='kept'}
     assert kept=={'raven_chat_bridge.'+name for name in A0_NAMES}
@@ -120,18 +123,19 @@ def validate_profiles(metadata=None,baseline=None):
     for route in CORE_ALIASES:
         old=[r for r in baseline if r['method']=='RPC-ALIAS' and r['route']==route]
         assert len(old)==1 and old[0]['status']=='removed'
-    assert set(metadata['doctype_profiles'])=={A0,FULL,C3B,AUTH,SOURCES}
+    assert set(metadata['doctype_profiles'])=={A0,FULL,C3B,AUTH,SOURCES,ACADEMIC}
     assert set(metadata['doctype_profiles'][A0])==A0_DOCTYPES and len(metadata['doctype_profiles'][A0])==5
     assert set(metadata['doctype_profiles'][FULL])==FULL_DOCTYPES and len(metadata['doctype_profiles'][FULL])==2
     assert set(metadata['doctype_profiles'][C3B])==C3B_DOCTYPES and len(metadata['doctype_profiles'][C3B])==1
     assert set(metadata['doctype_profiles'][AUTH])==AUTH_DOCTYPES and len(metadata['doctype_profiles'][AUTH])==3
+    assert set(metadata['doctype_profiles'][ACADEMIC])==ACADEMIC_DOCTYPES
     assert set(metadata['doctype_profiles'][SOURCES])==SOURCE_DOCTYPES
     return declared
 
 
 def declared_full_rpcs():
     validate_profiles()
-    return set(FULL_NAMES|C3B_NAMES|AUTH_NAMES)
+    return set(FULL_NAMES|C3B_NAMES|AUTH_NAMES|ACADEMIC_NAMES)
 
 
 def runtime_signatures():
@@ -162,7 +166,7 @@ def assert_classified(exposures,baseline=None,metadata=None):
     metadata=contract() if metadata is None else metadata
     old={(r['source'],r['method'],r['route']):r for r in baseline}
     assert len(old)==len(baseline)
-    full={( 'bridge/'+row['source'],'RPC',name) for name,row in declared.items() if row['profile'] in {FULL,C3B,AUTH}}
+    full={( 'bridge/'+row['source'],'RPC',name) for name,row in declared.items() if row['profile'] in {FULL,C3B,AUTH,ACADEMIC}}
     aliases={('bridge/raven_chat_bridge/hooks.py','RPC-ALIAS',row['route']) for row in metadata['native_aliases']}
     actual=[]
     for exposure in exposures:

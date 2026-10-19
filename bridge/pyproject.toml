@@ -18,6 +18,7 @@ dependencies = [
   "websockets>=10,<17",
   "http-message-signatures==2.0.1",
   "requests>=2.31,<3.0",
+  "httpx==0.28.1",
   # Installed into the university's bench virtualenv: Frappe 16.34 pins
   # redis~=7.1.0, so an upper bound below 7.1 downgrades Frappe's own redis.
   "redis>=5,<8",

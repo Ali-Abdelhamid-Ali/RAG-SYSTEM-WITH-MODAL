@@ -16,7 +16,7 @@ def test_exact_spa_loader_without_raven_class_rpc_overrides():
     assert hooks['override_whitelisted_methods']=={row['route']:row['target'] for row in registry['native_aliases']}
     assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
-    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick']}}
+    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick', 'raven_chat_bridge.full_academic_outbox.tick']}}
 
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
