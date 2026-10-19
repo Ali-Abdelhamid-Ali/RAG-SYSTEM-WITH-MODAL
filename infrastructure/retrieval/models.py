@@ -64,7 +64,7 @@ def verify_models(root: Path, digest: str) -> dict:
 
 
 class Engine:
-    def __init__(self, root: Path, digest: str, dtype: str = 'fp32', device: str = 'cpu', *, enable_colbert: bool = False):
+    def __init__(self, root: Path, digest: str, dtype: str = 'int8', device: str = 'cpu', *, enable_colbert: bool = False):
         verify_models(root, digest)
         if dtype not in {'int8', 'fp32'} or device not in {'cpu', 'cuda:0'}:
             raise ValueError('unsupported inference configuration')

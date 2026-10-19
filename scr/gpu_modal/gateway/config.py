@@ -161,6 +161,7 @@ class GatewaySettings:
     medmo_url: str = field(repr=False)
     embedding_url: str = field(repr=False)
     reranker_url: str = field(repr=False)
+    generation_mode: str = "strict"
     # The co-resident query service's ``/health`` proves only that its HTTP
     # process is alive; its ``/readyz`` requires SGLang, BGE-M3 and the
     # reranker loaded.  ``/readyz`` is therefore the default.  ``/health``
@@ -249,11 +250,15 @@ class GatewaySettings:
             keys = (legacy_key,)
         if len(keys) > 4 or len(set(keys)) != len(keys) or any(not _service_key(key) for key in keys):
             raise ValueError("Gateway API keys must be 32..512 printable ASCII characters and unique")
+        mode = os.getenv('GATEWAY_GENERATION_MODE', 'strict').strip().lower()
+        if mode not in {'strict', 'disabled'}:
+            raise ValueError('GATEWAY_GENERATION_MODE must be strict or disabled')
         manifest = load_manifest()
         settings = cls(
+            generation_mode=mode,
             api_key=legacy_key or (keys[0] if keys else ""),
             api_keys=keys,
-            modal_proxy_token=_proxy_token(),
+            modal_proxy_token=_proxy_token() if mode == 'strict' else '',
             medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url).strip().rstrip("/"),
             embedding_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
             reranker_url=os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
@@ -296,11 +301,11 @@ class GatewaySettings:
             readyz_cache_seconds=_positive_float("GATEWAY_READYZ_CACHE_SECONDS", "10"),
             readyz_probe_timeout_seconds=_positive_float("GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS", "5"),
         )
-        if not settings.api_keys:
+        if not settings.api_keys and not (mode == 'disabled' and settings.service_auth_mode == 'signed'):
             raise ValueError("GATEWAY_API_KEY or GATEWAY_API_KEYS is required")
         if not settings.max_request_bytes <= settings.max_chat_image_request_bytes <= MAX_CHAT_IMAGE_REQUEST_BYTES:
             raise ValueError("GATEWAY_MAX_CHAT_IMAGE_REQUEST_BYTES must be within the bounded chat image envelope")
-        if not settings.modal_proxy_token:
+        if settings.generation_mode == 'strict' and not settings.modal_proxy_token:
             raise ValueError("MODAL_PROXY_TOKEN is required")
         if settings.medmo_readiness_path not in READINESS_PATHS:
             raise ValueError("GATEWAY_MEDMO_READINESS_PATH must be /health or /readyz")
@@ -316,15 +321,19 @@ class GatewaySettings:
         # here as well as at app startup, so a bad deployment fails before it
         # can accept a request.
         plan_admission(settings)
-        manifest.require_ready()
+        if mode == 'strict':
+            manifest.require_ready()
         settings.validate_egress()
         return settings
 
     def validate_egress(self) -> None:
         manifest = load_manifest()
-        manifest.require_ready()
-        if self.medmo_url != manifest.modal_url:
-            raise ValueError('MEDMO_SERVER_URL must equal the manifest Modal URL')
+        if self.generation_mode not in {'strict', 'disabled'}:
+            raise ValueError('GATEWAY_GENERATION_MODE must be strict or disabled')
+        if self.generation_mode == 'strict':
+            manifest.require_ready()
+            if self.medmo_url != manifest.modal_url:
+                raise ValueError('MEDMO_SERVER_URL must equal the manifest Modal URL')
         for name, url in (('BGE_SERVER_URL', self.embedding_url), ('RERANKER_SERVER_URL', self.reranker_url),
                           ('HYBRID_BGE_SERVER_URL', self.hybrid_embedding_url)):
             if not url and name == 'HYBRID_BGE_SERVER_URL':
@@ -353,10 +362,11 @@ class GatewaySettings:
         """Return ``route -> upstream base URL`` for every enabled route."""
 
         routes = {
-            ROUTE_CHAT: self.medmo_url,
             ROUTE_EMBEDDING: self.embedding_url,
             ROUTE_RERANK: self.reranker_url,
         }
+        if self.generation_mode == 'strict':
+            routes[ROUTE_CHAT] = self.medmo_url
         if self.hybrid_embedding_url:
             routes[ROUTE_HYBRID] = self.hybrid_embedding_url
         return routes

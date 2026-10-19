@@ -215,6 +215,7 @@ services:
       RAVEN_CHAT_GATEWAY_KEY_ID: ${RAG_GATEWAY_KEY_ID:-prod-gateway-v1}
       RAVEN_LIBRARY_QDRANT_API_KEY_FILE: /run/secrets/qdrant-read.key
       ASSISTANT_GATEWAY_KEYRING_FILE: /run/secrets/gateway.keyring
+      ASSISTANT_V2_MIGRATED_AT: ${ASSISTANT_V2_MIGRATED_AT:-}
       ASSISTANT_GATEWAY_URL: https://gateway:8443/v1/chat/completions
       ASSISTANT_PIN_MANIFEST_FILE: /run/config/pins.json
       ASSISTANT_RETRIEVAL_MANIFEST_FILE: /run/config/retrieval.json
@@ -488,6 +489,7 @@ services:
         ipv4_address: ${RAG_EGRESS_GATEWAY_IP:?pinned gateway address required}
       retrieval: null
     environment:
+      GATEWAY_GENERATION_MODE: ${GATEWAY_GENERATION_MODE:-strict}
       GATEWAY_SERVICE_AUTH_MODE: signed
       GATEWAY_ENVIRONMENT: production
       GATEWAY_SERVICE_AUTH_SITE: ${RAG_FRAPPE_SITE:?site required}
@@ -502,6 +504,8 @@ services:
       BGE_SERVER_URL: https://retrieval:8443
       HYBRID_BGE_SERVER_URL: https://retrieval:8443
       RERANKER_SERVER_URL: https://retrieval:8443
+      RETRIEVAL_TOKEN_FILE: /run/secrets/retrieval-token.key
+      ASSISTANT_RETRIEVAL_MANIFEST_FILE: /run/config/retrieval.json
       SSL_CERT_FILE: /run/secrets/internal-ca.crt
       GATEWAY_FALLBACK_POLICY: graceful_error
       GATEWAY_REPLICAS: '1'
@@ -549,6 +553,18 @@ services:
       read_only: true
       bind:
         create_host_path: false
+    - type: bind
+      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/runtime/dispatcher/retrieval-token.key
+      target: /run/secrets/retrieval-token.key
+      read_only: true
+      bind:
+        create_host_path: false
+    - type: bind
+      source: ${RAG_RETRIEVAL_CLIENT_MANIFEST_FILE:?approved retrieval pins required}
+      target: /run/config/retrieval.json
+      read_only: true
+      bind:
+        create_host_path: false
     healthcheck:
       test:
       - CMD
@@ -589,6 +605,10 @@ services:
       RETRIEVAL_MODELS_ROOT: /models
       RETRIEVAL_MANIFEST_SHA256: ${RAG_MODEL_MANIFEST_SHA256:?reviewed model manifest SHA256 required}
       RETRIEVAL_DTYPE: ${RAG_RETRIEVAL_DTYPE:-int8}
+      RETRIEVAL_INTERACTIVE_CONCURRENCY: ${RAG_RETRIEVAL_INTERACTIVE_CONCURRENCY:-3}
+      RETRIEVAL_QUEUE_LIMIT: ${RAG_RETRIEVAL_QUEUE_LIMIT:-32}
+      RETRIEVAL_QUEUE_TIMEOUT_SECONDS: ${RAG_RETRIEVAL_QUEUE_TIMEOUT_SECONDS:-30}
+      RETRIEVAL_INFERENCE_TIMEOUT_SECONDS: ${RAG_RETRIEVAL_INFERENCE_TIMEOUT_SECONDS:-120}
       RETRIEVAL_DEVICE: cpu
       RETRIEVAL_TLS_CERT: /run/secrets/retrieval-tls.crt
       RETRIEVAL_TLS_KEY: /run/secrets/retrieval-tls.key

@@ -132,8 +132,7 @@ def test_priority_queue_bounds_and_batch_suspension():
                 self.name = name
             async def infer(self, operation, texts, query):
                 events.append(self.name + '-start')
-                if self.name == 'batch':
-                    await gate.wait()
+                await gate.wait()
                 return [{'index': 0}]
             def pause(self):
                 events.append(self.name + '-paused')
@@ -147,10 +146,14 @@ def test_priority_queue_bounds_and_batch_suspension():
         await asyncio.sleep(.01)
         query = asyncio.create_task(scheduler.submit('interactive', 'embedding', ['query']))
         await asyncio.sleep(.01)
-        # One pending query exhausts the bounded queue while batch is active.
+        # One active interactive call plus one waiting call fills the queue.
+        pending = asyncio.create_task(scheduler.submit('interactive', 'embedding', ['pending']))
+        await asyncio.sleep(.01)
         with pytest.raises(Busy):
             await scheduler.submit('interactive', 'embedding', ['overflow'])
+        gate.set()
         await asyncio.wait_for(query, timeout=.2)
+        await pending
         assert events.index('batch-paused', events.index('batch-start')) < events.index('interactive-start')
         gate.set()
         await batch
@@ -340,7 +343,7 @@ def test_readiness_fingerprints_the_loaded_configuration_bytes(monkeypatch, tmp_
         def close(self):
             pass
     monkeypatch.setattr(server, 'ProcessLane', Lane)
-    monkeypatch.setattr(server, 'Scheduler', lambda *_args: FakeScheduler())
+    monkeypatch.setattr(server, 'Scheduler', lambda *_args, **_kwargs: FakeScheduler())
     app = server.create_app()
     with TestClient(app) as client:
         response = client.get('/health/ready')

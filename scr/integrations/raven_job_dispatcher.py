@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from prometheus_client import Counter
+
 from contracts.assistant_v2.models import Deployment, VersionPins
 from contracts.assistant_v2.rules import parse_json
 from scr.DB.database import create_session_factory
@@ -20,13 +22,23 @@ from scr.runner.maintenance import sweep
 from scr.shared.service_auth import ServiceAuthSettings, ServicePurpose
 from scr.trace_export import refuse_trace_configuration
 
+SWEEPS = Counter('assistant_retention_sweeps_total', 'Dispatcher housekeeping attempts', ('outcome',))
+
 
 async def run(dispatcher, *, stop):
     last_sweep = time.monotonic()
     while not stop.is_set():
         if time.monotonic() - last_sweep >= 60:
-            await asyncio.to_thread(sweep, dispatcher.sessions)
-            last_sweep = time.monotonic()
+            try:
+                await asyncio.to_thread(sweep, dispatcher.sessions)
+            except Exception:  # noqa: BLE001 -- housekeeping must not stop dispatch or log SQL parameters
+                SWEEPS.labels('error').inc()
+                logging.getLogger('rag.api').warning('assistant_retention_sweep_failed retry_seconds=60')
+            else:
+                SWEEPS.labels('success').inc()
+            finally:
+                # Retry failures at the normal cadence, avoiding a hot loop.
+                last_sweep = time.monotonic()
         worked = await dispatcher.run_once()
         if not worked:
             await asyncio.sleep(.25)

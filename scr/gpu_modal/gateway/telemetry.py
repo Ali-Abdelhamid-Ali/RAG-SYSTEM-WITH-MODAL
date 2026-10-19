@@ -35,7 +35,7 @@ from prometheus_client import Counter, Gauge, Histogram
 
 REFUSAL_REASONS = (
     "rate_limit", "gateway_capacity", "pool_capacity", "route_capacity",
-    "queue_full", "queue_timeout", "circuit_open",
+    "queue_full", "queue_timeout", "circuit_open", "generation_disabled",
 )
 CIRCUIT_STATE_VALUE = {"closed": 0, "half_open": 1, "open": 2}
 NO_POOL = "none"

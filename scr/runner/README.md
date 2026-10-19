@@ -72,7 +72,14 @@ resource tuple JSON, digest, generation, key/nonce/ciphertext, state and origina
 creation/expiry. The runner checks this SQL metadata before freezing dependencies;
 copying text/results cannot extend the earliest retained input expiry.
 `maintenance.sweep(session_factory)` purges expired questions/ciphertext/parts and
-old derivative archives in bounded archive batches. WP6 must schedule it; WP4
+old derivative archives in batches of at most 1000 rows per table. The dispatcher
+runs it every 60 seconds, meters errors and retries without stopping job dispatch.
+V2 expiry commits before retired-table housekeeping. Retired retrieval results use
+`recorded_at`; feedback/events use their real `created_at`. Retired memory has no
+creation clock: set `ASSISTANT_V2_MIGRATED_AT` to the actual timezone-qualified
+migration instant. Its entire frozen archive becomes purgeable after 30 days;
+missing/invalid evidence skips it with a bounded metric/log reason. Never use the
+Alembic revision's date as the production migration time. WP4
 owns text/vector expiry, producer drain and purge readback. Tombstones never TTL.
 Legacy feedback/memory/browser/retrieval tables are reversibly renamed
 `retired_v1_*`; legacy work is cancelled/fenced, and its original accepted time

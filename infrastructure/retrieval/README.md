@@ -167,3 +167,46 @@ latency, recall/nDCG/int8-vs-fp32 quality and8h ingestion backlog separately.
 Failure triggers approved capacity/GPU/retrieval-pool review, never movement of
 inference onto the university DB or an unapproved external fallback. These
 numbers are thresholds, not results from the offline contract test suite.
+
+## Runtime bring-up fixes
+
+CPU defaults to dynamic `int8`; `RAG_RETRIEVAL_DTYPE=fp32` in compose (or
+`RETRIEVAL_DTYPE=fp32` directly) explicitly selects the slower diagnostic path.
+`RETRIEVAL_INTERACTIVE_CONCURRENCY` defaults to half the affinity/cgroup CPU
+budget, minimum one (three workers for six cores). Each worker owns its model
+copy; measure aggregate RSS within the 12GiB cap before increasing concurrency.
+The optional CUDA profile retains one interactive worker. `OMP_NUM_THREADS`
+defaults to CPU budget / interactive workers; an explicit operator value wins.
+
+`RETRIEVAL_QUEUE_LIMIT=32` bounds pending jobs, with an independent
+`RETRIEVAL_QUEUE_TIMEOUT_SECONDS=30` admission deadline. Full/expired admission
+returns 429; model unavailability returns 503. Both include `Retry-After: 1`.
+`RETRIEVAL_INFERENCE_TIMEOUT_SECONDS=120` counts runnable inference time only:
+batch time under SIGSTOP does not consume its watchdog. Interactive arrivals
+suspend batch immediately, and batch residency slices remain <=50ms. Dead
+workers still fail readiness closed. The original live fp32 reranker took ~45s;
+wall-clock batch timeout could kill a correctly suspended worker after several
+pairs. This change fixes that failure mechanism; it does not establish the SLO.
+
+The benchmark retries 429/503 with bounded exponential backoff and Retry-After,
+and always reports completed sample counts, admission attempts/retries/exhaustion
+and p95 including backoff. Exhausted interactive or background admission fails
+acceptance. To benchmark the running service without extra model copies, add:
+
+```sh
+--url https://retrieval:8443 --token-file /run/secrets/retrieval-token.key --ca-file /run/secrets/internal-ca.crt --retrieval-manifest /run/config/retrieval.json
+```
+
+Temporary gateway bring-up uses `GATEWAY_GENERATION_MODE=disabled`; default
+`strict` continues to require Modal approvals and token. Disabled mode serves
+local retrieval, reports `generation=disabled` at `/health/ready` (`/readyz`
+alias), and excludes Modal from readiness probes and egress. Authenticated,
+structurally valid generation envelopes receive HTTP 503 typed assistant-v2
+`code=unavailable`, `retryable=false`, `X-RAG-Refusal-Reason=generation_disabled`
+and `X-RAG-Dispatch-State=not-dispatched`. The frozen contract has no separate
+generation-disabled enum; the stable reason header supplies that distinction.
+The permit remains unconsumed, refusal metrics/stage evidence are recorded,
+and the runner persists a failed job. No upstream or fallback runs. Withdraw
+this temporary mode only after approved Modal configuration is installed.
+Gateway local relays use the retrieval token/pins mounts and priority contract;
+Modal proxy credentials never authenticate retrieval.

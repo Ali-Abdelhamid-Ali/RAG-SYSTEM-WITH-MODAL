@@ -25,6 +25,7 @@ import uuid
 import warnings
 from contextlib import asynccontextmanager
 from io import BytesIO
+from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
@@ -1115,13 +1116,14 @@ class _UpstreamReadiness:
 
 
 def _service_map(settings: GatewaySettings) -> dict[str, str]:
-    services = {MEDMO_MODEL: "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}
+    services = {MEDMO_MODEL: "disabled" if settings.generation_mode == "disabled" else "configured", EMBEDDING_MODEL: "configured", RERANKER_MODEL: "configured"}
     services[HYBRID_EMBEDDING_MODEL] = "configured" if settings.hybrid_embedding_url else "disabled"
     return services
 
 
 def create_app(settings: GatewaySettings | None = None, *, transport: httpx.AsyncBaseTransport | None = None, permit_consumer=None, result_sealer=None) -> FastAPI:
     configured = settings
+    retrieval_token = ''
 
     async def _check_egress(outbound: httpx.Request) -> None:
         active = configured or GatewaySettings.from_env()
@@ -1129,24 +1131,33 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             active.validate_egress()
         except ValueError:
             raise httpx.RequestError('egress policy unavailable') from None
+        generation_destinations = ({active.medmo_url + '/v1/chat/completions',
+                                    active.medmo_url + active.medmo_readiness_path}
+                                   if active.generation_mode == 'strict' else set())
         allowed = {base + suffix for base, suffix in (
-            (active.medmo_url, '/v1/chat/completions'), (active.medmo_url, active.medmo_readiness_path),
             (active.embedding_url, '/v1/embeddings'), (active.reranker_url, '/v1/rerank'),
             (active.hybrid_embedding_url, '/v1/hybrid/embeddings'),
             (active.embedding_url, active.retrieval_readiness_path),
             (active.reranker_url, active.retrieval_readiness_path),
-            (active.hybrid_embedding_url, active.retrieval_readiness_path)) if base}
+            (active.hybrid_embedding_url, active.retrieval_readiness_path)) if base} | generation_destinations
         if str(outbound.url) not in allowed:
             raise httpx.RequestError('egress destination refused')
-        # Proxy credentials and correlation never leave toward local retrieval.
-        if not str(outbound.url).startswith(active.medmo_url + '/'):
+        # Proxy credentials never leave toward local retrieval, even if a
+        # disabled deployment's placeholder MEDMO_SERVER_URL is a local URL.
+        if str(outbound.url) not in generation_destinations:
             outbound.headers.pop('authorization', None)
+            if retrieval_token:
+                outbound.headers['authorization'] = 'Bearer ' + retrieval_token
+            if outbound.method == 'POST':
+                priority = json.loads(outbound.content).get('priority', 'interactive')
+                outbound.headers['x-retrieval-priority'] = priority
         if str(outbound.url).endswith('/v1/chat/completions'):
             outbound.headers.pop('traceparent', None)
             outbound.headers.pop('tracestate', None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal retrieval_token
         for flag in ('RAG_TRACE_EXPORT_ENABLED', 'LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGCHAIN_TRACING'):
             if os.getenv(flag, '').strip().lower() in {'true', '1', 'yes', 'on'}:
                 raise RuntimeError('profile_disabled')
@@ -1158,6 +1169,23 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             environment=active_settings.environment,
         )
         active_settings.validate_egress()
+        app.state.retrieval_configuration = None
+        if os.getenv('RETRIEVAL_TOKEN_FILE') or os.getenv('ASSISTANT_RETRIEVAL_MANIFEST_FILE'):
+            try:
+                token_path = Path(os.environ['RETRIEVAL_TOKEN_FILE'])
+                pins_path = Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE'])
+                if token_path.stat().st_size > 4096 or pins_path.stat().st_size > 65536:
+                    raise ValueError
+                retrieval_token = token_path.read_text().strip()
+                if len(retrieval_token) < 32 or not retrieval_token.isascii() or any(c.isspace() for c in retrieval_token):
+                    raise ValueError
+                configuration = json.loads(pins_path.read_bytes())
+                for role in ('embedding', 'reranker'):
+                    if not isinstance(configuration[role], dict):
+                        raise ValueError
+                app.state.retrieval_configuration = configuration
+            except (KeyError, OSError, ValueError, TypeError):
+                raise RuntimeError('local retrieval configuration unavailable') from None
         app.state.settings = active_settings
         app.state.permit_consumer = permit_consumer
         app.state.result_sealer = result_sealer
@@ -1306,6 +1334,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     async def liveness() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/health/ready", include_in_schema=False)
     @app.get("/readyz", include_in_schema=False)
     async def readiness(request: Request) -> JSONResponse:
         """Ready only when every pool's upstream model is verified (or unverifiable) and its circuit is not open.
@@ -1327,12 +1356,13 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             {
                 "status": "ready" if ready else "not_ready",
                 "verified": probe,
+                "generation": app.state.settings.generation_mode,
                 "pools": {
                     label: {"upstream": state, "circuit": app.state.breakers[label].state}
                     for label, state in states.items()
                 },
                 "services": _service_map(app.state.settings),
-                **_deployment_evidence(),
+                **(_deployment_evidence() if app.state.settings.generation_mode == 'strict' else {'deployment': None}),
             },
             status_code=200 if ready else 503,
         )
@@ -1372,6 +1402,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         retry_upstream_503: bool = True,
         require_medmo_readiness: bool = False,
     ) -> Response:
+        configuration = request.app.state.retrieval_configuration
+        if service != MEDMO_MODEL and configuration is not None:
+            pin = configuration['reranker' if service == RERANKER_MODEL else 'embedding']
+            body = {**body, **pin, 'model': body['model'], 'priority': _priority(request)}
         pool_label = _pool_for(request, service).label
         permit = _breaker_admit(request, service)
         global_wait_started = time.perf_counter()
@@ -1454,6 +1488,20 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
     async def chat_completions(request: Request, _: None = Depends(throttle)) -> Response:
         body = await _json_body(request)
         body = validate_envelope(request, body)
+        if request.app.state.settings.generation_mode == 'disabled':
+            # Keep the permit unconsumed: no generation has started. The
+            # authenticated refusal traverses the usual response and
+            # evidence middleware, and the runner persists its failure state.
+            telemetry.ADMISSION_REFUSALS.labels(telemetry.NO_POOL, request.state.priority, 'generation_disabled').inc()
+            _gateway_stage('stage_failure', stage='admission', request_id=request.state.request_id,
+                           outcome='failure', error_class='GenerationDisabled')
+            LOGGER.info('gateway_generation_refused request_id=%s reason=generation_disabled permit=not_consumed',
+                        request.state.request_id)
+            refusal = Refusal(contract='assistant-v2', code=ErrorCode.UNAVAILABLE,
+                              request_id=request.state.generation_envelope.request_id, retryable=False)
+            return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
+                                headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
+                                         'X-RAG-Refusal-Reason': 'generation_disabled'})
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)
         url = request.app.state.settings.medmo_url + "/v1/chat/completions"

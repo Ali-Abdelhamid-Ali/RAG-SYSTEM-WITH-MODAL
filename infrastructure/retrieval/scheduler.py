@@ -58,24 +58,40 @@ class ProcessLane:
         self.paused = False
 
     async def receive(self, timeout=60):
-        deadline = time.monotonic() + timeout
-        while not self.pipe.poll():
-            if not self.process.is_alive() or time.monotonic() >= deadline:
-                self.close()
-                raise RuntimeError('inference worker unavailable')
-            await asyncio.sleep(.005)
-        # poll() can report a partial large frame; recv must never block
-        # the event loop while a batch sender is SIGSTOPped.
-        status, result = await asyncio.to_thread(self.pipe.recv)
-        if status == 'error':
-            raise RuntimeError('inference failed')
-        return result
+        # The watchdog measures runnable time, not time deliberately suspended
+        # for interactive priority. A 45s rerank must not consume batch's budget.
+        deadline = self.runnable_time() + timeout
+        receiving = None
+        try:
+            while True:
+                if receiving is None and self.pipe.poll():
+                    # poll may expose only part of a large frame. recv must
+                    # stay off the event loop even if its sender is SIGSTOPped.
+                    receiving = asyncio.create_task(asyncio.to_thread(self.pipe.recv))
+                if receiving is not None and receiving.done():
+                    status, result = receiving.result()
+                    if status == 'error':
+                        raise RuntimeError('inference failed')
+                    return result
+                if self.runnable_time() >= deadline or (receiving is None and not self.process.is_alive()):
+                    self.close()
+                    raise RuntimeError('inference worker unavailable')
+                await asyncio.sleep(.005)
+        finally:
+            if receiving is not None and not receiving.done():
+                receiving.cancel()
+
+    def runnable_time(self):
+        now = time.monotonic()
+        paused = now - getattr(self, '_paused_at', now) if self.paused else 0
+        return now - getattr(self, '_paused_seconds', 0) - paused
 
     def pause(self):
         if not self.process.is_alive():
             return
         if not self.paused:
             os.kill(self.process.pid, signal.SIGSTOP)
+            self._paused_at = time.monotonic()
             self.paused = True
 
     def resume(self):
@@ -83,11 +99,12 @@ class ProcessLane:
             return
         if self.paused:
             os.kill(self.process.pid, signal.SIGCONT)
+            self._paused_seconds = getattr(self, '_paused_seconds', 0) + time.monotonic() - self._paused_at
             self.paused = False
 
     async def infer(self, operation, inputs, query):
-        self.pipe.send((operation, inputs, query))
-        return await self.receive(timeout=120)
+        await asyncio.to_thread(self.pipe.send, (operation, inputs, query))
+        return await self.receive(timeout=float(os.environ.get('RETRIEVAL_INFERENCE_TIMEOUT_SECONDS', '120')))
 
     def close(self):
         if self.process.is_alive():
@@ -97,39 +114,74 @@ class ProcessLane:
 
 
 class Scheduler:
-    def __init__(self, interactive, batch, *, limit=32, quantum=.05):
+    def __init__(self, interactive, batch, *, limit=32, quantum=.05, queue_timeout=30):
         if not 0 < quantum <= .1:
             raise ValueError('batch quantum must be <=100ms')
-        self.interactive = interactive
+        if not 1 <= limit <= 1024 or not 0 < queue_timeout <= 300:
+            raise ValueError('invalid bounded queue configuration')
+        self.interactive = list(interactive) if isinstance(interactive, (list, tuple)) else [interactive]
+        if not self.interactive:
+            raise ValueError('interactive lane required')
         self.batch = batch
-        self.limit = limit
-        self.quantum = quantum
+        self.limit, self.quantum, self.queue_timeout = limit, quantum, queue_timeout
         self.queues = (deque(), deque())
         self.wake = asyncio.Event()
         self.task = None
         self.closed = False
+        self.stats = {'accepted': 0, 'queue_full': 0, 'queue_timeout': 0, 'unavailable': 0}
 
     @property
     def healthy(self):
-        return all(getattr(lane, 'process', None) is None or lane.process.is_alive() for lane in (self.interactive, self.batch))
+        return (not self.closed and (self.task is None or not self.task.done())
+                and all(getattr(lane, 'process', None) is None or lane.process.is_alive()
+                        for lane in (*self.interactive, self.batch)))
 
     async def start(self):
         self.task = asyncio.create_task(self._run())
 
     async def submit(self, priority, operation, inputs, query=''):
-        if self.closed or sum(map(len, self.queues)) >= self.limit:
+        if priority not in {'interactive', 'batch'}:
+            raise ValueError('invalid priority')
+        if self.closed:
             raise Busy()
-        future = asyncio.get_running_loop().create_future()
-        self.queues[priority == 'batch'].append((future, operation, inputs, query))
+        if not self.healthy:
+            self.stats['unavailable'] += 1
+            raise RuntimeError('inference unavailable')
+        # Cancelled callers relinquish pending admission immediately.
+        for queue in self.queues:
+            live = [job for job in queue if not job[0].cancelled()]
+            queue.clear()
+            queue.extend(live)
+        if sum(map(len, self.queues)) >= self.limit:
+            self.stats['queue_full'] += 1
+            raise Busy()
+        loop = asyncio.get_running_loop()
+        future = loop.create_future()
+        started = asyncio.Event()
+        job = (future, operation, inputs, query, started)
+        self.queues[priority == 'batch'].append(job)
+        self.stats['accepted'] += 1
         self.wake.set()
-        # Interactive arrivals suspend batch immediately, in addition to the
-        # 50ms timer. SIGSTOP stops native BLAS threads too, unlike Future.cancel.
         if priority == 'interactive':
             self.batch.pause()
-        return await future
+        try:
+            # Bound waiting for a slot separately from active inference. Once
+            # started, ProcessLane owns its runnable-time watchdog.
+            try:
+                await asyncio.wait_for(started.wait(), timeout=self.queue_timeout)
+            except TimeoutError:
+                if not started.is_set():
+                    self.stats['queue_timeout'] += 1
+                    raise Busy() from None
+            return await future
+        finally:
+            if not future.done():
+                future.cancel()
+            self.wake.set()
 
     async def _serve(self, lane, job):
-        future, operation, inputs, query = job
+        future, operation, inputs, query, started = job
+        started.set()
         if future.cancelled():
             return
         try:
@@ -137,34 +189,55 @@ class Scheduler:
             if not future.done():
                 future.set_result(value)
         except Exception:  # noqa: BLE001 - only stable failures leave the scheduler
+            self.stats['unavailable'] += 1
+            if not future.done():
+                future.set_exception(RuntimeError('inference unavailable'))
+        finally:
             if not future.done():
                 future.set_exception(RuntimeError('inference unavailable'))
 
     async def _run(self):
-        active = None
+        active = {}
+        batch_task = None
+        waking = None
         try:
             while True:
-                if self.queues[0]:
+                self.wake.clear()
+                for lane, task in list(active.items()):
+                    if task.done():
+                        await task
+                        del active[lane]
+                if batch_task is not None and batch_task.done():
+                    await batch_task
+                    batch_task = None
+                for lane in self.interactive:
+                    if lane not in active and self.queues[0]:
+                        active[lane] = asyncio.create_task(self._serve(lane, self.queues[0].popleft()))
+                if active or self.queues[0]:
                     self.batch.pause()
-                    await self._serve(self.interactive, self.queues[0].popleft())
-                elif active is not None and active.done():
-                    await active
-                    active = None
-                elif self.queues[1] or active is not None:
+                elif batch_task is not None or self.queues[1]:
                     self.batch.resume()
-                    if active is None:
-                        active = asyncio.create_task(self._serve(self.batch, self.queues[1].popleft()))
-                    # Each CPU residency interval is <=50ms before a priority check.
-                    await asyncio.wait({active}, timeout=self.quantum)
-                    self.batch.pause()
+                    if batch_task is None:
+                        batch_task = asyncio.create_task(self._serve(self.batch, self.queues[1].popleft()))
                 else:
                     self.batch.pause()
-                    self.wake.clear()
-                    await self.wake.wait()
+                waking = asyncio.create_task(self.wake.wait())
+                pending = {*active.values(), waking}
+                if batch_task is not None:
+                    pending.add(batch_task)
+                # Interactive arrivals wake this wait immediately. Background
+                # residency is additionally sliced at <=100ms for reevaluation.
+                await asyncio.wait(pending, timeout=self.quantum if batch_task and not active else None,
+                                   return_when=asyncio.FIRST_COMPLETED)
+                waking.cancel()
+                await asyncio.gather(waking, return_exceptions=True)
+                if batch_task is not None:
+                    self.batch.pause()
         finally:
-            if active:
-                active.cancel()
-                await asyncio.gather(active, return_exceptions=True)
+            tasks = [*active.values(), *([batch_task] if batch_task else []), *([waking] if waking else [])]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def close(self):
         self.closed = True
@@ -172,8 +245,34 @@ class Scheduler:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
         for queue in self.queues:
-            for future, *_ in queue:
+            for future, *_, started in queue:
+                started.set()
                 if not future.done():
                     future.set_exception(RuntimeError('inference unavailable'))
-        self.interactive.close()
-        self.batch.close()
+        for lane in (*self.interactive, self.batch):
+            lane.close()
+
+
+def cpu_cores():
+    """Respect affinity and Linux cgroup CPU quota, rather than host os.cpu_count."""
+    cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
+    try:
+        quota, period = Path('/sys/fs/cgroup/cpu.max').read_text().split()
+        if quota != 'max':
+            cores = min(cores, max(1, int(quota) // int(period)))
+    except (OSError, ValueError):
+        try:
+            quota = int(Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us').read_text())
+            period = int(Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us').read_text())
+            if quota > 0:
+                cores = min(cores, max(1, quota // period))
+        except (OSError, ValueError):
+            pass
+    return cores
+
+
+def interactive_concurrency():
+    value = int(os.environ.get('RETRIEVAL_INTERACTIVE_CONCURRENCY') or max(1, cpu_cores() // 2))
+    if not 1 <= value <= 32:
+        raise ValueError('interactive concurrency must be 1..32')
+    return value

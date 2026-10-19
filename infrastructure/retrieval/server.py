@@ -13,7 +13,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from infrastructure.retrieval.models import PINS, verify_models
-from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler
+from infrastructure.retrieval.scheduler import Busy, ProcessLane, Scheduler, cpu_cores, interactive_concurrency
 
 MODELS = {'embeddings': 'bge-m3', 'hybrid/embeddings': 'bge-m3-hybrid-v1', 'rerank': 'bge-reranker-v2-m3'}
 MAX_BYTES = 256 * 1024
@@ -39,15 +39,21 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
                     pin = configuration[role]
                     if pin['model'] != model or pin['model_digest'] != model_digest or pin['tokenizer_digest'] != files.get('tokenizer.json'):
                         raise ValueError('retrieval artifact pins mismatch')
-                for index in range(2):
-                    device = os.environ.get('RETRIEVAL_DEVICE', 'cpu') if index == 0 else 'cpu'
-                    dtype = os.environ.get('RETRIEVAL_DTYPE', 'fp32')
-                    if index == 1 and os.environ.get('RETRIEVAL_DEVICE') == 'cuda:0':
+                # The CPU pool can run several independent jobs. Preserve one
+                # GPU model copy when the optional CUDA profile is selected.
+                concurrency = interactive_concurrency() if os.getenv('RETRIEVAL_DEVICE', 'cpu') == 'cpu' else 1
+                os.environ.setdefault('OMP_NUM_THREADS', str(max(1, cpu_cores() // concurrency)))
+                for index in range(concurrency + 1):
+                    device = os.environ.get('RETRIEVAL_DEVICE', 'cpu') if index < concurrency else 'cpu'
+                    dtype = os.environ.get('RAG_RETRIEVAL_DTYPE') or os.environ.get('RETRIEVAL_DTYPE', 'int8')
+                    if index == concurrency and os.environ.get('RETRIEVAL_DEVICE') == 'cuda:0':
                         dtype = 'int8'
                     lane = ProcessLane(os.environ['RETRIEVAL_MODELS_ROOT'], os.environ['RETRIEVAL_MANIFEST_SHA256'], dtype, device)
                     lanes.append(lane)
                     await lane.receive(timeout=900)
-                scheduler = Scheduler(*lanes)
+                scheduler = Scheduler(lanes[:-1], lanes[-1],
+                    limit=int(os.getenv('RETRIEVAL_QUEUE_LIMIT', '32')),
+                    queue_timeout=float(os.getenv('RETRIEVAL_QUEUE_TIMEOUT_SECONDS', '30')))
             await scheduler.start()
             app.state.ready = True
             yield
@@ -82,7 +88,7 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
 
     async def handle(route, request):
         if not app.state.ready or not getattr(scheduler, 'healthy', True):
-            raise HTTPException(503, 'retrieval unavailable')
+            raise HTTPException(503, 'retrieval unavailable', headers={'Retry-After': '1'})
         if credential is not None:
             authorization = request.headers.getlist('authorization')
             if len(authorization) != 1 or not secrets.compare_digest(authorization[0], 'Bearer ' + credential):
@@ -139,9 +145,9 @@ def create_app(scheduler=None, *, credential=None, configuration=None):
             else:
                 rows = await scheduler.submit(priority, 'rerank' if route == 'rerank' else 'embedding', values, query)
         except Busy:
-            raise HTTPException(429, 'retrieval queue full') from None
+            raise HTTPException(429, 'retrieval admission refused', headers={'Retry-After': '1'}) from None
         except Exception:  # noqa: BLE001 - student content must not enter logs/errors
-            raise HTTPException(503, 'retrieval unavailable') from None
+            raise HTTPException(503, 'retrieval unavailable', headers={'Retry-After': '1'}) from None
         if route == 'embeddings':
             rows = [{k: v for k, v in row.items() if k != 'sparse_embedding'} for row in rows]
         response = {'object': 'list', 'model': model, 'data': rows}

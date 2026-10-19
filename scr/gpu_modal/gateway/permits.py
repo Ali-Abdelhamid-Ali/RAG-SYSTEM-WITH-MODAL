@@ -34,23 +34,27 @@ def validate_envelope(request: Request, body: dict) -> dict:
         if digest != envelope.dependency_hash or hashlib.sha256(envelope.prompt.encode()).hexdigest() != envelope.prompt_digest or envelope.prompt_digest != envelope.manifest.assembled_prompt_digest:
             raise ValueError
         policy = load_manifest()
-        policy.require_ready()
-        deployment = envelope.manifest.deployment
-        pins = envelope.manifest.pins
-        if (deployment.workspace_id, deployment.app_id, deployment.deployment_id,
-                deployment.compute_region, deployment.routing_region, deployment.approval_version) != (
-                policy.workspace, policy.app_name, policy.deployment_id, policy.compute_region, policy.routing_region, policy.approval_version):
-            raise ValueError
-        if (deployment.min_containers, deployment.max_containers, deployment.buffer_containers,
-                deployment.target_concurrency, deployment.max_concurrency) != (policy.min_containers,
-                policy.max_containers, policy.buffer_containers, policy.target_concurrency, policy.max_concurrency):
-            raise ValueError
-        if deployment.data_class not in policy.approved_data_classes:
-            raise ValueError
-        if (pins.model_id, pins.model_digest, pins.tokenizer_digest, pins.policy_version, pins.policy_digest,
-                pins.image_digest, pins.template_digest) != (policy.model_id, policy.content_manifest_sha256,
-                policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.image_digest, policy.template_digest):
-            raise ValueError
+        # Disabled mode still checks the typed permit, complete dependency
+        # digest, prompt digest and tenant binding. It grants no dispatch and
+        # cannot require approvals that the operator has explicitly withheld.
+        if request.app.state.settings.generation_mode == 'strict':
+            policy.require_ready()
+            deployment = envelope.manifest.deployment
+            pins = envelope.manifest.pins
+            if (deployment.workspace_id, deployment.app_id, deployment.deployment_id,
+                    deployment.compute_region, deployment.routing_region, deployment.approval_version) != (
+                    policy.workspace, policy.app_name, policy.deployment_id, policy.compute_region, policy.routing_region, policy.approval_version):
+                raise ValueError
+            if (deployment.min_containers, deployment.max_containers, deployment.buffer_containers,
+                    deployment.target_concurrency, deployment.max_concurrency) != (policy.min_containers,
+                    policy.max_containers, policy.buffer_containers, policy.target_concurrency, policy.max_concurrency):
+                raise ValueError
+            if deployment.data_class not in policy.approved_data_classes:
+                raise ValueError
+            if (pins.model_id, pins.model_digest, pins.tokenizer_digest, pins.policy_version, pins.policy_digest,
+                    pins.image_digest, pins.template_digest) != (policy.model_id, policy.content_manifest_sha256,
+                    policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.image_digest, policy.template_digest):
+                raise ValueError
         site = request.app.state.settings.service_auth_site
         if site and envelope.manifest.binding.site != site:
             raise ValueError
