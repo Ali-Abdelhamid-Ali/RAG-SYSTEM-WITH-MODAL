@@ -70,7 +70,14 @@ def backend_url():
 
 
 def dispatch_enabled():
-    return profile() and enabled('raven_chat_bridge_enabled') and enabled('assistant_generation_enabled')
+    return profile() and enabled('raven_chat_bridge_enabled')
+
+
+def authorization_mode():
+    mode = frappe.conf.get('assistant_authorization_mode', 'fresh_reads')
+    if mode not in ('fresh_reads', 'policy_locks'):
+        raise frappe.ValidationError('Assistant authorization mode is invalid')
+    return mode
 
 
 def files_enabled():

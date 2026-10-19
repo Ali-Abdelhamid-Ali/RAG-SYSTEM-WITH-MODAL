@@ -42,9 +42,25 @@ def exchange(*, purpose, events, owner=None, channel=None, cursor=None):
         raise ValueError('size_limit')
     raw, _ = _request('POST', config.backend_url() + '/v2/bridge/control', body, purpose, owner, channel,
                       content_type='application/json')
-    response = validate_response_bytes(raw)
+    response = _control_response(raw)
     validate_response_binding(response, request=request, request_body=body, owner=owner, channel=channel)
     return response
+
+
+def _control_response(raw):
+    # The frozen v2 ErrorCode currently spells gateway-disabled as unavailable.
+    # Accept only this known terminal-status extension from a verified peer;
+    # preserve all structural/binding validation and refuse every unknown code.
+    # No error/body string is ever rendered in a Raven card.
+    if len(raw) > 1_048_576:
+        raise ValueError('size_limit')
+    payload = parse_json(raw)
+    if isinstance(payload, dict) and isinstance(payload.get('events'), list):
+        for event in payload['events']:
+            if (isinstance(event, dict) and event.get('type') == 'status'
+                    and event.get('status') == 'failed' and event.get('code') == 'generation_disabled'):
+                event['code'] = 'unavailable'
+    return validate_response_bytes(service_auth.json_bytes(payload))
 
 
 def put_part(part, content):

@@ -181,6 +181,14 @@ def verify_config(state: State, bot_name: str, status: dict) -> list[str]:
     for key, value in expected.items():
         if type(status.get(key)) is not type(value) or status[key] != value:
             failures.append("runtime_" + key)
+    signer = status.get('signer_selfcheck')
+    if not isinstance(signer, dict) or signer.get('ok') is not True or signer.get('canonical_vector') is not True:
+        failures.append('runtime_signer_selfcheck')
+    mode = status.get('authorization_mode')
+    if mode not in ('fresh_reads', 'policy_locks'):
+        failures.append('runtime_authorization_mode')
+    if mode == 'policy_locks' and status.get('flags', {}).get('assistant_policy_lock_coverage') is not True:
+        failures.append('runtime_policy_lock_coverage')
     if len(bots) != 1 or status.get("service_bot_names") != [bots[0]["name"]]:
         failures.append("runtime_service_bot_inventory")
     hooks = status.get("effective_hooks")
@@ -217,7 +225,7 @@ def is_reference_card(message: dict) -> bool:
         return False
 
 
-def verify_students(admin, students: list, samples: list[dict], bot: dict, allowed_roles: list[str]) -> list[str]:
+def verify_students(admin, students: list, samples: list[dict], bot: dict, allowed_roles: list[str], *, generation_enabled=True) -> list[str]:
     if len(students) != 2 or len(samples) != 2 or not allowed_roles or len({s.get("user") for s in samples}) != 2 or len({s.get("channel") for s in samples}) != 2:
         raise LinkageError("two_distinct_student_samples_required")
     failures = []
@@ -268,16 +276,20 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
             except RestError as error:
                 if error.status != 403:
                     raise
-        latest = admin.list("Raven Message", filters={"channel_id": sample["channel"], "is_bot_message": 1, "bot": bot["raven_user"]}, order_by="creation desc, name desc", limit=1)
+        # System Manager is the configuration operator, not a DM participant.
+        # Raven correctly denies their generic message reads. Read each control
+        # through its authenticated owner; never elevate the operator's DM ACL.
+        latest = api.list("Raven Message", filters={"channel_id": sample["channel"], "is_bot_message": 1, "bot": bot["raven_user"]}, order_by="creation desc, name desc", limit=1)
         if not latest:
             failures.append(label + "_bot_message_missing")
         else:
-            message = admin.get("Raven Message", latest[0]["name"])
+            message = api.get("Raven Message", latest[0]["name"])
+            unavailable = (generation_enabled is False and message.get('text') == 'المساعد غير متاح حاليًا'
+                and not any(message.get(key) for key in ('file', 'content', 'image', 'link_preview')))
             if (message.get("bot") != bot["raven_user"] or message.get("is_bot_message") != 1
-                    or message.get("channel_id") != sample["channel"] or not is_reference_card(message)):
+                    or message.get("channel_id") != sample["channel"] or not (is_reference_card(message) or unavailable)):
                 failures.append(label + "_plaintext_or_invalid_reference_card")
-        # A nonexistent negative control does not demonstrate isolation.
-        evidence = admin.get("Raven Message", sample["message"])
-        if evidence.get("channel_id") != sample["channel"]:
+        # The positive owner read above proves this negative control exists.
+        if own_message.get("name") != sample["message"]:
             failures.append(label + "_message_sample_binding")
     return sorted(set(failures))

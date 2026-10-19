@@ -132,6 +132,9 @@ def reconcile():
         if time.monotonic() >= deadline or created >= 2:
             complete = False
             break
+        # release_connection() closed the prior session. Reconnected Frappe
+        # sessions otherwise revert to MariaDB's default snapshot isolation.
+        storage.begin_fresh()
         # Any tombstoned resource stays closed until a separately versioned
         # replacement ID/catalog is commissioned. No late writer revival.
         if frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': resource.resource_id}):
@@ -162,6 +165,7 @@ def reconcile():
         catalog = CatalogVersion(catalog_id=identity, catalog_version=resource.resource_version, resource=resource,
             source_digest=digest, byte_length=meta['size'], page_count=pages, upload_id=identity,
             part_count=(meta['size'] + 1_048_575) // 1_048_576, generation=resource.resource_version)
+        storage.begin_fresh()
         with policy.gate():
             if not any(item[0] == resource and item[1] == file_name
                        for course in courses for item in policy.resources(None, course)):
@@ -227,7 +231,9 @@ def pump():
     try:
         notices = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'library-notice', 'state': 'pending'},
                                 fields=['name'], limit_page_length=100)
-        if reconcile():
+        reconciled = reconcile()
+        storage.begin_fresh()
+        if reconciled:
             for notice in notices:
                 storage.update(storage.OUTBOX, notice['name'], {'state': 'complete'})
         # Lease is 35s; files invocation ends before it even with one HTTP wait.

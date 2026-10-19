@@ -1,9 +1,4 @@
-"""Primary native current reads, stable policy locks and exact tuple gates.
-
-A site lock serializes all supported native mutations. Narrower rows retain the
-contract ordering for future partitioning. Coverage stays OFF until native raw
-SQL mutation paths have been audited by commissioning; an epoch is not a grant.
-"""
+"""Fresh primary native reads; optional attested policy locks; exact tuple gates."""
 import base64
 import hashlib
 import hmac
@@ -53,7 +48,7 @@ def mutation(doc, method=None):  # noqa: ARG001 - native hook signature
     # Installed rows survive kill switches. Missing rows cannot grant later.
     row = storage.row(storage.POLICY, policy_name(), lock=True)
     if not row:
-        if config.enabled('assistant_generation_enabled') or config.enabled('assistant_view_enabled'):
+        if config.authorization_mode() == 'policy_locks' and (config.dispatch_enabled() or config.enabled('assistant_view_enabled')):
             deny()
         return
     storage.update(storage.POLICY, row['name'], {'mutation_revision': row['mutation_revision'] + 1,
@@ -72,7 +67,16 @@ def mutation(doc, method=None):  # noqa: ARG001 - native hook signature
 
 @contextmanager
 def gate():
-    if not config.profile() or not config.enabled('assistant_policy_lock_coverage'):
+    if not config.profile():
+        deny()
+    if config.authorization_mode() == 'fresh_reads':
+        # Native RPC/pump/transport boundaries establish READ COMMITTED. Never
+        # rollback here: the caller also owns atomic inbox/outbox/Vault writes.
+        # Locking reads below bypass snapshots; no allow decision is cached.
+        current = storage.row(storage.POLICY, policy_name())
+        yield str(current['policy_version']) if current else '1'
+        return
+    if not config.enabled('assistant_policy_lock_coverage'):
         deny()
     rows = frappe.db.sql('SELECT * FROM `tabAssistant Policy Lock` WHERE name=%s LOCK IN SHARE MODE', (policy_name(),), as_dict=True)
     if len(rows) != 1:
@@ -90,13 +94,34 @@ def source(binding, native_owner):
     return row, events.text(row)
 
 
+def _metadata(doctype, *, filters, fields, limit):
+    if config.authorization_mode() == 'fresh_reads':
+        # Database.get_values supports FOR UPDATE; DatabaseQuery/get_all does
+        # not on the deployed Frappe version. Never silently drop the lock.
+        return frappe.db.get_values(doctype, filters, fields, as_dict=True, limit=limit,
+                                    for_update=True, cache=False)
+    return frappe.get_all(doctype, filters=filters, fields=fields, limit_page_length=limit)
+
+
 def resources(owner, native_course):
     """Bounded metadata only; no body/chunk read, private uploads or Cartesian list."""
     config.allowed_course(native_course)
+    fresh = config.authorization_mode() == 'fresh_reads'
     course_policy = storage.row(storage.POLICY, course_policy_name(native_course))
-    if not course_policy:
+    if not course_policy and not fresh:
         deny()
-    publication_revision = course_policy['mutation_revision']
+    publication_revision = course_policy['mutation_revision'] if course_policy else 1
+    # Publication and enrollment are native current reads, even if no raw-write
+    # policy-lock coverage can be attested. Keep locks until the local operation
+    # commits; never hold them over HTTP or inference.
+    if fresh:
+        if not storage.row('LMS Course', native_course, lock=True):
+            if owner is None:
+                return []  # A positively deleted course withdraws its catalog.
+            deny()
+        if owner is not None and not frappe.db.get_value('LMS Enrollment', {'course': native_course, 'member': owner},
+                                                       'name', for_update=True, cache=False):
+            deny()
     if owner is not None:
         config.allowed_principal(owner)
     else:
@@ -110,7 +135,7 @@ def resources(owner, native_course):
     semester = semesters.get(native_course) if isinstance(semesters, dict) else None
     if not isinstance(semester, str) or not semester:
         deny()
-    lessons = frappe.get_all('Course Lesson', filters={'course': native_course}, fields=['name'], limit_page_length=101)
+    lessons = _metadata('Course Lesson', filters={'course': native_course}, fields=['name'], limit=101)
     if not lessons or len(lessons) > 100:
         if owner is None and not lessons:
             return []
@@ -125,14 +150,14 @@ def resources(owner, native_course):
         allowed = names
     result = []
     for lesson in allowed:
-        refs = frappe.get_all('Lesson Reference', filters={'lesson': lesson, 'parenttype': 'Course Chapter'}, fields=['name', 'parent', 'idx'], limit_page_length=3)
+        refs = _metadata('Lesson Reference', filters={'lesson': lesson, 'parenttype': 'Course Chapter'}, fields=['name', 'parent', 'idx'], limit=3)
         if len(refs) != 1:
             continue
-        chapters = frappe.get_all('Chapter Reference', filters={'chapter': refs[0]['parent'], 'parent': native_course, 'parenttype': 'LMS Course'}, fields=['name', 'idx'], limit_page_length=3)
+        chapters = _metadata('Chapter Reference', filters={'chapter': refs[0]['parent'], 'parent': native_course, 'parenttype': 'LMS Course'}, fields=['name', 'idx'], limit=3)
         if len(chapters) != 1:
             continue
-        files = frappe.get_all('File', filters={'attached_to_doctype': 'Course Lesson', 'attached_to_name': lesson},
-                               fields=['name', 'modified', 'file_url', 'file_name', 'attached_to_field'], limit_page_length=101)
+        files = _metadata('File', filters={'attached_to_doctype': 'Course Lesson', 'attached_to_name': lesson},
+                          fields=['name', 'modified', 'file_url', 'file_name', 'attached_to_field'], limit=101)
         if len(files) > 100:
             deny()
         for file in files:

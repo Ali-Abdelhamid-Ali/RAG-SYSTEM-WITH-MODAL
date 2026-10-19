@@ -33,12 +33,16 @@ def matches(row, filters):
 @pytest.fixture
 def site(monkeypatch, tmp_path):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    # Exercise the SDK actually shipped to Press, without installing into the
+    # shared venv (which can contain an older standalone distribution).
+    wheel = next((Path(__file__).resolve().parents[1] / 'vendor').glob('raven_service_auth-0.2.1-*.whl'))
+    monkeypatch.syspath_prepend(str(wheel))
     for name in tuple(sys.modules):
-        if name == 'raven_chat_bridge' or name.startswith('raven_chat_bridge.'):
+        if name in ('raven_chat_bridge', 'raven_service_auth') or name.startswith(('raven_chat_bridge.', 'raven_service_auth.')):
             monkeypatch.delitem(sys.modules, name)
     f = types.ModuleType('frappe')
     f.conf = {'raven_chat_bridge_enabled': True, 'raven_service_auth_mode': 'signed', 'raven_service_auth_environment': 'production', 'assistant_profile': 'a0', 'assistant_generation_enabled': True, 'assistant_view_enabled': True,
-        'assistant_library_push_enabled': False, 'assistant_policy_lock_coverage': True, 'assistant_service_bot': 'university-bot',
+        'assistant_library_push_enabled': False, 'assistant_policy_lock_coverage': True, 'assistant_authorization_mode': 'policy_locks', 'assistant_service_bot': 'university-bot',
         'assistant_pilot_principals': [A, B], 'assistant_pilot_courses': ['C'], 'assistant_course_semesters': {'C': 'semester-1'},
         'raven_chat_bridge_student_roles': ['LMS Student'], 'raven_chat_bridge_require_student_record': False,
         'raven_service_auth_api_authority': 'rag.invalid', 'raven_chat_service_url': 'https://rag.invalid',
@@ -67,6 +71,7 @@ def site(monkeypatch, tmp_path):
     class DB:
         durable = {}
         def get_value(self, doctype, filters, fields='name', as_dict=False, **kw):
+            trace.append(('get_value', doctype, filters, kw))
             candidates = self.get_all(doctype, filters=filters if isinstance(filters, dict) else {'name': filters})
             if not candidates:
                 return None
@@ -76,6 +81,10 @@ def site(monkeypatch, tmp_path):
             return {k: row.get(k) for k in fields} if as_dict else tuple(row.get(k) for k in fields)
         def exists(self, doctype, filters):
             return self.get_value(doctype, filters, 'name')
+        def get_values(self, doctype, filters, fieldname, *, as_dict, limit, for_update, cache):
+            trace.append(('get_values', doctype, {'for_update': for_update, 'cache': cache}))
+            assert as_dict
+            return self.get_all(doctype, filters=filters, fields=fieldname, limit=limit)
         def get_all(self, doctype, filters=None, fields=None, pluck=None, limit_page_length=None, limit=None, **kw):
             trace.append(('read', doctype))
             result = [dict(row) for row in rows.get(doctype, {}).values() if matches(row, filters)]
@@ -152,6 +161,8 @@ def site(monkeypatch, tmp_path):
         put('Raven Message', 'q-' + suffix, owner=user, channel_id='dm-' + suffix, text='<p>question ' + suffix + '</p>',
             is_bot_message=0, message_type='Text', modified=stamp, message_batch_id='batch-' + suffix)
     put('LMS Course', 'C', published=1, upcoming=0)
+    put('LMS Enrollment', 'enrollment-a', course='C', member=A)
+    put('LMS Enrollment', 'enrollment-b', course='C', member=B)
     put('Course Lesson', 'L1', course='C', chapter='CH', is_scorm_package=0)
     put('Course Chapter', 'CH', course='C', is_scorm_package=0)
     put('Lesson Reference', 'LR', lesson='L1', parent='CH', parenttype='Course Chapter', parentfield='lessons', idx=1)

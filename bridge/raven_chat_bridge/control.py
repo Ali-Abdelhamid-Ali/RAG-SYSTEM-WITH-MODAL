@@ -5,7 +5,7 @@ import time
 
 import frappe
 
-from . import config, policy, storage, transport, vault
+from . import config, events, policy, storage, transport, vault
 from .v2_models import Binding, Decision, DecisionEvent, JobEnvelope, ScopeSnapshot, StagePermit, SubmitEvent
 from .v2_rules import canonical_json, idempotency_key, sha256
 
@@ -73,6 +73,12 @@ def decision(checkpoint):
         else:
             if sum(d.kind == 'question' for d in deps) != 1:
                 policy.deny()
+        if checkpoint.stage == 'generation' and not config.enabled('assistant_generation_enabled'):
+            # Generation is the only operation this switch prevents. Keep the
+            # control stream alive so the runner's terminal refusal is delivered.
+            # Frozen v2 spells this closed refusal unavailable.
+            return Decision(checkpoint_id=checkpoint.checkpoint_id, binding=checkpoint.binding, stage=checkpoint.stage,
+                dependency_hash=checkpoint.dependency_hash, outcome='deny', code='unavailable')
         if checkpoint.stage == 'scope':
             channel = frappe.get_doc('Raven Channel', checkpoint.binding.channel_id)
             current = [t for t, _, _ in policy.resources(row['native_owner'], channel.assistant_course)]
@@ -153,6 +159,20 @@ def _check_fence(stream, leader):
         raise ValueError('stale_revision')
 
 
+def _terminal_status(event, job):
+    """Persist a fixed, content-free refusal; never render a peer's free text."""
+    if event.status != 'failed':
+        return
+    with policy.gate():
+        policy.source(event.binding, job['native_owner'])
+        bot = events.require_channel(job['native_owner'], event.binding.channel_id)
+        card_id = storage.identity('status-card', event.binding.job_id, event.binding.source_revision)
+        if not frappe.db.exists('Raven Message', card_id):
+            storage.insert('Raven Message', card_id, channel_id=event.binding.channel_id, is_bot_message=1,
+                bot=bot.raven_user, message_type='Text', message_batch_id=card_id,
+                text='المساعد غير متاح حاليًا')
+
+
 def _send(owner, channel, purpose, leader):
     stream = _stream(owner, channel, purpose, leader)
     if stream is None:
@@ -162,12 +182,14 @@ def _send(owner, channel, purpose, leader):
     rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'purpose': purpose, 'channel_id': channel, 'state': 'pending',
         'next_attempt_at': ['<=', storage.utc(storage.now_ms())]}, fields=['name'], order_by='creation asc', limit_page_length=25)
     for item in rows:
+        _check_fence(stream, leader)
         row = storage.row(storage.OUTBOX, item['name'], lock=True)
         if purpose == 'jobs':
             try:
                 event = submit(row)
             except frappe.PermissionError:
                 storage.update(storage.OUTBOX, row['name'], {'state': 'refused', 'last_code': 'not_authorized'})
+                frappe.db.commit()
                 continue
             if event.job.binding.owner_pseudonym != owner:
                 policy.deny()
@@ -179,6 +201,9 @@ def _send(owner, channel, purpose, leader):
                 storage.update(storage.OUTBOX, row['name'], {'state': 'expired', 'last_code': 'permit_expired'})
                 continue
         events_out.append(event)
+        # End each submission gate before the next one. Keep only serialized
+        # metadata in memory; no enrollment/publication lock spans HTTP.
+        frappe.db.commit()
     response = transport.exchange(purpose=purpose, events=events_out, owner=owner, channel=channel, cursor=stream[2])
     _check_fence(stream, leader)
     for ack in response.acks:
@@ -192,12 +217,14 @@ def _send(owner, channel, purpose, leader):
             for source in sources:
                 storage.update(storage.OUTBOX, source['name'], {'state': 'complete'})
     for event in response.events:
+        _check_fence(stream, leader)
         job = local_job(event.binding)
         if event.type == 'checkpoint':
             checkpoint_event(event)
         elif event.type == 'result':
             vault.store_result(event, job)
         else:
+            _terminal_status(event, job)
             if event.status in ('failed', 'cancelled', 'expired'):
                 storage.update(storage.OUTBOX, job['name'], {'state': 'complete', 'last_code': event.code})
             name = storage.identity('status', event.event_id)
@@ -206,6 +233,10 @@ def _send(owner, channel, purpose, leader):
                     job_id=event.binding.job_id, source_revision=event.binding.source_revision, outcome=event.status, fence=0)
                 frappe.publish_realtime('assistant_status', {'job_id': event.binding.job_id, 'source_id': event.binding.source_id,
                     'status': event.status}, user=job['native_owner'], after_commit=True)
+        # Gate + its ledger/card writes form one short native transaction.
+        # A crash before cursor advancement replays idempotent local writes.
+        frappe.db.commit()
+    _check_fence(stream, leader)
     storage.update(storage.INBOX, stream[0], {'cursor': response.cursor, 'leadership_owner': None, 'leadership_until': None})
     frappe.db.commit()
     return bool(events_out or response.events or response.more)

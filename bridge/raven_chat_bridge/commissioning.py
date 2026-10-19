@@ -3,19 +3,89 @@
 No native provisioning, arbitrary method execution, credentials or message text.
 The installed Raven version and resolved hooks are evidence, never client claims.
 """
+import asyncio
+import base64
+import hmac
 import importlib
+import importlib.metadata
 import json
 import os
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import frappe
 
-from . import config, policy, provisioning, storage
+from . import config, policy, provisioning, service_auth, storage
 from .v2_models import Binding, GenerationProvenance, PromptManifest
 
 
 def _operator():
     if 'System Manager' not in frappe.get_roles(frappe.session.user):
         raise frappe.PermissionError('Assistant evidence is not authorized')
+
+
+def selfcheck():
+    """Offline bench execute probe. Public TEST vector only; no site keys/network.
+
+    Match the frozen signature, then verify freshly dated bytes through the
+    installed SDK (including a tampered-body negative control). The historical
+    vector itself has expired and must never require weakening runtime clocks.
+    """
+    versions = {}
+    for name in ('raven-service-auth', 'http-message-signatures', 'http-sfv'):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    result = {'ok': False, 'code': 'signer_unavailable', 'versions': versions, 'canonical_vector': False}
+    try:
+        core = service_auth._core()
+        data = json.loads(Path(__file__).resolve().with_name('signing_vector.json').read_text())
+        vector = data['vector']
+        args = vector['input']
+        url = urlsplit(args['target_uri'])
+        key = core.ServiceKey(key_id=args['key_id'], secret=bytes.fromhex(data['test_key_hex']),
+            purpose=core.ServicePurpose(args['purpose']), site=args['site'], status='active')
+        request = core.ServiceAuthRequest(method=args['method'], scheme=url.scheme, authority=url.netloc,
+            path=url.path, query=url.query, headers={}, body=base64.b64decode(vector['body_b64'], validate=True))
+        headers = core.sign_http_request(request, key=key, owner_user_id=args['owner'], channel_id=args['channel'],
+            nonce=args['nonce'], created=datetime.fromtimestamp(args['created'], UTC),
+            signature_ttl_seconds=args['expires'] - args['created'])
+        signature = core.http_sfv.Dictionary()
+        signature.parse({k.lower(): v for k, v in headers.items()}['signature'].encode())
+        actual = base64.b64encode(next(iter(signature.values())).value).decode()
+        if not hmac.compare_digest(actual, vector['signature_b64']):
+            raise ValueError('vector_mismatch')
+        headers = core.sign_http_request(request, key=key, owner_user_id=args['owner'], channel_id=args['channel'], nonce=args['nonce'])
+        settings = core.ServiceAuthSettings(mode='signed', environment='production', authority=url.netloc,
+            keys=(key,), replay_redis_url='redis://unused-selfcheck.invalid/0')
+
+        class LocalReplay:
+            async def consume(self, **kwargs):  # noqa: ARG002 - isolated ReplayStore
+                return True
+
+        async def verify():
+            signed = replace(request, headers={k.lower(): v for k, v in headers.items()})
+            kwargs = dict(settings=settings, purpose=key.purpose, expected_site=key.site,
+                replay_store=LocalReplay(), require_owner_channel=False)
+            principal = await core.verify_http_request(signed, **kwargs)
+            if principal.key_id != key.key_id or principal.site != key.site:
+                raise ValueError('principal_mismatch')
+            try:
+                await core.verify_http_request(replace(signed, body=signed.body + b'!'), **kwargs)
+            except core.ServiceAuthError:
+                return
+            raise ValueError('tamper_accepted')
+
+        asyncio.run(verify())
+        result['canonical_vector'] = True
+        compatible = versions['raven-service-auth'] == '0.2.1' and versions['http-message-signatures'] == '2.0.1'
+        result.update(ok=compatible, code='ok' if compatible else 'signer_version_mismatch')
+    except Exception:  # noqa: BLE001 - diagnostic never returns exception/key/body text
+        pass
+    return result
 
 
 def _evidence(payload):
@@ -173,6 +243,7 @@ def linkage_status(bot_name=None):
     reverse = frappe.get_all('Raven Channel', filters={'is_direct_message': 1, 'dm_user_1': bot.raven_user}, fields=['name'], limit_page_length=101) if bot else []
     blocked = bool(bot and not getattr(bot, 'bot_functions', None) and guarded)
     payload = {'schema_version': 1, 'profile': frappe.conf.get('assistant_profile'), 'raven_version': version,
+        'signer_selfcheck': selfcheck(), 'authorization_mode': config.authorization_mode(),
         'service_bot': name, 'service_bot_names': _bot_inventory(name, label), 'bot_ready': bot is not None,
         'native_ai_dispatch_disabled': blocked, 'native_dispatch_blocked': blocked,
         'private_dm_count': len({r['name'] for r in channels + reverse}),
