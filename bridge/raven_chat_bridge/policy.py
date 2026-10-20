@@ -6,7 +6,7 @@ from contextlib import contextmanager
 
 import frappe
 
-from . import config, events, lms_access, storage
+from . import config, events, lms_access, lms_policy, storage
 from .v2_models import AcademicTuple
 from .v2_rules import canonical_json
 
@@ -131,6 +131,8 @@ def resources(owner, native_course):
         roles = frappe.db.get_all('Has Role', filters={'parent': principal, 'role': ['in', ['Instructor', 'System Manager']]}, pluck='role', limit_page_length=2)
         if not roles:
             deny()
+    if not lms_policy.visible('LMS Course', native_course):
+        return []
     semesters = frappe.conf.get('assistant_course_semesters', {})
     semester = semesters.get(native_course) if isinstance(semesters, dict) else None
     if not isinstance(semester, str) or not semester:
@@ -150,8 +152,12 @@ def resources(owner, native_course):
         allowed = names
     result = []
     for lesson in allowed:
+        if not lms_policy.visible('Course Lesson', lesson):
+            continue
         refs = _metadata('Lesson Reference', filters={'lesson': lesson, 'parenttype': 'Course Chapter'}, fields=['name', 'parent', 'idx'], limit=3)
         if len(refs) != 1:
+            continue
+        if not lms_policy.visible('Course Chapter', refs[0]['parent']):
             continue
         chapters = _metadata('Chapter Reference', filters={'chapter': refs[0]['parent'], 'parent': native_course, 'parenttype': 'LMS Course'}, fields=['name', 'idx'], limit=3)
         if len(chapters) != 1:

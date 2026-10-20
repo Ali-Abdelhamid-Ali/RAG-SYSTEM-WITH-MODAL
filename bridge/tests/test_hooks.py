@@ -36,9 +36,11 @@ def test_all_hook_targets_exist_and_native_policy_mutations_are_covered():
         module, name = target.rsplit('.', 1)
         tree = ast.parse((ROOT / (module.split('.')[-1] + '.py')).read_text())
         assert name in {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
-    for doctype in ('LMS Enrollment', 'LMS Course Progress', 'Has Role', 'User', 'Role', 'Course Lesson', 'Lesson Reference', 'Chapter Reference', 'File'):
+    for doctype in ('LMS Enrollment', 'LMS Course Progress', 'Has Role', 'User', 'Role', 'Course', 'Course Lesson', 'Lesson Reference', 'Chapter Reference', 'File'):
         assert 'raven_chat_bridge.policy.mutation' in hooks['doc_events'][doctype]['before_save']
         assert 'raven_chat_bridge.policy.mutation' in hooks['doc_events'][doctype]['on_trash']
+    for event in ('after_insert', 'on_update', 'on_trash'):
+        assert 'raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice' in hooks['doc_events']['Course'][event]
 
 
 def test_python_314_has_no_removed_stdlib_or_deprecated_aio_loop_policy():

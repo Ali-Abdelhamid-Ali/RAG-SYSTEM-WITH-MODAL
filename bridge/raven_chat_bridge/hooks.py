@@ -33,13 +33,13 @@ doc_events = {
 # Mutations take the stable exclusive site policy lock BEFORE native writes.
 # Raw-SQL native paths must be audited before assistant_policy_lock_coverage=1.
 for _doctype in ('User', 'Has Role', 'Role', 'LMS Enrollment', 'LMS Course Progress', 'Student',
-                 'LMS Course', 'Course Chapter', 'Course Lesson', 'Chapter Reference', 'Lesson Reference',
+                 'LMS Course', 'Course', 'Course Chapter', 'Course Lesson', 'Chapter Reference', 'Lesson Reference',
                  'File', 'Raven Channel', 'Raven Channel Member'):
     _events = doc_events.setdefault(_doctype, {})
     for _event in ('before_save', 'on_trash'):
         _prior = _events.get(_event)
         _events[_event] = ([_prior] if _prior else []) + ['raven_chat_bridge.policy.mutation']
-for _doctype in ('LMS Course', 'Course Chapter', 'Course Lesson', 'Chapter Reference', 'Lesson Reference', 'File'):
+for _doctype in ('LMS Course', 'Course', 'Course Chapter', 'Course Lesson', 'Chapter Reference', 'Lesson Reference', 'File'):
     _events = doc_events.setdefault(_doctype, {})
     for _event in ('after_insert', 'on_update', 'on_trash'):
         _prior = _events.get(_event)

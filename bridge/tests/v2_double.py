@@ -52,6 +52,7 @@ def site(monkeypatch, tmp_path):
     f.PermissionError, f.ValidationError = PermissionError, ValueError
     f.DuplicateEntryError = type('DuplicateEntryError', (Exception,), {})
     f.whitelist = lambda **kw: lambda fn: fn
+    f.get_installed_apps = lambda: ['frappe', 'lms', 'raven_chat_bridge']
     f.utils = types.SimpleNamespace(strip_html_tags=lambda value: re.sub('<[^>]*>', '', value))
     f.parse_json = json.loads
     f.get_roles = lambda user: ['System Manager'] if user == 'operator' else []
