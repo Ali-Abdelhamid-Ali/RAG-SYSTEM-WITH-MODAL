@@ -30,9 +30,21 @@
       "tests/test_lms_access_policy.py",
       "tests/test_native_feedback.py",
       "tests/test_pilot_scope.py",
-      "tests/test_student_isolation.py"
+      "tests/test_student_isolation.py",
+      "pyproject.toml",
+      "setup.py"
     ],
-    "reason": "LMS native policy, version-pinned reads, bounded images, compatible compose, revisioned rich feedback and deployment guard coverage; original import and bench pin history preserved in original_import"
+    "reason": "LMS native policy, version-pinned reads, bounded images, compatible compose, revisioned rich feedback and deployment guard coverage; original import and bench pin history preserved in original_import",
+    "packaging_refresh": {
+      "base_commit": "0e2d16a",
+      "date": "2026-10-20",
+      "pins": {
+        "openai": "3.35.1",
+        "starlette": "1.9.0"
+      },
+      "sdk_version": "0.1.2",
+      "reason": "Deployment refresh of reviewed bench metadata; original_import and historical rehearsal provenance preserved."
+    }
   },
   "release": "mvp-0.0.2",
   "source_base_commit": "8233050318421bc4bc9168ee191cbde6465075f1",
@@ -177,7 +189,7 @@
     },
     {
       "path": "pyproject.toml",
-      "sha256": "ce66fb4d4cc4be76a1a58025b927e61521c07b9b9e82280c94fe25a682dce268",
+      "sha256": "3b6b71a453cb2d1f10961227f1e8f8916bf7c5091899a037c290f7883285436c",
       "bytes": 1134,
       "mode": "0o644"
     },
@@ -447,7 +459,7 @@
     },
     {
       "path": "setup.py",
-      "sha256": "88804e6974b559b6ac80e744a20ab36a0d13218f829f49037e7ba23bb757c64a",
+      "sha256": "646d8ecec666a8e5f16fdb2238239a77674ac50e087443eafa6b41f6a79f686e",
       "bytes": 861,
       "mode": "0o644"
     },

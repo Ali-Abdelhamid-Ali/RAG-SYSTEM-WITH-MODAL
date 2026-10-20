@@ -75,7 +75,7 @@ def dependency_code():
 def test_existing_marker_dependency_gate_accepts_current_and_refuses_missing_or_old(monkeypatch):
  import importlib.metadata,sys
  monkeypatch.setattr(sys,'argv',['dependency-gate',str(BRIDGE/'pyproject.toml')])
- versions={'raven-service-auth':'0.1.2','websockets':'15.0.1','http-message-signatures':'2.0.1','requests':'2.32.0','redis':'7.1.0','typing_extensions':'4.16.0','openai':'3.34.0','starlette':'1.8.0'}
+ versions={'raven-service-auth':'0.1.2','websockets':'15.0.1','http-message-signatures':'2.0.1','requests':'2.32.0','redis':'7.1.0','typing_extensions':'4.16.0','openai':'3.35.1','starlette':'1.9.0'}
  monkeypatch.setattr(importlib.metadata,'version',lambda name:versions[name])
  exec(compile(dependency_code(),'<actual-bootstrap-dependency-gate>','exec'),{})
  versions['typing_extensions']='4.15.0'

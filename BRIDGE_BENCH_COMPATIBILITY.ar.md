@@ -1,6 +1,6 @@
 # نطاق compatibility pins للـbench
 
-تثبت حزمة bridge في ملفات metadata الثلاثة openai==3.34.0 وstarlette==1.8.0 لحماية final environment للـbench المراجع، دون imports أو وظائف جديدة. هذه pins لا تصلح تعارضات native الموروثة: Frappe/PyJWT وLiteLLM/OpenAI مقابل openai-agents، ولا تحول pip check إلى PASS. ليست full dependency freeze ولا تمنع اختلاف intermediate build layers. لا تغيير native apps أو Press.
+تثبت حزمة bridge في ملفات metadata الثلاثة openai==3.35.1 وstarlette==1.9.0 لحماية final environment للـbench المراجع، دون imports أو وظائف جديدة. هذه pins لا تصلح تعارضات native الموروثة: Frappe/PyJWT وLiteLLM/OpenAI مقابل openai-agents، ولا تحول pip check إلى PASS. ليست full dependency freeze ولا تمنع اختلاف intermediate build layers. لا تغيير native apps أو Press.
 
 صورة FastAPI الإنتاجية تثبت requirements-api/chat وscr/shared، ولا تثبت root أوnested bridge package، لذلك لا تدخل هذه pins عبر المسار الحالي.
 

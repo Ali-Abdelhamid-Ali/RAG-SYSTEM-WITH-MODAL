@@ -20,7 +20,7 @@ setup(
         "redis>=5,<8",
         "typing_extensions>=4.16,<5",
         # Preserve this reviewed native bench environment; no new app imports.
-        "openai==3.34.0",
-        "starlette==1.8.0",
+        "openai==3.35.1",
+        "starlette==1.9.0",
     ],
 )

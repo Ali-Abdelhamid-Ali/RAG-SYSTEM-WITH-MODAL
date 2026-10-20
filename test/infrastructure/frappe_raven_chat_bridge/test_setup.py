@@ -33,8 +33,8 @@ def test_bridge_package_metadata_declares_only_runtime_dependencies(monkeypatch)
         "requests>=2.31,<3.0",
         "redis>=5,<8",
         "typing_extensions>=4.16,<5",
-        "openai==3.34.0",
-        "starlette==1.8.0",
+        "openai==3.35.1",
+        "starlette==1.9.0",
     ]
 
 

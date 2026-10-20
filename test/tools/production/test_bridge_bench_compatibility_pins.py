@@ -5,7 +5,7 @@ import tomllib
 from packaging.requirements import Requirement
 import pytest
 ROOT=Path(__file__).resolve().parents[3]
-PINS={'openai':'3.34.0','starlette':'1.8.0'}
+PINS={'openai':'3.35.1','starlette':'1.9.0'}
 
 def setup_requirements():
     tree=ast.parse((ROOT/'bridge/setup.py').read_text())
@@ -25,10 +25,10 @@ def test_all_three_packaging_contracts_match():
     nested=tomllib.loads((ROOT/'bridge/pyproject.toml').read_text())['project']['dependencies']
     assert validate(root)==validate(nested)==validate(setup_requirements())
 
-@pytest.mark.parametrize('replacement',['openai>=3.34.0','openai==3.35.1','openai==3.34.0; extra == "optional"'])
+@pytest.mark.parametrize('replacement',['openai>=3.35.1','openai==3.34.0','openai==3.35.1; extra == "optional"'])
 def test_pin_contract_rejects_drift(replacement):
     values=setup_requirements()
-    values=[replacement if value=='openai==3.34.0' else value for value in values]
+    values=[replacement if value=='openai==3.35.1' else value for value in values]
     with pytest.raises(AssertionError):validate(values)
 
 def test_api_image_does_not_install_bridge_metadata():
