@@ -528,7 +528,7 @@ def _editorjs_blocks(raw) -> list[dict]:
     except ValueError:
         return []
     blocks = data.get("blocks") if isinstance(data, dict) else None
-    return [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+    return [block for block in blocks if isinstance(block, dict) and ('data' not in block or isinstance(block['data'], dict))] if isinstance(blocks, list) else []
 
 
 def _editorjs_text(blocks: list[dict]) -> str:

@@ -3,7 +3,7 @@ from contextlib import contextmanager
 
 import frappe
 
-from . import pilot_scope, provisioning
+from . import lms_policy, pilot_scope, provisioning
 from .lms_read import _is_name, _Tree
 
 CONTRACT_VERSION = 'lms-access-v1'
@@ -68,6 +68,8 @@ def allowed_lms_lessons(owner, course, lessons):
         from lms.lms.utils import get_membership  # noqa: PLC0415 - native bench integration
 
         with _student_context(owner):
+            if not lms_policy.visible('LMS Course', course):
+                return []
             # Enrollment is required even if native previews/authors could read it.
             if not get_membership(course):
                 return []
@@ -89,7 +91,15 @@ def allowed_lms_lessons(owner, course, lessons):
                 if name not in requested or name in by_name or row.get('course') != course:
                     _deny()
                 by_name[name] = row
-            return [name for name in requested if name in by_name and name not in locked and tree.lesson_place(by_name[name]) is not None]
+            allowed = []
+            for name in requested:
+                if name not in by_name or name in locked:
+                    continue
+                placed = tree.lesson_place(by_name[name])
+                if (placed is not None and lms_policy.visible('Course Chapter', placed[0])
+                        and lms_policy.visible('Course Lesson', name)):
+                    allowed.append(name)
+            return allowed
     except frappe.PermissionError:
         raise
     except Exception:  # noqa: BLE001 - native failure must deny

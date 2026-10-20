@@ -7,7 +7,7 @@ import secrets
 import frappe
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config, events, policy, service_auth, storage
+from . import config, events, lms_policy, policy, service_auth, storage
 from .v2_models import EncryptedResult, Receipt, ReceiptEvent
 from .v2_rules import canonical_json, idempotency_key, result_aad, sha256, validate_result_digests
 
@@ -146,6 +146,11 @@ def view_answer(vault_id):
             _pins(result.manifest)
             if result.manifest.pins.policy_version != version:
                 policy.deny()
+            channel = frappe.get_doc('Raven Channel', result.binding.channel_id)
+            if not lms_policy.visible('LMS Course', getattr(channel, 'assistant_course', None)):
+                policy.deny()
+            # authorize() also rechecks native visibility for every lesson and
+            # its current placement, including answers with no citations.
             policy.authorize(result.binding, user, result.manifest.dependencies)
             started = _local_permit(result.binding, 'view', result.dependency_hash)
             key = _key(result.key_id)

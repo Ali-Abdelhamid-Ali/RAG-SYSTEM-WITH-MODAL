@@ -11,14 +11,15 @@ from sqlalchemy import select
 from contracts.assistant_v2.models import AcademicTuple, Binding, CheckpointRequest, Decision, EncryptedResult, ErrorCode, GenerationProvenance, PromptDependency, Receipt, ScopeSnapshot, StagePermit
 from contracts.assistant_v2.rules import canonical_json, result_aad, sha256, validate_result_digests
 from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now
-from scr.DB.models.assistant_v2 import DerivativeText, Permit, Result
+from scr.DB.models.assistant_v2 import Dependency, DerivativeText, Permit, Result
 from scr.permits.service import PermitService
 from scr.runner.dispatcher import Dispatcher
 from scr.shared.assistant_v2 import stage_hash
 from test.scr.v2_support import academic, binding, deployment, envelope, event_for, now_ms, pins, request
 
 
-async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None):
+async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None,
+                    plaintext=b"TEST answer canary", missing_evidence=None, generation_requests=None):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -49,6 +50,8 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
     class Gateway:
         expired = False
         def generate(self, req):
+            if generation_requests is not None:
+                generation_requests.append(req)
             if expired_admission and not self.expired:
                 self.expired = True
                 calls.append("admission-expired")
@@ -56,11 +59,21 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
                 raise ContractRefusal(ErrorCode.PERMIT_EXPIRED)
             calls.append("gateway")
             service.consume(req.permit, binding=req.manifest.binding, stage="generation", dependency_hash=req.dependency_hash, now_ms=now_ms())
+            if missing_evidence:
+                with world.sessions.begin() as session:
+                    job = bound_job(session, req.manifest.binding)
+                    if missing_evidence == 'manifest':
+                        job.rag_library_selection_json = None
+                    elif missing_evidence == 'dependencies':
+                        for dependency in session.scalars(select(Dependency)).all():
+                            session.delete(dependency)
+                    else:
+                        raise AssertionError('unknown test evidence failure')
             metadata = GenerationProvenance(gateway_request_id='gateway-http-a', permit_id=req.permit.permit_id,
                 model_id=req.manifest.pins.model_id, model_digest=req.manifest.pins.model_digest,
                 deployment=req.manifest.deployment, upstream_status=200, execution_id='fc-TEST') if provenance else None
             return world.sealer.seal(result_id=req.request_id, manifest=req.manifest,
-                                     plaintext=b"TEST answer canary", now_ms=now_ms(), provenance=metadata)
+                                     plaintext=plaintext, now_ms=now_ms(), provenance=metadata)
     dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=runner_pins or pins(), deployment=deployment())
     world.exchange_direct(request([event_for(envelope())]))
     task = asyncio.create_task(dispatcher.run_once())
@@ -220,3 +233,44 @@ def test_generation_start_marker_prevents_any_reissued_stage_permit(world):
         service.request(claim, stage='scope', digest='a'*64,
             dependencies=[PromptDependency(dependency_id='question', kind='question', digest='a'*64, version=1)], policy_version='policy-a')
     assert error.value.code == ErrorCode.PERMIT_USED
+
+
+def test_no_citation_answer_still_persists_every_prompt_dependency(world):
+    answer = b'TEST answer with no source identifiers or citations'
+    requests = []
+    asyncio.run(run_world(world, plaintext=answer, generation_requests=requests))
+    result = next(event for event in world.exchange_direct(request([], purpose='chat-metadata')).events if isinstance(event, EncryptedResult))
+    assert AESGCM(world.vault_key).decrypt(base64.b64decode(result.nonce_b64), base64.b64decode(result.ciphertext_b64), result_aad(result)) == answer
+    assert result.manifest == requests[0].manifest
+    assert {dep.dependency_id for dep in result.manifest.dependencies} == {'source-a', 'chunk-a'}
+    with world.sessions() as session:
+        saved = session.scalars(select(Dependency).order_by(Dependency.ordinal)).all()
+        assert [(dep.dependency_id, dep.digest, dep.dependency_version) for dep in saved] == [
+            (dep.dependency_id, dep.digest, dep.version) for dep in result.manifest.dependencies]
+        assert saved[1].lesson_id == academic().lesson_id
+        job = bound_job(session, result.binding)
+        assert json.loads(job.rag_library_selection_json) == result.manifest.model_dump(mode='json')
+
+
+def test_admission_retry_preserves_exact_persisted_dependencies(world):
+    requests = []
+    asyncio.run(run_world(world, expired_admission=True, generation_requests=requests))
+    assert len(requests) == 2
+    first, retried = requests
+    assert first.permit.permit_id != retried.permit.permit_id
+    assert first.manifest == retried.manifest and first.dependency_hash == retried.dependency_hash
+    with world.sessions() as session:
+        job = bound_job(session, retried.manifest.binding)
+        assert json.loads(job.rag_library_selection_json) == retried.manifest.model_dump(mode='json')
+        assert session.scalars(select(Dependency)).all()
+
+
+@pytest.mark.parametrize('evidence', ['manifest', 'dependencies'])
+def test_legacy_absence_of_dependency_evidence_never_becomes_empty_provenance(world, evidence):
+    assert asyncio.run(run_world(world, missing_evidence=evidence)) == ['search', 'text', 'rerank', 'gateway']
+    with world.sessions() as session:
+        assert session.scalar(select(Result)) is None
+        job = bound_job(session, binding())
+        assert job.failure_kind == ErrorCode.DEPENDENCY_MISMATCH.value
+        assert job.state == 'uncertain'
+    assert not any(isinstance(event, EncryptedResult) for event in world.exchange_direct(request([], purpose='chat-metadata')).events)
