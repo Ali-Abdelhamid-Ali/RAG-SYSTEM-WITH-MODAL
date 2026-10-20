@@ -111,6 +111,9 @@ def result_aad(result: EncryptedResult) -> bytes:
     }
     if result.provenance is not None:
         aad["provenance"] = result.provenance.model_dump(mode="json")
+    if result.manifest.decision_policy_version is not None:
+        aad.update({key: getattr(result.manifest, key) for key in
+                    ("answer_mode", "no_evidence_reason", "decision_policy_version", "course_id")})
     return canonical_json(aad)
 
 

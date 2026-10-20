@@ -26,8 +26,8 @@
       "allow_guest": false,
       "output_type": null,
       "authorization": "Native session + POST CSRF; current student/channel membership; native enrollment/lesson gates; native current-user metadata only",
-      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "output_contract": "Current-session courses, channel-bound sequenced status metadata and owner-local DM display label; no answer text",
+      "pilot": "Explicit A0 allowlists; empty tuple scope denies; general-v1 permits an explicitly authorized course-question variant only"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.save_library_selection",
@@ -65,7 +65,7 @@
       "allow_guest": false,
       "output_type": null,
       "authorization": "Native session + POST CSRF; independent view flag, exact owner/channel/source revision, fresh locked native lesson/dependency/tombstone/expiry/pin gates; AES-GCM; actual no-store response",
-      "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
+      "output_contract": "Fresh-authorized no-store plaintext response; fixed general warning when applicable; no plaintext in Raven/realtime",
       "pilot": "Explicit A0 allowlists; empty denies"
     },
     {

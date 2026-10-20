@@ -168,3 +168,29 @@ class LibraryPush:
             received = session.scalars(select(RagLibraryJob.v2_part_no).where(RagLibraryJob.kind == "v2-part",
                 RagLibraryJob.v2_site == part.site, RagLibraryJob.v2_upload_id == part.upload_id).order_by(RagLibraryJob.v2_part_no)).all()
             return FilePartReceipt(part=part, outcome=outcome, received_parts=received)
+
+
+def require_index_ready(sessions, scope):
+    """A successful zero-hit search is no-evidence only for indexed tuples.
+
+    Missing/unfinished catalog, stale generations, expiry and revocation
+    never become a general answer. SQL publication is completed only after
+    the writer has indexed and verified the vectors.
+    """
+    with sessions() as session:
+        now = db_now(session)
+        for resource in scope.any_of:
+            raw = resource.model_dump(mode="json")
+            tag = sha256(canonical_json(raw))
+            catalog = session.get(TupleCatalogRow, (scope.site, tag))
+            tombstone = session.get(TombstoneRow, (scope.site, resource.resource_id))
+            if (catalog is None or catalog.state != "active" or catalog.resource_json != raw
+                    or (tombstone and tombstone.generation >= catalog.generation)):
+                raise ContractRefusal(ErrorCode.CATALOG_STALE)
+            jobs = session.scalars(select(RagLibraryJob).where(RagLibraryJob.kind == "v2-catalog",
+                RagLibraryJob.v2_site == scope.site, RagLibraryJob.v2_resource_id == resource.resource_id,
+                RagLibraryJob.v2_catalog_version == catalog.catalog_version,
+                RagLibraryJob.v2_generation == catalog.generation).limit(2)).all()
+            if (len(jobs) != 1 or jobs[0].state != "complete" or jobs[0].v2_expires_at <= now
+                    or jobs[0].v2_catalog_json.get("resource") != raw):
+                raise ContractRefusal(ErrorCode.CATALOG_STALE)

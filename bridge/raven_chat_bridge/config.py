@@ -86,5 +86,6 @@ def files_enabled():
 
 def reject_client_claims():
     fields = getattr(frappe, 'form_dict', None) or {}
-    if {'owner', 'owner_user_id', 'owner_pseudonym', 'site', 'source_revision', 'job_id'}.intersection(fields):
+    if {'owner', 'owner_user_id', 'owner_pseudonym', 'site', 'source_revision', 'job_id',
+        'answer_mode', 'no_evidence_reason', 'decision_policy_version', 'general_answer_policy'}.intersection(fields):
         raise frappe.ValidationError('client_owner_forbidden')

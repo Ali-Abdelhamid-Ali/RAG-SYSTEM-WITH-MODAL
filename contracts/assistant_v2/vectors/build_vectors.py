@@ -8,6 +8,9 @@ from pathlib import Path
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from contracts.assistant_v2.models import (
+    GENERAL_TEMPLATE,
+    GENERAL_TEMPLATE_DIGEST,
+    GENERAL_TEMPLATE_VERSION,
     Binding,
     ControlRequest,
     ControlResponse,
@@ -58,6 +61,41 @@ def main() -> None:
     decisions = ControlRequest(contract="assistant-v2", site=binding.site,purpose="chat-metadata",poll_nonce="TEST-poll-nonce-0003",events=[{"type":"decision","event_id":"decision-a","idempotency_key": idempotency_key(site=binding.site,purpose="chat-metadata",event_type="decision",identity="checkpoint-a",revision=1),"decision":decision}])
     part = {"site": binding.site,"upload_id":"upload-a","part_no":0,"catalog_version":1,"generation":1,"byte_length":8,"digest":sha256(b"TEST PDF")}
     records = [("control_request", control.model_dump(mode="json")), ("control_request",catalog_request.model_dump(mode="json")), ("control_request",decisions.model_dump(mode="json")), ("control_response", response.model_dump(mode="json")), ("prompt_manifest", manifest.model_dump(mode="json")), ("stage_permit", permit.model_dump(mode="json")), ("encrypted_result", result.model_dump(mode="json")), ("inference_request", inference.model_dump(mode="json")), ("tuple_filter", scope.model_dump(mode="json")), ("file_part",part), ("file_part_receipt",{"part":part,"outcome":"accepted","received_parts":[0]}), ("file_response",{"contract":"assistant-v2","site":binding.site,"poll_nonce":"TEST-file-signature-nonce-0001","request_digest":sha256(b"TEST PDF"),"receipt":{"part":part,"outcome":"accepted","received_parts":[0]}}), ("client_submission",{"question":"Synthetic test question","course_id":"course-a"}), ("refusal",{"contract":"assistant-v2", "code":"not_authorized","request_id":"request-a","retryable":False}), ("receipt",receipt)]
+    # Keep historical vectors byte-identical; add the negotiated revision.
+    general_pins = {**manifest.pins.model_dump(mode="json"), "template_version": GENERAL_TEMPLATE_VERSION,
+                    "template_digest": GENERAL_TEMPLATE_DIGEST}
+    general_prompt = GENERAL_TEMPLATE + canonical_json({"answer_mode": "general", "question": "Synthetic test question"}).decode()
+    for reason in ("search_no_evidence", "course_no_resources"):
+        general = PromptManifest.model_validate({**manifest.model_dump(mode="json"), "answer_mode": "general",
+            "no_evidence_reason": reason, "decision_policy_version": "general-v1", "course_id": "course-a",
+            "pins": general_pins, "assembled_prompt_digest": sha256(general_prompt.encode()),
+            "dependencies": [{"dependency_id": binding.source_id, "kind": "question", "version": 1,
+                              "digest": sha256(b"Synthetic test question")}]})
+        general_digest = dependency_hash(general)
+        gp = permit.model_copy(update={"dependency_hash": general_digest})
+        gr = result.model_copy(update={"manifest": general, "dependency_hash": general_digest,
+                                      "nonce_b64": base64.b64encode(b"TESTnonce001").decode()})
+        general_aad = result_aad(gr)
+        cipher = AESGCM(TEST_VAULT_KEY).encrypt(b"TESTnonce001", b"Synthetic general answer", general_aad)
+        gr = gr.model_copy(update={"aad_digest": sha256(general_aad), "ciphertext_b64": base64.b64encode(cipher).decode(),
+                                   "ciphertext_digest": sha256(cipher)})
+        gi = inference.model_copy(update={"manifest": general, "dependency_hash": general_digest, "permit": gp,
+                                           "prompt": general_prompt, "prompt_digest": sha256(general_prompt.encode())})
+        records.extend([("prompt_manifest", general.model_dump(mode="json")), ("encrypted_result", gr.model_dump(mode="json")),
+                        ("inference_request", gi.model_dump(mode="json"))])
+    course_job = {**event["job"], "general_answer_policy": "general-v1", "status_protocol": "question-card-v1",
+                  "scope": {"contract": "course-question-v1", "course_id": "course-a", "policy_version": "policy-1",
+                            "checked_at_ms": NOW, "catalog_complete": True}}
+    records.append(("control_request", {**control.model_dump(mode="json"), "events": [{**event, "job": course_job}]}))
+    for phase, sequence in (("searching", 12), ("generating", 13)):
+        records.append(("control_response", {**response.model_dump(mode="json"), "events": [
+            {"type": "status", "event_id": "status-" + phase, "binding": binding.model_dump(mode="json"),
+             "status": phase, "sequence": sequence}]}))
+    records.append(("control_response", {**response.model_dump(mode="json"), "events": [
+        {"type": "checkpoint", "event_id": "general-checkpoint-event", "checkpoint_id": "general-checkpoint",
+         "binding": binding.model_dump(mode="json"), "stage": "generation", "dependency_hash": general_digest,
+         "dependencies": general.model_dump(mode="json")["dependencies"], "manifest": general.model_dump(mode="json"),
+         "requested_at_ms": NOW, "deadline_ms": NOW+30000}]}))
     write("valid.json", [{"schema": name, "value": value} for name,value in records])
     write("semantics.json", {"permit_starts": [{"at_ms":NOW-1,"used":False,"code":"permit_not_yet_valid"},{"at_ms":NOW,"used":False,"code":None},{"at_ms":NOW+999,"used":False,"code":None},{"at_ms":NOW+1000,"used":False,"code":"permit_expired"},{"at_ms":NOW,"used":True,"code":"permit_used"}], "idempotency": {"key":idem,"digest":sha256(canonical_json(event)),"changed_digest":sha256(b"changed"),"outcomes":["accepted","duplicate","idempotency_conflict"]}, "tuple_filter":qdrant_filter(scope), "tuple_negative":{**academic,"semester_id":"semester-b"}, "vault_test_key_hex":TEST_VAULT_KEY.hex()})
     signatures=[]

@@ -475,6 +475,59 @@
       "pattern": "^[0-9a-f]{64}$",
       "title": "Assembled Prompt Digest",
       "type": "string"
+    },
+    "answer_mode": {
+      "default": "grounded",
+      "enum": [
+        "grounded",
+        "general"
+      ],
+      "title": "Answer Mode",
+      "type": "string"
+    },
+    "no_evidence_reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "search_no_evidence",
+            "course_no_resources"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "No Evidence Reason"
+    },
+    "decision_policy_version": {
+      "anyOf": [
+        {
+          "const": "general-v1",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Decision Policy Version"
+    },
+    "course_id": {
+      "anyOf": [
+        {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Course Id"
     }
   },
   "required": [

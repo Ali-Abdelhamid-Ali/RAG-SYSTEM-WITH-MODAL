@@ -266,6 +266,50 @@
       "title": "CompleteEvent",
       "type": "object"
     },
+    "CourseQuestionScope": {
+      "additionalProperties": false,
+      "description": "Positive native course authorization and complete empty resource catalog.\n\nNever passed to a tuple filter. Only negotiated general-v1 jobs accept it.",
+      "properties": {
+        "contract": {
+          "const": "course-question-v1",
+          "title": "Contract",
+          "type": "string"
+        },
+        "policy_version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Policy Version",
+          "type": "string"
+        },
+        "checked_at_ms": {
+          "minimum": 0,
+          "title": "Checked At Ms",
+          "type": "integer"
+        },
+        "course_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Course Id",
+          "type": "string"
+        },
+        "catalog_complete": {
+          "const": true,
+          "title": "Catalog Complete",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "contract",
+        "policy_version",
+        "checked_at_ms",
+        "course_id",
+        "catalog_complete"
+      ],
+      "title": "CourseQuestionScope",
+      "type": "object"
+    },
     "Decision": {
       "additionalProperties": false,
       "properties": {
@@ -427,7 +471,15 @@
           "type": "string"
         },
         "scope": {
-          "$ref": "#/$defs/ScopeSnapshot"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScopeSnapshot"
+            },
+            {
+              "$ref": "#/$defs/CourseQuestionScope"
+            }
+          ],
+          "title": "Scope"
         },
         "deadline_ms": {
           "minimum": 0,
@@ -439,6 +491,32 @@
           "default": "a0",
           "title": "Profile",
           "type": "string"
+        },
+        "general_answer_policy": {
+          "anyOf": [
+            {
+              "const": "general-v1",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "General Answer Policy"
+        },
+        "status_protocol": {
+          "anyOf": [
+            {
+              "const": "question-card-v1",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status Protocol"
         }
       },
       "required": [

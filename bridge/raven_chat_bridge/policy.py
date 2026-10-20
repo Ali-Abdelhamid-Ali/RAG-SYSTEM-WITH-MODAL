@@ -103,7 +103,7 @@ def _metadata(doctype, *, filters, fields, limit):
     return frappe.get_all(doctype, filters=filters, fields=fields, limit_page_length=limit)
 
 
-def resources(owner, native_course):
+def resources(owner, native_course, *, allow_empty=False):
     """Bounded metadata only; no body/chunk read, private uploads or Cartesian list."""
     config.allowed_course(native_course)
     fresh = config.authorization_mode() == 'fresh_reads'
@@ -139,7 +139,7 @@ def resources(owner, native_course):
         deny()
     lessons = _metadata('Course Lesson', filters={'course': native_course}, fields=['name'], limit=101)
     if not lessons or len(lessons) > 100:
-        if owner is None and not lessons:
+        if (owner is None or allow_empty) and not lessons:
             return []
         deny()
     names = sorted(row['name'] for row in lessons)
@@ -150,17 +150,19 @@ def resources(owner, native_course):
         if not course or course['published'] != 1 or course.get('upcoming'):
             return []
         allowed = names
-    result = []
+    result, incomplete = [], False
     for lesson in allowed:
         if not lms_policy.visible('Course Lesson', lesson):
             continue
         refs = _metadata('Lesson Reference', filters={'lesson': lesson, 'parenttype': 'Course Chapter'}, fields=['name', 'parent', 'idx'], limit=3)
         if len(refs) != 1:
+            incomplete = True
             continue
         if not lms_policy.visible('Course Chapter', refs[0]['parent']):
             continue
         chapters = _metadata('Chapter Reference', filters={'chapter': refs[0]['parent'], 'parent': native_course, 'parenttype': 'LMS Course'}, fields=['name', 'idx'], limit=3)
         if len(chapters) != 1:
+            incomplete = True
             continue
         files = _metadata('File', filters={'attached_to_doctype': 'Course Lesson', 'attached_to_name': lesson},
                           fields=['name', 'modified', 'file_url', 'file_name', 'attached_to_field'], limit=101)
@@ -177,7 +179,7 @@ def resources(owner, native_course):
             result.append((resource, file['name'], lesson))
             if len(result) > 100:
                 deny()
-    if not result and owner is not None:
+    if not result and owner is not None and (not allow_empty or incomplete or set(allowed) != set(names)):
         deny()
     return result
 

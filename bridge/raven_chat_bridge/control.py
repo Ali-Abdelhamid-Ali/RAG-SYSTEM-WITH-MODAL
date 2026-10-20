@@ -5,9 +5,11 @@ import time
 
 import frappe
 
-from . import config, events, policy, storage, transport, vault
-from .v2_models import Binding, Decision, DecisionEvent, JobEnvelope, ScopeSnapshot, StagePermit, SubmitEvent
-from .v2_rules import canonical_json, idempotency_key, sha256
+from . import config, policy, storage, transport, vault
+from . import library_selection as general
+from . import ui_actions as status
+from .v2_models import Binding, CourseQuestionScope, Decision, DecisionEvent, JobEnvelope, ScopeSnapshot, StagePermit, SubmitEvent
+from .v2_rules import canonical_json, dependency_hash, idempotency_key, sha256
 
 
 def binding_for(row):
@@ -33,10 +35,15 @@ def submit(row):
             policy.deny()
         channel = frappe.get_doc('Raven Channel', binding.channel_id)
         course = getattr(channel, 'assistant_course', None)
-        scope = [item[0] for item in policy.resources(row['native_owner'], course)]
+        general_enabled = config.enabled('assistant_general_answer_enabled')
+        current = general.course_resources(row['native_owner'], course) if general_enabled else policy.resources(row['native_owner'], course)
+        scope = [item[0] for item in current]
+        scope_snapshot = ScopeSnapshot(contract='lms-access-v1', policy_version=version,
+            checked_at_ms=storage.now_ms(), allowed=scope) if scope else CourseQuestionScope(contract='course-question-v1',
+            policy_version=version, checked_at_ms=storage.now_ms(), course_id=policy.opaque('course', course), catalog_complete=True)
         job = JobEnvelope(binding=binding, question=question, question_digest=row['payload_digest'],
-            course_id=policy.opaque('course', course), scope=ScopeSnapshot(contract='lms-access-v1', policy_version=version,
-            checked_at_ms=storage.now_ms(), allowed=scope), deadline_ms=storage.now_ms() + 120_000)
+            course_id=policy.opaque('course', course), scope=scope_snapshot, deadline_ms=storage.now_ms() + 120_000,
+            general_answer_policy='general-v1' if general_enabled else None, status_protocol='question-card-v1')
         # Persist only metadata needed to replay byte-identical submissions.
         # Question text stays exclusively in its original native Raven source.
         saved = json.loads(row['payload_json'])
@@ -52,6 +59,7 @@ def submit(row):
         del metadata['job']['question']
         storage.update(storage.OUTBOX, row['name'], {'owner_pseudonym': binding.owner_pseudonym,
             'payload_json': canonical_json({'submit_metadata': metadata}).decode()})
+        status.publish(binding, row['native_owner'], 'received')
         return event
 
 
@@ -61,7 +69,23 @@ def decision(checkpoint):
     with policy.gate() as version:
         if checkpoint.deadline_ms <= storage.now_ms() or checkpoint.requested_at_ms > storage.now_ms() + 1000:
             policy.deny()
-        policy.authorize(checkpoint.binding, row['native_owner'], checkpoint.dependencies)
+        metadata = json.loads(row['payload_json']).get('submit_metadata', {}).get('job', {})
+        course_only = metadata.get('scope', {}).get('contract') == 'course-question-v1'
+        manifest = checkpoint.manifest
+        if manifest is not None:
+            if (dependency_hash(manifest) != checkpoint.dependency_hash
+                    or manifest.decision_policy_version != metadata.get('general_answer_policy')
+                    or manifest.course_id != metadata.get('course_id')):
+                policy.deny()
+            general.authorize_manifest(manifest, row['native_owner'])
+        elif course_only and checkpoint.stage == 'scope':
+            general.authorize(checkpoint.binding, row['native_owner'], checkpoint.dependencies,
+                              course_id=metadata['course_id'], reason='course_no_resources')
+        else:
+            # Legacy generation cannot silently acquire a question-only grant.
+            if checkpoint.stage == 'generation' and not any(d.resource is not None for d in checkpoint.dependencies):
+                policy.deny()
+            policy.authorize(checkpoint.binding, row['native_owner'], checkpoint.dependencies)
         deps = sorted(checkpoint.dependencies, key=lambda item: item.dependency_id)
         if checkpoint.stage in ('delivery', 'view'):
             policy.deny()  # These stages are local, never commanded by a peer.
@@ -79,7 +103,7 @@ def decision(checkpoint):
             # Frozen v2 spells this closed refusal unavailable.
             return Decision(checkpoint_id=checkpoint.checkpoint_id, binding=checkpoint.binding, stage=checkpoint.stage,
                 dependency_hash=checkpoint.dependency_hash, outcome='deny', code='unavailable')
-        if checkpoint.stage == 'scope':
+        if checkpoint.stage == 'scope' and not course_only:
             channel = frappe.get_doc('Raven Channel', checkpoint.binding.channel_id)
             current = [t for t, _, _ in policy.resources(row['native_owner'], channel.assistant_course)]
             expected_tuples = sorted(canonical_json(t.model_dump(mode='json')) for t in current)
@@ -159,18 +183,16 @@ def _check_fence(stream, leader):
         raise ValueError('stale_revision')
 
 
-def _terminal_status(event, job):
-    """Persist a fixed, content-free refusal; never render a peer's free text."""
-    if event.status != 'failed':
-        return
-    with policy.gate():
-        policy.source(event.binding, job['native_owner'])
-        bot = events.require_channel(job['native_owner'], event.binding.channel_id)
-        card_id = storage.identity('status-card', event.binding.job_id, event.binding.source_revision)
-        if not frappe.db.exists('Raven Message', card_id):
-            storage.insert('Raven Message', card_id, channel_id=event.binding.channel_id, is_bot_message=1,
-                bot=bot.raven_user, message_type='Text', message_batch_id=card_id,
-                text='المساعد غير متاح حاليًا')
+def _status_event(event, job):
+    state = {'accepted': 'received', 'claimed': 'received', 'searching': 'searching',
+             'generating': 'generating', 'generated': 'generating', 'deferred': 'deferred',
+             'failed': 'refused', 'expired': 'refused', 'cancelled': 'refused'}.get(event.status)
+    if state:
+        try:
+            with policy.gate():
+                status.publish(event.binding, job['native_owner'], state, backend_sequence=event.sequence)
+        except frappe.PermissionError:
+            return  # Session/channel/source revision was revoked or replaced.
 
 
 def _send(owner, channel, purpose, leader):
@@ -189,6 +211,10 @@ def _send(owner, channel, purpose, leader):
                 event = submit(row)
             except frappe.PermissionError:
                 storage.update(storage.OUTBOX, row['name'], {'state': 'refused', 'last_code': 'not_authorized'})
+                try:
+                    status.publish(binding_for(row), row['native_owner'], 'refused')
+                except frappe.PermissionError:
+                    pass
                 frappe.db.commit()
                 continue
             if event.job.binding.owner_pseudonym != owner:
@@ -212,6 +238,11 @@ def _send(owner, channel, purpose, leader):
             policy.deny()
         storage.update(storage.OUTBOX, row['name'], {'state': 'refused' if ack.outcome == 'refused' else 'accepted',
             'last_code': ack.code, 'attempt_count': row['attempt_count'] + 1})
+        if row['event_type'] == 'submit' and ack.outcome == 'refused':
+            try:
+                status.publish(binding_for(row), row['native_owner'], 'refused')
+            except frappe.PermissionError:
+                pass
         if row['event_type'] == 'receipt' and ack.outcome in ('accepted', 'duplicate'):
             sources = frappe.get_all(storage.OUTBOX, filters={'job_id': row['job_id'], 'event_type': 'submit'}, fields=['name'], limit_page_length=2)
             for source in sources:
@@ -224,15 +255,13 @@ def _send(owner, channel, purpose, leader):
         elif event.type == 'result':
             vault.store_result(event, job)
         else:
-            _terminal_status(event, job)
+            _status_event(event, job)
             if event.status in ('failed', 'cancelled', 'expired'):
                 storage.update(storage.OUTBOX, job['name'], {'state': 'complete', 'last_code': event.code})
             name = storage.identity('status', event.event_id)
             if not frappe.db.exists(storage.INBOX, name):
                 storage.insert(storage.INBOX, name, site=config.site(), record_kind='event', event_id=event.event_id,
                     job_id=event.binding.job_id, source_revision=event.binding.source_revision, outcome=event.status, fence=0)
-                frappe.publish_realtime('assistant_status', {'job_id': event.binding.job_id, 'source_id': event.binding.source_id,
-                    'status': event.status}, user=job['native_owner'], after_commit=True)
         # Gate + its ledger/card writes form one short native transaction.
         # A crash before cursor advancement replays idempotent local writes.
         frappe.db.commit()
@@ -252,7 +281,7 @@ def pump(slot=0):
     leader = secrets.token_hex(16)
     # Includes accepted jobs, so a lost receipt/result is polled after restart.
     rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'submit', 'state': ['in', ['pending', 'accepted']]},
-        fields=['native_owner', 'channel_id'], order_by='modified asc', limit_page_length=100)
+        fields=['name', 'native_owner', 'channel_id'], order_by='modified asc', limit_page_length=100)
     streams = sorted({(row['native_owner'], row['channel_id']) for row in rows})
     for native_owner, channel in streams:
         if time.monotonic() - start > 12:
@@ -269,9 +298,11 @@ def pump(slot=0):
             # backend outage cannot activate a native or external fallback.
             for source in rows:
                 if (source['native_owner'], source['channel_id']) == (native_owner, channel):
-                    frappe.publish_realtime('assistant_status', {'channel_id': channel, 'status': 'deferred'},
-                                            user=native_owner, after_commit=True)
-                    break
+                    try:
+                        job = storage.row(storage.OUTBOX, source['name'], lock=True)
+                        status.publish(binding_for(job), native_owner, 'deferred')
+                    except frappe.PermissionError:
+                        pass
             frappe.db.commit()
             continue
     storage.release_connection()

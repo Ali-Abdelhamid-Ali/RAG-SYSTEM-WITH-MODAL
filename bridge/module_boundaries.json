@@ -77,15 +77,18 @@
       "provisioning",
       "service_auth",
       "storage",
-      "v2_models"
+      "v2_models",
+      "library_selection"
     ],
     "config": [],
     "control": [
       "config",
       "events",
+      "library_selection",
       "policy",
       "storage",
       "transport",
+      "ui_actions",
       "v2_models",
       "v2_rules",
       "vault"
@@ -114,12 +117,22 @@
     "library_actions": [
       "config",
       "events",
+      "library_selection",
       "lms_access",
       "policy",
-      "storage"
+      "storage",
+      "ui_actions"
     ],
     "library_fixture": [],
-    "library_selection": [],
+    "library_selection": [
+      "config",
+      "events",
+      "lms_access",
+      "lms_policy",
+      "policy",
+      "storage",
+      "v2_models"
+    ],
     "lms_access": [
       "lms_policy",
       "lms_read",
@@ -192,7 +205,14 @@
       "v2_rules"
     ],
     "transport_tls": [],
-    "ui_actions": [],
+    "ui_actions": [
+      "config",
+      "events",
+      "library_selection",
+      "policy",
+      "storage",
+      "v2_models"
+    ],
     "v2_models": [],
     "v2_rules": [
       "v2_models"
@@ -200,10 +220,12 @@
     "vault": [
       "config",
       "events",
+      "library_selection",
       "lms_policy",
       "policy",
       "service_auth",
       "storage",
+      "ui_actions",
       "v2_models",
       "v2_rules"
     ],
