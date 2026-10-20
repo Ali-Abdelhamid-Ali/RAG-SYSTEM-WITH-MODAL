@@ -71,20 +71,20 @@
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_chain",
       "source": "raven_chat_bridge/commissioning.py",
-      "input_signature": "source_id, source_revision",
+      "input_signature": "source_id=None, source_revision=None, run_id=None, kind='chain'",
       "http_methods": [
         "GET"
       ],
       "allow_guest": false,
       "output_type": null,
       "authorization": "Current System Manager only; read-only native metadata projection",
-      "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
+      "output_contract": "No-store native chain/status, approved canary, classified Error Log window or Vault cleanup counts; no text/keys/PII",
       "pilot": "Read-only; no network, provisioning, permits or mutations"
     },
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_revocation_state",
       "source": "raven_chat_bridge/commissioning.py",
-      "input_signature": "source_id, source_revision",
+      "input_signature": "source_id, source_revision, answer_mode=None, stage=None, run_id=None",
       "http_methods": [
         "GET"
       ],

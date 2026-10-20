@@ -9,10 +9,12 @@ from __future__ import annotations
 import importlib
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 
 from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.query_path_inference import execution_evidence
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.shared.model_files import verify_model_content
 from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
@@ -75,10 +77,19 @@ class Server:
         deadline = time.monotonic() + manifest.startup_timeout
         verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
                              expected_sha256=manifest.content_manifest_sha256, deadline=deadline)
-        self.process = subprocess.Popen(
-            ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        read_fd, write_fd = os.pipe()
+        try:
+            self.process = subprocess.Popen(
+                ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
+                env={**os.environ, 'ASSISTANT_EXECUTION_AUDIT_FD': str(write_fd)}, pass_fds=(write_fd,),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except BaseException:
+            os.close(read_fd)
+            raise
+        finally:
+            os.close(write_fd)
+        self.audit_thread = threading.Thread(target=execution_evidence.relay, args=(read_fd, manifest), daemon=True)
+        self.audit_thread.start()
         try:
             wait_for_server(self.process, HTTP_PORT, max(0, deadline - time.monotonic()), engine='generation')
         except BaseException:
@@ -87,6 +98,9 @@ class Server:
 
     def stop(self) -> None:
         stop_server_process(getattr(self, 'process', None))
+        thread = getattr(self, 'audit_thread', None)
+        if thread:
+            thread.join(timeout=1)
 
 
 def build_app():

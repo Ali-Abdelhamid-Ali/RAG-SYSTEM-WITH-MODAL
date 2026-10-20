@@ -1499,7 +1499,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     'deployment': envelope.manifest.deployment.model_dump(mode='json'),
                     'upstream_status': upstream.status_code,
                     # May be absent on Servers. Never invent a platform ID.
-                    'execution_id': upstream.headers.get('x-modal-call-id'),
+                    'execution_id': upstream.headers.get('x-university-execution-id') or upstream.headers.get('x-modal-call-id'),
                 }
                 return JSONResponse(await seal_result(request, answer.encode("utf-8")), headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))

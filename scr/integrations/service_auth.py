@@ -301,7 +301,7 @@ class SignedServiceAuthMiddleware:
         path = scope.get("path", "")
         is_control = path == "/v2/bridge/control" and scope.get("method") == "POST"
         is_file = path.startswith("/v2/bridge/files/") and scope.get("method") == "PUT"
-        is_evidence = (path == "/v2/bridge/evidence" or path.startswith("/v2/bridge/evidence/")) and scope.get("method") == "GET"
+        is_evidence = (path == "/v2/bridge/evidence" or path.startswith(("/v2/bridge/evidence/", "/v2/acceptance/"))) and scope.get("method") == "GET"
         if not is_control and not is_file and not is_evidence:
             await self.app(scope, receive, send)
             return
@@ -376,7 +376,7 @@ class _RoutePolicy:
 
 
 def service_route_policy(path):
-    if path == "/v2/bridge/evidence" or path.startswith("/v2/bridge/evidence/"):
+    if path == "/v2/bridge/evidence" or path.startswith(("/v2/bridge/evidence/", "/v2/acceptance/")):
         return _RoutePolicy(ServicePurpose.EVIDENCE, True)
     if path == "/v2/bridge/control":
         return _RoutePolicy(ServicePurpose.JOBS, True)

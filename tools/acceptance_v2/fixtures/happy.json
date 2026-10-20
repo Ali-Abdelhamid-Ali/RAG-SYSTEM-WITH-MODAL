@@ -148,9 +148,10 @@
       "canary_state": {
         "target": "admin",
         "method": "GET",
-        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_canary_state",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
         "params": {
-          "run_id": "${run_id}"
+          "run_id": "${run_id}",
+          "kind": "canary"
         }
       },
       "index": {
@@ -197,6 +198,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "revocation_state": {
@@ -217,6 +222,10 @@
         "params": {
           "run_id": "${run_id}",
           "source_id": "${source_failure}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "hygiene": {
@@ -314,6 +323,10 @@
           "run_id": "${run_id}",
           "source_id": "${source_a}",
           "source_revision": "${edited_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       }
     },
@@ -726,9 +739,10 @@
       "request": {
         "target": "admin",
         "method": "GET",
-        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_canary_state",
+        "path": "/api/method/raven_chat_bridge.commissioning.acceptance_chain",
         "params": {
-          "run_id": "${run_id}"
+          "run_id": "${run_id}",
+          "kind": "canary"
         }
       },
       "status": 200,
@@ -1925,6 +1939,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2052,6 +2070,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2179,6 +2201,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2306,6 +2332,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2433,6 +2463,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2560,6 +2594,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2687,6 +2725,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2814,6 +2856,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -2941,6 +2987,10 @@
           "answer_mode": "${answer_mode}",
           "stage": "${release_stage}",
           "source_revision": "${source_revoke_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -3065,6 +3115,10 @@
         "params": {
           "run_id": "${run_id}",
           "source_id": "${source_failure}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,
@@ -3194,6 +3248,10 @@
           "run_id": "${run_id}",
           "source_id": "${source_a}",
           "source_revision": "${edited_revision}"
+        },
+        "claims": {
+          "owner_pseudonym": "${owner_a}",
+          "channel_id": "${channel_a}"
         }
       },
       "status": 200,

@@ -3,8 +3,9 @@
 This harness requires **both grounded and general** native Raven → university
 Modal → encrypted Answer Vault → authenticated view flows. A fixture PASS is
 always `production_accepted=false`. The sandbox has no network; no live result
-is claimed. The current runtime does not expose every collector field below;
-preflight refuses missing capabilities **before canary writes**.
+is claimed. The runtime hooks are implemented and must be commissioned with approved
+native runs, independent observers and controller bindings. Default partial
+capabilities fail preflight **before canary writes**.
 
 ```sh
 PY=python3.12
@@ -83,13 +84,14 @@ plan upgrade does not migrate answers.
    process identity, persisted sequence/cursor and reconnect equal to durable
    metadata after restart. These controller faults require commissioning;
    the harness never restarts university services itself.
-9. Scan nonempty API/Bridge/gateway/retrieval/Modal/metrics/card/realtime/generic
-   answer-read samples in memory for **both** nonces and student identity
+9. The operator collector scans nonempty API/Bridge/gateway/retrieval/Modal/
+   metrics/card/realtime/generic answer-read samples in memory for **both** nonces and student identity
    canaries; require zero backend-initiated Frappe connections. Classify a
    run-bound Error Log window covering start through hygiene collection, using
    `classify_error_logs`: only exact `Session Stopped` groups are exempt; other
-   errors or incomplete counts fail. Persist counts/digests, never methods or
-   samples. Original student messages are excluded from answer/log samples.
+   errors or incomplete counts fail. Live transport carries only sample hashes,
+   match counts and scanned-canary hashes; raw samples are fixture-only.
+   Persist counts/digests, never methods or samples. Original student messages are excluded from answer/log samples.
 10. In `finally`, delete temporary PDF/current enrollment and require mediated
     writer tombstone, fence, producer drain, purge/readback and zero vector/text/
     Vault counts. Existing identities/course remain. Original Raven messages
@@ -154,7 +156,10 @@ PY=python3.12
   --output /secure/acceptance/runs/motc-20261020-v2-01
 ```
 
-**NOT RUN live.** Capability/approval gaps currently prevent a production PASS.
+**NOT RUN live.** Deploy the reviewed code, configure the approved run ID and
+observer public keys, and commission actual source collection/controllers before
+claiming a production PASS. See EVIDENCE-HOOKS.md for exact source/configuration
+and the six changed native runtime files requiring a Press re-export.
 A successful live report proves the two-student engine scenario for that release
 and site only. FINAL v2 §7 additionally requires operator DR/restore/tombstone,
 performance under indexing and LMS baseline, host isolation, and staged rollout

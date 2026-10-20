@@ -5,11 +5,14 @@ The installed Raven version and resolved hooks are evidence, never client claims
 """
 import asyncio
 import base64
+import hashlib
 import hmac
 import importlib
 import importlib.metadata
 import json
 import os
+import re
+import secrets
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,9 +20,9 @@ from urllib.parse import urlsplit
 
 import frappe
 
-from . import config, policy, provisioning, service_auth, storage
+from . import config, policy, provisioning, service_auth, storage, ui_actions
 from . import library_selection as general
-from .v2_models import Binding, GenerationProvenance, PromptManifest
+from .v2_models import AcademicTuple, Binding, GenerationProvenance, PromptManifest
 
 
 def _operator():
@@ -95,110 +98,53 @@ def _evidence(payload):
                          headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
 
 
-def _rows(doctype, filters, fields):
-    rows = frappe.get_all(doctype, filters={'site': config.site(), **filters}, fields=fields, limit_page_length=101)
-    if len(rows) > 100:
-        raise frappe.PermissionError('Assistant evidence unavailable')
-    return rows
-
-
 def _chain(source_id, source_revision):
-    try:
-        revision = int(source_revision)
-        if revision < 1 or str(revision) != str(source_revision):
-            raise ValueError
-    except (ValueError, TypeError):
-        raise frappe.PermissionError('Assistant evidence unavailable') from None
-    sources = _rows(storage.OUTBOX, {'event_type': 'submit', 'source_id': source_id, 'source_revision': revision},
-        ['name', 'event_id', 'job_id', 'source_id', 'source_revision', 'channel_id', 'native_owner', 'payload_digest', 'state', 'attempt_count'])
-    if len(sources) != 1:
-        raise frappe.PermissionError('Assistant evidence unavailable')
-    source = sources[0]
-    binding = Binding(site=config.site(), owner_pseudonym=policy.opaque('owner', source['native_owner']),
-        channel_id=source['channel_id'], source_id=source_id, source_revision=revision, job_id=source['job_id'])
-    b = binding.model_dump(mode='json')
-    inbox = _rows(storage.INBOX, {'job_id': binding.job_id, 'source_revision': revision},
-        ['name', 'record_kind', 'checkpoint_id', 'stage', 'permit_id', 'permit_consumed_at', 'committed_at',
-         'dependency_hash', 'result_id', 'vault_id', 'card_id', 'outcome', 'refusal_code', 'fence'])
-    receipts = [row for row in inbox if row['record_kind'] == 'receipt']
-    receipt = receipts[0] if len(receipts) == 1 else {}
-    gate = 'unavailable'
-    vault = None
-    sealed_metadata = None
-    manifest = None
-    if receipt.get('vault_id'):
-        # Inspect the local encrypted manifest for a fresh native gate. Never
-        # decrypt, mint a permit, update a receipt, enqueue or contact Host3.
-        vault = storage.row(storage.VAULT, receipt['vault_id'])
-        if vault and vault['state'] == 'ready' and storage.milliseconds(vault['expires_at']) > storage.now_ms():
-            manifest = json.loads(vault['manifest_json'])
-            provenance = manifest.pop('_generation_provenance', None)
-            provenance = GenerationProvenance.model_validate(provenance).model_dump(mode='json') if provenance is not None else None
-            manifest = PromptManifest.model_validate(manifest)
-            sealed_metadata = {'result_id': vault['result_id'], 'dependency_hash': vault['dependency_hash'],
-                'ciphertext_digest': vault['ciphertext_digest'], 'aad_digest': vault['aad_digest'],
-                'provenance': provenance}
-            if manifest.decision_policy_version is not None:
-                sealed_metadata.update(answer_mode=manifest.answer_mode, no_evidence_reason=manifest.no_evidence_reason,
-                                       decision_policy_version=manifest.decision_policy_version)
-            try:
-                with policy.gate() as version:
-                    if manifest.binding != binding:
-                        policy.deny()
-                    general.authorize_manifest(manifest, source['native_owner'])
-                    gate = 'allow' if version == manifest.pins.policy_version else 'refused'
-            except frappe.PermissionError:
-                gate = 'refused'
-        else:
-            gate = 'refused'
-    delivery = [row for row in inbox if row['record_kind'] == 'permit' and row['stage'] == 'delivery']
-    cards = frappe.get_all('Raven Message', filters={'name': receipt.get('card_id'), 'is_bot_message': 1}, fields=['name'], limit_page_length=2) if receipt.get('card_id') else []
-    # A card is reference-only only if its exact stored text matches the
-    # deterministic format; do not return that text to this audit endpoint.
-    reference_only = False
-    if len(cards) == 1 and vault:
-        card = storage.row('Raven Message', cards[0]['name'])
-        try:
-            expected = {'type': 'assistant_answer_reference', 'answer_id': receipt['vault_id'],
-                        'job_id': binding.job_id, 'status': 'ready'}
-            if manifest is not None and manifest.answer_mode == 'general':
-                states = [row for row in inbox if row['record_kind'] == 'question-status']
-                if len(states) != 1 or states[0]['outcome'] != 'ready':
-                    raise ValueError('status_unavailable')
-                expected = {'type': 'assistant_question_reference', 'answer_id': receipt['vault_id'],
-                    'job_id': binding.job_id, 'status': 'ready', 'channel_id': binding.channel_id,
-                    'source_id': binding.source_id, 'source_revision': binding.source_revision,
-                    'card_id': receipt['card_id'], 'sequence': states[0]['fence'], 'answer_mode': 'general', 'warning': general.WARNING}
-            reference_only = (card['channel_id'] == binding.channel_id
-                and receipt['card_id'] == storage.identity('card', binding.job_id, binding.source_revision)
-                and json.loads(card['text']) == expected)
-        except (ValueError, TypeError, KeyError):
-            pass
-    return {'binding': b,
-        'outbox': {**b, **{k: source[k] for k in ('event_id', 'payload_digest', 'state', 'attempt_count')}, 'outbox_id': source['name']},
-        'receipt': {**b, **{k: receipt.get(k) for k in ('result_id', 'vault_id', 'card_id', 'dependency_hash', 'outcome', 'committed_at')},
-            'receipt_id': receipt.get('name'), 'receipt_count': len(receipts), 'card_count': len(cards),
-            'reference_only': reference_only, 'current_gate': gate},
-        'delivery_gate': {**b, **{k: delivery[0].get(k) if len(delivery) == 1 else None
-            for k in ('checkpoint_id', 'permit_id', 'dependency_hash', 'permit_consumed_at')}},
-        'native_checkpoints': [{k: row.get(k) for k in ('checkpoint_id', 'stage', 'permit_id', 'dependency_hash', 'outcome', 'committed_at', 'permit_consumed_at')}
-            for row in inbox if row['record_kind'] == 'permit'],
-        'sealed_result': sealed_metadata,
-        'revocation_barrier': {'held': False, 'supported': False}, 'content_free': True}
+    return chain(source_id, source_revision)
 
 
 @frappe.whitelist(methods=['GET'])
-def acceptance_chain(source_id, source_revision):
+def acceptance_chain(source_id=None, source_revision=None, run_id=None, kind='chain'):
     _operator()
     storage.begin_fresh()
-    return _evidence(_chain(source_id, source_revision))
+    if kind in ('process', 'lifecycle'):
+        if kind == 'lifecycle':
+            return _evidence(lifecycle_snapshot(run_id, source_id))
+        chain = _chain(source_id, source_revision)
+        return _evidence(process_snapshot(run_id, Binding.model_validate(chain['binding'])))
+    if kind in ('canary', 'error_log', 'purge'):
+        if source_id is not None or source_revision is not None:
+            policy.deny()
+        if kind == 'purge':
+            return _evidence(vault_cleanup(run_id))
+        return _evidence(canary(run_id) if kind == 'canary' else error_window(run_id))
+    if kind not in ('chain', 'negative') or run_id is not None:
+        policy.deny()
+    chain = _chain(source_id, source_revision)
+    binding = Binding.model_validate(chain['binding'])
+    if source(binding) is not None:
+        chain['status_evidence'] = status(binding)
+    if kind == 'negative':
+        # A native pre-submit refusal never reached retrieval or generation.
+        # Unknown/accepted jobs must instead use Host3's actual observations.
+        if chain['outbox']['state'] != 'refused' or 'status_evidence' not in chain:
+            policy.deny()
+        return _evidence({**chain['binding'], 'binding': chain['binding'], 'terminal': True, 'outcome': 'refused',
+            'retrieved_resources': [], 'cited_resources': [], 'fallback_used': False,
+            'general_fallback_requests': 0, 'status_evidence': chain['status_evidence']})
+    return _evidence(chain)
 
 
 @frappe.whitelist(methods=['GET'])
-def acceptance_revocation_state(source_id, source_revision):
+def acceptance_revocation_state(source_id, source_revision, answer_mode=None, stage=None, run_id=None):
     _operator()
     storage.begin_fresh()
     chain = _chain(source_id, source_revision)
+    if stage is not None or answer_mode is not None or run_id is not None:
+        binding = Binding.model_validate(chain['binding'])
+        observed = barrier(binding, stage, answer_mode)
+        if run_id is not None and observed['run_id'] != run_id:
+            policy.deny()
+        return _evidence(observed)
     return _evidence({'binding': chain['binding'], 'source_id': source_id,
         'next_release': chain['receipt']['current_gate'], 'barrier': chain['revocation_barrier'],
         'checkpoints': chain['native_checkpoints'], 'content_free': True})
@@ -273,3 +219,491 @@ def linkage_status(bot_name=None):
     response_type = importlib.import_module('werkzeug.wrappers').Response
     return response_type(json.dumps({'message': payload}).encode('utf-8'), content_type='application/json',
                          headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+
+
+RELEASES = (('grounded', 'scope'), ('grounded', 'text-rerank'), ('grounded', 'generation'),
+            ('grounded', 'delivery'), ('grounded', 'view'), ('general', 'scope'),
+            ('general', 'generation'), ('general', 'delivery'), ('general', 'view'))
+KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors')
+INSTANCE = secrets.token_hex(32)
+STATUS_KEYS = ('job_id', 'channel_id', 'source_id', 'source_revision', 'sequence', 'status', 'card_id', 'answer_id', 'answer_mode')
+
+
+def runs():
+    configured = frappe.conf.get('assistant_acceptance_runs', {})
+    if not isinstance(configured, dict) or len(configured) > 4:
+        return {}
+    now = storage.now_ms()
+    return {key: value for key, value in configured.items() if isinstance(key, str) and re.fullmatch('[0-9a-f]{32}', key)
+        and isinstance(value, dict) and type(value.get('started_at_ms')) is int
+        and type(value.get('expires_at_ms')) is int
+        and value['started_at_ms'] <= now < value['expires_at_ms'] <= value['started_at_ms'] + 30 * 86400000
+        and isinstance(value.get('owner_approval_sha256'), str)
+        and re.fullmatch('[0-9a-f]{64}', value['owner_approval_sha256'])
+        and all(isinstance(value.get(field), str) and 0 < len(value[field]) <= 255
+            for field in ('student_a', 'student_b', 'channel_a', 'channel_b', 'course', 'chapter', 'lesson'))
+        and value['student_a'] != value['student_b'] and value['channel_a'] != value['channel_b']
+        and value.get('site') == config.site()}
+
+
+def run(run_id):
+    value = runs().get(run_id)
+    if value is None:
+        policy.deny()
+    return value
+
+
+def rows(kind, **filters):
+    result = frappe.get_all(storage.INBOX, filters={'site': config.site(), 'record_kind': kind, **filters},
+        fields=['name', 'job_id', 'source_revision', 'stream_owner', 'stream_channel', 'result_id', 'checkpoint_id',
+            'stage', 'outcome', 'refusal_code', 'committed_at', 'permit_consumed_at', 'vault_id', 'card_id', 'fence', 'cursor'],
+        limit_page_length=1001)
+    if len(result) > 1000:
+        policy.deny()
+    return result
+
+
+def enrolled(value):
+    return bool(frappe.db.get_value('LMS Enrollment', {'course': value['course'], 'member': value['student_a']}, 'name'))
+
+
+def bind(binding):
+    """Called in the control worker, never in a message document hook."""
+    b = binding.model_dump(mode='json')
+    for run_id, value in runs().items():
+        owner = b['owner_pseudonym']
+        is_a = (owner, b['channel_id']) == (policy.opaque('owner', value['student_a']), value['channel_a'])
+        is_b = (owner, b['channel_id']) == (policy.opaque('owner', value['student_b']), value['channel_b'])
+        if not (is_a or is_b):
+            continue
+        source = storage.row('Raven Message', b['source_id'])
+        if not source or storage.microseconds(source['modified']) < value['started_at_ms'] * 1000:
+            continue
+        name = storage.identity('acceptance-source', run_id, b['job_id'])
+        found = storage.row(storage.INBOX, name, lock=True)
+        if found:
+            return found
+        previous = rows('acceptance-source', cursor=run_id, stream_owner=owner)
+        ordinal = max((r['fence'] for r in previous), default=0) + 1
+        mode, stage = RELEASES[ordinal - 3] if is_a and 3 <= ordinal <= 11 else ('general' if is_a and ordinal == 2 else 'grounded', '')
+        storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-source', event_id=name,
+            job_id=b['job_id'], source_revision=b['source_revision'], stream_owner=owner, stream_channel=b['channel_id'],
+            result_id=b['source_id'], stage=stage, refusal_code=mode, cursor=run_id, fence=ordinal,
+            committed_at=storage.utc(storage.now_ms()))
+        counter = storage.identity('acceptance-stale', run_id, b['job_id'])
+        storage.insert(storage.INBOX, counter, site=config.site(), record_kind='acceptance-stale', event_id=counter,
+            job_id=b['job_id'], cursor=run_id, fence=0, committed_at=storage.utc(storage.now_ms()))
+        return storage.row(storage.INBOX, name)
+    return None
+
+
+def source(binding):
+    if not runs():
+        return None
+    found = rows('acceptance-source', job_id=binding.job_id, source_revision=binding.source_revision)
+    return found[0] if len(found) == 1 and found[0]['cursor'] in runs() else None
+
+
+def revoked(run_id, held_at):
+    candidates = rows('acceptance-revoke', cursor=run_id)
+    times = [storage.milliseconds(r['committed_at']) for r in candidates]
+    return max((t for t in times if t >= held_at), default=None)
+
+
+def hold(binding, stage, checkpoint_id, *, mode=None):
+    """Return pending only for an explicitly commissioned canary release.
+
+    Expiry never grants: the ordinary native gate still runs on release. Reads
+    of evidence do not arm/release holds or mint stage permits.
+    """
+    bound = source(binding)
+    if bound is None or bound['stage'] != stage:
+        return False
+    if mode is not None and mode != bound['refusal_code']:
+        policy.deny()
+    name = storage.identity('acceptance-hold', binding.job_id, stage)
+    saved = storage.row(storage.INBOX, name, lock=True)
+    if saved is None:
+        storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-hold', event_id=name,
+            job_id=binding.job_id, source_revision=binding.source_revision, stream_owner=binding.owner_pseudonym,
+            stream_channel=binding.channel_id, result_id=binding.source_id, checkpoint_id=checkpoint_id,
+            stage=stage, refusal_code=bound['refusal_code'], cursor=bound['cursor'], outcome='held', fence=0,
+            committed_at=storage.utc(storage.now_ms()))
+        saved = storage.row(storage.INBOX, name)
+    value = run(bound['cursor'])
+    if saved['outcome'] != 'held' or not enrolled(value):
+        return False
+    # Bound by the original source job's 120s lifetime. No ordinary user is held.
+    if storage.now_ms() - storage.milliseconds(saved['committed_at']) > 60000:
+        policy.deny()
+    return True
+
+
+def decided(binding, stage, outcome):
+    if not runs():
+        return
+    name = storage.identity('acceptance-hold', binding.job_id, stage)
+    saved = storage.row(storage.INBOX, name, lock=True)
+    if (saved and saved['outcome'] == 'held' and outcome == 'deny' and saved['cursor'] in runs()
+            and not enrolled(run(saved['cursor']))
+            and revoked(saved['cursor'], storage.milliseconds(saved['committed_at'])) is not None):
+        storage.update(storage.INBOX, name, {'outcome': 'refused', 'permit_consumed_at': storage.utc(storage.now_ms())})
+
+
+def mutation(doc, method):
+    if getattr(doc, 'doctype', None) != 'LMS Enrollment' or method != 'on_trash':
+        return
+    for run_id, value in runs().items():
+        if (getattr(doc, 'course', None), getattr(doc, 'member', None)) == (value['course'], value['student_a']):
+            name = storage.identity('acceptance-revoke', run_id, storage.now_ms())
+            storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-revoke', event_id=name,
+                cursor=run_id, fence=0, committed_at=storage.utc(storage.now_ms()))
+
+
+def publish(binding, owner, payload, *, cause):
+    bound = source(binding)
+    if bound is None:
+        frappe.publish_realtime('assistant_status', payload, user=owner, after_commit=True)
+        return
+    if set(payload) != set(STATUS_KEYS):
+        policy.deny()
+    name = storage.identity('acceptance-status', binding.job_id, payload['sequence'])
+    storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-status', event_id=name,
+        job_id=binding.job_id, source_revision=binding.source_revision, stream_owner=binding.owner_pseudonym,
+        stream_channel=binding.channel_id, result_id=binding.source_id, checkpoint_id=cause,
+        stage=payload['answer_mode'], outcome=payload['status'], card_id=payload['card_id'], vault_id=payload['answer_id'],
+        cursor='scheduled', fence=payload['sequence'], committed_at=storage.utc(storage.now_ms()))
+    def after_commit():
+        # Record actual broker publication after its source transaction commits.
+        committed = storage.now_ms()
+        frappe.publish_realtime('assistant_status', payload, user=owner, after_commit=False)
+        storage.update(storage.INBOX, name, {'committed_at': storage.utc(committed),
+            'permit_consumed_at': storage.utc(storage.now_ms()), 'cursor': 'published'})
+        frappe.db.commit()
+    frappe.db.after_commit.add(after_commit)
+
+
+def status(binding):
+    found = sorted(rows('acceptance-status', job_id=binding.job_id, source_revision=binding.source_revision), key=lambda r: r['fence'])
+    events = []
+    for row in found:
+        if row['cursor'] != 'published' or not row['permit_consumed_at']:
+            policy.deny()
+        events.append({'payload': {'job_id': row['job_id'], 'channel_id': row['stream_channel'], 'source_id': row['result_id'],
+            'source_revision': row['source_revision'], 'sequence': row['fence'], 'status': row['outcome'],
+            'card_id': row['card_id'], 'answer_id': row['vault_id'], 'answer_mode': row['stage']},
+            'cause': row['checkpoint_id'], 'committed_at_ms': storage.milliseconds(row['committed_at'])})
+    if not events:
+        policy.deny()
+    current = storage.row(storage.INBOX, storage.identity('question-status', binding.job_id, binding.source_revision))
+    reconnect = ui_actions.payload(binding, current)
+    if reconnect != events[-1]['payload']:
+        policy.deny()
+    receipt = rows('receipt', job_id=binding.job_id, source_revision=binding.source_revision)
+    return {'events': events, 'reconnect': reconnect,
+        'vault_committed_at_ms': max((storage.milliseconds(r['committed_at']) for r in receipt), default=None)}
+
+
+def barrier(binding, stage, mode):
+    found = rows('acceptance-hold', job_id=binding.job_id, source_revision=binding.source_revision, stage=stage)
+    if len(found) != 1 or found[0]['refusal_code'] != mode:
+        policy.deny()
+    row = found[0]
+    value = run(row['cursor'])
+    return {'run_id': row['cursor'], 'binding': binding.model_dump(mode='json'), 'source_id': binding.source_id,
+        'stage': stage, 'answer_mode': mode, 'checkpoint_id': row['checkpoint_id'],
+        'decision': 'pending' if row['outcome'] == 'held' else row['outcome'],
+        'held_before_release': True, 'held_before_view': True, 'issued_at_ms': storage.milliseconds(row['committed_at']),
+        'enrolled': enrolled(value), 'revoked_at_ms': revoked(row['cursor'], storage.milliseconds(row['committed_at'])),
+        'decided_at_ms': storage.milliseconds(row['permit_consumed_at']) if row['permit_consumed_at'] else None,
+        'next_release': row['outcome'], 'released_bytes_after_revoke': row['fence'],
+        'general_fallback_requests': 0, 'hold_released': row['outcome'] == 'refused'}
+
+
+def canary(run_id):
+    value = run(run_id)
+    files = frappe.get_all('File', filters={'file_name': 'acceptance-' + run_id + '.pdf', 'is_private': 1,
+        'attached_to_doctype': 'Course Lesson', 'attached_to_name': value['lesson']}, fields=['name'], limit_page_length=2)
+    if len(files) != 1:
+        policy.deny()
+    content = frappe.get_doc('File', files[0]['name']).get_content()
+    if not isinstance(content, bytes) or len(content) > 1048576:
+        policy.deny()
+    return {'run_id': run_id, 'approved': True, 'owner_approval_sha256': value['owner_approval_sha256'],
+        'pdf_sha256': hashlib.sha256(content).hexdigest(),
+        'student_a_enrolled': enrolled(value), 'student_b_enrolled': bool(frappe.db.get_value('LMS Enrollment',
+            {'course': value['course'], 'member': value['student_b']}, 'name')),
+        'owner_a': policy.opaque('owner', value['student_a']), 'owner_b': policy.opaque('owner', value['student_b']),
+        'file_id': files[0]['name'], 'course_id': value['course'], 'chapter_id': value['chapter'], 'lesson_id': value['lesson']}
+
+
+def error_window(run_id):
+    run(run_id)
+    baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id))
+    if not baseline:
+        policy.deny()
+    started = storage.milliseconds(baseline['committed_at'])
+    finished = storage.now_ms()
+    after = frappe.db.count('Error Log')
+    # No native method/error text leaves this process. Counts are complete or fail.
+    records = frappe.get_all('Error Log', filters={'creation': ['between', [storage.utc(started), storage.utc(finished)]]},
+        fields=['method'], limit_page_length=10001)
+    if len(records) > 10000:
+        policy.deny()
+    groups = {'Session Stopped': 0, 'other': 0}
+    for record in records:
+        groups['Session Stopped' if record['method'] == 'Session Stopped' else 'other'] += 1
+    if after - baseline['fence'] != len(records):
+        policy.deny()
+    return {'run_id': run_id, 'started_at_ms': started, 'finished_at_ms': finished,
+        'error_count_before': baseline['fence'], 'error_count_after': after,
+        'error_groups': [{'method': key, 'n': n} for key, n in groups.items() if n]}
+
+
+def expire():
+    # Keep unprocessed source mappings for the next bounded sweep, even after
+    # operators remove the expired approval configuration.
+    cutoff = storage.utc(storage.now_ms() - 30 * 86400000)
+    old = frappe.get_all(storage.INBOX, filters={'site': config.site(), 'record_kind': 'acceptance-source',
+        'creation': ['<', cutoff]}, fields=['name', 'job_id'], limit_page_length=250)
+    for row in old:
+        frappe.db.delete(storage.VAULT, {'site': config.site(), 'job_id': row['job_id']})
+        frappe.db.delete(storage.INBOX, {'name': row['name'], 'site': config.site()})
+    evidence = frappe.get_all(storage.INBOX, filters={'site': config.site(),
+        'record_kind': ['in', [kind for kind in KINDS if kind != 'acceptance-source']],
+        'creation': ['<', cutoff]}, fields=['name'], limit_page_length=250)
+    for row in evidence:
+        frappe.db.delete(storage.INBOX, {'name': row['name'], 'site': config.site()})
+
+
+def refresh_views():
+    """Control-worker checkpoint for a held local viewer; never decrypt/mint."""
+    if not runs():
+        return
+    for row in rows('acceptance-hold', stage='view', outcome='held'):
+        if row['cursor'] not in runs() or enrolled(run(row['cursor'])):
+            continue
+        # Native primary enrollment absence is a current deny for this exact
+        # run's principal/course. The viewer independently repeats its full gate.
+        if revoked(row['cursor'], storage.milliseconds(row['committed_at'])) is not None:
+            storage.update(storage.INBOX, row['name'], {'outcome': 'refused', 'permit_consumed_at': storage.utc(storage.now_ms())})
+
+
+def vault_cleanup(run_id):
+    """Count remaining canary Vault rows; GET never erases a Vault."""
+    value = run(run_id)
+    resource = value.get('resource')
+    if not isinstance(resource, dict) or resource.get('site') != config.site():
+        policy.deny()
+    resource = AcademicTuple.model_validate(resource).model_dump(mode='json')
+    if (resource['course_id'], resource['lesson_id']) != (policy.opaque('course', value['course']), policy.opaque('lesson', value['lesson'])):
+        policy.deny()
+    jobs = {r['job_id'] for r in rows('acceptance-source', cursor=run_id)}
+    found = frappe.get_all(storage.VAULT, filters={'site': config.site()},
+        fields=['name', 'job_id', 'manifest_json', 'ciphertext_b64'], limit_page_length=1001)
+    if len(found) > 1000:
+        policy.deny()
+    names = [r['name'] for r in found if (r['job_id'] in jobs or any(d.get('resource') == resource
+        for d in json.loads(r['manifest_json']).get('dependencies', [])))]
+    return {'run_id': run_id, 'resource': resource, 'vault_count': len(names)}
+
+
+def purge_vaults(run_id):
+    """Explicit bench/operator cleanup after native tombstone, not a web route."""
+    require_operator()
+    value = run(run_id)
+    resource = value.get('resource', {})
+    vault_cleanup(run_id)  # Validate exact approved course/lesson tuple first.
+    jobs = {r['job_id'] for r in rows('acceptance-source', cursor=run_id)}
+    if not frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': resource.get('resource_id')}):
+        policy.deny()
+    found = frappe.get_all(storage.VAULT, filters={'site': config.site(), 'owner_pseudonym': policy.opaque('owner', value['student_a'])},
+        fields=['name', 'job_id', 'manifest_json'], limit_page_length=1001)
+    if len(found) > 1000:
+        policy.deny()
+    for row in found:
+        if row['job_id'] in jobs or any(d.get('resource') == resource for d in json.loads(row['manifest_json']).get('dependencies', [])):
+            frappe.db.delete(storage.VAULT, {'name': row['name'], 'site': config.site()})
+    frappe.db.commit()
+    return vault_cleanup(run_id)
+
+
+def redeliver(run_id, source_id, source_revision):
+    """Commissioned duplicate drill using the exact original outbox event."""
+    require_operator()
+    value = run(run_id)
+    snapshot = chain(source_id, source_revision)
+    bound = source(Binding.model_validate(snapshot['binding']))
+    if (snapshot['binding']['owner_pseudonym'] != policy.opaque('owner', value['student_a'])
+            or snapshot['binding']['channel_id'] != value['channel_a'] or bound is None or bound['cursor'] != run_id):
+        policy.deny()
+    if snapshot['receipt']['current_gate'] != 'allow' or snapshot['receipt']['receipt_count'] != 1:
+        policy.deny()
+    storage.update(storage.OUTBOX, snapshot['outbox']['outbox_id'], {'state': 'pending', 'next_attempt_at': storage.utc(storage.now_ms())})
+    frappe.db.commit()
+
+
+def process_tick():
+    """Called only by the ai_chat worker. Web workers never mint this identity."""
+    for run_id in runs():
+        name = storage.identity('acceptance-process', run_id, INSTANCE)
+        saved = storage.row(storage.INBOX, name, lock=True)
+        if saved:
+            storage.update(storage.INBOX, name, {'committed_at': storage.utc(storage.now_ms())})
+        else:
+            storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-process', event_id=name,
+                stream_owner=INSTANCE, cursor=run_id, fence=0, committed_at=storage.utc(storage.now_ms()))
+
+
+def process_snapshot(run_id, binding):
+    value = run(run_id)
+    if binding.owner_pseudonym != policy.opaque('owner', value['student_a']):
+        policy.deny()
+    workers = rows('acceptance-process', cursor=run_id)
+    if not workers:
+        policy.deny()
+    worker = max(workers, key=lambda r: storage.milliseconds(r['committed_at']))
+    current = status(binding)['reconnect']
+    stream_name = storage.identity('stream', config.site(), binding.owner_pseudonym, binding.channel_id, 'chat-metadata')
+    stream = storage.row(storage.INBOX, stream_name)
+    cursor = (stream or {}).get('cursor') or ''
+    if re.fullmatch(r'[0-9a-f]{32}\.[0-9]+\.[0-9a-f]{64}', cursor) is None:
+        policy.deny()
+    return {'binding': binding.model_dump(mode='json'), 'instance': worker['stream_owner'],
+        'sequence': current['sequence'], 'cursor': int(cursor.split('.')[1]), 'durable_snapshot': current}
+
+
+def lifecycle_snapshot(run_id, source_id):
+    value = run(run_id)
+    found = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'submit', 'source_id': source_id,
+        'native_owner': value['student_a'], 'channel_id': value['channel_a']}, fields=['source_revision'], limit_page_length=3)
+    if len(found) != 2:
+        policy.deny()
+    before, after = sorted(found, key=lambda r: r['source_revision'])
+    first, last = chain(source_id, before['source_revision']), chain(source_id, after['source_revision'])
+    counters = rows('acceptance-stale', cursor=run_id, job_id=first['binding']['job_id'])
+    if len(counters) != 1:
+        policy.deny()
+    return {'before': first, 'after': last, 'stale_events_applied': counters[0]['fence']}
+
+
+def note_event(binding, applied):
+    bound = source(binding)
+    if not applied or bound is None:
+        return
+    modified = frappe.db.get_value('Raven Message', binding.source_id, 'modified', for_update=True, cache=False)
+    if modified is None or storage.microseconds(modified) != binding.source_revision:
+        name = storage.identity('acceptance-stale', bound['cursor'], binding.job_id)
+        saved = storage.row(storage.INBOX, name, lock=True)
+        if not saved:
+            policy.deny()
+        storage.update(storage.INBOX, name, {'fence': saved['fence'] + 1})
+
+
+def begin_run(run_id):
+    """Operator/bench commissioning before the harness starts; not a web route."""
+    require_operator()
+    run(run_id)
+    name = storage.identity('acceptance-errors', run_id)
+    if frappe.db.exists(storage.INBOX, name):
+        policy.deny()  # A retry may not reset the run's Error Log baseline.
+    storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-errors', event_id=name,
+        cursor=run_id, fence=frappe.db.count('Error Log'), committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+
+
+def require_operator():
+    if 'System Manager' not in frappe.get_roles(frappe.session.user):
+        raise frappe.PermissionError('Assistant evidence is not authorized')
+
+
+def chain_rows(doctype, filters, fields):
+    rows = frappe.get_all(doctype, filters={'site': config.site(), **filters}, fields=fields, limit_page_length=101)
+    if len(rows) > 100:
+        raise frappe.PermissionError('Assistant evidence unavailable')
+    return rows
+
+
+def chain(source_id, source_revision):
+    try:
+        revision = int(source_revision)
+        if revision < 1 or str(revision) != str(source_revision):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise frappe.PermissionError('Assistant evidence unavailable') from None
+    sources = chain_rows(storage.OUTBOX, {'event_type': 'submit', 'source_id': source_id, 'source_revision': revision},
+        ['name', 'event_id', 'job_id', 'source_id', 'source_revision', 'channel_id', 'native_owner', 'payload_digest', 'state', 'attempt_count'])
+    if len(sources) != 1:
+        raise frappe.PermissionError('Assistant evidence unavailable')
+    source = sources[0]
+    binding = Binding(site=config.site(), owner_pseudonym=policy.opaque('owner', source['native_owner']),
+        channel_id=source['channel_id'], source_id=source_id, source_revision=revision, job_id=source['job_id'])
+    b = binding.model_dump(mode='json')
+    inbox = chain_rows(storage.INBOX, {'job_id': binding.job_id, 'source_revision': revision},
+        ['name', 'record_kind', 'checkpoint_id', 'stage', 'permit_id', 'permit_consumed_at', 'committed_at',
+         'dependency_hash', 'result_id', 'vault_id', 'card_id', 'outcome', 'refusal_code', 'fence'])
+    receipts = [row for row in inbox if row['record_kind'] == 'receipt']
+    receipt = receipts[0] if len(receipts) == 1 else {}
+    gate = 'unavailable'
+    vault = None
+    sealed_metadata = None
+    manifest = None
+    if receipt.get('vault_id'):
+        # Inspect the local encrypted manifest for a fresh native gate. Never
+        # decrypt, mint a permit, update a receipt, enqueue or contact Host3.
+        vault = storage.row(storage.VAULT, receipt['vault_id'])
+        if vault and vault['state'] == 'ready' and storage.milliseconds(vault['expires_at']) > storage.now_ms():
+            manifest = json.loads(vault['manifest_json'])
+            provenance = manifest.pop('_generation_provenance', None)
+            provenance = GenerationProvenance.model_validate(provenance).model_dump(mode='json') if provenance is not None else None
+            manifest = PromptManifest.model_validate(manifest)
+            sealed_metadata = {'result_id': vault['result_id'], 'dependency_hash': vault['dependency_hash'],
+                'ciphertext_digest': vault['ciphertext_digest'], 'aad_digest': vault['aad_digest'],
+                'provenance': provenance}
+            if manifest.decision_policy_version is not None:
+                sealed_metadata.update(answer_mode=manifest.answer_mode, no_evidence_reason=manifest.no_evidence_reason,
+                                       decision_policy_version=manifest.decision_policy_version)
+            try:
+                with policy.gate() as version:
+                    if manifest.binding != binding:
+                        policy.deny()
+                    general.authorize_manifest(manifest, source['native_owner'])
+                    gate = 'allow' if version == manifest.pins.policy_version else 'refused'
+            except frappe.PermissionError:
+                gate = 'refused'
+        else:
+            gate = 'refused'
+    delivery = [row for row in inbox if row['record_kind'] == 'permit' and row['stage'] == 'delivery']
+    cards = frappe.get_all('Raven Message', filters={'name': receipt.get('card_id'), 'is_bot_message': 1}, fields=['name'], limit_page_length=2) if receipt.get('card_id') else []
+    # A card is reference-only only if its exact stored text matches the
+    # deterministic format; do not return that text to this audit endpoint.
+    reference_only = False
+    if len(cards) == 1 and vault:
+        card = storage.row('Raven Message', cards[0]['name'])
+        try:
+            expected = {'type': 'assistant_answer_reference', 'answer_id': receipt['vault_id'],
+                        'job_id': binding.job_id, 'status': 'ready'}
+            if manifest is not None and manifest.answer_mode == 'general':
+                states = [row for row in inbox if row['record_kind'] == 'question-status']
+                if len(states) != 1 or states[0]['outcome'] != 'ready':
+                    raise ValueError('status_unavailable')
+                expected = {'type': 'assistant_question_reference', 'answer_id': receipt['vault_id'],
+                    'job_id': binding.job_id, 'status': 'ready', 'channel_id': binding.channel_id,
+                    'source_id': binding.source_id, 'source_revision': binding.source_revision,
+                    'card_id': receipt['card_id'], 'sequence': states[0]['fence'], 'answer_mode': 'general', 'warning': general.WARNING}
+            reference_only = (card['channel_id'] == binding.channel_id
+                and receipt['card_id'] == storage.identity('card', binding.job_id, binding.source_revision)
+                and json.loads(card['text']) == expected)
+        except (ValueError, TypeError, KeyError):
+            pass
+    return {'binding': b,
+        'outbox': {**b, **{k: source[k] for k in ('event_id', 'payload_digest', 'state', 'attempt_count')}, 'outbox_id': source['name']},
+        'receipt': {**b, **{k: receipt.get(k) for k in ('result_id', 'vault_id', 'card_id', 'dependency_hash', 'outcome', 'committed_at')},
+            'receipt_id': receipt.get('name'), 'receipt_count': len(receipts), 'card_count': len(cards),
+            'reference_only': reference_only, 'current_gate': gate},
+        'delivery_gate': {**b, **{k: delivery[0].get(k) if len(delivery) == 1 else None
+            for k in ('checkpoint_id', 'permit_id', 'dependency_hash', 'permit_consumed_at')}},
+        'native_checkpoints': [{k: row.get(k) for k in ('checkpoint_id', 'stage', 'permit_id', 'dependency_hash', 'outcome', 'committed_at', 'permit_consumed_at')}
+            for row in inbox if row['record_kind'] == 'permit'],
+        'sealed_result': sealed_metadata,
+        'revocation_barrier': {'held': False, 'supported': False}, 'content_free': True}

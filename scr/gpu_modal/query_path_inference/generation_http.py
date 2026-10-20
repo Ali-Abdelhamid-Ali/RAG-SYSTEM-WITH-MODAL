@@ -15,6 +15,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request, Response
 
 from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.query_path_inference import execution_evidence
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference.http_server import _read_json_body, _validate_chat_payload
 from scr.gpu_modal.query_path_inference.runtime import QueryRuntime, default_query_model_paths
@@ -98,13 +99,17 @@ def create_app() -> FastAPI:
         body['model'] = manifest.model_id
         if any(k in body for k in ('tools', 'tool_choice', 'functions', 'logprobs', 'return_logprob', 'lora_path')):
             raise HTTPException(400, 'unsupported generation option')
+        started = time.time_ns() // 1_000_000
         try:
             result = await request.app.state.client.post('/v1/chat/completions', json=body)
         except httpx.HTTPError:
             raise HTTPException(503, 'generation unavailable') from None
         if not 200 <= result.status_code < 300:
             raise HTTPException(503, 'generation unavailable')
-        return Response(result.content, media_type='application/json')
+        receipt = execution_evidence.execution_receipt(manifest, request_id=body.get('rid'),
+            http_request_id=request.headers.get('x-request-id'), started_at_ms=started, completed_at_ms=time.time_ns() // 1_000_000)
+        headers = {'X-University-Execution-ID': receipt['execution_id']} if execution_evidence.emit(receipt) else {}
+        return Response(result.content, media_type='application/json', headers=headers)
 
     return app
 

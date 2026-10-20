@@ -18,6 +18,7 @@ from scr.DB.clock import db_now
 from scr.DB.crud.jobs import millis
 from scr.DB.models.assistant_v2 import Checkpoint, Permit, Result
 from scr.DB.models.rag_chat_job import RagChatJob
+from scr.exchange.collector_store import CollectorStore
 from scr.exchange.results import result_wire
 from scr.shared.assistant_v2 import stable_id
 
@@ -28,10 +29,14 @@ def stamp(value):
 
 def capabilities():
     commit = os.environ.get('ASSISTANT_RELEASE_COMMIT', '')
-    return {'schema': 'acceptance-v2-evidence', 'content_free': True,
+    collectors = CollectorStore.configured()
+    hooks = ['chain', 'negative', 'general', 'library']
+    if collectors is not None and collectors.release_commit == commit:
+        hooks.extend(h for h in collectors.hooks if h not in hooks)
+    return {'schema': 'acceptance-v2-evidence', 'schema_version': 2, 'content_free': True,
             'release_commit': commit if re.fullmatch('[0-9a-f]{40}', commit) else None,
-            'hooks': ['chain', 'negative', 'library'],
-            'operator_required': ['canary_approval', 'index', 'purge', 'revocation_barrier', 'failure', 'modal_execution', 'hygiene']}
+            'hooks': hooks,
+            'operator_required': [h for h in ('index', 'purge', 'revocation_barrier', 'failure', 'modal_execution', 'hygiene', 'status', 'lifecycle', 'error_log') if h not in hooks]}
 
 
 class EvidenceReader:
@@ -61,6 +66,8 @@ class EvidenceReader:
                 identity=binding.source_id, revision=binding.source_revision)
             event = session.scalar(select(RagChatJob.event_id).where(RagChatJob.record_kind == 'event',
                 RagChatJob.v2_site == binding.site, RagChatJob.purpose == 'jobs', RagChatJob.idempotency_key == event_key))
+            submissions = session.scalar(select(RagChatJob.attempts).where(RagChatJob.record_kind == 'event',
+                RagChatJob.v2_site == binding.site, RagChatJob.purpose == 'jobs', RagChatJob.idempotency_key == event_key))
             checkpoints = session.scalars(select(Checkpoint).where(Checkpoint.site == binding.site,
                 Checkpoint.job_id == binding.job_id).order_by(Checkpoint.created_at, Checkpoint.checkpoint_id).limit(101)).all()
             if len(checkpoints) > 100:
@@ -79,7 +86,8 @@ class EvidenceReader:
                     'start_before_ms': stamp(permit.start_before) if permit else None,
                     'consumed_at_ms': stamp(permit.consumed_at) if permit else None})
                 if row.stage == 'scope' and permit and permit.consumed_at:
-                    tuples = [PromptDependency.model_validate(d).resource.model_dump(mode='json') for d in row.dependencies_json]
+                    tuples = [dep.resource.model_dump(mode='json') for d in row.dependencies_json
+                        if (dep := PromptDependency.model_validate(d)).resource is not None]
                 if row.stage == 'text-rerank':
                     candidate_resources = [dep.resource.model_dump(mode='json') for d in row.dependencies_json
                         if (dep := PromptDependency.model_validate(d)).resource is not None]
@@ -102,6 +110,9 @@ class EvidenceReader:
                     'digests_verified': True, 'seal_verified': False, 'provenance_in_aad': provenance is not None,
                     'permit_id': provenance.permit_id if provenance else None,
                     'execution_id': provenance.execution_id if provenance else None}
+                result.update(answer_mode=wire.manifest.answer_mode, no_evidence_reason=wire.manifest.no_evidence_reason,
+                    decision_policy_version=wire.manifest.decision_policy_version,
+                    citations=[] if wire.manifest.answer_mode == 'general' else None)
                 if provenance:
                     gateway = {**b, **provenance.model_dump(mode='json'), 'request_id': wire.result_id,
                         'http_request_id': provenance.gateway_request_id, 'dependency_hash': wire.dependency_hash,
@@ -110,19 +121,24 @@ class EvidenceReader:
             terminal = job.state in {'failed', 'expired', 'cancelled', 'uncertain', 'delivered'}
             dependencies = [{'chunk_id': dep.dependency_id, 'digest': dep.digest, 'version': dep.version,
                 'resource': dep.resource.model_dump(mode='json')} for dep in manifest.dependencies if dep.resource] if manifest else []
-            return {'schema': 'acceptance-v2-evidence', 'content_free': True, 'binding': b, 'source_id': binding.source_id,
+            observed = job.ack_json or {}
+            return {'schema': 'acceptance-v2-evidence', 'schema_version': 2, 'content_free': True, 'binding': b, 'source_id': binding.source_id,
+                'manifest': manifest.model_dump(mode='json') if manifest else None,
                 'state': job.state, 'failure_code': job.failure_kind,
                 'transitions': {'accepted_at_ms': stamp(job.accepted_at), 'generation_started_at_ms': stamp(job.generation_started_at),
                     'completed_at_ms': stamp(job.completed_at), 'updated_at_ms': stamp(job.updated_at)},
                 'control': {**b, 'event_id': event, 'payload_digest': job.question_digest,
+                    'submissions_observed': submissions,
                     'attempt_id': stable_id('attempt', binding.job_id, job.lease_fence) if job.lease_fence else None,
                     'attempt_fence': job.lease_fence},
                 'checkpoints': points, 'retrieval': {**b, 'tuple_filter': tuples, 'dependencies': dependencies,
-                    'manifest_sha256': (job.ack_json or {}).get('retrieval_manifest_sha256')},
+                    'manifest_sha256': observed.get('retrieval_manifest_sha256'),
+                    **{k: observed.get(k) for k in ('text_reads', 'rerank_requests', 'search_completed', 'catalog_complete', 'course_authorized')}},
                 'gateway': gateway, 'result': result,
                 'receipt': {'receipt_id': result_row.receipt_event_id, 'vault_id': result_row.vault_id, 'card_id': result_row.card_id,
                     'receipted_at_ms': stamp(result_row.receipted_at)} if result_row else None,
-                'negative': {**b, 'terminal': terminal, 'outcome': 'refused' if job.state in {'failed', 'cancelled', 'expired'} else job.state,
+                'negative': {**b, 'binding': b, 'terminal': terminal, 'outcome': 'refused' if job.state in {'failed', 'cancelled', 'expired'} else job.state,
+                    'general_fallback_requests': observed.get('general_fallback_requests'),
                     'retrieved_resources': candidate_resources if tuples else [],
                     'cited_resources': [] if terminal and result is None else None,
                     'fallback_used': False},
