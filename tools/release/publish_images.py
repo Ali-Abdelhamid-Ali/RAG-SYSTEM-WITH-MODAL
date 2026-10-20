@@ -36,7 +36,7 @@ def publish(directory: Path) -> None:
     # Validate every image before the first registry write.
     for image in manifest['images']:
         archive = image['archive']
-        if Path(archive).name != archive or image['role'] not in {'api', 'gateway', 'retrieval'}:
+        if Path(archive).name != archive or image['role'] not in {'api', 'gateway', 'retrieval', 'generation'}:
             raise ValueError('invalid image archive/role')
         path = directory / archive
         oci_digest(path, image['digest'], manifest['source_commit'])
@@ -49,7 +49,9 @@ def publish(directory: Path) -> None:
         authfile.chmod(0o600)
         published = []
         for image in manifest['images']:
-            destination = f"{namespace}/rag-{image['role']}:{manifest['source_commit']}"
+            tag = (f"rag-assistant-generation:a0-{manifest['source_commit'][:7]}" if image['role'] == 'generation'
+                   else f"rag-{image['role']}:{manifest['source_commit']}")
+            destination = f"{namespace}/{tag}"
             receipt = Path(temporary) / 'digest.txt'
             subprocess.run(['skopeo', 'copy', '--all', '--preserve-digests', '--authfile', str(authfile), '--digestfile', str(receipt),
                             'oci-archive:' + str(directory / image['archive']), 'docker://' + destination], check=True)

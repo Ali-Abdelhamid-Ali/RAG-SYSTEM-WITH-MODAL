@@ -8,7 +8,6 @@ import re
 import tomllib
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / 'infrastructure/modal/manifest.toml'
 CONTENT_MANIFEST = Path(__file__).with_name('query_path_inference') / 'medmo_content_manifest.json'
@@ -92,6 +91,17 @@ class DeploymentManifest:
             raise ValueError('tokenizer digest mismatch')
 
     def require_ready(self, *, workspace: str | None = None) -> None:
+        self.require_deployable(workspace=workspace)
+        self.validate_modal_url(self.modal_url)
+
+    def validate_modal_url(self, value: str) -> None:
+        # A single DNS label owned by this workspace; no credentials, ports,
+        # URL normalization, paths, lookalike suffixes or guessed endpoints.
+        if not re.fullmatch(r'https://' + re.escape(self.workspace) + r'--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.modal\.run', value):
+            raise ValueError('Modal URL must belong to the approved university workspace')
+
+    def require_deployable(self, *, workspace: str | None = None) -> None:
+        """Deployment-only approval: an unresolved URL cannot authorize serving."""
         self.validate()
         if not self.compute_region or not self.routing_region:
             raise ValueError('compute_region and routing_region must be explicitly set')
@@ -99,11 +109,8 @@ class DeploymentManifest:
             raise ValueError('invalid deployment region')
         if not re.fullmatch('[a-z0-9-]+', self.workspace):
             raise ValueError('approved university workspace must be explicitly set')
-        parsed = urlsplit(self.modal_url)
-        if (parsed.scheme != 'https' or parsed.hostname is None or not parsed.hostname.startswith(self.workspace + '--')
-                or not parsed.hostname.endswith('.modal.run') or parsed.port is not None or parsed.username
-                or parsed.path or parsed.query or parsed.fragment):
-            raise ValueError('Modal URL must belong to the approved university workspace')
+        if self.modal_url:
+            self.validate_modal_url(self.modal_url)
         if not self.approved_data_classes or not all(re.fullmatch('[A-Za-z0-9_.:-]+', c) for c in self.approved_data_classes):
             raise ValueError('approved cloud data classes must be explicitly set')
         if not self.approval_version or not self.deployment_id or not self.policy_version:

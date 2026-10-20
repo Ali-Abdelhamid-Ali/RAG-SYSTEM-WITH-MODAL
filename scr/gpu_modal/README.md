@@ -35,3 +35,35 @@ manifest copy set `image_pull_secret = "<name>"` and keep
 with the matching `image_digest`. The field stores only the Secret name;
 `plan` and `run` print only that name. A Secret is required outside `docker.io`,
 `public.ecr.aws`, and `nvcr.io`; it is optional for those public registries.
+
+Generation images bake in the reviewed serving code and main's policy loader,
+use the approved SGLang base digest and exact dependency pins, and run as UID
+10001. Modal Server source inclusion is explicitly disabled (`include_source=False`
+on SDK 1.6.2); only the policy file is mounted under `/app/infrastructure/modal`.
+See [`tools/release/README.md`](../../tools/release/README.md) for the generation
+build role and immutable artifact checks.
+
+For first deployment, fill all approvals/image pins and the pull Secret while
+leaving `modal_url` empty. Keep Bridge generation disabled and the gateway
+non-strict/disabled. With the university workspace credentials selected:
+
+```sh
+python -m scr.gpu_modal.prepare2 run --bootstrap --yes
+git diff -- infrastructure/modal/manifest.toml
+python -m scr.gpu_modal.prepare2 plan --json
+python -m scr.gpu_modal.prepare2 run --yes
+```
+
+Bootstrap initially deploys an HTTP listener that returns 503 and never loads
+weights. It obtains the URL from the deployed Server's SDK metadata, validates
+the workspace hostname, prints and writes the manifest diff, then redeploys with
+strict readiness and rechecks the URL. No runtime wiring is written on mismatch.
+Review and commit the manifest; mount matching gateway/runner/Bridge pins and
+complete the live checks before enabling generation. If the pinned redeploy
+fails, keep the pin and retry normal `run --yes`; bootstrap refuses pinned URLs.
+Normal plan remains offline and refuses unpinned URLs; normal run verifies the
+resolved URL. Readiness never accepts an empty URL. Runtime files are mode 0600
+outside the repository, by default `~/.local/state/makka-ai/modal` (or under
+`XDG_STATE_HOME`); `--endpoints-file` and `--proxy-token-file` select other
+external paths. See the [deployment guide](../../infrastructure/modal/README.md)
+for the complete recovery and activation sequence.

@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from tools.release.build_manifest import build_manifest
-from tools.release.export_app_repo import canonical
+from tools.release.export_app_repo import canonical, file_digest
 from tools.release.publish_images import publish
 
+from .test_manifest import image_archive
 from .test_manifest import release as _release_fixture
 
 release = _release_fixture
@@ -21,9 +22,16 @@ def test_registry_copy_disabled_without_opt_in(monkeypatch, tmp_path):
         publish(tmp_path)
 
 
-def test_registry_copy_preserves_bound_digests_and_keeps_credentials_off_argv(monkeypatch, release):
+@pytest.mark.parametrize('generation', [False, True])
+def test_registry_copy_preserves_bound_digests_and_keeps_credentials_off_argv(monkeypatch, release, generation):
     app, images, record, _ = release
     directory = images.parent
+    if generation:
+        archive = directory / 'generation.oci.tar'
+        sha = image_archive(archive, record['source_commit'])
+        record['images'].append({'role': 'generation', 'archive': archive.name, 'digest': sha,
+                                 'archive_sha256': file_digest(archive)})
+        images.write_bytes(canonical(record))
     manifest = build_manifest(app, images, record['source_commit'], 'head')
     (directory / 'release-manifest.json').write_bytes(canonical(manifest))
     monkeypatch.setenv('RELEASE_PUSH_IMAGES', 'true')
@@ -47,7 +55,9 @@ def test_registry_copy_preserves_bound_digests_and_keeps_credentials_off_argv(mo
 
     monkeypatch.setattr('tools.release.publish_images.subprocess.run', copy)
     publish(directory)
-    assert len(calls) == 3
+    assert len(calls) == (4 if generation else 3)
+    if generation:
+        assert calls[-1][-1].endswith('/rag-assistant-generation:a0-' + record['source_commit'][:7])
     assert all(not path.exists() for path in authpaths)
     receipt = json.loads((directory / 'published-images.json').read_text())
     assert receipt['source_commit'] == manifest['source_commit']

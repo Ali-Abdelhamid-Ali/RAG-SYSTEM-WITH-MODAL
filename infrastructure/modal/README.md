@@ -18,8 +18,12 @@ An incomplete approval prints the plan and exits 2. Use
 copy. Then `python -m scr.gpu_modal.prepare2 run --yes` checks the active workspace
 before preparing anything. It downloads only the pinned MedMo artifact, deploys
 `university-assistant-generation-prod::Server`, and verifies that its resolved
-URL equals the approved URL before writing gateway wiring. Generated files stay
-under this directory with mode 0600. Deployment incurs a continuous warm-L4 cost;
+URL equals the approved URL before writing gateway wiring. Generated files live
+outside the repository, by default in `${XDG_STATE_HOME:-$HOME/.local/state}/makka-ai/modal`,
+with mode 0600. Override them with `--endpoints-file` and `--proxy-token-file`;
+paths inside the repository are refused. Mount these files explicitly into the
+gateway; the legacy compose env-file paths do not load them automatically.
+Deployment incurs a continuous warm-L4 cost;
 the preparation cost estimate does not bound the serving bill.
 
 The production pool is L4, min1/max4/buffer0, target/max concurrency 1. Concurrency
@@ -34,6 +38,56 @@ Build the generation image from the repository root using
 replacing image code. Before HTTP startup the complete checkpoint and tokenizer
 are verified against the hash-pinned content manifest. The public publisher's
 recorded hashes are pins, not evidence of a completed live verification.
+
+The image uses the approved SGLang amd64 base digest
+`1173f6a57ac63209b1bfb054e6a7366896fd3df5539c809bbd6d332694e91d15`,
+exact dependency versions in `requirements-generation.txt`, and UID 10001 (the
+gateway UID). It contains `query_path_inference`, the current `manifest.py`, the
+`gpu_modal` package marker, and only `shared/{__init__,model_files,server_process}.py`.
+Weights come exclusively from `medmo-model`; model loading is offline. The
+policy is mounted at `/app/infrastructure/modal/manifest.toml`. Modal 1.6.2's
+Server is registered with `include_source=False`, so SDK automount cannot
+replace the reviewed source. Build from a committed snapshot with the
+[`generation` release role](../../tools/release/README.md), then verify the
+remote registry digest and pull Secret before filling the image pins.
+
+For the **first deployment**, leave only `modal_url` empty after supplying all
+other approvals and pins. Keep Bridge `assistant_generation_enabled=false` and
+gateway generation non-strict/disabled throughout bootstrap. Run with the
+approved university deploy credentials and selected Modal environment:
+
+```sh
+python -m scr.gpu_modal.prepare2 run --bootstrap --yes
+git diff -- infrastructure/modal/manifest.toml
+python -m scr.gpu_modal.prepare2 plan --json
+python -m scr.gpu_modal.prepare2 run --yes
+```
+
+`--bootstrap` requires `--yes` and refuses an already pinned URL. It validates
+every other approval, checks the active workspace, reuses/verifies the pinned
+volume (do not use `--force` for the adopted university weights), then deploys
+the same image with a listener that returns an empty 503 on every route and
+loads no weights. It reads the actual URL using
+`modal.Server.from_name(app_name, server_class).get_url()`; it never constructs
+a hostname. Only a base HTTPS hostname in `<workspace>--<label>.modal.run` is
+accepted: credentials, ports, paths, queries, fragments and lookalike suffixes
+are refused. The tool prints a unified diff and atomically pins this SDK value
+in the selected `ASSISTANT_MODAL_MANIFEST` (the repository manifest by default),
+preserving other fields and comments. It refuses concurrent operator edits.
+The non-secret policy stays mode 0644 so the UID 10001 container can read the
+Modal mount; endpoint and credential runtime files remain mode 0600.
+
+The command then redeploys with strict readiness and the newly pinned manifest,
+rechecks SDK metadata, and writes runtime wiring only if the URL still matches.
+If this second deploy fails, the pin is retained; inspect it and retry with a
+normal `run --yes`. If the first deploy or metadata validation fails, no URL is
+pinned. Existing runtime files are left unchanged on endpoint failure. Normal
+`plan` stays offline and refuses incomplete pins; normal `run` also checks the
+resolved SDK URL after deployment. Gateway, runner and generation readiness
+always require a pinned URL. Review and commit the printed manifest diff, mount
+matching pins in gateway/runner/Bridge, and complete authenticated readiness,
+synthetic and signed gateway checks before enabling canary generation. A
+successful bootstrap is not live acceptance evidence.
 
 Only `/v1/chat/completions`, `/health`, and `/readyz` exist on the generation
 Server. It mounts and prepares MedMo weights only.

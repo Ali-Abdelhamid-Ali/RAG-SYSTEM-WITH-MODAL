@@ -6,6 +6,7 @@ Legacy co-resident runtime modules are retained for migration tests, never deplo
 """
 from __future__ import annotations
 
+import importlib
 import os
 import subprocess
 import time
@@ -25,9 +26,14 @@ def settings_environment(settings: QueryPathSettings) -> dict[str, str]:
             for key, value in settings.model_dump().items() if value is not None}
 
 
-def server_options(settings: QueryPathSettings) -> dict[str, object]:
+def server_options(settings: QueryPathSettings, *, bootstrap: bool = False) -> dict[str, object]:
     manifest = load_manifest()
-    manifest.require_ready()
+    if bootstrap:
+        manifest.require_deployable()
+        if manifest.modal_url:
+            raise ValueError('bootstrap requires an empty modal_url')
+    else:
+        manifest.require_ready()
     expected = (manifest.min_containers, manifest.max_containers, manifest.buffer_containers,
                 manifest.target_concurrency, manifest.max_concurrency, manifest.scaledown_window)
     actual = (settings.min_containers, settings.max_containers, settings.buffer_containers,
@@ -45,7 +51,10 @@ def server_options(settings: QueryPathSettings) -> dict[str, object]:
                 target_concurrency=manifest.target_concurrency, max_concurrency=manifest.max_concurrency,
                 scaledown_window=manifest.scaledown_window, startup_timeout=manifest.startup_timeout,
                 compute_region=manifest.compute_region, routing_region=manifest.routing_region,
-                unauthenticated=False, enable_memory_snapshot=False, env={**settings_environment(settings), 'ASSISTANT_MODAL_PROFILE': manifest.profile}, cpu=(0.125, 4), memory=(128, 32768))
+                unauthenticated=False, enable_memory_snapshot=False,
+                env={**settings_environment(settings), 'ASSISTANT_MODAL_PROFILE': manifest.profile,
+                     **({'ASSISTANT_MODAL_BOOTSTRAP': '1'} if bootstrap else {})},
+                cpu=(0.125, 4), memory=(128, 32768))
 
 
 def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
@@ -55,6 +64,13 @@ def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
 class Server:
     def start(self) -> None:
         manifest = load_manifest()
+        if not manifest.modal_url and os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1':
+            manifest.require_deployable()
+            # Publish metadata without opening inference or loading weights.
+            self.process = subprocess.Popen(
+                ['python', '-m', 'scr.gpu_modal.query_path_inference.bootstrap_http'],
+                start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
         manifest.require_ready()
         deadline = time.monotonic() + manifest.startup_timeout
         verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
@@ -76,24 +92,23 @@ class Server:
 def build_app():
     import modal  # noqa: PLC0415 - offline planning must not require the deployment SDK
 
+    # Load the optional SDK adapter only on deployment, keeping configuration
+    # and offline plans usable without Modal installed.
+    modal_server = importlib.import_module('scr.gpu_modal.query_path_inference.modal_server')
+
     manifest = load_manifest()
-    options = server_options(QueryPathSettings.from_env())
+    options = server_options(QueryPathSettings.from_env(), bootstrap=os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1')
     # The approved image contains the reviewed code and content manifest. Only
     # deployment policy is mounted; serving source is never overlaid at deploy.
     pull_options = {'secret': modal.Secret.from_name(manifest.image_pull_secret)} if manifest.image_pull_secret else {}
     image = modal.Image.from_registry(manifest.image_ref, **pull_options).add_local_file(
         Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml')),
-        '/root/infrastructure/modal/manifest.toml', copy=False)
+        '/app/infrastructure/modal/manifest.toml', copy=False)
     application = modal.App(manifest.app_name)
-    # Modal requires importable, module-scope classes. Decoration is delayed
-    # so offline planning needs neither the SDK nor an approved live region.
-    user_cls = Server if isinstance(Server, type) else Server._get_user_cls()
-    if not getattr(user_cls, '_modal_lifecycle_decorated', False):
-        user_cls.start = modal.enter()(user_cls.start)
-        user_cls.stop = modal.exit()(user_cls.stop)
-        user_cls._modal_lifecycle_decorated = True
-    globals()['Server'] = application.server(name='Server', image=image,
-        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(user_cls)
+    # Modal imports this class afresh in the container. Its lifecycle decorators
+    # live in the image too; source inclusion and serialization stay disabled.
+    application.server(name='Server', image=image, include_source=False,
+        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(modal_server.Server)
     return application
 
 
