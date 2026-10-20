@@ -54,6 +54,12 @@ class Dispatcher:
             if row is None or row.consumed_at is None or row.job_fence != claim.fence:
                 raise ContractRefusal(ErrorCode.PERMIT_USED)
 
+    def observe(self, claim, **values):
+        """Persist only operation counters, including failed/partial attempts."""
+        with self.sessions.begin() as session:
+            job = RagChatJobRepository(session).fenced(claim.envelope.binding, claim.fence)
+            job.ack_json = {**(job.ack_json or {}), **values}
+
     async def _bounded_call(self, claim, operation, *args, **kwargs):
         with self.sessions() as session:
             job = bound_job(session, claim.envelope.binding)
@@ -74,6 +80,9 @@ class Dispatcher:
             return False
         b, envelope = claim.envelope.binding, claim.envelope
         try:
+            self.observe(claim, text_reads=0, rerank_requests=0, search_completed=False,
+                search_started=False, general_fallback_requests=0,
+                retrieval_manifest_sha256=getattr(self.retrieval, 'manifest_sha256', None))
             # Native policy identity is independent of generation deployment or
             # mode. Fresh checkpoints still refuse a stale native snapshot.
             pins = self.pins.model_copy(update={"policy_version": envelope.scope.policy_version})
@@ -91,11 +100,15 @@ class Dispatcher:
             scope = None if course_only else TupleFilter(site=b.site, owner_pseudonym=b.owner_pseudonym, any_of=tuples)
             # None/errors are not a successful empty search. Only an actual
             # empty result can enter the negotiated no-evidence policy.
+            if not course_only:
+                self.observe(claim, search_started=True)
             candidates = [] if course_only else await self._bounded_call(claim, self.retrieval.search, question=envelope.question, scope=scope)
             if not isinstance(candidates, list) or len(candidates) > 99 or len({c.dependency_id for c in candidates}) != len(candidates):
                 raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
             if any(c.kind not in {"chunk", "neighbor"} or c.resource not in scope.any_of or c.derived_from for c in candidates):
                 raise ContractRefusal(ErrorCode.NOT_AUTHORIZED)
+            self.observe(claim, search_completed=not course_only, catalog_complete=course_only,
+                course_authorized=course_only, retrieved_resources=[c.resource.model_dump(mode='json') for c in candidates])
             mode, reason = "grounded", None
             if not candidates:
                 if envelope.general_answer_policy is None:
@@ -114,10 +127,12 @@ class Dispatcher:
             if candidates:
                 text_hash = stage_hash(b, "text-rerank", pins.policy_version, dependencies)
                 text_permit = await self.checkpoint(claim, stage="text-rerank", dependencies=dependencies, digest=text_hash)
+                self.observe(claim, text_reads=1)
                 texts = await self._bounded_call(claim, self.text_store.read, permit=text_permit, manifest=manifest, scope=scope)
                 self._require_consumed(text_permit, claim)
                 if set(texts) != {c.dependency_id for c in candidates} or any(sha256(texts[c.dependency_id]) != c.digest for c in candidates):
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                self.observe(claim, rerank_requests=1)
                 selected = await self._bounded_call(claim, self.retrieval.rerank, question=envelope.question, texts=texts)
                 if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
@@ -131,7 +146,7 @@ class Dispatcher:
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
                 job.rag_library_selection_digest = digest
                 job.rag_library_selection_json = canonical_json(manifest.model_dump(mode="json")).decode()
-                job.ack_json = {'retrieval_manifest_sha256': getattr(self.retrieval, 'manifest_sha256', None)}
+                job.ack_json = {**(job.ack_json or {}), 'retrieval_manifest_sha256': getattr(self.retrieval, 'manifest_sha256', None)}
                 # WP4 must provide authoritative retention metadata. No default
                 # expiry may extend a chunk by copying it into a new prompt.
                 expiry_by_id = {}

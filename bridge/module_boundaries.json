@@ -73,15 +73,17 @@
     "browser_submit": [],
     "commissioning": [
       "config",
+      "library_selection",
       "policy",
       "provisioning",
       "service_auth",
       "storage",
-      "v2_models",
-      "library_selection"
+      "ui_actions",
+      "v2_models"
     ],
     "config": [],
     "control": [
+      "commissioning",
       "config",
       "events",
       "library_selection",
@@ -166,6 +168,7 @@
     "overrides": [],
     "pilot_scope": [],
     "policy": [
+      "commissioning",
       "config",
       "events",
       "lms_access",
@@ -206,6 +209,7 @@
     ],
     "transport_tls": [],
     "ui_actions": [
+      "commissioning",
       "config",
       "events",
       "library_selection",
@@ -218,6 +222,7 @@
       "v2_models"
     ],
     "vault": [
+      "commissioning",
       "config",
       "events",
       "library_selection",

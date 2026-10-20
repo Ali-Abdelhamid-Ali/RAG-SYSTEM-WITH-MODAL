@@ -307,6 +307,8 @@ class Harness:
         if native.get("binding") != binding:
             self.require("chain_binding", False)
         chain.update({key: native[key] for key in ("outbox", "receipt", "delivery_gate")})
+        if 'status_evidence' in native:
+            chain['status_evidence'] = native['status_evidence']
         nodes = [chain[k] for k in ("outbox", "control", "retrieval", "gateway", "result", "receipt", "delivery_gate")]
         self.require("chain_binding", all(all(node.get(k) == binding.get(k) for k in BINDING) for node in nodes)
             and all(binding.get(k) is not None for k in BINDING) and bool(chain["outbox"].get("event_id"))
@@ -520,10 +522,16 @@ class Harness:
         evidence = self.call("hygiene", poll=True)
         coverage = {"api", "bridge", "gateway", "retrieval", "modal", "metrics", "raven-card", "realtime", "generic-read"}
         samples = evidence.get("samples", [])
+        compact = (evidence.get('scanned_canary_digests') == sorted(digest(self.context[k]) for k in
+            ('grounded_nonce', 'general_nonce', 'user_a', 'user_b'))
+            and all(set(s) == {'component', 'collected', 'records', 'content_sha256', 'forbidden_matches'}
+                and is_digest(s['content_sha256']) and type(s['forbidden_matches']) is int and s['forbidden_matches'] == 0 for s in samples))
+        legacy_fixture = self.journal.report['mode'] == 'fixture'
         self.require("no_plaintext", evidence.get("run_id") == self.context["run_id"] and evidence.get("complete") is True
             and {s.get("component") for s in samples} == coverage and all(s.get("collected") is True and s.get("records", 0) > 0
-                and isinstance(s.get("content"), str)
-                and all(self.context[k] not in s["content"] for k in ("grounded_nonce", "general_nonce", "user_a", "user_b")) for s in samples)
+                and type(s.get('records')) is int
+                and (compact or legacy_fixture and isinstance(s.get("content"), str)
+                and all(self.context[k] not in s["content"] for k in ("grounded_nonce", "general_nonce", "user_a", "user_b"))) for s in samples)
             and evidence.get("backend_to_frappe_connections") == 0)
         window = evidence["error_log"]
         counts = classify_error_logs(window)
@@ -532,7 +540,7 @@ class Harness:
             and window["started_at_ms"] <= self.started_ms <= self.context["hygiene_requested_ms"] <= window["finished_at_ms"]
             and counts["passed"])
         self.ids("error_log", {k: v for k, v in counts.items() if type(v) is int})
-        self.ids("hygiene", {s["component"]: digest(s["content"]) for s in samples})
+        self.ids("hygiene", {s["component"]: s['content_sha256'] if compact else digest(s["content"]) for s in samples})
 
     def cleanup(self):
         for spec in self.plan["cleanup"]:
@@ -579,7 +587,9 @@ def is_digest(value):
 
 def make_context(plan):
     context = dict(plan["context"])
-    context["run_id"] = secrets.token_hex(16)
+    context["run_id"] = context.get('run_id') or secrets.token_hex(16)
+    if not isinstance(context['run_id'], str) or re.fullmatch('[0-9a-f]{32}', context['run_id']) is None:
+        raise Refused('invalid_run_id')
     context["started_ms"] = time.time_ns() // 1_000_000
     context["execution_start_ms"] = context["started_ms"] + 1
     context["execution_end_ms"] = context["started_ms"] + 2

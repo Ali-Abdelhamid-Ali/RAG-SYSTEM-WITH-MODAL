@@ -1,161 +1,159 @@
-# EVIDENCE-HOOKS integration
+# Acceptance evidence hooks
 
-## Required versus optional: executable harness audit
+All twelve hooks are required: `chain`, `general`, `index`, `modal_execution`,
+`negative`, `status`, `revocation_barrier`, `failure`, `lifecycle`, `hygiene`,
+`error_log`, `purge`. Missing evidence is pending/refused, never an empty success.
+A dry-run report always has `production_accepted=false`; deployment and an actual
+approved canary run remain necessary.
 
-All 12 entries in `harness.REQUIRED_HOOKS` are mandatory for a live
-`production_accepted=true`: **chain, index, modal_execution, negative,
-revocation_barrier, failure, hygiene, purge, general, status, lifecycle,
-error_log**. Removing any one fails preflight before canary writes. There is
-no reduced live profile or skip flag. A complete declaration is necessary but
-every corresponding observed record must also satisfy the later validators.
+## Runtime sources
 
-| Required hook | Consumer / minimum evidence | Implementation boundary |
-|---|---|---|
-| chain | `positive()` in both modes: exact native/backend binding, outbox, checkpoints, full manifest, gateway provenance, result, native receipt/sealed metadata | `scr/exchange/evidence.py` + `bridge/raven_chat_bridge/commissioning.py` |
-| general | `general_retrieval()` + `manifest_evidence()`: result mode/reason/policy/citations; observed zero text/rerank and completed empty search, or complete authorized empty-course catalog | Backend dispatcher observations + evidence projection; existing native sealed general metadata must be preserved |
-| index | `canary()`: approved PDF digest, exact tuple/version/index job and writer-verified readback, not catalog active | Library/index writer + operator collector |
-| modal_execution | `positive()` twice: independent run/request/HTTP/execution/account/network/deployment/pin/time correlation | University Modal operator audit, not a gateway self-report |
-| negative | `negatives()`: B's terminal authorization refusal, no retrieved/cited resources, zero general fallback, exact binding | Backend evidence projection + native status observations |
-| status | `status_sequence()`: actual published payloads/commit times/stage causes, ready after Vault commit, native authorized reconnect; both successes, B refusal and fault | `bridge/raven_chat_bridge/ui_actions.py`, `control.py`, `vault.py` + operator observer |
-| revocation_barrier | `revocations()`: nine distinct source jobs held at exact mode/stage/checkpoint before release; native revocation and later refusal, zero bytes/fallback, hold restored | Commissioned controller + native `commissioning.acceptance_revocation_state`; GET only observes |
-| failure | `negatives()`: authorized canary-job Modal-unreachable upstream attempt; failed/deferred/uncertain, native refused/deferred, zero fallback/plaintext, restoration | Gateway/Modal controller + native status observer |
-| lifecycle | `lifecycle()`: duplicate event submissions/one dispatch/card/receipt; actual owner edit/new revision/new job/old view denial; process change, durable sequence/cursor/reconnect | Commissioned native/backend process controller + signed operator collector |
-| hygiene | `hygiene()`: complete nonempty samples for all nine components, both nonce/identity canaries absent, zero backend-initiated native connections | Operator-local native log reader and independent network/log collectors |
-| error_log | `hygiene()`: same-run time window enclosing start through collection, complete before/after count and classified groups | Operator-local native Error Log reader; existing in-memory classifier |
-| purge | `cleanup()` in finally: exact run/resource tombstone, fences, drained producers, verified zero vectors/text/Vault and writer receipt | Mediated writer + native Vault cleanup + signed operator collector |
+| Hook | Implemented source |
+|---|---|
+| chain | `scr/exchange/evidence.py`: exact SQL binding/event/attempt/checkpoint/permit/receipt IDs, full content-free PromptManifest and authenticated result metadata |
+| general | `scr/runner/dispatcher.py`: durable attempted text/rerank counts, actual completed search/catalog/course observations; evidence projects mode/reason/policy/citations. Null-resource question dependencies are supported. Unknown old observations stay null. |
+| index | `observations.index` / `OperatorRun.index`: completed catalog plus real `MediatedWriter.evidence()` counts across registered schemas and exact resource/version readback; SQL active alone is insufficient |
+| modal_execution | Dedicated execution receipt in `query_path_inference/execution_evidence.py`; `platform_audit.collect_modal` reads authenticated Server info/logs, checks server/image/region/container context and exact execution/request/pins, then joins separately signed network evidence |
+| negative | Backend terminal authorization refusal, or native pre-submit refusal from `commissioning.acceptance_chain(kind='negative')`; exact binding, zero retrieval/citations/fallback and published refused status |
+| status | Native `ui_actions` delegates to commissioning's observer: scheduled metadata is committed first; actual broker publication happens after commit; successful publication is recorded separately. Native reconnect reads durable metadata, not a timer. |
+| revocation_barrier | Native commissioned canary holds before scope/text-rerank/generation/delivery/view; exact run/source/binding/mode/stage/checkpoint; committed enrollment deletion and subsequent native refusal are independently recorded |
+| failure | `OperatorRun.modal_fault` arms only an approved binding, restores in finally and inspects restoration. `observations.failure` requires a real failed upstream attempt, exact binding, native refused/deferred status and no fallback; dispatch refusal cannot pass. |
+| lifecycle | Native `redeliver` reuses the exact event; backend counts actual duplicate inbox submissions; native lifecycle snapshot counts receipts/cards and stale applications. `OperatorRun.restart` invokes the commissioned process controller and compares worker identity, durable sequence/cursor and reconnect. |
+| hygiene | `observations.hygiene` scans all nine component samples against both nonces and both identities in operator memory. Only hashes/counts and scanned-canary hashes leave the collector. Raw log samples are refused in live reports. |
+| error_log | Native `begin_run` captures the real Error Log baseline before the harness; read-only `kind='error_log'` collects the bounded complete window and classifies arbitrary method names as `other` before returning counts |
+| purge | Real writer fence/drain/all-schema vector counts plus SQL text/chunk counts and native canary Vault counts. Explicit operator `purge_vaults` requires the native tombstone, erases only approved derivatives and keeps original Raven messages. GET only observes. |
 
-**Optional hooks deferred:** the alternative job-ID audit selector
-`GET /v2/bridge/evidence/jobs/{job_id}` and standalone library audit projection
-`GET /v2/bridge/evidence/library/{resource_id}` are not called by the harness.
-Their underlying index/purge facts remain mandatory. The separate Error Log CLI
-is optional because the same classifier runs inside mandatory `hygiene()`.
-Supporting both empty-search and empty-course paths is optional; one observed
-valid path suffices. A `seal_verified` boolean is unused: actual authorized native
-decryption is mandatory. DR/performance/host-isolation/rollout drills are outside
-this engine report; they remain release requirements, not optional release gates.
+`observations.py`, `platform_audit.py` and `collector_store.py` live under
+`scr/exchange/`. `OperatorRun` lives in `tools/acceptance_v2/operator_collectors.py`;
+operator controllers execute on the operator host, not in
+RAG request handlers. Their deployment-specific network/process adapters must
+be bound to the approved canary at commissioning. The source implements the
+collection, joins, restoration and validation; it does not guess host service
+names, restart production, change firewall rules or invoke a provider here.
 
-**Scope and deployment:** runtime paths above belong to WP2/3/4/5 under §7;
-WP-ACCEPT cannot edit them under the work-package ownership rule. These are
-required owner requests, not implemented endpoints or optional deferrals.
-The current backend capabilities omit v2/general/status/lifecycle/error_log;
-the native revocation endpoint has no stage/mode/run selector or observed hold.
-Do not enable capabilities to bypass these missing records. **Needs Press
-redeploy: yes**, when WP2 adds the native revocation/status/commissioning hooks.
-Backend/collector changes additionally require their own Host3 rollout.
+The execution ID is a unique **server execution receipt**, not an invented
+Modal FunctionCall ID. The parent relays a closed, size-bounded metadata record
+from a dedicated descriptor; engine stdout/stderr stay suppressed. The gateway
+binds that observed ID into provenance/AAD. A response header alone never proves
+execution/account ownership: the operator collector requires the corresponding
+platform log record and independent network observation. Modal's current
+[Server log API](https://modal.com/docs/sdk/py/latest/Server) provides object and
+container context; the approved platform image ID is pinned independently of
+its optional human-readable name. No Modal SDK or credentials are loaded by
+the RAG API.
 
-Signed collector responses must use the existing separate `result-write` key
-and virtual-request signing format; each signed target in the reviewed plan
-must configure `response_keyring_file`. The CLI verifies signatures and keeps
-response nonces for the entire run without contacting Redis. This rejects
-repeated observed responses; it does not add request-nonce/status binding to
-the existing response protocol or provide a cross-process replay ledger.
+## Boundaries and transport
 
-This checkout exposes these **read-only** hooks. It does not claim production
-acceptance. The complete acceptance preflight still refuses missing independent
-Modal/network/log collection, a commissioned revocation hold, canary ownership
-approval and writer completion evidence.
+Existing native endpoints remain current-System-Manager only, no-store GETs:
 
-| Hook | Authorization | Evidence |
-|---|---|---|
-| Native `commissioning.acceptance_chain(source_id, source_revision)` | Current **System Manager** only, GET | Exact native binding; outbox/event/job IDs; receipt/Vault/card IDs and counts; exact reference-card format; current native gate; native checkpoint/delivery/view permit IDs and timestamps |
-| Native `commissioning.acceptance_revocation_state(source_id, source_revision)` | Same | Current gate and checkpoint snapshot; `barrier.supported=false`, `held=false` until an actual hold is commissioned |
-| GET `/v2/bridge/evidence/capabilities` | RFC 9421 **evidence** purpose, site/owner/channel claims | Content-free schema, configured release commit, implemented hooks and explicitly outstanding operator requirements |
-| GET `/v2/bridge/evidence?source_id=…&source_revision=…` | Same, claims must match stored job | Accepted/started/completed/current timestamps, attempt fence and derived attempt ID, accepted event, checkpoints, actual permit IDs/consumption, retrieval tuples/dependencies, result and receipt metadata |
-| GET `/v2/bridge/evidence/jobs/{job_id}` | Same | Same projection; missing/cross-owner/channel jobs share a generic refusal |
-| GET `/v2/bridge/evidence/negative?source_id=…&source_revision=…` | Same | Terminal status and observed resource IDs; unknown retrieval/citation evidence is null, never an invented empty set |
-| GET `/v2/bridge/evidence/library/{resource_id}` | Same, audit key is site-scoped | Catalog tuple/version IDs; indexing job/upload IDs and PDF digest; tombstone generation/digest; fences; in-flight/unknown producer and encrypted-text/chunk counts |
-| Retrieval GET `/readyz` and `/health/ready` | Existing private readiness boundary | SHA256 of the configuration bytes actually loaded and checked, retained across on-disk replacement |
-| Gateway GET `/readyz?probe=upstream` | Existing private readiness boundary | Approved manifest deployment/model/region pins alongside actual pool verification |
-| `SQLWriterLedger.evidence(scope=…)` / `MediatedWriter.evidence(scope=…)` | Trusted writer/operator composition, no public mutation endpoint | The latter counts all registered vector schemas/profiles and resource versions; verifies the SQL snapshot is unchanged and producers are fenced/drained |
+- `commissioning.acceptance_chain(source_id, source_revision)` returns chain and,
+  for an approved run, published status evidence.
+- The same endpoint accepts `kind=canary|error_log|purge` with `run_id`; it also
+  supports `kind=process|lifecycle` with approved source selectors. These are
+  fixed projections, not arbitrary method dispatch.
+- `commissioning.acceptance_revocation_state(source_id, source_revision,
+  answer_mode, stage, run_id)` returns observed hold/refusal evidence. A GET
+  never arms, resumes, revokes, purges or mints a permit.
 
-All responses exclude question/answer/chunk text, ciphertext, nonces, encryption
-key IDs and credentials. Native projections do not decrypt, insert permits,
-enqueue jobs or contact Host3. Host3 never contacts Frappe. Evidence responses
-are signed with the existing separate response-purpose key and are no-store.
-Replay, ambiguous/duplicate selectors, encoded path aliases and GET bodies are
-refused. The evidence credential cannot submit control/files requests, and
-writer/control credentials cannot read these audit routes.
+Host3 read-only routes use the existing RFC 9421 **evidence** purpose and the
+separate **result-write** response key. Other-purpose credentials, GET bodies,
+replays, encoded aliases and duplicate selectors are refused. Source-bound
+observations require exact site/owner/channel claims.
 
-Provision a distinct `purpose=evidence` key in the private Host3 inbound keyring
-and the operator's private keyring using the existing keyring format. Never reuse
-a jobs/control/library/result/inference secret. Set `ASSISTANT_RELEASE_COMMIT`
-to the 40-character reviewed commit. No source default fabricates a commit.
-The plan supplies `context.owner_a` / `owner_b` (native pseudonyms obtained by
-the operator); its source-specific `claims` sign the real owner/channel rather
-than a generic audit owner. Native snapshots independently check this binding.
+- `/v2/bridge/evidence`, `/negative`, `/jobs/{job_id}`, `/library/{resource_id}`
+  remain available, with `/capabilities` advertising schema version 2.
+- `/v2/acceptance/{kind}` serves only `index`, `modal_execution`,
+  `revocation_barrier`, `failure`, `lifecycle`, `hygiene`, `error_log`, `purge`,
+  with the exact selector sets in `scr/exchange/http.py`.
+- Unknown/uncollected records return signed 202; malformed selectors fail.
+- The CLI requires `response_keyring_file` for every signed target and verifies
+  response bytes/target/site/owner/channel/freshness and per-run response nonce.
 
-Successful generation now returns `GenerationProvenance`: gateway HTTP request
-ID, consumed permit ID, manifest model ID/digest, complete approved deployment
-and region fields, upstream status, and an optional observed `x-modal-call-id`.
-An absent platform ID stays null. Independent account/execution/network audit
-remains mandatory; a header alone is not proof of those facts.
+Independent observers publish **local Ed25519-signed metadata files**. There is
+no HTTP upload or mutation endpoint. Roles are `native`, `writer`, `modal`,
+`network`, `fault`, `lifecycle`, `hygiene`, with distinct keys. The API mounts only
+public verification keys; it cannot publish observations. An operator writer is
+constructed explicitly with `CollectorStore.for_operator(...)` and private
+signing keys kept on its authority host. Records bind release commit, authority,
+site/owner/channel, exact selectors and an expiry no later than 30 days.
+Tampering, wrong authority/binding, unsafe permissions, symlinks, unknown fields,
+raw content, PII-shaped strings and invalid counter types are refused. API and
+native retention sweeps remove expired evidence; native expiry uses creation
+rather than heartbeat time. No keys, credentials, ciphertext or raw log methods
+are returned.
 
-The provenance is included in AES-GCM AAD, persisted in the existing result and
-native Vault manifest JSON storage frame under `_generation_provenance`, and
-removed before validating `PromptManifest`. This needs no SQL/DocType migration
-and does not change the generation dependency hash. The optional wire field is
-omitted for old results, preserving old AAD and replay digests. New contract,
-Bridge and independently packaged gateway models are updated together. Deploy
-those artifacts together; rebuild the shared auth wheel from this source.
+## Commissioning and live plan
 
-The API validates result digests but holds no Vault decryption key, so it reports
-`seal_verified=false`, `digests_verified=true`, and whether provenance is in AAD.
-The harness then requires the actual authorized native Vault view to succeed;
-that decryption verifies the AEAD tag. Tests prove changing a provenance ID
-breaks real AES-GCM decryption. No self-reported MAC verification is fabricated.
+1. Deploy reviewed backend/gateway/server images together. Re-export and deploy
+   the bridge through Press. Its changed runtime files are `commissioning.py`,
+   `control.py`, `policy.py`, `ui_actions.py`, `vault.py`, `v2_models.py`; registered metadata is
+   in `bridge/endpoint_contracts.json` and `bridge/module_boundaries.json`.
+   The frozen model copy matches main's tightened deferred-input checks;
+   phase-2 serving remains default-off.
+2. Choose a fresh 32-hex run ID and put it in private plan `context.run_id`.
+   The harness preserves an approved ID; absent one it generates a random ID.
+3. Configure private native `assistant_acceptance_runs[run_id]` with `site`,
+   `started_at_ms`, `expires_at_ms` (at most 30 days), owner approval SHA256,
+   `student_a/student_b`, `channel_a/channel_b`, `course/chapter/lesson`.
+   These native names stay in operator configuration, not Host3 credentials or
+   audit logs. Use the approved dedicated canary users/channels only.
+4. As a native System Manager, invoke the local/bench-only
+   `commissioning.begin_run(run_id)` **before** starting the harness. Its Error
+   Log baseline cannot be reset. It is not a whitelisted mutation route.
+5. The source sequence is fixed: A grounded success, A general success, B denial,
+   then A's nine distinct held jobs (grounded scope/text-rerank/generation/
+   delivery/view, general scope/generation/delivery/view), then the fault job.
+   Existing source bindings are reused on duplicate submission; they never
+   consume another hold slot. Ordinary users and expired approvals are not held.
+6. After the verified catalog is known, attach its exact `resource` tuple to
+   the private native run configuration. Commission the writer and independent
+   platform/network/log collectors. Use actual Modal Server object/image IDs,
+   approved URL/workspace/regions/pins, complete bounded flow/log windows and
+   the exact canary process controller. No global outage or alternate provider.
+7. Configure private `ASSISTANT_ACCEPTANCE_COLLECTORS_FILE` on the evidence API:
 
-For a local no-fallback fault drill, the gateway operator may set
-`ASSISTANT_CANARY_REFUSE_REQUEST_ID` to **one exact, preapproved canary inference
-request ID** (not the gateway HTTP ID). After authentication, manifest checks,
-admission and durable permit consumption, that request is refused before the
-upstream POST and the flag is cleared in that worker. Ordinary IDs are unaffected;
-the durable single-use permit prevents another replica/replay dispatching it.
-Remove the deployment flag after the drill (a restart would rearm it). This is
-**gateway dispatch refusal**, not an actual Modal outage: do not report
-`upstream_attempted=true` or call it the harness's Modal-unreachable proof.
+```json
+{
+  "directory": "/secure/acceptance/observations",
+  "observer_public_key_file": "/run/secrets/acceptance-observer-public.json",
+  "release_commit": "<reviewed-40-hex-release-commit>",
+  "commissioned_hooks": ["chain", "index", "modal_execution", "negative",
+    "revocation_barrier", "failure", "hygiene", "purge", "general", "status",
+    "lifecycle", "error_log"]
+}
+```
 
-SQL catalog `active` or staging `pending` is not index-ready. The API reports
-`vector_count=null` and `readback_verified=false`; only the writer's read-only
-Qdrant counts can prove zero vectors. Wire those into the reviewed operator
-collector, with native Vault cleanup evidence, before claiming purge. Unknown
-producer slots never count as drained. These hooks do not implement the missing
-catalog-to-index worker or a revocation hold; the capability response lists the
-remaining operator requirements and fails acceptance before canary writes.
+Use mode 0700 for the directory and 0600 for configuration/keys/records. The
+public-key file maps each authority role to its base64 32-byte Ed25519 public
+key. Private keys are never mounted in the API. Enable only collectors that
+are actually commissioned; declaration alone cannot pass any outcome check.
+An unset configuration advertises the partial SQL hooks and fails preflight.
 
-The updated synthetic plan uses the implemented chain/capability paths and native
-source revision. It uses the installed Vault **POST** viewer. Its other proposed
-collector routes remain synthetic and require operator composition. The live
-command remains (after commissioning and deployment approval):
+8. An operator-owned native reader supplies the fixed GET projections through
+   `OperatorRun.native/error_log`; it runs outside Host3. The writer adapter
+   supplies `MediatedWriter.evidence`; `modal_server` reads the actual platform
+   record and an independently signed `network` observation. `modal_fault` and
+   `restart` call the commissioned host controllers, always with exact approved
+   bindings. Native `redeliver` and `purge_vaults` are explicit local System
+   Manager operations, never GET side effects. Publish resulting projections
+   with the matching authority key and exact request selectors while the run
+   advances. Missing inputs remain pending; do not fill them with flags.
+9. Live plans use the fixture's implemented canary selector
+   `acceptance_chain?run_id=…&kind=canary`; source-bound barrier/failure/lifecycle
+   requests sign A's owner/channel claims. Keep native tokens on the operator
+   host and use distinct evidence/response-purpose keyrings.
 
 ```sh
 PY=python3.12
 "$PY" tools/acceptance_v2/run.py \
-  --plan /secure/acceptance/motc-plan.json \
+  --plan /secure/acceptance/motc-plan-v2.json \
   --manifest /secure/acceptance/approved-modal-manifest.toml \
-  --timeout 300 --output /secure/acceptance/runs/motc-evidence-01
+  --timeout 300 --output /secure/acceptance/runs/approved-run
 ```
 
-## WP-ACCEPT v2 collector requirements (not runtime endpoints added by this WP)
-
-The inventory above describes source availability. The v2 harness deliberately
-requires more than today's projections; it cannot pass production from that
-inventory alone. Report/plan/capability `schema_version=2` is mandatory. Never
-advertise hooks until their commissioned records can satisfy the validators.
-
-| Owner / file | Exact requested integration |
-|---|---|
-| Backend / `scr/exchange/evidence.py` | Return a content-free full `PromptManifest` as `manifest` on chain; project result `answer_mode/no_evidence_reason/decision_policy_version/citations`. Handle course/question-only scope dependencies without dereferencing a null resource. Project general `text_reads=0/rerank_requests=0/search_completed` (or explicit complete empty-course catalog + course authorization); empty retrieval dependencies alone cannot prove no text access. Add version 2 capabilities only when all collectors are commissioned. |
-| Bridge / `bridge/raven_chat_bridge/commissioning.py` | Preserve general sealed metadata, add observed run/binding/stage/checkpoint revocation evidence: `enrolled=false`, `revoked_at_ms`, subsequent `decided_at_ms`, `next_release=refused`, `released_bytes_after_revoke=0`, `general_fallback_requests=0`, `hold_released=true`. Existing native canary ownership approval projection remains required; do not mint permits from read-only evidence hooks. Stage/mode query parameters in the reviewed plan need a supported projection or a separate operator-local collector. |
-| STATUS + operator collector | Collect actual published metadata events, commit timestamps and stage causes, native authorized reconnect snapshot, and `vault_committed_at_ms`. Exact payload keys: `job_id/channel_id/source_id/source_revision/sequence/status/card_id/answer_id/answer_mode`. No content or warning text in realtime. Successful paths are received/searching/generating/ready; denied paths a prefix followed by refused. Correlate stage causes with actual retrieval/dispatch/Vault records, not timers. |
-| Modal/operator audit | Preserve independent request/HTTP request/execution/deployment/account/network binding for **both** flows. Commission only canary-job Modal-off faults, with `general_fallback_requests=0`, refused/deferred native status metadata (`native_status`) and fault restoration. No global outage or alternate provider. |
-| Operator controller / reviewed `/v2/acceptance/revocation_barrier` collector | Hold nine distinct jobs in sequence, before grounded scope/text-rerank/generation/delivery/view and general scope/generation/delivery/view. Observe exact `binding/source_id/stage/answer_mode`, `decision=pending`, `held_before_release=true`, `held_before_view=true`, checkpoint and issued timestamp. GET is observational; the already-commissioned controller owns hold/resume and guaranteed restoration. |
-| Operator controller / reviewed `/v2/acceptance/lifecycle` collector | Observe duplicate original event IDs with at least two submissions but one job/dispatch/card/receipt and the same Vault/card. Observe the harness's owner PUT revision: old binding release refused, newer revision/new job and no stale event applied. Restart evidence: old/new process identity, nonregressing persisted sequence/cursor, one dispatch/card/receipt and native reconnect identical to durable metadata for the edited binding. No raw message/prompt fields. |
-| Operator hygiene collector | Add run-bound `error_log` with `started_at_ms/finished_at_ms/error_count_before/error_count_after/error_groups[{method,n}]`, covering run start through collection. Classifier runs in memory; counts only are saved. Both nonce/identity canaries and complete source coverage remain mandatory. Use operator/local collection for native logs; no RAG credentials or inbound S2S to Frappe. |
-
-The harness reads actual owner cards through native Raven resource GET, edits
-only its own general source through native Raven PUT, and invokes the existing
-POST Vault viewer. It introduces no Frappe endpoint and cannot bypass native
-edit permission. Owners must review the exact live REST plan against deployed
-Raven/LMS versions. Missing collector support is a failure, never a fabricated
-field. `fixtures/happy.json` is the complete synthetic shape reference;
-`assertions.py` and `harness.py` implement all relationships.
+No live canary or production acceptance was run by this implementation. The
+operators still commission/deploy adapters and execute approved faults/restart,
+then reconcile verified cleanup. Optional additions are the alternate job-ID/
+standalone-library selectors and a separate Error Log CLI invocation. The
+underlying index/purge/error facts and all twelve hooks remain mandatory.
+Release DR/performance/isolation/rollout drills remain separate release gates.

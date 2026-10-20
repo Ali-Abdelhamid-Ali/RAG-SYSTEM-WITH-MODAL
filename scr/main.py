@@ -1,11 +1,12 @@
 """A0 composition: private typed one-way exchange and operational health only."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
 import secrets
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -15,6 +16,7 @@ from starlette.exceptions import HTTPException
 
 from contracts.assistant_v2.models import ErrorCode
 from scr.DB.database import create_session_factory
+from scr.exchange.collector_store import CollectorStore
 from scr.exchange.http import refusal_response, router, signed_response
 from scr.exchange.keys import load_keys
 from scr.exchange.library import LibraryPush
@@ -29,6 +31,12 @@ from scr.trace_export import refuse_trace_configuration
 
 LOGGER = logging.getLogger("rag.api")
 SCHEMA_REVISION = "20261022_assistant_v2"
+
+
+async def collector_retention(store):
+    while True:
+        await asyncio.to_thread(store.expire)
+        await asyncio.sleep(60)
 
 
 @asynccontextmanager
@@ -57,7 +65,15 @@ async def _lifespan(app):
             app.state.assistant_exchange = ExchangeService(sessions, cursor_key=cursor_path.read_bytes(), library=library)
             app.state.assistant_sessions = sessions
             configure_private_exporter()
-            yield
+            collectors = CollectorStore.configured()
+            retention = asyncio.create_task(collector_retention(collectors)) if collectors else None
+            try:
+                yield
+            finally:
+                if retention:
+                    retention.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await retention
         finally:
             shutdown_private_exporter()
             await close_service_auth(app)

@@ -123,8 +123,7 @@ class ExchangeService:
                         consumed = session.scalar(select(Permit).where(Permit.site == job.v2_site,
                             Permit.job_id == job.wire_job_id, Permit.job_fence == job.lease_fence,
                             Permit.stage == "scope", Permit.consumed_at.is_not(None)))
-                        course_only = (job.envelope_json or {}).get("scope", {}).get("contract") == "course-question-v1"
-                        status = "generating" if job.generation_started_at else "searching" if consumed and not course_only else "accepted"
+                        status = "generating" if job.generation_started_at else "searching" if consumed else "accepted"
                     if modern:
                         # Durable claim fence plus phase: duplicates are stable,
                         # a recovered attempt always supersedes the prior one.
@@ -156,6 +155,7 @@ class ExchangeService:
             if previous is not None:
                 if previous.payload_digest != digest:
                     return EventAck(**ack_args, outcome="refused", code=ErrorCode.IDEMPOTENCY_CONFLICT)
+                previous.attempts += 1
                 saved = EventAck.model_validate(previous.ack_json)
                 return saved.model_copy(update={"outcome": "duplicate"}) if saved.outcome == "accepted" else saved
             identity, revision = event_identity(event)
@@ -180,5 +180,6 @@ class ExchangeService:
             ledger = record(kind="event", identity=f"{purpose}:{event.idempotency_key}", site=site,
                             purpose=purpose, event_id=event.event_id, idempotency_key=event.idempotency_key,
                             payload_digest=digest, ack_json=ack.model_dump(mode="json"), expires_at=db_now(session) + timedelta(days=30))
+            ledger.attempts = 1
             session.add(ledger)
             return ack

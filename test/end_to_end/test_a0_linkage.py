@@ -46,7 +46,9 @@ def test_real_native_attestation_passes_strict_linkage_verifier_and_is_read_only
 def test_read_only_probe_supports_the_verifier_get_transport(site, monkeypatch):
     methods = []
     monkeypatch.setattr(site.f, 'whitelist', lambda **kwargs: lambda fn: (methods.append((fn.__name__, kwargs['methods'])), fn)[1])
-    importlib.import_module('raven_chat_bridge.commissioning')
+    # Native observers can import this module before the transport probe.
+    # Reload to inspect the actual decorator declarations, including warm imports.
+    importlib.reload(importlib.import_module('raven_chat_bridge.commissioning'))
     assert dict(methods) == {'linkage_status': ['GET', 'POST'], 'acceptance_chain': ['GET'], 'acceptance_revocation_state': ['GET']}
 
 

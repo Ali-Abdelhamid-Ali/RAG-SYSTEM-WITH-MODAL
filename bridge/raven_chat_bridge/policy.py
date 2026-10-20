@@ -6,6 +6,7 @@ from contextlib import contextmanager
 
 import frappe
 
+from . import commissioning as acceptance
 from . import config, events, lms_access, lms_policy, storage
 from .v2_models import AcademicTuple
 from .v2_rules import canonical_json
@@ -53,6 +54,7 @@ def mutation(doc, method=None):  # noqa: ARG001 - native hook signature
         return
     storage.update(storage.POLICY, row['name'], {'mutation_revision': row['mutation_revision'] + 1,
                    'changed_at': storage.utc(storage.now_ms())})
+    acceptance.mutation(doc, method)
     if getattr(doc, 'doctype', None) == 'LMS Course':
         course_row = storage.row(storage.POLICY, course_policy_name(doc.name), lock=True)
         if course_row:

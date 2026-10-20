@@ -12,6 +12,7 @@ from starlette.responses import Response
 
 from contracts.assistant_v2.models import CONTROL_BYTES, ErrorCode, FilePart, FileResponse
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, sha256, validate_control_bytes
+from scr.exchange.collector_store import CollectorStore
 from scr.exchange.evidence import EvidenceReader, capabilities
 from scr.shared.service_auth import ServicePurpose, http_sfv, sign_http_request, signed_body_limit
 from scr.shared.v2_http import refusal_response
@@ -63,11 +64,27 @@ async def read_evidence(request, *, selector, projection=None):
     try:
         reader = EvidenceReader(request.app.state.assistant_exchange.sessions)
         result = await run_in_threadpool(reader.job, request.state.raven_service_auth_principal, **selector)
+        collectors = CollectorStore.configured()
+        if collectors is not None and selector.get('source_id'):
+            try:
+                status = await run_in_threadpool(collectors.read, 'status', request.state.raven_service_auth_principal, selector)
+                result['status_evidence'] = status
+                result['negative']['status_evidence'] = status
+            except ContractRefusal:
+                pass  # Native chain also supplies its independent observation.
         response = signed_response(request, result[projection] if projection else result)
         if (projection == 'negative' and not result['negative']['terminal']) or (projection is None and result['state'] not in {'failed', 'expired', 'cancelled', 'uncertain'} and not (result['result'] and result['receipt']['receipt_id'])):
             response.status_code = 202
         return response
     except ContractRefusal as error:
+        if projection == 'negative' and selector.get('source_id'):
+            collectors = CollectorStore.configured()
+            if collectors is not None:
+                try:
+                    observed = await run_in_threadpool(collectors.read, 'negative', request.state.raven_service_auth_principal, selector)
+                    return signed_response(request, observed)
+                except ContractRefusal:
+                    pass
         if error.code == ErrorCode.NOT_AUTHORIZED and selector.get('source_id'):
             response = signed_response(request, {'state': 'pending'})
             response.status_code = 202
@@ -80,6 +97,39 @@ async def evidence_capabilities(request: Request):
     if request.query_params:
         return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
     return signed_response(request, capabilities())
+
+
+COLLECTOR_SELECTORS = {
+    'index': {'run_id'}, 'purge': {'run_id'}, 'hygiene': {'run_id'}, 'error_log': {'run_id'},
+    'modal_execution': {'run_id', 'request_id'}, 'failure': {'run_id', 'source_id'},
+    'lifecycle': {'run_id', 'source_id', 'source_revision'},
+    'revocation_barrier': {'run_id', 'source_id', 'source_revision', 'answer_mode', 'stage'},
+}
+
+
+@router.get('/v2/acceptance/{kind}')
+async def collector_evidence(request: Request, kind: str):
+    expected = COLLECTOR_SELECTORS.get(kind)
+    pairs = list(request.query_params.multi_items())
+    if expected is None or len(pairs) != len(expected) or {k for k, _ in pairs} != expected:
+        return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
+    values = dict(pairs)
+    for key, value in values.items():
+        pattern = '[0-9a-f]{32}' if key == 'run_id' else '[1-9][0-9]{0,18}' if key == 'source_revision' else '[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}'
+        if not re.fullmatch(pattern, value):
+            return signed_response(request, code=ErrorCode.INVALID_CONTRACT)
+    if 'source_revision' in values:
+        values['source_revision'] = int(values['source_revision'])
+    try:
+        collectors = CollectorStore.configured()
+        if collectors is None:
+            raise ContractRefusal(ErrorCode.UNAVAILABLE)
+        observed = await run_in_threadpool(collectors.read, kind, request.state.raven_service_auth_principal, values)
+        return signed_response(request, observed)
+    except (ContractRefusal, FileNotFoundError):
+        response = signed_response(request, {'state': 'pending'})
+        response.status_code = 202
+        return response
 
 
 @router.get('/v2/bridge/evidence')

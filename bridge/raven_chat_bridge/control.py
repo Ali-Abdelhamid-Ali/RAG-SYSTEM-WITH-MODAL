@@ -5,6 +5,7 @@ import time
 
 import frappe
 
+from . import commissioning as acceptance
 from . import config, policy, storage, transport, vault
 from . import library_selection as general
 from . import ui_actions as status
@@ -30,6 +31,7 @@ def local_job(binding):
 def submit(row):
     with policy.gate() as version:
         binding = binding_for(row)
+        acceptance.bind(binding)
         source, question = policy.source(binding, row['native_owner'])
         if sha256(question.encode()) != row['payload_digest'] or not question:
             policy.deny()
@@ -143,11 +145,15 @@ def checkpoint_event(checkpoint):
     saved = storage.row(storage.OUTBOX, key)
     if saved:
         return
+    if acceptance.hold(checkpoint.binding, checkpoint.stage, checkpoint.checkpoint_id,
+            mode=checkpoint.manifest.answer_mode if checkpoint.manifest else None):
+        return
     try:
         answer = decision(checkpoint)
     except frappe.PermissionError:
         answer = Decision(checkpoint_id=checkpoint.checkpoint_id, binding=checkpoint.binding, stage=checkpoint.stage,
             dependency_hash=checkpoint.dependency_hash, outcome='deny', code='not_authorized')
+    acceptance.decided(checkpoint.binding, checkpoint.stage, answer.outcome)
     event = DecisionEvent(event_id=key, idempotency_key=key, decision=answer)
     storage.insert(storage.OUTBOX, key, site=config.site(), event_id=key, purpose='chat-metadata', event_type='decision',
         idempotency_key=key, job_id=checkpoint.binding.job_id, source_id=checkpoint.binding.source_id,
@@ -157,6 +163,7 @@ def checkpoint_event(checkpoint):
     if not existing:
         storage.insert(storage.INBOX, name, site=config.site(), record_kind='event', event_id=checkpoint.checkpoint_id,
             job_id=checkpoint.binding.job_id, payload_digest=digest, checkpoint_id=checkpoint.checkpoint_id, fence=0)
+    return answer.outcome == 'allow'
 
 
 def _stream(owner, channel, purpose, leader):
@@ -191,8 +198,9 @@ def _status_event(event, job):
         try:
             with policy.gate():
                 status.publish(event.binding, job['native_owner'], state, backend_sequence=event.sequence)
+                return True
         except frappe.PermissionError:
-            return  # Session/channel/source revision was revoked or replaced.
+            return False  # Session/channel/source revision was revoked or replaced.
 
 
 def _send(owner, channel, purpose, leader):
@@ -247,21 +255,23 @@ def _send(owner, channel, purpose, leader):
             sources = frappe.get_all(storage.OUTBOX, filters={'job_id': row['job_id'], 'event_type': 'submit'}, fields=['name'], limit_page_length=2)
             for source in sources:
                 storage.update(storage.OUTBOX, source['name'], {'state': 'complete'})
-    for event in response.events:
+    # Actual dispatch metadata must be published before the result's ready card.
+    for event in sorted(response.events, key=lambda item: item.type == 'result'):
         _check_fence(stream, leader)
         job = local_job(event.binding)
         if event.type == 'checkpoint':
-            checkpoint_event(event)
+            applied = checkpoint_event(event)
         elif event.type == 'result':
-            vault.store_result(event, job)
+            applied = vault.store_result(event, job) == 'stored'
         else:
-            _status_event(event, job)
+            applied = _status_event(event, job)
             if event.status in ('failed', 'cancelled', 'expired'):
                 storage.update(storage.OUTBOX, job['name'], {'state': 'complete', 'last_code': event.code})
             name = storage.identity('status', event.event_id)
             if not frappe.db.exists(storage.INBOX, name):
                 storage.insert(storage.INBOX, name, site=config.site(), record_kind='event', event_id=event.event_id,
                     job_id=event.binding.job_id, source_revision=event.binding.source_revision, outcome=event.status, fence=0)
+        acceptance.note_event(event.binding, applied)
         # Gate + its ledger/card writes form one short native transaction.
         # A crash before cursor advancement replays idempotent local writes.
         frappe.db.commit()
@@ -277,6 +287,8 @@ def pump(slot=0):
         return
     config.queue()
     storage.begin_fresh()
+    acceptance.refresh_views()
+    acceptance.process_tick()
     start = time.monotonic()
     leader = secrets.token_hex(16)
     # Includes accepted jobs, so a lost receipt/result is polled after restart.

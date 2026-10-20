@@ -3,6 +3,7 @@ import json
 
 import frappe
 
+from . import commissioning as acceptance
 from . import config, events, policy, storage
 from . import library_selection as general
 from .v2_models import Binding
@@ -83,7 +84,14 @@ def publish(binding, owner, state, *, backend_sequence=None, vault_id=None, answ
         storage.insert('Raven Message', card_id, channel_id=binding.channel_id, is_bot_message=1,
             bot=bot.raven_user, message_type='Text', message_batch_id=card_id, text=text)
     # No text, labels, question or answer in the realtime event.
-    frappe.publish_realtime('assistant_status', payload(binding, values), user=owner, after_commit=True)
+    cause = {'received': 'native-commit', 'searching': 'retrieval-start', 'generating': 'gateway-dispatch',
+        'ready': 'vault-commit', 'refused': 'native-refusal', 'deferred': 'upstream-unavailable'}[state]
+    if state == 'searching':
+        sources = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'job_id': binding.job_id, 'event_type': 'submit'},
+            fields=['payload_json'], limit_page_length=2)
+        if len(sources) == 1 and json.loads(sources[0]['payload_json']).get('submit_metadata', {}).get('job', {}).get('scope', {}).get('contract') == 'course-question-v1':
+            cause = 'catalog-check'
+    acceptance.publish(binding, owner, payload(binding, values), cause=cause)
 
 
 def snapshot(owner, channel_id):

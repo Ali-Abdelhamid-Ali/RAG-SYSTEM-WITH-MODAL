@@ -7,6 +7,7 @@ import secrets
 import frappe
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from . import commissioning as acceptance
 from . import config, lms_policy, policy, service_auth, storage
 from . import library_selection as general
 from . import ui_actions as status
@@ -69,6 +70,8 @@ def store_result(result, job):
         if saved['payload_digest'] != digest:
             policy.deny()
         return
+    if acceptance.hold(result.binding, 'delivery', storage.identity('delivery', result.result_id), mode=result.manifest.answer_mode):
+        return
     now = storage.now_ms()
     card_id = storage.identity('card', result.binding.job_id, result.binding.source_revision)
     vault_id = storage.reference_id('vault', result.result_id)
@@ -104,6 +107,7 @@ def store_result(result, job):
                            answer_mode=result.manifest.answer_mode)
     except frappe.PermissionError:
         frappe.db.rollback(save_point='assistant_delivery')
+        acceptance.decided(result.binding, 'delivery', 'deny')
         outcome, code = 'refused', 'not_authorized'
         vault_id, card_id = None, None
     receipt = Receipt(event_id=result.event_id, result_id=result.result_id, binding=result.binding, dependency_hash=result.dependency_hash,
@@ -113,12 +117,15 @@ def store_result(result, job):
         payload_digest=digest, vault_id=vault_id, card_id=card_id, dependency_hash=result.dependency_hash,
         outcome=outcome, refusal_code=code, committed_at=storage.utc(now), fence=0)
     _queue_receipt(receipt)
+    if outcome == 'stored':
+        acceptance.hold(result.binding, 'view', storage.identity('view', result.result_id), mode=result.manifest.answer_mode)
     if outcome == 'refused':
         # A revoked session/channel may no longer receive even status metadata.
         try:
             status.publish(result.binding, job['native_owner'], 'refused')
         except frappe.PermissionError:
             pass
+    return outcome
 
 
 def _from_vault(row):
@@ -133,6 +140,7 @@ def _from_vault(row):
 @frappe.whitelist(methods=['POST'])
 def view_answer(vault_id):
     """Current session only. Generic denials reveal neither ownership nor existence."""
+    observed_binding = None
     try:
         config.reject_client_claims()
         storage.begin_fresh()
@@ -144,6 +152,9 @@ def view_answer(vault_id):
             if not row or row['native_owner'] != user or row['state'] != 'ready' or row['site'] != config.site():
                 policy.deny()
             result = _from_vault(row)
+            observed_binding = result.binding
+            if acceptance.hold(result.binding, 'view', storage.identity('view', result.result_id), mode=result.manifest.answer_mode):
+                policy.deny()
             validate_result_digests(result)
             if not result.created_at_ms <= storage.now_ms() < result.expires_at_ms:
                 policy.deny()
@@ -173,10 +184,13 @@ def view_answer(vault_id):
             return response_type(service_auth.json_bytes({'message': payload}), content_type='application/json',
                             headers={'Cache-Control': 'no-store', 'Pragma': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
     except Exception:  # noqa: BLE001 - same public denial for decrypt/auth/storage failures
+        if observed_binding is not None:
+            acceptance.decided(observed_binding, 'view', 'deny')
         raise frappe.PermissionError('Assistant answer is not available') from None
 
 
 def expire():
+    acceptance.expire()
     rows = frappe.get_all(storage.VAULT, filters={'expires_at': ['<=', storage.utc(storage.now_ms())], 'state': 'ready'}, fields=['name'], limit_page_length=250)
     for row in rows:
         storage.update(storage.VAULT, row['name'], {'ciphertext_b64': '', 'state': 'expired'})
