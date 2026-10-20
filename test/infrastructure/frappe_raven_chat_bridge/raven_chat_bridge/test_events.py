@@ -185,6 +185,8 @@ def _callback_fields(events, *, revision: int = 2, reply_id: str = "reply-2") ->
         "reply_message_id": reply_id,
         "reply": "safe assistant answer",
         "question_digest": events._question_digest(question),
+        "lms_access_contract": "lms-access-v1",
+        "lms_source_lessons": [],
     }
 
 
@@ -339,6 +341,18 @@ def test_callback_success_returns_the_confirmed_receipt_and_emits_only_safe_timi
     serialized_timing = repr(timings)
     assert "safe assistant answer" not in serialized_timing
     assert "canonical student question" not in serialized_timing
+
+
+def test_callback_missing_lms_access_contract_denies_before_reply_write(monkeypatch):
+    events = _events(monkeypatch,user='Guest')
+    _stub_callback_identifiers(monkeypatch,events)
+    events.frappe.local=types.SimpleNamespace(response={})
+    monkeypatch.setattr(events,'_require_callback_request',lambda **kw:None)
+    monkeypatch.setattr(events,'_locked_current_callback_source',lambda **kw:(object(),'canonical student question'))
+    monkeypatch.setattr(events,'_authorized_request',lambda *a:types.SimpleNamespace(raven_user='bot-raven-user'))
+    monkeypatch.setattr(events,'_send_once_as_student_bot',lambda **kw:pytest.fail('missing lesson contract must not write'))
+    fields=_callback_fields(events);fields.pop('lms_access_contract')
+    with pytest.raises(PermissionError,match='lesson access'):events.deliver_job_result(**fields)
 
 
 def test_deterministic_reply_duplicate_accepts_exact_normalized_text_and_rejects_changed_data(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -724,24 +738,23 @@ def test_owner_derived_feedback_uses_canonical_locator_and_metadata_scope(monkey
     monkeypatch.setattr(events, "_authorized_thread_bot", lambda user, channel: object())
     captured: dict[str, object] = {}
 
-    def service_json(method, path, payload=None, **kwargs):
-        captured.update({"method": method, "path": path, "payload": payload, **kwargs})
-        return {"status": "saved"}
+    native_feedback = importlib.import_module('raven_chat_bridge.native_feedback')
+    def set_intent(message_id, **kwargs):
+        captured.update({"message_id": message_id, **kwargs})
+        return {"status": "queued"}
 
-    monkeypatch.setattr(events, "_service_json", service_json)
+    monkeypatch.setattr(native_feedback, "set_intent", set_intent)
+    monkeypatch.setattr(events, "_service_json", lambda *a, **kw: pytest.fail('button must not bypass durable outbox'))
     result = events.set_message_feedback(
         "thread-a", "assistant-message-a", feedback="like", reason_code="clear", detail="useful", suggested_answer=None
     )
 
-    assert result == {"status": "saved"}
+    assert result == {"status": "queued"}
     assert captured == {
-        "method": "patch",
-        "path": f"/v1/chats/{events._canonical_chat_locator('thread-a')}/messages/assistant-message-a/feedback",
+        "message_id": "assistant-message-a",
         "payload": {"feedback": "like", "reason_code": "clear", "detail": "useful", "suggested_answer": None},
-        "purpose": events.service_purpose("chat-metadata"),
-        "user": "student-a@example.invalid",
+        "owner": "student-a@example.invalid",
         "channel_id": "thread-a",
-        "params": None,
     }
 
 
@@ -978,6 +991,46 @@ def test_library_relevance_administrator_still_has_no_cross_student_owner_bypass
     module = _events(monkeypatch, user="Administrator")
     with pytest.raises(PermissionError, match="authenticated student session"):
         module.library_relevance_for_reply("thread-a", "reply-a")
+
+
+def test_privileged_diagnostic_uses_verified_target_owner_without_changing_session(monkeypatch):
+    module = _events(monkeypatch, user='Administrator')
+    provisioning = importlib.import_module('raven_chat_bridge.provisioning')
+    checked=[]
+    monkeypatch.setattr(module,'require_student_eligibility',lambda owner:checked.append(owner))
+    bot=types.SimpleNamespace(name='bot-a',raven_user='bot-raven-a')
+    monkeypatch.setattr(module,'_student_and_bot',lambda owner:('student-raven-a',bot)if owner=='student-a'else None)
+    monkeypatch.setattr(module,'_has_current_channel_access',lambda owner,raven,channel:(owner,raven,channel)==('student-a','student-raven-a','thread-a'))
+    monkeypatch.setattr(module,'_authorized_thread_bot',lambda owner,channel:bot if (owner,channel)==('student-a','thread-a')else None)
+    module.frappe.get_doc=lambda *a:types.SimpleNamespace(channel_id='thread-a',is_bot_message=True,bot='bot-raven-a')
+    monkeypatch.setattr(module,'service_purpose',lambda _: 'jobs')
+    seen={}
+    def service(method,path,payload,**kwargs):
+        seen.update(payload=payload,**kwargs)
+        assert module.frappe.session.user=='Administrator'
+        return {'state':'none','sources':[]}
+    monkeypatch.setattr(module,'_service_json',service)
+    assert module.library_relevance_for_reply('thread-a','reply-a',target_owner_user_id='student-a')=={'state':'none','sources':[]}
+    assert checked==['student-a']
+    assert seen=={'payload':{'owner_user_id':'student-a','channel_id':'thread-a','reply_message_id':'reply-a'},'purpose':'jobs','user':'student-a','channel_id':'thread-a'}
+    assert module.frappe.session.user=='Administrator'
+
+
+@pytest.mark.parametrize('case',['student','ineligible_target','revoked','foreign_thread','foreign_reply','foreign_bot'])
+def test_privileged_diagnostic_rejects_unverified_target_before_service(monkeypatch,case):
+    module = _events(monkeypatch,user='student-a'if case=='student'else'Administrator')
+    module.frappe.get_roles=lambda _:['LMS Student']
+    provisioning=importlib.import_module('raven_chat_bridge.provisioning')
+    def eligible(owner):
+        if case=='ineligible_target':raise PermissionError('target ineligible')
+    monkeypatch.setattr(module,'require_student_eligibility',eligible)
+    bot=types.SimpleNamespace(raven_user='bot-raven-a')
+    monkeypatch.setattr(module,'_student_and_bot',lambda _:('student-raven-a',bot))
+    monkeypatch.setattr(module,'_has_current_channel_access',lambda *a:case!='revoked')
+    monkeypatch.setattr(module,'_authorized_thread_bot',lambda *a:None if case=='foreign_thread'else bot)
+    module.frappe.get_doc=lambda *a:types.SimpleNamespace(channel_id='foreign'if case=='foreign_reply'else'thread-a',is_bot_message=True,bot='foreign'if case=='foreign_bot'else'bot-raven-a')
+    monkeypatch.setattr(module,'_service_json',lambda *a,**kw:pytest.fail('must deny before signed service call'))
+    with pytest.raises(PermissionError):module.library_relevance_for_reply('thread-a','reply-a',target_owner_user_id='student-a')
 
 
 def test_library_relevance_for_reply_forwards_only_label_and_paired_scores(monkeypatch):

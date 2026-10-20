@@ -28,12 +28,16 @@ class _RoleDB:
 
 
 def _provisioning(monkeypatch: pytest.MonkeyPatch, *, roles: list[str], configured: object):
+    package_name = "legacy_bridge_provisioning_subject"
+    # Relative modules hold their own frappe reference; isolate every fixture.
+    for name in tuple(sys.modules):
+        if name == package_name or name.startswith(package_name + '.'):
+            monkeypatch.delitem(sys.modules,name,raising=False)
     frappe = types.ModuleType("frappe")
     frappe.conf = {"raven_chat_bridge_student_roles": configured}
     frappe.db = _RoleDB(roles)
     frappe.whitelist = lambda **_kwargs: lambda function: function
     monkeypatch.setitem(sys.modules, "frappe", frappe)
-    package_name = "legacy_bridge_provisioning_subject"
     package = types.ModuleType(package_name)
     package.__path__ = [str(_MODULE_PATH.parent)]
     monkeypatch.setitem(sys.modules, package_name, package)
@@ -128,6 +132,7 @@ def test_lifecycle_provisions_the_source_revision_marker_before_message_handoffs
             "read_only": 1,
             "hidden": 1,
             "no_copy": 1,
+            "options": "",
         }
     ]
     assert schema_db.indexes == [
@@ -176,7 +181,7 @@ _SELECTION_KEYS = {
     ("Raven Channel", "rag_library_chat_selection_json"),
     ("Raven Channel", "rag_library_bound_course_ref"),
 }
-_FEEDBACK_KEYS = {('Raven Message',field) for field in ('rag_feedback_desired','rag_feedback_revision','rag_feedback_ack_revision','rag_feedback_attempts','rag_feedback_next_attempt_at','rag_feedback_failure_code')}
+_FEEDBACK_KEYS = {('Raven Message',field) for field in ('rag_feedback_desired','rag_feedback_revision','rag_feedback_ack_revision','rag_feedback_attempts','rag_feedback_next_attempt_at','rag_feedback_failure_code','rag_feedback_reason_code','rag_feedback_detail','rag_feedback_suggested_answer')}
 _CORE_KEYS = {("Raven Bot", "student_user")} | {
     ("Raven Message", name)
     for name in (
@@ -210,6 +215,12 @@ class _Site:
         self.cleared: list[str] = []
 
     # frappe.db
+    def has_column(self,doctype,fieldname):
+        return (doctype,fieldname) in self.custom_fields
+
+    def get_column_index(self,doctype,fieldname,*,unique=False):
+        return {'Key_name':'student_user'} if unique and self.custom_fields.get(('Raven Bot',fieldname),{}).get('unique') else None
+
     def exists(self, doctype: str, filters: dict) -> bool:
         if doctype == "Raven Message":
             assert filters == {"rag_feedback_revision":[">",0]}
@@ -315,6 +326,10 @@ def _lifecycle(monkeypatch: pytest.MonkeyPatch, *, conf: dict | None = None):
     installer.update_site_config = lambda key, value: installer.writes.append((key, value))
     monkeypatch.setitem(sys.modules, "frappe.installer", installer)
     module._handoff_schema_verified = False
+    # These tests exercise lifecycle schema/cleanup against an in-memory DB.
+    # Native compatibility has an independent real-signature/schema test suite.
+    compatibility=__import__(module.__package__+'.lms_compatibility',fromlist=['assert_native_compatibility'])
+    monkeypatch.setattr(compatibility,'assert_native_compatibility',lambda **kw:None)
     return module, site, installer
 
 
@@ -324,21 +339,25 @@ def _real_uninstall(module) -> None:
         module.before_uninstall()
 
 
-@pytest.mark.parametrize("value", [None, 0, 1, "true", "false", [], {}])
+@pytest.mark.parametrize("value", [None, "true", "false", [], {}])
 def test_student_policy_rejects_every_present_non_boolean_without_echo(monkeypatch, value) -> None:
     module, _, _ = _lifecycle(monkeypatch)
     module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = value
-    with pytest.raises(module.frappe.ValidationError, match="^Student record policy must be a JSON boolean$"):
+    with pytest.raises(module.frappe.ValidationError, match="^Bridge boolean configuration is invalid$"):
         module.student_record_required()
 
 
-def test_student_policy_defaults_on_and_only_json_false_disables_it(monkeypatch) -> None:
+def test_student_policy_defaults_on_and_accepts_persisted_frappe_boolean_integers(monkeypatch) -> None:
     module, _, _ = _lifecycle(monkeypatch)
     assert module.student_record_required() is True
     module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = True
     assert module.student_record_required() is True
     module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = False
     assert module.student_record_required() is False
+    module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = 0
+    assert module.student_record_required() is False
+    module.frappe.conf[module.REQUIRE_STUDENT_RECORD_CONFIG] = 1
+    assert module.student_record_required() is True
 
 
 @pytest.mark.parametrize("has_student", [False, True])
@@ -347,8 +366,10 @@ def test_assistant_provisioning_requires_a_student_record_before_any_creation(mo
     owner = "student@example.invalid"
     module.frappe.session = types.SimpleNamespace(user=owner)
     monkeypatch.setattr(module, "has_configured_student_role", lambda user: user == owner)
+    module.frappe.get_all=lambda *a,**kw:[]
     module.frappe.db = types.SimpleNamespace(
-        get_value=lambda doctype, user, field: 1 if (doctype, user, field) == ("User", owner, "enabled") else pytest.fail("unexpected read"),
+        get_value=lambda doctype, user, field: {('User',owner,'enabled'):1,('User',owner,'user_type'):'Website User'}[(doctype,user,field)],
+        get_all=lambda *a,**kw:[],
         exists=lambda doctype, filters: has_student if (doctype, filters) == ("Student", {"user": owner}) else pytest.fail("unexpected read"),
     )
     if has_student:

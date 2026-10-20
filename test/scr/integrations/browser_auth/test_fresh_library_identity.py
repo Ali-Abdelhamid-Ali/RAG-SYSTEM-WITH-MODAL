@@ -21,7 +21,7 @@ def test_fresh_identity_never_reuses_positive_ttl():
     calls=[]
     def native(request):
         calls.append(request)
-        return httpx.Response(200,json={'message':{'owner_user_id':'student-a','enabled':True,'has_student_record':True,'roles':['Student'],'program':None,'course_source_ids':[],'lms_course_ids':['selected','other'] if len(calls)==1 else ['other']}})
+        return httpx.Response(200,json={'message':{'lms_access_contract':'lms-access-v1','owner_user_id':'student-a','enabled':True,'has_student_record':True,'roles':['Student'],'program':None,'course_source_ids':[],'lms_course_ids':['selected','other'] if len(calls)==1 else ['other']}})
     auth=ServiceAuthSettings(mode='signed',environment='isolated',authority='api.localhost',keys=(ServiceKey(key_id='native',purpose=ServicePurpose.NATIVE_READ,site='raven.localhost',secret=b'x'*32),),replay_redis_url='redis://localhost:6379/9')
     settings=RavenLibraryIdentitySettings(identity_url='https://raven.invalid/api/method/raven_chat_bridge.events.library_identity',site='raven.localhost',service_auth_settings=auth,cache_seconds=30)
     with httpx.Client(transport=httpx.MockTransport(native)) as transport:

@@ -16,3 +16,22 @@ def test_real_setuptools_discovery_has_only_bridge_top_level():
  # This full mirror actually has the dangerous extra namespaces: anti-vacuity.
  unrestricted=find_namespace_packages(where=str(where))
  assert {'tests','vendor','deploy'}<={p.split('.')[0]for p in unrestricted}
+
+
+def test_native_policy_root_alias_and_distribution_source_are_canonical():
+ import subprocess
+ import sys
+ from setuptools import Distribution
+ from setuptools.command.build_py import build_py
+ alias=ROOT/'raven_chat_bridge/lms_policy.py'
+ source=ROOT/'bridge/raven_chat_bridge/lms_policy.py'
+ assert alias.is_symlink() and alias.resolve()==source.resolve()
+ # Inspect setuptools' module discovery only: no build or installation.
+ distribution=Distribution({'packages':['raven_chat_bridge'],'package_dir':{'':'bridge'}})
+ distribution.script_name='setup.py'
+ modules=build_py(distribution).find_package_modules('raven_chat_bridge',str(source.parent))
+ assert ('raven_chat_bridge','lms_policy',str(source)) in modules
+ # A fresh root-path import avoids bridge-test sys.path masking the alias.
+ code='import sys,types,pathlib; sys.modules["frappe"]=types.ModuleType("frappe"); import raven_chat_bridge.lms_policy as p; print(pathlib.Path(p.__file__).resolve())'
+ result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True,check=True)
+ assert result.stdout.strip()==str(source.resolve())

@@ -64,56 +64,29 @@ def _status_and_body(app, environ: dict[str, Any]) -> tuple[str, bytes]:
 
 
 def test_all_owned_s2s_paths_are_explicit() -> None:
+    # Discover actual allow-guest POST methods: they must all be protected
+    # before Frappe parses JSON, including the two signed image readers.
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[4] / 'bridge/raven_chat_bridge'
+    methods = set()
+    for module in ('api', 'events', 'native_reader', 'lms_access', 'lms_read'):
+        for node in ast.parse((root / f'{module}.py').read_text()).body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute) or decorator.func.attr != 'whitelist':
+                    continue
+                arguments = {keyword.arg: ast.literal_eval(keyword.value) for keyword in decorator.keywords}
+                if arguments.get('allow_guest') is True and arguments.get('methods') == ['POST']:
+                    methods.add(f'raven_chat_bridge.{module}.{node.name}')
+    assert len(methods) == 20
     assert S2S_POST_PATHS == {
-        "/api/method/raven_chat_bridge.api.native_browser_context",
-        "/api/method/raven_chat_bridge.api.native_browser_submit_envelope",
-        "/api/method/raven_chat_bridge.api.native_browser_pending_handoffs",
-        "/api/method/raven_chat_bridge.api.acknowledge_browser_acceptance",
-        "/api/method/raven_chat_bridge.api.save_browser_library_selection",
-        "/api/method/raven_chat_bridge.api.native_browser_pdf_attachments",
-        "/api/method/raven_chat_bridge.api.read_browser_private_pdf",
-        "/api/method/raven_chat_bridge.api.native_browser_library_preference",
-        "/api/v1/method/raven_chat_bridge.api.native_browser_context",
-        "/api/v1/method/raven_chat_bridge.api.native_browser_submit_envelope",
-        "/api/v1/method/raven_chat_bridge.api.native_browser_pending_handoffs",
-        "/api/v1/method/raven_chat_bridge.api.acknowledge_browser_acceptance",
-        "/api/v1/method/raven_chat_bridge.api.save_browser_library_selection",
-        "/api/v1/method/raven_chat_bridge.api.native_browser_pdf_attachments",
-        "/api/v1/method/raven_chat_bridge.api.read_browser_private_pdf",
-        "/api/v1/method/raven_chat_bridge.api.native_browser_library_preference",
-        "/api/v2/method/raven_chat_bridge.api.native_browser_context",
-        "/api/v2/method/raven_chat_bridge.api.native_browser_submit_envelope",
-        "/api/v2/method/raven_chat_bridge.api.native_browser_pending_handoffs",
-        "/api/v2/method/raven_chat_bridge.api.acknowledge_browser_acceptance",
-        "/api/v2/method/raven_chat_bridge.api.save_browser_library_selection",
-        "/api/v2/method/raven_chat_bridge.api.native_browser_pdf_attachments",
-        "/api/v2/method/raven_chat_bridge.api.read_browser_private_pdf",
-        "/api/v2/method/raven_chat_bridge.api.native_browser_library_preference",
-        "/api/method/raven_chat_bridge.events.deliver_job_result",
-        "/api/method/raven_chat_bridge.native_reader.resolve_native_source",
-        "/api/method/raven_chat_bridge.native_reader.native_history_window",
-        "/api/method/raven_chat_bridge.native_reader.native_conversation",
-        "/api/method/raven_chat_bridge.native_reader.native_history_page",
-        "/api/method/raven_chat_bridge.lms_read.lms_catalog",
-        "/api/method/raven_chat_bridge.lms_read.lms_lesson_content",
-        "/api/method/raven_chat_bridge.lms_read.lms_file",
-        "/api/v1/method/raven_chat_bridge.events.deliver_job_result",
-        "/api/v1/method/raven_chat_bridge.native_reader.resolve_native_source",
-        "/api/v1/method/raven_chat_bridge.native_reader.native_history_window",
-        "/api/v1/method/raven_chat_bridge.native_reader.native_conversation",
-        "/api/v1/method/raven_chat_bridge.native_reader.native_history_page",
-        "/api/v1/method/raven_chat_bridge.lms_read.lms_catalog",
-        "/api/v1/method/raven_chat_bridge.lms_read.lms_lesson_content",
-        "/api/v1/method/raven_chat_bridge.lms_read.lms_file",
-        "/api/v2/method/raven_chat_bridge.events.deliver_job_result",
-        "/api/v2/method/raven_chat_bridge.native_reader.resolve_native_source",
-        "/api/v2/method/raven_chat_bridge.native_reader.native_history_window",
-        "/api/v2/method/raven_chat_bridge.native_reader.native_conversation",
-        "/api/v2/method/raven_chat_bridge.native_reader.native_history_page",
-        "/api/v2/method/raven_chat_bridge.lms_read.lms_catalog",
-        "/api/v2/method/raven_chat_bridge.lms_read.lms_lesson_content",
-        "/api/v2/method/raven_chat_bridge.lms_read.lms_file",
+        f'{prefix}{method}'
+        for prefix in ('/api/method/', '/api/v1/method/', '/api/v2/method/')
+        for method in methods
     }
+
 
 
 def test_oversized_content_length_is_rejected_before_frappe() -> None:

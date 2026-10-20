@@ -1775,6 +1775,8 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
 
         async def native_call(method: str, **kwargs):
             native_calls.append((method, kwargs))
+            if method == "load_native_answer_lms_provenance_for_delivery":
+                return ()
             if method == "load_native_answer_for_delivery":
                 return "durably persisted response"
             if method == "record_native_delivery_receipt_and_enqueue_followups":
@@ -1794,7 +1796,7 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
     assert timeout_calls == [
         ("reschedule_delivery", {"job_id": job.id, "lease_fence": 4, "delay_seconds": 9, "failure_kind": "ravendeliveryerror"})
     ]
-    assert timeout_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4})]
+    assert timeout_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4}), ("load_native_answer_lms_provenance_for_delivery", {"job_id": job.id, "lease_fence": 4})]
     assert timeout_previews == []
 
     stale_delivery, stale_calls, stale_native, stale_previews = asyncio.run(
@@ -1804,7 +1806,7 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
     assert stale_calls == [
         ("fail_delivery_terminal", {"job_id": job.id, "lease_fence": 4, "failure_kind": "stale_source"})
     ]
-    assert stale_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4})]
+    assert stale_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4}), ("load_native_answer_lms_provenance_for_delivery", {"job_id": job.id, "lease_fence": 4})]
     assert stale_previews == [("failed", "stale")]
 
     wrong_delivery, wrong_calls, wrong_native, wrong_previews = asyncio.run(
@@ -1814,7 +1816,7 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
     assert wrong_calls == [
         ("reschedule_delivery", {"job_id": job.id, "lease_fence": 4, "delay_seconds": 9, "failure_kind": "invalid_delivery_receipt"})
     ]
-    assert wrong_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4})]
+    assert wrong_native == [("load_native_answer_for_delivery", {"job_id": job.id, "lease_fence": 4}), ("load_native_answer_lms_provenance_for_delivery", {"job_id": job.id, "lease_fence": 4})]
     assert wrong_previews == []
 
     duplicate_delivery, duplicate_calls, duplicate_native, duplicate_previews = asyncio.run(
@@ -1824,8 +1826,8 @@ def test_native_delivery_timeout_conflicting_receipt_and_duplicate_receipt_never
     assert all(payload.reply == "durably persisted response" and payload.reply_message_id == UUID(expected_reply_id) for payload in duplicate_delivery.payloads)
     assert duplicate_calls == []
     assert [method for method, _kwargs in duplicate_native] == [
-        "load_native_answer_for_delivery", "record_native_delivery_receipt_and_enqueue_followups",
-        "load_native_answer_for_delivery", "record_native_delivery_receipt_and_enqueue_followups",
+        "load_native_answer_for_delivery", "load_native_answer_lms_provenance_for_delivery", "record_native_delivery_receipt_and_enqueue_followups",
+        "load_native_answer_for_delivery", "load_native_answer_lms_provenance_for_delivery", "record_native_delivery_receipt_and_enqueue_followups",
     ]
     assert duplicate_previews == [("committed", "delivered"), ("committed", "delivered")]
 

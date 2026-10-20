@@ -24,9 +24,11 @@ def _reader(monkeypatch: pytest.MonkeyPatch):
             monkeypatch.delitem(sys.modules, name, raising=False)
     frappe = types.ModuleType("frappe")
     frappe.local = types.SimpleNamespace(site="raven.localhost")
+    frappe.conf = {}
     frappe.whitelist = lambda **_kwargs: lambda function: function
     frappe.ValidationError = ValueError
     frappe.PermissionError = PermissionError
+    frappe.get_installed_apps = lambda: []
     monkeypatch.setitem(sys.modules, "frappe", frappe)
     monkeypatch.syspath_prepend(str(_BRIDGE_SOURCE))
     events = types.ModuleType("raven_chat_bridge.events")
@@ -53,7 +55,7 @@ def test_native_reader_payload_preserves_verified_source_revision(monkeypatch: p
     assert payload["conversation_channel_id"] == "thread"
 
 
-def test_native_reader_image_evidence_binds_the_same_question_revision_and_private_file(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_native_reader_image_evidence_binds_the_same_question_revision_and_private_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     reader = _reader(monkeypatch)
     content = b"\x89PNG\r\n\x1a\nimage"
     question = types.SimpleNamespace(name="question", channel_id="parent-dm", rag_chat_source_revision=4, message_batch_id="batch-a")
@@ -63,12 +65,18 @@ def test_native_reader_image_evidence_binds_the_same_question_revision_and_priva
         name="image", owner="student@example.invalid", channel_id="parent-dm", is_bot_message=False,
         bot=None, message_type="Image", message_batch_id="batch-a", file="/private/files/eye.png",
     )
+    root = tmp_path / "private" / "files"
+    root.mkdir(parents=True)
+    (root / "eye.png").write_bytes(content)
     file_doc = types.SimpleNamespace(
+        file_url=image.file, get_full_path=lambda: str(root / "eye.png"),
         name="FILE-1", owner="student@example.invalid", is_private=1,
         attached_to_doctype="Raven Message", attached_to_name="image", attached_to_field="file",
         get_content=lambda: content,
     )
     monkeypatch.setattr(reader, "_verified_source", lambda **_kwargs: (question, bot, channel))
+    reader.frappe.get_all = lambda *a, **k: [{"name": "FILE-1"}]
+    reader.frappe.get_site_path = lambda *parts: str(tmp_path.joinpath(*parts))
     reader.frappe.get_doc = lambda doctype, _key: image if doctype == "Raven Message" else file_doc
 
     reference, returned = reader._verified_native_image(
@@ -186,7 +194,7 @@ def test_library_identity_authenticates_owner_only_and_never_claims_a_channel(
     captured: dict = {}
     monkeypatch.setattr(reader, "_require_callback_request", lambda **kwargs: captured.update(kwargs))
 
-    reader.library_identity(owner_user_id="student@example.invalid")
+    reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     assert captured["owner_user_id"] == "student@example.invalid"
     assert captured["channel_id"] is None
@@ -206,9 +214,10 @@ def test_library_identity_response_matches_the_client_contract_and_echoes_the_ow
         courses=("PHYS-101", "ANAT-101", "ANAT-101"),
     )
 
-    payload = reader.library_identity(owner_user_id="علي@example.invalid")
+    payload = reader.library_identity(owner_user_id="علي@example.invalid", lms_access_contract="lms-access-v1")
 
     assert payload == {
+        "lms_access_contract": "lms-access-v1",
         "owner_user_id": "علي@example.invalid",
         "enabled": True,
         "roles": ["LMS Student", "Student"],
@@ -244,9 +253,9 @@ def test_library_identity_echo_rejects_a_whitespace_variant_instead_of_normalizi
     _identity_site(reader)
 
     with pytest.raises(ValueError, match="identity is invalid"):
-        reader.library_identity(owner_user_id="student@example.invalid ")
+        reader.library_identity(owner_user_id="student@example.invalid ", lms_access_contract="lms-access-v1")
     with pytest.raises(ValueError, match="identity is invalid"):
-        reader.library_identity(owner_user_id="a" * 141)
+        reader.library_identity(owner_user_id="a" * 141, lms_access_contract="lms-access-v1")
 
 
 def test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_body(
@@ -259,7 +268,7 @@ def test_library_identity_denies_an_unknown_or_disabled_user_with_no_partial_bod
     for enabled in (None, 0, False, "", "0"):
         _identity_site(reader, enabled=enabled)
         with pytest.raises(PermissionError, match="not authorized"):
-            reader.library_identity(owner_user_id="student@example.invalid")
+            reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 def test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_declares(
@@ -270,11 +279,11 @@ def test_library_identity_refuses_a_list_that_exceeds_the_bound_the_client_decla
     reader = _reader(monkeypatch)
     _identity_site(reader, roles=tuple(f"Role-{index:03d}" for index in range(65)))
     with pytest.raises(ValueError, match="role count exceeds its bound"):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     _identity_site(reader, courses=tuple(f"C-{index:04d}" for index in range(513)))
     with pytest.raises(ValueError, match="course count exceeds its bound"):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 def test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment(
@@ -285,9 +294,10 @@ def test_library_identity_returns_a_whole_body_when_the_bench_has_no_enrolment(
     reader = _reader(monkeypatch)
     _identity_site(reader, students=(), roles=("Moderator",))
 
-    payload = reader.library_identity(owner_user_id="moderator@example.invalid")
+    payload = reader.library_identity(owner_user_id="moderator@example.invalid", lms_access_contract="lms-access-v1")
 
     assert payload == {
+        "lms_access_contract": "lms-access-v1",
         "owner_user_id": "moderator@example.invalid", "enabled": True,
         "has_student_record": False,
         "roles": ["Moderator"], "program": None, "course_source_ids": [], "lms_course_ids": [],
@@ -301,7 +311,7 @@ def test_library_identity_refuses_an_ambiguous_student_record_rather_than_pickin
     _identity_site(reader, students=("STUD-1", "STUD-2"))
 
     with pytest.raises(ValueError, match="student record is ambiguous"):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 def _assert_the_only_log_call_is_the_dropped_count(source: str) -> None:
@@ -379,7 +389,7 @@ def test_library_identity_keeps_every_identity_out_of_logs_metrics_and_errors(
     ):
         _identity_site(reader, **site)
         try:
-            reader.library_identity(owner_user_id=owner)
+            reader.library_identity(owner_user_id=owner, lms_access_contract="lms-access-v1")
         except (ValueError, PermissionError) as error:
             raised.append(str(error))
     assert len(raised) == 7
@@ -407,7 +417,7 @@ def test_library_identity_adds_the_live_lms_courses_the_user_is_enrolled_in(
         ),
     )
 
-    payload = reader.library_identity(owner_user_id="student@example.invalid")
+    payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     assert payload["lms_course_ids"] == ["anatomy-1", "surgery-1"]
     enrollment = next(kwargs for name, kwargs in seen["get_all"] if name == "LMS Enrollment")
@@ -425,7 +435,7 @@ def test_library_identity_reports_no_lms_courses_on_a_site_without_the_lms(
     reader = _identity_reader(monkeypatch)
     seen = _identity_site(reader, lms_installed=False, lms_enrollments=("anatomy-1",))
 
-    assert reader.library_identity(owner_user_id="student@example.invalid")["lms_course_ids"] == []
+    assert reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")["lms_course_ids"] == []
     assert "LMS Enrollment" not in {name for name, _ in seen["get_all"]}
 
 
@@ -436,7 +446,7 @@ def test_library_identity_refuses_more_lms_enrolments_than_its_bound(
     _identity_site(reader, lms_enrollments=tuple(f"course-{index:04d}" for index in range(513)))
 
     with pytest.raises(ValueError, match="lms course count exceeds its bound"):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 @pytest.mark.parametrize(
@@ -461,11 +471,12 @@ def test_an_lms_read_failure_omits_the_lms_courses_and_keeps_the_identity(
         return get_all(doctype, **kwargs)
 
     reader.frappe.get_all = failing
-    payload = reader.library_identity(owner_user_id="student@example.invalid")
+    payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     # The Education sources stay; the absent key tells the API the LMS was
     # unreadable, and the API grants no LMS source without the list.
     assert payload == {
+        "lms_access_contract": "lms-access-v1",
         "owner_user_id": "student@example.invalid", "enabled": True,
         "has_student_record": True,
         "roles": ["Student"], "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
@@ -481,7 +492,7 @@ def test_more_lms_enrolments_than_the_bound_is_still_a_refusal_not_an_omission(
     from raven_chat_bridge.lms_read import LmsEnrollmentBoundExceeded
 
     with pytest.raises(LmsEnrollmentBoundExceeded):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 # --- B1b: every lms_course_ids name is a contract LmsName -----------------
@@ -547,7 +558,7 @@ def test_the_bridge_keeps_exactly_the_names_the_identity_schema_and_model_accept
         lms_enrollments=(value,),
         lms_courses=({"name": value, "published": 1, "upcoming": 0},),
     )
-    payload = reader.library_identity(owner_user_id="student@example.invalid")
+    payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
     assert payload["lms_course_ids"] == ([value] if model_accepts else [])
     _assert_conforms_to_identity_extension(payload["lms_course_ids"])
 
@@ -568,11 +579,12 @@ def test_a_name_outside_the_contract_is_dropped_and_counted_without_the_name(
     )
 
     with caplog.at_level(logging.DEBUG):
-        payload = reader.library_identity(owner_user_id="student@example.invalid")
+        payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     # The valid enrolments survive and the Education sources are untouched,
     # where one bad name used to omit the whole LMS list.
     assert payload == {
+        "lms_access_contract": "lms-access-v1",
         "owner_user_id": "student@example.invalid", "enabled": True, "roles": ["Student"],
         "has_student_record": True,
         "program": "MBBS", "course_source_ids": ["ANAT-101", "PHYS-101"],
@@ -604,7 +616,7 @@ def test_the_dropped_count_warning_is_rate_limited_per_count_and_interval(
         _identity_site(reader, lms_enrollments=enrollments, lms_courses=())
         caplog.clear()
         with caplog.at_level(logging.DEBUG):
-            payload = reader.library_identity(owner_user_id="student@example.invalid")
+            payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
         assert payload["lms_course_ids"] == []
         return [record.args for record in caplog.records if record.name.startswith("raven_chat_bridge")]
 
@@ -636,7 +648,7 @@ def test_only_names_outside_the_contract_leave_an_empty_list_not_an_omission(
     _identity_site(reader, lms_enrollments=("x\u2066y",), lms_courses=())
 
     with caplog.at_level(logging.DEBUG):
-        payload = reader.library_identity(owner_user_id="student@example.invalid")
+        payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     assert payload["lms_course_ids"] == []
     assert [record.args for record in caplog.records if record.name.startswith("raven_chat_bridge")] == [(1,)]
@@ -649,7 +661,7 @@ def test_valid_names_log_nothing(monkeypatch: pytest.MonkeyPatch, caplog: pytest
     )
 
     with caplog.at_level(logging.DEBUG):
-        assert reader.library_identity(owner_user_id="student@example.invalid")["lms_course_ids"] == ["anatomy-1"]
+        assert reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")["lms_course_ids"] == ["anatomy-1"]
 
     assert not [record for record in caplog.records if record.name.startswith("raven_chat_bridge")]
 
@@ -663,7 +675,7 @@ def test_the_full_bound_of_live_names_conforms_to_the_identity_schema(monkeypatc
         lms_courses=tuple({"name": name, "published": 1, "upcoming": 0} for name in names),
     )
 
-    payload = reader.library_identity(owner_user_id="student@example.invalid")
+    payload = reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
     assert payload["lms_course_ids"] == list(names)
     _assert_conforms_to_identity_extension(payload["lms_course_ids"])
@@ -679,7 +691,7 @@ def test_the_bound_counts_rows_before_any_name_is_dropped(monkeypatch: pytest.Mo
     from raven_chat_bridge.lms_read import LmsEnrollmentBoundExceeded
 
     with pytest.raises(LmsEnrollmentBoundExceeded):
-        reader.library_identity(owner_user_id="student@example.invalid")
+        reader.library_identity(owner_user_id="student@example.invalid", lms_access_contract="lms-access-v1")
 
 
 def _identity_reader(monkeypatch: pytest.MonkeyPatch):
@@ -713,7 +725,7 @@ def test_signed_identity_from_bridge_to_resolver_requires_student_without_progra
         assert "signature" in request.headers and "signature-input" in request.headers
         assert "content-digest" in request.headers
         body = json.loads(request.content)
-        assert body == {"owner_user_id": owner}
+        assert body == {"owner_user_id": owner, "lms_access_contract": "lms-access-v1"}
         signed_requests.append(request)
         payload = reader.library_identity(**body)
         assert payload["has_student_record"] is has_student
@@ -767,3 +779,76 @@ def test_signed_identity_from_bridge_to_resolver_requires_student_without_progra
             assert actor.allowed_course_refs == frozenset({course_ref})
             assert actor.is_moderator() is (role == "Moderator")
     assert len(signed_requests) == 1
+
+
+def _native_image_site(reader, monkeypatch, tmp_path):
+    root = tmp_path / "private/files"
+    root.mkdir(parents=True)
+    path = root / "eye.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\nimage")
+    question = types.SimpleNamespace(name="question", channel_id="thread", rag_chat_source_revision=4, message_batch_id="batch")
+    image = types.SimpleNamespace(name="image", owner="student", channel_id="thread", is_bot_message=False,
+        bot=None, message_type="Image", message_batch_id="batch", file="/private/files/eye.png")
+    doc = types.SimpleNamespace(name="valid", owner="student", is_private=1, file_url=image.file, is_folder=0,
+        attached_to_doctype="Raven Message", attached_to_name="image", attached_to_field="file",
+        get_content=lambda: pytest.fail("unbounded File.get_content must never run"), get_full_path=lambda: str(path))
+    wrong = types.SimpleNamespace(**{**vars(doc), "name": "unrelated-first", "owner": "another-student", "attached_to_name": "another-image"})
+    docs = {"unrelated-first": wrong, "valid": doc}
+    def get_all(doctype, **kwargs):
+        assert doctype == "File" and kwargs["limit"] <= 3
+        return [{"name": name} for name, row in docs.items() if all(getattr(row, key) == value for key, value in kwargs["filters"].items())]
+    reader.frappe.get_all = get_all
+    reader.frappe.get_doc = lambda doctype, key: image if doctype == "Raven Message" else docs[key]
+    reader.frappe.get_site_path = lambda *parts: str(tmp_path.joinpath(*parts))
+    monkeypatch.setattr(reader, "_verified_source", lambda **kwargs: (question, types.SimpleNamespace(name="bot"), types.SimpleNamespace(name="thread")))
+    def verify():
+        return reader._verified_native_image(owner_user_id="student", channel_id="thread", question_message_id="question", question_source_revision=4, attachment_id="image")
+    return doc, image, path, verify
+
+
+def test_native_image_deduplicated_url_uses_exact_private_owner_message_link(monkeypatch, tmp_path):
+    reader = _reader(monkeypatch)
+    doc, image, path, verify = _native_image_site(reader, monkeypatch, tmp_path)
+    reference, content = verify()
+    assert reference["server_handle"] == "valid" and content == path.read_bytes()
+
+
+def test_native_image_checks_actual_size_before_any_read(monkeypatch, tmp_path):
+    reader = _reader(monkeypatch)
+    doc, image, path, verify = _native_image_site(reader, monkeypatch, tmp_path)
+    with path.open("wb") as handle:
+        handle.truncate(reader._MAX_NATIVE_IMAGE_BYTES + 1)
+    from unittest.mock import patch
+    import builtins
+    original_open = builtins.open
+    class Handle:
+        def __enter__(self): self.real = original_open(path, "rb"); return self
+        def __exit__(self, *args): self.real.close()
+        def fileno(self): return self.real.fileno()
+        def read(self, *args): pytest.fail("oversize image must be rejected before read")
+    with patch.object(builtins, "open", lambda *args, **kwargs: Handle()):
+        with pytest.raises(ValueError, match="content is invalid"):
+            verify()
+
+
+@pytest.mark.parametrize("invalid", ["outside", "remote", "public", "wrong_owner", "wrong_link", "wrong_field"])
+def test_native_image_rejects_unsafe_paths_and_nonexact_file_binding(monkeypatch, tmp_path, invalid):
+    reader = _reader(monkeypatch)
+    doc, image, path, verify = _native_image_site(reader, monkeypatch, tmp_path)
+    if invalid == "outside":
+        outside = tmp_path / "outside.png"
+        outside.write_bytes(path.read_bytes())
+        path.unlink()
+        path.symlink_to(outside)
+    elif invalid == "remote":
+        image.file = "https://external.invalid/image.png"
+    elif invalid == "public":
+        image.file = "/files/eye.png"
+    elif invalid == "wrong_owner":
+        doc.owner = "another"
+    elif invalid == "wrong_link":
+        doc.attached_to_name = "another-image"
+    else:
+        doc.attached_to_field = "secret"
+    with pytest.raises(PermissionError):
+        verify()

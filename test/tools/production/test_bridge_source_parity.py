@@ -6,15 +6,19 @@ ROOT=Path(__file__).resolve().parents[3]
 BRIDGE=ROOT/'bridge'
 COMMIT='ebf7743433879729b48bc9ac3fd6cdb69f5aa6d9'
 def verify(root,manifest):
- assert manifest['state']=='REVIEWED_WORKTREE_SNAPSHOT'
+ assert manifest['state']=='CANONICAL_RELEASE_SOURCE'
+ assert manifest['release']=='mvp-0.0.2'
+ assert manifest['source_base_commit']=='8233050318421bc4bc9168ee191cbde6465075f1'
+ assert manifest['original_import']['state']=='REVIEWED_WORKTREE_SNAPSHOT'
+ assert manifest['original_import']['upstream_base']==COMMIT
  assert manifest['upstream_base']==COMMIT
  assert manifest['published_commit'] is None
  assert manifest['canonical_source']=='Big repository bridge/'
- entries=manifest['entries'];assert len(entries)==120
+ entries=manifest['entries'];assert entries
  expected={e['path']for e in entries}
  actual={x.relative_to(root).as_posix()for x in root.rglob('*')if (x.is_file()or x.is_symlink())and not any(part in {'__pycache__','.pytest_cache'}or part.endswith('.egg-info')for part in x.relative_to(root).parts)}
  assert actual==expected, sorted(actual^expected)
- assert len({e['path']for e in entries})==120
+ assert len({e['path']for e in entries})==len(entries)
  for entry in entries:
   relative=Path(entry['path']);assert not relative.is_absolute()and '..'not in relative.parts
   path=root/relative
@@ -85,7 +89,7 @@ def test_existing_marker_dependency_gate_accepts_current_and_refuses_missing_or_
   exec(compile(dependency_code(),'<actual-bootstrap-dependency-gate>','exec'),{})
 
 
-@pytest.mark.parametrize('state',['EXACT_PUBLISHED_BRIDGE_SOURCE_MIRROR','UNVERIFIED',''])
+@pytest.mark.parametrize('state',['REVIEWED_WORKTREE_SNAPSHOT','EXACT_PUBLISHED_BRIDGE_SOURCE_MIRROR','UNVERIFIED',''])
 def test_parity_rejects_wrong_state_before_file_verification(state):
  manifest=json.loads((ROOT/'BRIDGE_SOURCE_PROVENANCE.json').read_text())
  manifest['state']=state

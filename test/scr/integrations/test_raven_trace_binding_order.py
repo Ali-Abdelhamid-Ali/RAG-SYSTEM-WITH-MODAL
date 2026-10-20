@@ -203,6 +203,8 @@ async def _scenario(branch, *, persistence_fails):
 
         async def worker_call(method, **kwargs):
             assert visible.is_set()
+            if method == "load_native_answer_lms_provenance_for_delivery":
+                return ()
             if method == "load_native_answer_for_delivery":
                 return state["answer"]
             assert method == "record_native_delivery_receipt_and_enqueue_followups"

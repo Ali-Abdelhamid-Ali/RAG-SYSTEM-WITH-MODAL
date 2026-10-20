@@ -186,6 +186,7 @@ def test_invalid_ca_prevents_any_http_attempt(monkeypatch, tmp_path):
 
 def test_both_actual_wheels_contain_transport_module(tmp_path):
     import subprocess
+    import tomllib
     import zipfile
 
     root = BRIDGE.parents[1]
@@ -194,7 +195,9 @@ def test_both_actual_wheels_contain_transport_module(tmp_path):
         source.mkdir()
         if kind == 'root':
             shutil.copy2(root / 'pyproject.toml', source / 'pyproject.toml')
-            destination = source / 'infrastructure/frappe_raven_chat_bridge'
+            config=tomllib.loads((root/'pyproject.toml').read_text())
+            package_root=config['tool']['setuptools']['package-dir']['']
+            destination = source / package_root
         else:
             destination = source
         shutil.copytree(BRIDGE, destination, dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__', '*.egg-info', 'build'))

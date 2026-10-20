@@ -390,7 +390,7 @@ def test_read_requests_are_signed_as_the_service_principal_only():
     assert LmsCatalogRequest.model_validate({"owner_user_id": PRINCIPAL}).cursor is None
     LmsCatalogRequest.model_validate({"owner_user_id": PRINCIPAL, "cursor": "abc_-.~"})
     LmsLessonContentRequest.model_validate({"owner_user_id": PRINCIPAL, "lesson": "lesson-1"})
-    LmsFileRequest.model_validate({"owner_user_id": PRINCIPAL, "file": "a1b2c3d4e5", "offset": 0, "length": 1})
+    LmsFileRequest.model_validate({"owner_user_id": PRINCIPAL, "file": "a1b2c3d4e5", "expected_digest": "a" * 64, "expected_size": 1, "offset": 0, "length": 1})
     for owner in ("student@example.edu", "Administrator", "Guest", "raven-lms-sync@service.invalid ", "x@service.invalid", ""):
         with pytest.raises(ValidationError):
             LmsCatalogRequest.model_validate({"owner_user_id": owner})
@@ -484,9 +484,9 @@ def test_lms_file_moves_bounded_chunks_and_one_sync_runs_at_a_time():
     assert schema["properties"]["length"]["maximum"] == MAX_LMS_FILE_CHUNK_BYTES
     assert schema["properties"]["length"]["minimum"] == 1
     assert schema["properties"]["offset"]["exclusiveMaximum"] == MAX_LMS_FILE_BYTES
-    assert set(schema["required"]) == {"owner_user_id", "file", "offset", "length"}
+    assert set(schema["required"]) == {"owner_user_id", "file", "offset", "length", "expected_digest", "expected_size"}
     last = LmsFileRequest.model_validate(
-        {"owner_user_id": PRINCIPAL, "file": "f1", "offset": MAX_LMS_FILE_BYTES - MAX_LMS_FILE_CHUNK_BYTES, "length": MAX_LMS_FILE_CHUNK_BYTES}
+        {"owner_user_id": PRINCIPAL, "file": "f1", "expected_digest": "a" * 64, "expected_size": MAX_LMS_FILE_BYTES, "offset": MAX_LMS_FILE_BYTES - MAX_LMS_FILE_CHUNK_BYTES, "length": MAX_LMS_FILE_CHUNK_BYTES}
     )
     assert last.offset + last.length == MAX_LMS_FILE_BYTES
     docstring = lms_contract.__doc__ or ""

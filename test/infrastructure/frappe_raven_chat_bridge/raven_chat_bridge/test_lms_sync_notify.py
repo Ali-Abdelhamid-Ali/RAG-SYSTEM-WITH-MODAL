@@ -425,7 +425,7 @@ def test_a_doctype_or_method_it_does_not_own_queues_nothing(monkeypatch, tmp_pat
     [
         {"raven_chat_bridge_enabled": False},
         {"raven_chat_bridge_enabled": "true"},  # a truthy stand-in is not an opt-in
-        {"raven_chat_bridge_enabled": 1},
+        {"raven_chat_bridge_enabled": 0},
         {"raven_chat_bridge_lms_sync_principal": None},
         {"raven_chat_bridge_lms_sync_principal": "student@example.invalid"},
         {"raven_chat_bridge_lms_sync_principal": _PRINCIPAL + "\n"},
@@ -438,6 +438,14 @@ def test_it_is_off_unless_enabled_with_a_principal_and_a_url(monkeypatch, tmp_pa
     module.enqueue_lms_content_notice(_doc("Course Lesson"), "on_update")
     module.frappe.db.commit()
     assert queued == []
+
+
+def test_persisted_frappe_one_enables_the_configured_lms_notice(monkeypatch,tmp_path):
+    module=_module(monkeypatch,tmp_path,raven_chat_bridge_enabled=1)
+    queued=_queue(module)
+    module.enqueue_lms_content_notice(_doc('Course Lesson'),'on_update')
+    module.frappe.db.commit()
+    assert len(queued)==1
 
 
 @pytest.mark.parametrize("flag", ["in_install", "in_migrate", "in_patch", "in_uninstall", "in_import"])

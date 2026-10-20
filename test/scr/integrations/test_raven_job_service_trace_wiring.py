@@ -75,6 +75,8 @@ def _deliver(monkeypatch: pytest.MonkeyPatch, outcome_for, *, sink=None, explode
         return None
 
     async def native_call(method: str, **_kwargs):
+        if method == "load_native_answer_lms_provenance_for_delivery":
+            return ()
         if method == "load_native_answer_for_delivery":
             return "durably persisted response"
         if method == "record_native_delivery_receipt_and_enqueue_followups":
@@ -417,6 +419,8 @@ def test_a_stale_delivery_is_terminal_and_is_submitted_once_through_the_real_rep
     job = _job()
 
     async def native_call(method: str, **_kwargs):
+        if method == "load_native_answer_lms_provenance_for_delivery":
+            return ()
         if method == "load_native_answer_for_delivery":
             return "durably persisted response"
         raise AssertionError(method)

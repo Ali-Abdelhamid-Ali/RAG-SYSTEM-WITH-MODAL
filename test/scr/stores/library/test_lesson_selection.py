@@ -27,12 +27,15 @@ def local_library(monkeypatch):
         model.__table__.create(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as s:
+        s.add(RagLibraryNode(source_system='lms', source_id='synthetic-course-a',
+            source_context='LMS Course', local_alias='native-course-a', kind='course',
+            title='Synthetic native course', course_ref=COURSE))
         parent = RagLibraryNode(id=uuid4(), source_system='lms', source_id='chapter-a',
             local_alias=CHAPTER, kind='chapter', title='Synthetic chapter', course_ref=COURSE)
         other_parent = RagLibraryNode(id=uuid4(), source_system='lms', source_id='chapter-b',
             local_alias='chapter-other', kind='chapter', title='Other chapter', course_ref=OTHER)
         s.add_all([parent, other_parent]);s.flush()
-        s.add_all([RagLibraryNode(source_system='lms', source_id=alias, local_alias=alias,
+        s.add_all([RagLibraryNode(source_system='lms', source_id='synthetic-lesson-a' if alias == LESSON else 'synthetic-lesson-b', source_context='Course Lesson', local_alias=alias,
             kind='lesson', title='Synthetic lesson', parent_id=parent.id, course_ref=COURSE)
             for alias in (LESSON, SECOND)])
         s.add(RagLibraryNode(source_system='lms', source_id='foreign',local_alias='foreign-lesson',
@@ -105,6 +108,7 @@ def test_final_human_citations_keep_scientific_s1_and_known_page_metadata():
     from scr.DB.schemas.native_library import strip_cited_sources_block
     source=LibrarySource(label='S1',resource_id=uuid4(),version_id=uuid4(),course_ref=COURSE,
         chapter_ref=CHAPTER,scope='public',owner_user_id=None,point_id=uuid4(),
+        native_lms_course_id='synthetic-course-a',native_lms_lesson_id='synthetic-lesson-a',
         collection_name='university_materials',chunk_index=0,page=3,score=.9,text='Synthetic text',
         text_digest='a'*64,source_name='synthetic-book.pdf',resource_title='كتاب اصطناعي',
         course_title='مقرر اصطناعي',chapter_title='فصل اصطناعي',lesson_title='درس اصطناعي',component='document')
@@ -162,6 +166,7 @@ def test_structured_ranges_render_human_but_free_text_medical_ranges_survive():
     from scr.stores.library.retrieval_context import LibrarySource, apply_cited_sources_block
     source=LibrarySource(label='S1',resource_id=uuid4(),version_id=uuid4(),course_ref=COURSE,
         chapter_ref=CHAPTER,scope='public',owner_user_id=None,point_id=uuid4(),
+        native_lms_course_id='synthetic-course-a',native_lms_lesson_id='synthetic-lesson-a',
         collection_name='university_materials',chunk_index=0,page=0,score=.9,text='Synthetic',
         text_digest='a'*64,source_name='one.pdf',resource_title='Book One',component='document')
     sources=[source,replace(source,label='S2',resource_title='Book Two',page=1,pages=(1,)),replace(source,label='S3',resource_title='Book Three',page=2,pages=(2,))]

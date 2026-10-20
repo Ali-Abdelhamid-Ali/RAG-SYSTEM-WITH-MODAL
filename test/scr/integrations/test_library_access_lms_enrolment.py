@@ -74,6 +74,7 @@ class _Bridge:
 
     def __init__(self, **body: Any) -> None:
         self.body: dict[str, Any] = {
+            "lms_access_contract": "lms-access-v1",
             "owner_user_id": _OWNER,
             "enabled": True,
             "has_student_record": True,

@@ -112,7 +112,7 @@ def test_feedback_requires_the_current_students_managed_bot_reply(monkeypatch: p
     monkeypatch.setattr(
         module,
         "set_message_feedback",
-        lambda channel, source_id, feedback: forwarded.append((channel, source_id, feedback)) or {"updated": True},
+        lambda channel, source_id, feedback, **kwargs: forwarded.append((channel, source_id, feedback, kwargs)) or {"updated": True},
     )
 
     monkeypatch.setattr(module, "_authorized_source", lambda *_args, **_kwargs: (_message(is_bot_message=False), "thread-a"))
@@ -125,7 +125,9 @@ def test_feedback_requires_the_current_students_managed_bot_reply(monkeypatch: p
         lambda *_args, **_kwargs: (_message(is_bot_message=True, bot="bot-raven-user"), "thread-a"),
     )
     assert module.set_message_feedback_from_action("reply-a", "like") == {"updated": True}
-    assert forwarded == [("thread-a", "reply-a", "like")]
+    assert forwarded == [("thread-a", "reply-a", "like", {"reason_code": None, "detail": None, "suggested_answer": None})]
+    module.set_message_feedback_from_action('reply-a','dislike',reason_code='incorrect',detail='explanation',suggested_answer='correction')
+    assert forwarded[-1][-1]=={'reason_code':'incorrect','detail':'explanation','suggested_answer':'correction'}
 
 
 def test_status_action_exposes_only_mapped_safe_status_text(monkeypatch: pytest.MonkeyPatch) -> None:

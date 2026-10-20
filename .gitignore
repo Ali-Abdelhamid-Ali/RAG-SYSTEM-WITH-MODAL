@@ -274,6 +274,14 @@ for test.txt
 !/docs/integration/STUDENT_FEEDBACK_LANGSMITH_DELIVERY_20261016.ar.md
 !/docs/integration/RC2_IMAGE_POLICY.ar.md
 !/docs/integration/RC2_PRESS_EXECUTION.ar.md
+!/docs/releases/
+/docs/releases/*
+!/docs/releases/mvp-0.0.2/
+/docs/releases/mvp-0.0.2/*
+!/docs/releases/mvp-0.0.2/REPORT.ar.md
+!/docs/releases/mvp-0.0.2/ENDPOINT-ACCEPTANCE.json
+!/docs/releases/mvp-0.0.2/DEPLOYMENT-GATE.ar.md
+!/docs/releases/mvp-0.0.2/NATIVE-SOURCE-PINS.json
 
 # Personal medical image (patient name and ID visible). Not source; whether
 # it is ever committed is the owner's decision, so it stays out by default,

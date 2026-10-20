@@ -487,7 +487,7 @@ def test_an_encoded_file_range_is_refused() -> None:
         )
 
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(Bridge(respond)).file_bytes("file-1", len(data))
+        _reader(Bridge(respond)).file_bytes("file-1", len(data), digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "invalid_response"
 
 
@@ -641,11 +641,11 @@ def test_a_declared_length_past_the_cap_is_refused_before_the_body_is_read() -> 
     octet = {"content-type": "application/octet-stream"}
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={**octet, "Content-Length": "99999999"}))
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(bridge).file_bytes("file-1", 10)
+        _reader(bridge).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "response_too_large"
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"0123456789", headers={**octet, "Content-Length": "ten"}))
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(bridge).file_bytes("file-1", 10)
+        _reader(bridge).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "invalid_response"
 
 
@@ -656,7 +656,7 @@ def test_a_short_range_followed_by_a_long_one_is_refused_even_when_the_total_mat
         return chunk[:-1] if start == 0 else chunk + b"!"
 
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(_file_bridge(data, mutate=mutate), file_chunk_bytes=5).file_bytes("file-1", 10)
+        _reader(_file_bridge(data, mutate=mutate), file_chunk_bytes=5).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "file_size_mismatch"
 
 
@@ -664,7 +664,7 @@ def test_a_file_larger_than_the_cap_is_refused_before_any_call() -> None:
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=b"x"))
     for size, code in ((MAX_LMS_FILE_BYTES + 1, "file_too_large"), (101, "file_too_large"), (0, "invalid_request"), (True, "invalid_request")):
         with pytest.raises(LmsReaderRejected) as refused:
-            _reader(bridge, max_file_bytes=100).file_bytes("file-1", size)  # type: ignore[arg-type]
+            _reader(bridge, max_file_bytes=100).file_bytes("file-1", size, digest=hashlib.sha256(b"0123456789").hexdigest())  # type: ignore[arg-type]
         assert refused.value.code == code
     with pytest.raises(LmsReaderRejected) as refused:
         _reader(bridge).file_bytes("file-1", 10, digest="ABC")
@@ -714,9 +714,9 @@ def test_a_wrong_digest_is_refused() -> None:
     assert refused.value.code == "file_digest_mismatch"
 
 
-def test_without_a_digest_the_bytes_are_still_length_checked() -> None:
+def test_a_digest_bound_transfer_retains_length_checks() -> None:
     data = b"0123456789"
-    assert _reader(_file_bridge(data), file_chunk_bytes=4).file_bytes("file-1", 10) == data
+    assert _reader(_file_bridge(data), file_chunk_bytes=4).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest()) == data
 
 
 @pytest.mark.parametrize(
@@ -727,14 +727,14 @@ def test_without_a_digest_the_bytes_are_still_length_checked() -> None:
 def test_a_range_of_the_wrong_length_is_refused(mutate: Callable[[int, bytes], bytes]) -> None:
     data = b"0123456789"
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(_file_bridge(data, mutate=mutate), file_chunk_bytes=4).file_bytes("file-1", 10)
+        _reader(_file_bridge(data, mutate=mutate), file_chunk_bytes=4).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code in {"file_size_mismatch", "response_too_large"}
 
 
 def test_a_file_that_is_shorter_than_its_listing_is_refused() -> None:
     data = b"01234"
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(_file_bridge(data), file_chunk_bytes=4).file_bytes("file-1", 10)
+        _reader(_file_bridge(data), file_chunk_bytes=4).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "file_size_mismatch"
 
 
@@ -747,7 +747,7 @@ def test_a_file_range_that_is_not_an_octet_stream_is_refused_even_at_the_right_l
     headers = {} if content_type is None else {"content-type": content_type}
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=page, headers=headers))
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(bridge).file_bytes("file-1", len(page))
+        _reader(bridge).file_bytes("file-1", len(page), digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "invalid_response"
 
 
@@ -758,13 +758,13 @@ def test_an_octet_stream_with_parameters_is_accepted() -> None:
             200, content=data, headers={"content-type": "Application/Octet-Stream; name=x"}
         )
     )
-    assert _reader(bridge).file_bytes("file-1", len(data)) == data
+    assert _reader(bridge).file_bytes("file-1", len(data), digest=hashlib.sha256(b"0123456789").hexdigest()) == data
 
 
 def test_a_json_answer_to_a_file_range_is_refused() -> None:
     bridge = Bridge(lambda method, payload: httpx.Response(200, content=b'{"a":1}'.ljust(10), headers={"content-type": "application/json"}))
     with pytest.raises(LmsReaderRejected) as refused:
-        _reader(bridge).file_bytes("file-1", 10)
+        _reader(bridge).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert refused.value.code == "invalid_response"
 
 
@@ -809,7 +809,7 @@ def test_a_trickling_answer_past_the_deadline_is_unavailable(monkeypatch: pytest
         return httpx.Response(200, content=iter([b"0123", b"4567", b"89"]), headers={"content-type": "application/octet-stream"})
 
     with pytest.raises(LmsReaderUnavailable) as unavailable:
-        _reader(Bridge(respond), request_timeout_seconds=30.0, request_deadline_seconds=60.0).file_bytes("file-1", 10)
+        _reader(Bridge(respond), request_timeout_seconds=30.0, request_deadline_seconds=60.0).file_bytes("file-1", 10, digest=hashlib.sha256(b"0123456789").hexdigest())
     assert unavailable.value.code == "timeout"
 
 
@@ -825,3 +825,38 @@ def test_the_reader_satisfies_the_library_port() -> None:
     reader = _reader(lambda request: _ok(_page([], None)))
     assert isinstance(reader, LmsContentReader)
     reader.close()
+
+
+def test_missing_digest_requires_a_manifest_before_any_byte_request() -> None:
+    bridge = _file_bridge(b"0123456789")
+    with pytest.raises(LmsReaderUnavailable) as error:
+        _reader(bridge).file_bytes("file-1", 10)
+    assert error.value.code == "file_digest_unavailable" and bridge.calls == []
+
+
+def test_missing_digest_refresh_prioritizes_exact_attachment_before_transfer() -> None:
+    data = b"0123456789"
+    digest = hashlib.sha256(data).hexdigest()
+    def respond(method, payload):
+        if method == "lms_lesson_content":
+            lesson = _lesson()
+            if payload.get("digest_file") == "file-1":
+                lesson["attachments"][0]["digest"] = digest
+            return _ok(lesson)
+        assert payload["expected_digest"] == digest and payload["expected_size"] == len(data)
+        return httpx.Response(200, content=data[payload["offset"]:payload["offset"] + payload["length"]], headers={"content-type": "application/octet-stream"})
+    bridge = Bridge(respond)
+    reader = _reader(bridge, file_chunk_bytes=4)
+    reader.lesson_content("lesson-1")
+    assert reader.file_bytes("file-1", len(data)) == data
+    assert [method for method, _ in bridge.calls] == ["lms_lesson_content", "lms_lesson_content", "lms_file", "lms_file", "lms_file"]
+    assert bridge.calls[1][1]["digest_file"] == "file-1"
+
+
+def test_a_file_rewritten_at_the_same_size_between_chunks_is_never_accepted() -> None:
+    original = b"0123456789"
+    changed = b"abcdefghij"
+    bridge = _file_bridge(original, mutate=lambda offset, chunk: chunk if offset == 0 else changed[offset:offset + len(chunk)])
+    with pytest.raises(LmsReaderRejected) as error:
+        _reader(bridge, file_chunk_bytes=4).file_bytes("file-1", 10, digest=hashlib.sha256(original).hexdigest())
+    assert error.value.code == "file_digest_mismatch"

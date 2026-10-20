@@ -27,6 +27,7 @@ _OWNER = "student@example.invalid"
 _SITE = "raven.localhost"
 _URL = f"https://raven.example.invalid{LIBRARY_IDENTITY_METHOD_PATH}"
 _BODY = {
+    "lms_access_contract": "lms-access-v1",
     "owner_user_id": _OWNER,
     "enabled": True,
     "has_student_record": True,
@@ -98,7 +99,7 @@ def test_one_signed_post_resolves_identity_without_a_channel_claim() -> None:
     request = handler.recorded[0]  # type: ignore[attr-defined]
     assert request.method == "POST"
     assert str(request.url) == _URL
-    assert json.loads(request.content.decode("utf-8")) == {"owner_user_id": _OWNER}
+    assert json.loads(request.content.decode("utf-8")) == {"owner_user_id": _OWNER, "lms_access_contract": "lms-access-v1"}
     # RFC 9421: the signature covers the request target and the body.
     assert "signature" in request.headers and "signature-input" in request.headers
     assert "content-digest" in request.headers

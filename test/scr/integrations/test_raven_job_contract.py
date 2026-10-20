@@ -67,6 +67,7 @@ def test_delivery_headers_sign_effective_host_and_exact_callback_bytes() -> None
         site="raven.localhost",
     )
     payload = RavenDeliveryCallback(
+        lms_access_contract="lms-access-v1", lms_source_lessons=[],
         job_id=uuid4(), owner_user_id="student-a", channel_id="channel-a", question_message_id="source-a",
         source_revision=1, reply_message_id=uuid4(), question_digest="a" * 64, reply="إجابة",
     )
@@ -225,6 +226,7 @@ def test_the_failure_notice_is_a_closed_deterministic_arabic_vocabulary() -> Non
         assert not any(character.isascii() and character.isalpha() for character in notice)
         # It fits the success path's own callback contract unchanged.
         RavenDeliveryCallback(
+            lms_access_contract="lms-access-v1", lms_source_lessons=[],
             job_id=uuid4(), owner_user_id="student-a", channel_id="thread-a", question_message_id="question-a",
             reply_message_id=uuid4(), question_digest="a" * 64, reply=notice,
         )

@@ -234,6 +234,14 @@ class Site:
         return str(self.root.joinpath(*parts))
 
 
+def _file_version(site, name):
+    try:
+        data = Path(site.get_doc("File", name).get_full_path()).read_bytes()
+    except (StopIteration, FileNotFoundError):
+        data = b"x"
+    return {"expected_digest": hashlib.sha256(data).hexdigest(), "expected_size": len(data)}
+
+
 @pytest.fixture
 def site(tmp_path: Path) -> Site:
     return Site(tmp_path)
@@ -249,6 +257,7 @@ def lms(monkeypatch: pytest.MonkeyPatch, site: Site):
     frappe.whitelist = lambda **_kwargs: lambda function: function
     frappe.ValidationError = ValueError
     frappe.PermissionError = PermissionError
+    frappe.get_installed_apps = lambda: []
     frappe.conf = {"raven_chat_bridge_lms_sync_principal": PRINCIPAL, "raven_chat_bridge_timezone": "Africa/Cairo"}
     frappe.logged = []
     frappe.log_error = lambda **kwargs: frappe.logged.append(kwargs)
@@ -391,7 +400,7 @@ def test_every_method_refuses_without_the_configured_service_principal(lms, site
     for call in (
         lambda: lms.lms_catalog(owner_user_id=owner),
         lambda: lms.lms_lesson_content(owner_user_id=owner, lesson="0001 Femur"),
-        lambda: lms.lms_file(owner_user_id=owner, file="FILE-slides", offset=0, length=10),
+        lambda: lms.lms_file(owner_user_id=owner, file="FILE-slides", offset=0, length=10, **_file_version(site, "FILE-slides")),
     ):
         with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
             call()
@@ -404,7 +413,7 @@ def test_the_signature_is_an_owner_only_native_read_for_the_principal(lms, site)
     _university(site)
     lms.lms_catalog(owner_user_id=PRINCIPAL)
     lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1, **_file_version(site, "FILE-slides"))
     assert lms.signed == [
         {"purpose": "native-read", "owner_user_id": PRINCIPAL, "channel_id": None, "require_channel_claim": False},
     ] * 3
@@ -722,8 +731,8 @@ def test_an_attachment_over_the_site_file_size_is_not_listed(lms, site) -> None:
     )
     files = [item["file"] for item in lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")["attachments"]]
     assert "FILE-big" not in files and "FILE-slides" in files
-    with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-big", offset=0, length=1)
+    with pytest.raises(ValueError, match="expected file version"):
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-big", offset=0, length=1, **_file_version(site, "FILE-big"))
 
 
 # --- file bytes -----------------------------------------------------------
@@ -734,7 +743,7 @@ def test_lms_file_streams_byte_ranges_from_disk_as_a_download(lms, site) -> None
     data = b"%PDF-1.7 slides" * 100
     chunks, offset = [], 0
     while offset < len(data):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=600)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=600, **_file_version(site, "FILE-slides"))
         response = lms.frappe.local.response
         assert (response["type"], response["content_type"], response["filename"]) == (
             "download", "application/octet-stream", "lms-file.bin",
@@ -745,16 +754,16 @@ def test_lms_file_streams_byte_ranges_from_disk_as_a_download(lms, site) -> None
     assert b"".join(chunks) == data
     assert [len(chunk) for chunk in chunks] == [600, 600, 300]  # the last one is clipped
     with pytest.raises(ValueError, match="range is invalid"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=len(data), length=1)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=len(data), length=1, **_file_version(site, "FILE-slides"))
 
 
 def test_lms_file_serves_a_linked_attachment_by_its_listed_file(lms, site) -> None:
     _university(site)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=3, length=5)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=3, length=5, **_file_version(site, "FILE-linked"))
     assert lms.frappe.local.response["filecontent"] == b"pptx "
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-handout-a", offset=0, length=100)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-handout-a", offset=0, length=100, **_file_version(site, "FILE-handout-a"))
     assert lms.frappe.local.response["filecontent"] == b"handout text"
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-lecture", offset=0, length=100)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-lecture", offset=0, length=100, **_file_version(site, "FILE-lecture"))
     assert lms.frappe.local.response["filecontent"] == b"%PDF lecture"
 
 
@@ -768,7 +777,7 @@ def test_lms_file_serves_a_linked_attachment_by_its_listed_file(lms, site) -> No
 def test_lms_file_refuses_anything_lms_lesson_content_does_not_list(lms, site, name) -> None:
     _university(site)
     with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1)
+        lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1, **_file_version(site, name))
     assert lms.frappe.local.response == {}
 
 
@@ -779,7 +788,7 @@ def test_lms_file_refuses_anything_lms_lesson_content_does_not_list(lms, site, n
 def test_lms_file_refuses_a_range_outside_the_contract(lms, site, offset, length) -> None:
     _university(site)
     with pytest.raises(ValueError, match="range is invalid"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=length)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=offset, length=length, **_file_version(site, "FILE-slides"))
 
 
 def test_a_file_whose_path_escapes_the_site_file_roots_is_not_served(lms, site, tmp_path) -> None:
@@ -794,7 +803,7 @@ def test_a_file_whose_path_escapes_the_site_file_roots_is_not_served(lms, site, 
     )
     assert lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")["attachments"] == []
     with pytest.raises(PermissionError):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-escape", offset=0, length=1)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-escape", offset=0, length=1, **_file_version(site, "FILE-escape"))
 
 
 def test_lms_file_never_reads_through_file_get_content(lms) -> None:
@@ -894,13 +903,13 @@ def test_a_lesson_attachment_of_the_instructor_stays_hidden_when_the_body_links_
     assert content["attachments"] == []
     for name in ("FILE-desk", "FILE-teacher"):
         with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-            lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1)
+            lms.lms_file(owner_user_id=PRINCIPAL, file=name, offset=0, length=1, **_file_version(site, name))
     # The same URL behind an unattached ``File`` is the student's: the dedupe
     # survivor is picked among the rows the instructor rule leaves.
     site.file("FILE-desk-z", "/private/files/desk.docx", None, file_name="desk.docx")
     content = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")
     assert [item["file"] for item in content["attachments"]] == ["FILE-desk-z"]
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-desk-z", offset=0, length=4)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-desk-z", offset=0, length=4, **_file_version(site, "FILE-desk-z"))
     assert lms.frappe.local.response["filecontent"] == b"desk"
 
 
@@ -932,7 +941,7 @@ def test_the_listed_type_is_the_type_of_the_bytes_on_disk(lms, site, file_name, 
     _attach(site, "0002 Tibia", "FILE-relabelled", url, b"not what the label says", file_name=file_name, attached_to_field="content")
     assert lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0002 Tibia")["attachments"] == []
     with pytest.raises(PermissionError, match=f"^{DENIAL}$"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-relabelled", offset=0, length=1)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-relabelled", offset=0, length=1, **_file_version(site, "FILE-relabelled"))
 
 
 def test_a_draft_course_node_carries_neither_its_title_nor_its_edits(lms, site) -> None:
@@ -971,7 +980,7 @@ def test_lms_file_reads_only_the_attached_lesson_and_only_the_requested_file(lms
     opened: list[str] = []
     get_doc = site.get_doc
     lms.frappe.get_doc = lambda doctype, name: opened.append(name) or get_doc(doctype, name)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1, **_file_version(site, "FILE-slides"))
     # No LIKE scan of every lesson, and no other attachment statted.
     assert not [call for doctype, call in site.calls if doctype == "Course Lesson" and call["or_filters"]]
     assert opened == ["FILE-slides"]
@@ -986,8 +995,126 @@ def test_a_file_linked_from_more_lessons_than_one_request_reads_is_refused_loudl
             is_scorm_package=0, body="[deck](/private/files/linked%20deck.pptx)",
         )
     with pytest.raises(ValueError, match="linked lesson count exceeds its bound"):
-        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=1)
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=1, **_file_version(site, "FILE-linked"))
     # Within the bound, the readable lesson is found and served.
     monkeypatch.setattr(lms, "_MAX_LINKED_LESSONS", 4)
-    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=2)
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-linked", offset=0, length=2, **_file_version(site, "FILE-linked"))
     assert lms.frappe.local.response["filecontent"] == b"PK"
+
+
+def test_targeted_digest_resolves_an_attachment_past_the_shared_manifest_budget(lms, site, monkeypatch):
+    _university(site)
+    first = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
+    target = first["attachments"][-1]
+    monkeypatch.setattr(lms, "_DIGEST_BUDGET_BYTES", target["size"])
+    default = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")
+    assert next(a for a in default["attachments"] if a["file"] == target["file"])["digest"] is None
+    focused = lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur", digest_file=target["file"])
+    assert next(a for a in focused["attachments"] if a["file"] == target["file"])["digest"] == target["digest"]
+
+
+def test_file_ranges_reject_same_size_mutation_even_with_restored_mtime(lms, site):
+    _university(site)
+    version = _file_version(site, "FILE-slides")
+    lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=5, **version)
+    path = Path(site.get_doc("File", "FILE-slides").get_full_path())
+    stamp = path.stat()
+    path.write_bytes(b"x" * version["expected_size"])
+    import os
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    lms.frappe.local.response.clear()
+    with pytest.raises(ValueError, match="version changed"):
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=5, length=5, **version)
+    assert lms.frappe.local.response == {}
+
+
+def test_malformed_editorjs_uses_the_native_legacy_body_fallback(lms):
+    row = {"content": json.dumps({"blocks": [{"type": "paragraph", "data": "invalid"}]}), "body": "<p>legacy text</p>"}
+    assert lms._lesson_body(row) == ("html", "<p>legacy text</p>")
+
+
+def _install_audited_native_policy(lms, site, monkeypatch):
+    """Execute the pinned university functions against an in-memory ORM seam."""
+    class Row(dict):
+        __getattr__ = dict.__getitem__
+    original_get_all = lms.frappe.get_all
+    def get_all(doctype, **kwargs):
+        start = kwargs.pop("limit_start", 0)
+        page = kwargs.pop("limit_page_length", None)
+        rows = original_get_all(doctype, **kwargs)
+        return [Row(row) if isinstance(row, dict) else row for row in rows[start:start + page if page is not None else None]]
+    original_exists = lms.frappe.db.exists
+    def exists(doctype, name):
+        if doctype in {"User", "DocType"}:
+            return original_exists(doctype, name)
+        return any(row["name"] == name for row in site.tables.get(doctype, []))
+    def get_value(doctype, name, fields, as_dict=False):
+        row = next((row for row in site.tables.get(doctype, []) if row["name"] == name), None)
+        return Row({field: row.get(field) for field in fields}) if row else None
+    monkeypatch.setattr(lms.frappe, "get_all", get_all)
+    monkeypatch.setattr(lms.frappe.db, "exists", exists)
+    monkeypatch.setattr(lms.frappe.db, "get_value", get_value, raising=False)
+    monkeypatch.setattr(lms.frappe, "get_installed_apps", lambda: ["frappe", "lms", "eye_college"])
+    native = types.ModuleType("eye_college.demo.isolation")
+    native.frappe = lms.frappe
+    native.re = re
+    native.DEMO_RE = r"^\s*(#{1,6}\s*)?\[EC-DEMO\]"
+    fixture = _ROOT / "bridge/tests/fixtures/eye_college_demo_policy.py.fixture"
+    manifest = json.loads(fixture.with_name("eye_college_demo_policy.manifest.json").read_text())
+    assert hashlib.sha256(fixture.read_bytes()).hexdigest() == manifest["excerpt_sha256"]
+    exec(compile(fixture.read_text(), str(fixture), "exec"), native.__dict__)
+    for name in ("eye_college", "eye_college.demo"):
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    monkeypatch.setitem(sys.modules, native.__name__, native)
+    return native
+
+
+@pytest.mark.parametrize("marker", ["course", "linked_education", "chapter", "lesson"])
+def test_native_demo_policy_is_shared_by_catalog_content_file_identity_and_authorize(lms, site, monkeypatch, marker):
+    _university(site)
+    _install_audited_native_policy(lms, site, monkeypatch)
+    lesson = "0001 Femur"
+    lesson_row = next(row for row in site.tables["Course Lesson"] if row["name"] == lesson)
+    course, chapter = lesson_row["course"], lesson_row["chapter"]
+    if marker == "linked_education":
+        site.add("Course", name="ordinary-education", course_name="## [EC-DEMO] protected", lms_course=course)
+    else:
+        doctype, name = {"course": ("LMS Course", course), "chapter": ("Course Chapter", chapter), "lesson": ("Course Lesson", lesson)}[marker]
+        next(row for row in site.tables[doctype] if row["name"] == name)["title"] = "# [EC-DEMO] protected"
+    catalog = lms.lms_catalog(owner_user_id=PRINCIPAL)["items"]
+    assert not any(row["name"] == lesson for row in catalog)
+    if marker in {"course", "linked_education"}:
+        assert next(row for row in catalog if row["name"] == course)["published"] is False
+        site.add("LMS Enrollment", name="enrolled", member="student", course=course)
+        assert lms.enrolled_live_lms_courses("student", limit=10) == ([], 0)
+    with pytest.raises(PermissionError):
+        lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson=lesson)
+    with pytest.raises(PermissionError):
+        lms.lms_file(owner_user_id=PRINCIPAL, file="FILE-slides", offset=0, length=1, **_file_version(site, "FILE-slides"))
+    access = importlib.import_module("raven_chat_bridge.lms_access")
+    monkeypatch.setattr(access, "_eligible_student", lambda owner: None)
+    lms.frappe.session = types.SimpleNamespace(user="Guest")
+    for name in ["lms", "lms.lms", "lms.lms.utils", "lms.lms.permissions"]:
+        monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
+    sys.modules["lms.lms.utils"].get_membership = lambda course: {"member": "student"}
+    sys.modules["lms.lms.permissions"].get_lesson_gate = lambda course: (set(), None)
+    assert access.allowed_lms_lessons("student", course, [lesson]) == []
+    assert lms.frappe.session.user == "Guest"
+
+
+@pytest.mark.parametrize("broken", ["missing", "malformed_apps", "malformed_result", "native_failure"])
+def test_installed_native_policy_fails_closed_on_missing_or_malformed_evidence(lms, site, monkeypatch, broken):
+    _university(site)
+    native = _install_audited_native_policy(lms, site, monkeypatch)
+    if broken == "missing":
+        monkeypatch.delattr(lms.frappe, "get_installed_apps")
+    elif broken == "malformed_apps":
+        monkeypatch.setattr(lms.frappe, "get_installed_apps", lambda: "eye_college")
+    elif broken == "malformed_result":
+        native.record_is_demo = lambda *a: None
+    else:
+        def fail(*a):
+            raise RuntimeError("native unavailable")
+        native.record_is_demo = fail
+    with pytest.raises(PermissionError, match="policy is unavailable"):
+        lms.lms_lesson_content(owner_user_id=PRINCIPAL, lesson="0001 Femur")

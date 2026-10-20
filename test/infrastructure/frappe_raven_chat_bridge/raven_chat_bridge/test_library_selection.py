@@ -41,6 +41,7 @@ def _selection(monkeypatch: pytest.MonkeyPatch):
         if name == "raven_chat_bridge" or name.startswith("raven_chat_bridge."):
             monkeypatch.delitem(sys.modules, name, raising=False)
     frappe = types.ModuleType("frappe")
+    frappe.conf = {}
     frappe.ValidationError = ValueError
     frappe.PermissionError = PermissionError
     frappe.whitelist = lambda **_kwargs: lambda function: function

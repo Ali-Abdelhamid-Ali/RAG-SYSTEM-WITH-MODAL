@@ -175,8 +175,8 @@ MANIFESTS = frozenset(
         "pyproject.toml",
         "scr/pyproject.toml",
         "scr/shared/pyproject.toml",
-        "infrastructure/frappe_raven_chat_bridge/pyproject.toml",
-        "infrastructure/frappe_raven_chat_bridge/setup.py",
+        "bridge/pyproject.toml",
+        "bridge/setup.py",
         "scr/gpu_modal/prepare2_modal.py",
     }
 )
@@ -954,8 +954,8 @@ def test_the_real_manifests_are_parsed_and_not_vacuous() -> None:
 
     assert {"flagembedding", "fastapi", "uvicorn", "pillow"} <= names("scr/gpu_modal/query_path_inference/Dockerfile")
     assert {"http-message-signatures", "requests", "redis"} <= names("scr/shared/pyproject.toml")
-    assert {"websockets", "redis"} <= names("infrastructure/frappe_raven_chat_bridge/setup.py")
-    assert {"websockets"} <= names("infrastructure/frappe_raven_chat_bridge/pyproject.toml")
+    assert {"websockets", "redis"} <= names("bridge/setup.py")
+    assert {"websockets"} <= names("bridge/pyproject.toml")
     assert {"flagembedding", "torch"} <= names("scr/pyproject.toml")
     assert {"huggingface-hub", "torch", "pillow"} <= names("scr/gpu_modal/prepare2_modal.py")
 
