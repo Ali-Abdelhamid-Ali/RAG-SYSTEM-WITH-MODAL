@@ -80,7 +80,8 @@ def build_app():
     options = server_options(QueryPathSettings.from_env())
     # The approved image contains the reviewed code and content manifest. Only
     # deployment policy is mounted; serving source is never overlaid at deploy.
-    image = modal.Image.from_registry(manifest.image_ref).add_local_file(
+    pull_options = {'secret': modal.Secret.from_name(manifest.image_pull_secret)} if manifest.image_pull_secret else {}
+    image = modal.Image.from_registry(manifest.image_ref, **pull_options).add_local_file(
         Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml')),
         '/root/infrastructure/modal/manifest.toml', copy=False)
     application = modal.App(manifest.app_name)

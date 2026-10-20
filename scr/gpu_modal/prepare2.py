@@ -1380,7 +1380,7 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
                     'command': NAMES.live_app.deploy_command,
                     'artifacts': [spec.to_dict() for spec in build_artifacts()],
                     'retrieval': 'local; never deployed by prepare2'}
-        except (Refused, PlanError) as error:
+        except (Refused, PlanError, ValueError) as error:
             # `build_artifacts` refuses an unpinned non-live app before a plan exists: one line, never a traceback.
             _say(out, f"REFUSED: {error}")
             return EXIT_FAILED
@@ -1401,6 +1401,9 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         if mismatches:
             raise Refused(f"{len(mismatches)} name mismatch(es) between account_names.py and the serving code; see `plan`")
         specs = build_artifacts(medmo_source=args.medmo_source)
+        manifest = load_manifest()
+        manifest.require_ready()
+        _say(out, f"Image pull Secret: {manifest.image_pull_secret or '(none; public registry)'}")
         unknown = sorted(set(args.only) - {spec.key for spec in specs})
         if unknown:
             raise Refused(f"unknown artifact keys: {unknown}")
@@ -1412,7 +1415,7 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
             raise Refused(f"the GPU cost bound ${cost['gpu_usd_max']} exceeds --max-gpu-usd {args.max_gpu_usd}")
         if not args.yes and not interactive:
             raise Refused("a real run needs --yes (or a terminal to answer y/N); nothing was contacted")
-    except (Refused, PlanError) as error:
+    except (Refused, PlanError, ValueError) as error:
         _say(out, f"REFUSED: {error}")
         return EXIT_REFUSED
 

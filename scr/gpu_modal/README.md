@@ -20,3 +20,18 @@ they are not part of the generation Server's lifecycle.
 python -m scr.gpu_modal.prepare2 plan --json
 python -m pytest test/scr/gpu_modal -q
 ```
+
+For a private generation image (including GHCR), create a pull Secret in the
+approved university Modal workspace and selected environment:
+
+```sh
+modal secret create <name> REGISTRY_USERNAME=… REGISTRY_PASSWORD=…
+```
+
+Replace the placeholders locally with a registry username and read-only pull
+token/password. Keep credential values out of the repository. In the approved
+manifest copy set `image_pull_secret = "<name>"` and keep
+`image_ref = "ghcr.io/bdcbiz/rag-assistant-generation:<tag>@sha256:<digest>"`
+with the matching `image_digest`. The field stores only the Secret name;
+`plan` and `run` print only that name. A Secret is required outside `docker.io`,
+`public.ecr.aws`, and `nvcr.io`; it is optional for those public registries.

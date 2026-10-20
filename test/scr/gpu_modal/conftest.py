@@ -11,7 +11,7 @@ def approved_manifest(tmp_path, monkeypatch):
     values = {'compute_region': 'eu-west', 'routing_region': 'eu-west', 'workspace': 'university',
               'modal_url': 'https://university--generation.modal.run', 'approved_data_classes': '["academic"]',
               'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',
-              'policy_digest': 'a' * 64, 'image_digest': 'b' * 64, 'template_digest': 'c' * 64, 'image_ref': 'registry.invalid/university/generation@sha256:'+'b'*64}
+              'policy_digest': 'a' * 64, 'image_digest': 'b' * 64, 'template_digest': 'c' * 64, 'image_ref': 'docker.io/university/generation@sha256:'+'b'*64}
     for key, value in values.items():
         text = text.replace(f'{key} = []' if key == 'approved_data_classes' else f'{key} = ""',
                             f'{key} = {value}' if key == 'approved_data_classes' else f'{key} = "{value}"')

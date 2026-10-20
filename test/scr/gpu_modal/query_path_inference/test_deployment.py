@@ -74,7 +74,8 @@ def test_unset_residency_and_account_refuse_registration(approved_manifest, key)
         module.build_app()
 
 
-def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch):
+@pytest.mark.parametrize('pull_secret', ['', 'generation-registry'])
+def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch, approved_manifest, pull_secret):
     import inspect
     import sys
     from types import SimpleNamespace
@@ -84,6 +85,14 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
     options = module.server_options(QueryPathSettings.from_env({}))
     assert set(options) <= allowed
     recorded = {}
+    if pull_secret:
+        approved_manifest.write_text(approved_manifest.read_text().replace(
+            'docker.io/university', 'ghcr.io/bdcbiz').replace(
+            'image_pull_secret = ""', f'image_pull_secret = "{pull_secret}"'))
+    def from_registry(ref, **kwargs):
+        recorded['image_ref'] = ref
+        recorded['pull_options'] = kwargs
+        return Image()
     class Image:
         def add_local_file(self, *args, **kwargs):
             assert kwargs['copy'] is False
@@ -98,10 +107,13 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
                 return cls
             return decorate
     monkeypatch.setitem(sys.modules, 'modal', SimpleNamespace(
-        App=App, Image=SimpleNamespace(from_registry=lambda ref: Image()),
+        App=App, Image=SimpleNamespace(from_registry=from_registry),
+        Secret=SimpleNamespace(from_name=lambda name: ('secret', name)),
         Volume=SimpleNamespace(from_name=lambda name: name),
         enter=lambda: lambda f: f, exit=lambda: lambda f: f))
     module.build_app()
+    assert recorded['image_ref'] == load_manifest().image_ref
+    assert recorded['pull_options'] == ({'secret': ('secret', pull_secret)} if pull_secret else {})
     assert recorded['app'] == load_manifest().app_name
     server = recorded['server']
     assert server['name'] == 'Server'

@@ -28,3 +28,5 @@ policy_digest = ""
 image_digest = ""
 template_digest = ""
 image_ref = ""
+# Modal Secret name only; credentials stay in the university Modal workspace.
+image_pull_secret = ""
