@@ -15,6 +15,14 @@ service boundaries. `schemas/*.schema.json` are generated and checked for drift.
 Schema validation is structural; relational checks in the typed module and the
 state/security checks below are mandatory as well. Schema-valid is not a grant.
 
+Phase-2 metadata revision **`assistant-v2-phase2-v1`** is specified in
+[PHASE2.md](PHASE2.md): private resources, sanitized images, bounded history,
+memory/revocation, immutable selections and per-feature closed refusals. Its
+ten additive schemas and separate registry do not change A₀ wire bytes/hashes.
+Every capability defaults off, including under `profile="extended"`; the legacy
+extended label refuses deferred inputs. Runtime transport/Vault adapters and
+Phase-2 acceptance are downstream work; this revision opens no feature/route.
+
 ## Control exchange
 
 1. Session-authenticated native entry creates/reuses the student's private DM

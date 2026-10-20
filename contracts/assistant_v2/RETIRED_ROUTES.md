@@ -163,3 +163,23 @@ rollout tests. Pure extraction, tuple authorization, batching, provenance,
 calibration, HMAC and historical migration checks remain independently tested.
 Legacy shared-host release activation was retired in favor of the physical
 app/OCI release and Press rollout workflows; it cannot reactivate v1 routes.
+
+## Phase-2 revision disposition
+
+`assistant-v2-phase2-v1` adds metadata schemas only. Every exposure disposition
+above remains unchanged; no legacy private upload/history/memory/image/picker,
+browser facade, streaming, feedback export or inbound S2S route is revived.
+The machine-readable `phase2_contract` map in `retired_routes.json` assigns
+consumers and the refusal-test handoff. [PHASE2.md](PHASE2.md) maps schema deltas.
+
+| Retired behavior | Phase-2 replacement | Consumer / replacement test |
+|---|---|---|
+| Legacy `extended` label unlocks prompt features | exact new revision + independent default-off flags | CONTRACT: `test_phase2.py::test_legacy_extended_label_never_authorizes_deferred_inputs` and `test_extended_defaults_do_not_enable_any_feature` |
+| Browser-selected owners/File tuples or direct backend uploads | native session IDs-only choices, Frappe-initiated bounded file push | PRIVATE/IMAGE/UX: retain 404/410 or absent-method tests; add native owner/File/revision denial tests |
+| Unbounded/untracked history and memory provider | scoped bounded history/summary and approved fact graph with revoke/TTL | MEMORY/DELETE: retained route absence plus ancestor revoke/forget/restore tests; CONTRACT golden refusal vectors |
+| Mutable global course/private selection | immutable native thread selection revision + expected-revision CAS | UX: stale/deleted selection denies, no native chat override |
+| Citations as full prompt provenance | complete phase2 manifest/hash and fresh delivery/view gates | SOURCES/STREAM: all-ancestor revoke tests; streaming remains absent until its separate contract |
+
+No existing tests were deleted or edited. CONTRACT adds schema/refusal tests
+and preserves the frozen route census; runtime owners retain responsibility
+for absent/refused route tests when they implement Phase-2 adapters.

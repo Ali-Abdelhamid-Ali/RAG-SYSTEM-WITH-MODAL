@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:phase2_refusal",
+  "$defs": {
+    "Phase2Code": {
+      "enum": [
+        "invalid_contract",
+        "client_owner_forbidden",
+        "profile_disabled",
+        "not_authorized",
+        "dependency_mismatch",
+        "size_limit",
+        "tombstoned",
+        "deadline_exceeded",
+        "stale_revision",
+        "image_not_sanitized",
+        "history_window_limit",
+        "memory_revoked"
+      ],
+      "title": "Phase2Code",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "contract": {
+      "const": "assistant-v2-phase2-v1",
+      "title": "Contract",
+      "type": "string"
+    },
+    "feature": {
+      "enum": [
+        "private_resources",
+        "images",
+        "history",
+        "memory",
+        "selection"
+      ],
+      "title": "Feature",
+      "type": "string"
+    },
+    "code": {
+      "$ref": "#/$defs/Phase2Code"
+    },
+    "request_id": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "retryable": {
+      "title": "Retryable",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "contract",
+    "feature",
+    "code",
+    "request_id",
+    "retryable"
+  ],
+  "title": "Phase2Refusal",
+  "type": "object"
+}

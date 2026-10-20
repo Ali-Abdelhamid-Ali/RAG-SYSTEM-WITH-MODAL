@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:university:assistant-v2:phase2_client_submission",
+  "$defs": {
+    "SelectionChoice": {
+      "additionalProperties": false,
+      "description": "Untrusted IDs only; Frappe resolves hierarchy and owner tuples live.",
+      "properties": {
+        "course_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+          "title": "Course Id",
+          "type": "string"
+        },
+        "chapter_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chapter Id"
+        },
+        "lesson_id": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Lesson Id"
+        },
+        "private_resource_ids": {
+          "items": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+            "type": "string"
+          },
+          "maxItems": 20,
+          "title": "Private Resource Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "course_id"
+      ],
+      "title": "SelectionChoice",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "question": {
+      "maxLength": 16000,
+      "minLength": 1,
+      "title": "Question",
+      "type": "string"
+    },
+    "selection": {
+      "$ref": "#/$defs/SelectionChoice"
+    },
+    "expected_selection_revision": {
+      "minimum": 1,
+      "title": "Expected Selection Revision",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "question",
+    "selection",
+    "expected_selection_revision"
+  ],
+  "title": "ClientPhase2Submission",
+  "type": "object"
+}

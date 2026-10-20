@@ -2,6 +2,7 @@ import os
 from dataclasses import replace
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import create_engine, event, text
 
 from contracts.assistant_v2.rules import ContractRefusal, dependency_hash
@@ -154,9 +155,8 @@ def test_real_sql_repository_uses_one_executemany_and_one_select_for_a_batch():
     engine.dispose()
 
 
-def test_private_text_requires_owner_tuple_and_an_explicit_extended_profile():
+def test_private_text_refuses_legacy_extended_profile_before_permit_or_sql():
     from contracts.assistant_v2.models import PrivateTuple
-    from scr.stores.library.tuple_schema import chunk_id
 
     repo, grants = Chunks(), Permits()
     store = text_store(chunks=repo, permits=grants)
@@ -166,6 +166,7 @@ def test_private_text_requires_owner_tuple_and_an_explicit_extended_profile():
     base = manifest()
     from contracts.assistant_v2.models import PromptManifest
 
-    m = PromptManifest.model_validate({**base.model_dump(mode="json"), "profile": "extended", "dependencies": [base.dependencies[0].model_dump(mode="json"), dep]})
-    p = grants.issue(permit(hash=dependency_hash(m)))
-    assert store.read(permit=p, manifest=m, scope=scope(res)) == {chunk_id(res, 0): b"PRIVATE-CANARY"}
+    with pytest.raises(ValidationError, match="profile_disabled"):
+        PromptManifest.model_validate({**base.model_dump(mode="json"), "profile": "extended", "dependencies": [base.dependencies[0].model_dump(mode="json"), dep]})
+    assert grants.calls == []
+    assert repo.reads == []

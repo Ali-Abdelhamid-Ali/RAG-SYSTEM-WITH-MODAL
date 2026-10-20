@@ -256,7 +256,9 @@ class PromptManifest(WireModel):
             if d.resource is not None and (d.resource.site != self.binding.site or
                     (isinstance(d.resource, PrivateTuple) and d.resource.owner_pseudonym != self.binding.owner_pseudonym)):
                 raise ValueError("not_authorized")
-        if self.profile == "a0" and any(d.kind not in {"question", "chunk", "neighbor"} or isinstance(d.resource, PrivateTuple) for d in self.dependencies):
+        # The reserved legacy `extended` label is not feature negotiation.
+        # Deferred inputs require the separate assistant-v2-phase2-v1 contract.
+        if any(d.kind not in {"question", "chunk", "neighbor"} or isinstance(d.resource, PrivateTuple) for d in self.dependencies):
             raise ValueError("profile_disabled")
         return self
 
