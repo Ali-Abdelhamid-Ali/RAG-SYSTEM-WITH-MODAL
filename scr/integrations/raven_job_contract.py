@@ -5,12 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid5
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, field_validator, model_validator
 
+from scr.shared.lms_access import parse_lms_groups
 from scr.DB.validation import MAX_RAVEN_IDENTIFIER_LENGTH, validate_access_user_id, validate_raven_identifier
 from scr.integrations.raven_persistence import RAVEN_PERSISTENCE_NAMESPACE
 from scr.integrations.frappe_native_reader import CALLBACK_TOKEN_HEADER, RavenDeliverySettings
@@ -116,6 +117,7 @@ class RavenJobAccepted(BaseModel):
     source_revision: StrictInt = Field(default=0, ge=0)
 
 
+
 class RavenDeliveryCallback(BaseModel):
     """API-to-bridge payload, accepted only by the configured bridge callback."""
 
@@ -132,6 +134,14 @@ class RavenDeliveryCallback(BaseModel):
     reply_message_id: UUID
     question_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     reply: str = Field(min_length=1)
+    lms_access_contract: Literal["lms-access-v1"]
+    lms_source_lessons: list[dict[str, Any]]
+
+    @field_validator("lms_source_lessons")
+    @classmethod
+    def _native_lms_provenance(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        parse_lms_groups(value)
+        return value
 
     @field_validator("reply")
     @classmethod
@@ -272,6 +282,8 @@ class RavenBridgeDeliveryClient:
     async def deliver(self, payload: RavenDeliveryCallback) -> RavenDeliveryReceipt:
         try:
             body = json.dumps(payload.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if len(body) > 98_304:
+                raise RavenDeliveryTerminal("bridge callback exceeds its encoded byte limit")
             response = await self._client.post(
                 self._settings.callback_url,
                 headers=self._headers(payload=payload, body=body),

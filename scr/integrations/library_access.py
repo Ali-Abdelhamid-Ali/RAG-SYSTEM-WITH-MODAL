@@ -84,6 +84,7 @@ import re
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from time import monotonic
@@ -114,6 +115,7 @@ from scr.stores.library.contracts import (
     is_lms_course_ref,
 )
 from scr.stores.library.storage import LibraryOriginalStore
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LMS_LESSON_AUTHORIZATION_PATH, native_lms_name
 
 # The library API's logger (already a project logger, so the Alembic logging
 # pin needs no new name).  It carries only fixed text and counts.
@@ -292,10 +294,37 @@ class RavenLibraryIdentityClient:
 
     def fetch_fresh(self, owner_user_id: str) -> LibraryIdentityEvidence:
         """One live signed read; never consult a prior positive TTL entry."""
-        return _evidence(self._post({"owner_user_id": owner_user_id}), owner=owner_user_id)
+        return _evidence(self._post({"owner_user_id": owner_user_id, "lms_access_contract": LMS_ACCESS_CONTRACT}), owner=owner_user_id)
 
-    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        url = self._settings.identity_url
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        """Live native-read ACL; a cached course grant never authorizes lesson text."""
+        native_lms_name(course)
+        if not isinstance(lessons, tuple) or not 1 <= len(lessons) <= 100 or tuple(sorted(set(lessons))) != lessons:
+            raise LibraryIdentityUnavailable("native LMS lesson request is invalid")
+        for lesson in lessons:
+            native_lms_name(lesson)
+        url = urlsplit(self._settings.identity_url)._replace(path=LMS_LESSON_AUTHORIZATION_PATH).geturl()
+        payload = self._post({"owner_user_id": owner_user_id, "course": course,
+                              "lessons": list(lessons), "contract_version": LMS_ACCESS_CONTRACT}, url=url)
+        if (set(payload) != {"owner_user_id", "course", "allowed_lessons", "contract_version", "checked_at"}
+                or payload.get("owner_user_id") != owner_user_id or payload.get("course") != course
+                or payload.get("contract_version") != LMS_ACCESS_CONTRACT):
+            raise LibraryIdentityUnavailable("native LMS lesson response is invalid")
+        allowed = payload["allowed_lessons"]
+        if (not isinstance(allowed, list) or any(not isinstance(name, str) for name in allowed)
+                or allowed != sorted(set(allowed)) or not set(allowed) <= set(lessons)):
+            raise LibraryIdentityUnavailable("native LMS lesson response is invalid")
+        try:
+            checked_at = datetime.fromisoformat(payload["checked_at"].replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - checked_at).total_seconds()
+            if checked_at.utcoffset() is None or not -30 <= age <= 60:
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            raise LibraryIdentityUnavailable("native LMS lesson response is invalid") from None
+        return frozenset(allowed)
+
+    def _post(self, payload: dict[str, Any], *, url: str | None = None) -> dict[str, Any]:
+        url = url or self._settings.identity_url
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         try:
             response = self._client.post(
@@ -432,6 +461,12 @@ class RavenLibraryIdentityResolver:
         if not callable(fetch):
             raise LibraryIdentityUnavailable("fresh library identity is unavailable")
         return self._resolve(owner_user_id=owner_user_id, fetch=fetch)
+
+    def authorize_lms_lessons(self, *, owner_user_id: str, course: str, lessons: tuple[str, ...]) -> frozenset[str]:
+        authorize = getattr(self._identity_client, "authorize_lms_lessons", None)
+        if not callable(authorize):
+            raise LibraryIdentityUnavailable("native LMS lesson authorization is unavailable")
+        return authorize(owner_user_id=_owner(owner_user_id), course=course, lessons=lessons)
 
     def _resolve(self, *, owner_user_id: str, fetch) -> LibraryActor:
         owner = _owner(owner_user_id)
@@ -648,6 +683,8 @@ def _evidence(payload: dict[str, Any], *, owner: str) -> LibraryIdentityEvidence
     Every key that is *used* is type-checked and bounded.
     """
 
+    if payload.get("lms_access_contract") != LMS_ACCESS_CONTRACT:
+        raise LibraryIdentityUnavailable("library identity access contract is invalid")
     owner_value = payload.get("owner_user_id")
     enabled = payload.get("enabled")
     raw_roles = payload.get("roles")

@@ -57,13 +57,13 @@ How ``lms_file`` moves bytes
 ``{"message": ...}``.  It answers one byte range,
 ``[offset, offset + length)`` of the file, as a raw binary download
 (``frappe.local.response.type = "download"``, ``application/octet-stream``),
-read from disk with a seek and a bounded read: never ``File.get_content()``,
+captured during a bounded whole-file SHA-256 pass: never ``File.get_content()``,
 never base64 in JSON.  ``length`` is at most ``MAX_LMS_FILE_CHUNK_BYTES``
 (8 MiB), so one call holds at most one chunk in a gunicorn worker on the
 university's bench.  The range is clipped at the end of the file (a short
 last chunk); an ``offset`` at or past the end is refused.  The API reads a
-file chunk by chunk, verifies the total against ``LmsAttachment.size`` and,
-when given, ``LmsAttachment.digest``, and runs at most
+file chunk by chunk, sends required ``expected_size`` and ``expected_digest``
+on every range, verifies the assembled SHA-256, and runs at most
 ``MAX_CONCURRENT_LMS_SYNCS`` (one) sync at a time.  The bridge refuses a file
 larger than ``min(MAX_LMS_FILE_BYTES, the site's max_file_size)``.
 
@@ -510,12 +510,14 @@ class LmsLessonContentRequest(_Contract):
 
     owner_user_id: LmsSyncPrincipal
     lesson: LmsName
+    digest_file: LmsName | None = None
 
 
 class LmsFileRequest(_Contract):
     """Body of the signed ``lms_file`` call: one byte range of one listed attachment.
 
     ``file`` must be a listed attachment of a lesson whose course is published.
+    Required digest and size bind each range to the same whole-file version.
     The answer is the raw bytes of ``[offset, offset + length)``, clipped at the
     end of the file, as a binary download (module docstring), never JSON.
     """
@@ -524,6 +526,8 @@ class LmsFileRequest(_Contract):
 
     owner_user_id: LmsSyncPrincipal
     file: LmsName
+    expected_digest: Sha256Hex
+    expected_size: int = Field(strict=True, ge=1, le=MAX_LMS_FILE_BYTES)
     offset: int = Field(strict=True, ge=0, lt=MAX_LMS_FILE_BYTES)
     length: int = Field(strict=True, ge=1, le=MAX_LMS_FILE_CHUNK_BYTES)
 

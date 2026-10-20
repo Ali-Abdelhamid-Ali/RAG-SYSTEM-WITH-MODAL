@@ -875,6 +875,17 @@ class RagChatJobRepository:
             return None
         return job.answer_content
 
+    def load_native_answer_lms_provenance_for_delivery(self, *, job_id: UUID, lease_fence: int):
+        """Read exact persisted prompt provenance; legacy absence is never an empty list."""
+        if self.load_native_answer_for_delivery(job_id=job_id, lease_fence=lease_fence) is None:
+            return None
+        job = self._session.get(RagChatJob, job_id)
+        try:
+            decision = NativeAnswerDecision.from_canonical_json(job.answer_decision_json)
+        except (TypeError, ValueError):
+            return None
+        return decision.lms_source_lessons
+
     def reconcile_native_persisted_answer(
         self, *, job_id: UUID, lease_fence: int | None = None
     ) -> bool:
@@ -2474,6 +2485,10 @@ class RagChatJobNativeStore:
         with self._session_factory() as session:
             with session.begin():
                 return RagChatJobRepository(session).persist_native_no_context_answer_if_fenced(**kwargs)
+
+    def load_native_answer_lms_provenance_for_delivery(self, **kwargs):
+        with self._session_factory() as session:
+            return RagChatJobRepository(session).load_native_answer_lms_provenance_for_delivery(**kwargs)
 
     def load_native_answer_for_delivery(self, **kwargs) -> str | None:
         with self._session_factory() as session:

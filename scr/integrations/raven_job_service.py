@@ -8,6 +8,7 @@ can be mistaken for durable work after an API restart.
 from __future__ import annotations
 
 from scr.stores.documents.pdf_quality_policy import pdf_extraction_quality_policy_evidence
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT, lms_groups_from_sources, lms_groups_payload
 
 import asyncio
 from contextlib import contextmanager, suppress, AsyncExitStack
@@ -3292,6 +3293,7 @@ class RavenJobDispatcher:
                     reply_message_id=requested_reply_id,
                     question_digest=job.question_digest,
                     reply=failure_notice_text(getattr(job, "failure_kind", None)),
+                    lms_access_contract=LMS_ACCESS_CONTRACT, lms_source_lessons=[],
                 )
                 try:
                     receipt = await self._delivery.deliver(payload)
@@ -3576,6 +3578,13 @@ class RavenJobDispatcher:
             requested_reply_id = deterministic_reply_id(
                 job.site, job.channel_id, job.question_message_id, getattr(job, "source_revision", 0)
             )
+            provenance = await self._native_worker_call(
+                "load_native_answer_lms_provenance_for_delivery", job_id=job.id, lease_fence=job.lease_fence)
+            if provenance is None:
+                await self._repo_call("fail_delivery_terminal", job_id=job.id, lease_fence=job.lease_fence,
+                                      failure_kind="missing_lms_provenance")
+                self._schedule_job_preview(job, "failed", state="failed")
+                return
             payload = RavenDeliveryCallback(
                 job_id=job.id,
                 owner_user_id=job.owner_user_id,
@@ -3585,6 +3594,7 @@ class RavenJobDispatcher:
                 reply_message_id=requested_reply_id,
                 question_digest=job.question_digest,
                 reply=answer,
+                lms_access_contract=LMS_ACCESS_CONTRACT, lms_source_lessons=lms_groups_payload(provenance),
             )
             try:
                 stage_started = time.monotonic()
@@ -3968,6 +3978,7 @@ def _native_answer_decision(
             query_status=_decision_query_status(getattr(library_context, "query_rewrite_status", None)),
             fallback_status=outcome, prompt_version=prompt_version,
             cited_sentence_count=0, answer_sentence_count=0, sentence_count_overflow=False,
+            lms_access_contract=LMS_ACCESS_CONTRACT, lms_source_lessons=(),
         )
     decision = getattr(library_context, "decision", None)
     # The prompt may have trimmed retrieved context to fit the real serving
@@ -3990,6 +4001,7 @@ def _native_answer_decision(
         _, answer_sentence_count, sentence_count_overflow = _citation_sentence_coverage(answer_text, ())
         return NativeAnswerDecision(
             outcome="outside_sources", finish_reason=finish_reason or "unknown",
+            lms_access_contract=LMS_ACCESS_CONTRACT, lms_source_lessons=lms_groups_from_sources(sources),
             citation_status=(
                 "unknown_stripped_overflow" if citation_unknown_overflow
                 else "unknown_stripped" if citation_unknown_count
@@ -4010,6 +4022,7 @@ def _native_answer_decision(
     )
     return NativeAnswerDecision(
         outcome="model", finish_reason=finish_reason or "unknown",
+        lms_access_contract=LMS_ACCESS_CONTRACT, lms_source_lessons=lms_groups_from_sources(sources),
         citation_status=(
             "unknown_stripped_overflow" if citation_unknown_overflow
             else "unknown_stripped" if citation_unknown_count
@@ -4795,6 +4808,37 @@ class _NativeLibraryActorResolver:
             # A denied identity keeps none of its chosen courses.
             actor = LibraryActor(owner_user_id, frozenset(), frozenset())
         return self._management.plan_whole_course_selection(actor=actor, course_keys=tuple(course_keys))
+
+    def authorize_native_lms_candidates(self, *, owner_user_id: str, candidates: tuple[Any, ...]) -> tuple[Any, ...]:
+        """Revalidate every native lesson before any vector text read."""
+        try:
+            grouped: dict[str, set[str]] = {}
+            for candidate in candidates:
+                # Validate the SQL identity binding individually. A whole
+                # course may have more than 100 lessons; the bridge accepts
+                # at most 100 per live ACL request.
+                for group in lms_groups_from_sources((candidate,)):
+                    grouped.setdefault(group.course, set()).update(group.lessons)
+            if len(grouped) > 8:
+                raise ValueError("native LMS course limit exceeded")
+            authorize = getattr(self._identity_resolver, "authorize_lms_lessons", None)
+            if not callable(authorize):
+                raise ValueError("native LMS lesson authorization is unavailable")
+            permitted = set()
+            for course, names in sorted(grouped.items()):
+                lessons = tuple(sorted(names))
+                for start in range(0, len(lessons), 100):
+                    batch = lessons[start:start + 100]
+                    allowed = authorize(owner_user_id=owner_user_id, course=course, lessons=batch)
+                    if not isinstance(allowed, frozenset) or not allowed <= set(batch):
+                        raise ValueError("native LMS lesson authorization is invalid")
+                    permitted.update((course, lesson) for lesson in allowed)
+            return tuple(candidate for candidate in candidates
+                         if (candidate.native_lms_course_id, candidate.native_lms_lesson_id) in permitted)
+        except Exception as error:
+            if any(kind.__name__ == "LibraryIdentityDenied" for kind in type(error).__mro__):
+                raise LibraryAccessDenied("native LMS lesson access was refused") from error
+            raise LibraryRetrievalUnavailable("native LMS lesson authorization is unavailable") from error
 
     def resolve_native_actor(
         self, *, owner_user_id: str, site: str, channel_id: str, course_ref: str

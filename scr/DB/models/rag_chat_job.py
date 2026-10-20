@@ -77,8 +77,9 @@ class RagChatJob(Base):
     # historic rows; provider-generated answers record ``model`` on write.
     answer_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Canonical, server-derived terminal answer quality metadata. It holds no
-    # source text/IDs, prompt, user content, or browser value; detailed source
-    # provenance remains in retrieval_results.
+    # source text, prompt, user content, or browser value; it also stores the
+    # exact native LMS lesson IDs required for delivery reauthorization.
+    # Detailed chunk provenance remains in retrieval_results.
     answer_decision_json: Mapped[str | None] = mapped_column(Text(), nullable=True)
     # A summary request is coalesced per chat.  Calls received while its job
     # is pending or running increment this generation so a completion can

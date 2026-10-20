@@ -17,6 +17,7 @@ from uuid import UUID
 
 from scr.DB.validation import VALID_ANSWER_FALLBACK_STATUSES, VALID_ANSWER_FINISH_REASONS, VALID_ANSWER_OUTCOMES
 from scr.integrations.raven_multimodal import NativeImageAttachmentReference
+from scr.shared.lms_access import LMS_ACCESS_CONTRACT, LmsSourceLessons, lms_groups_payload, parse_lms_groups
 
 
 # A programme course key (``canonical_course_ref``) or, since M13 T15, an LMS
@@ -476,8 +477,8 @@ class NativeLibrarySelection:
 class NativeAnswerDecision:
     """Small server-derived terminal quality snapshot for a native answer.
 
-    The snapshot intentionally excludes source IDs, text, URLs, request data,
-    and model messages. Exact source provenance stays in ``retrieval_results``.
+    The snapshot holds terminal quality and bounded native LMS IDs required
+    to reauthorize delivery. Chunk provenance stays in ``retrieval_results``.
     """
 
     outcome: str
@@ -501,8 +502,18 @@ class NativeAnswerDecision:
     # Backend-only v3 projection; never added to bridge callback/terminal fields.
     response_kind: str | None = None
     service_grounding_outcome: str | None = None
+    # Exact native lesson provenance is committed atomically with the answer.
+    # None identifies legacy answers whose prompt access cannot be proved.
+    lms_access_contract: str | None = None
+    lms_source_lessons: tuple[LmsSourceLessons, ...] | None = None
 
     def __post_init__(self) -> None:
+        if self.lms_access_contract is not None or self.lms_source_lessons is not None:
+            if self.lms_access_contract != LMS_ACCESS_CONTRACT or self.lms_source_lessons is None:
+                raise ValueError("native answer LMS provenance is invalid")
+            lms_groups_payload(self.lms_source_lessons)
+            if sum(len(group.lessons) for group in self.lms_source_lessons) > self.source_count:
+                raise ValueError("native answer LMS source count is invalid")
         if self.outcome not in _ANSWER_OUTCOMES:
             raise ValueError("native answer outcome is invalid")
         if self.citation_status not in _CITATION_STATUSES:
@@ -652,6 +663,9 @@ class NativeAnswerDecision:
             "unknown_citation_count": self.unknown_citation_count,
             "valid_citation_count": self.valid_citation_count,
         }
+        if self.lms_source_lessons is not None:
+            value["lms_access_contract"] = self.lms_access_contract
+            value["lms_source_lessons"] = lms_groups_payload(self.lms_source_lessons)
         if self.observation_kind is not None:
             value["observation_kind"] = self.observation_kind
         if self.response_kind is not None:
@@ -660,12 +674,12 @@ class NativeAnswerDecision:
             value["service_grounding_outcome"] = self.service_grounding_outcome
         return json.dumps(
             value,
-            ensure_ascii=True, separators=(",", ":"), sort_keys=True,
+            ensure_ascii=False, separators=(",", ":"), sort_keys=True,
         )
 
     @classmethod
     def from_canonical_json(cls, value: str) -> "NativeAnswerDecision":
-        if not isinstance(value, str) or len(value.encode("utf-8")) > 1_024:
+        if not isinstance(value, str) or len(value.encode("utf-8")) > 32_768:
             raise ValueError("native answer decision JSON is invalid")
         try:
             payload = json.loads(value)
@@ -676,7 +690,15 @@ class NativeAnswerDecision:
             "threshold_status", "post_processing_status", "query_status", "fallback_status", "prompt_version",
             "cited_sentence_count", "answer_sentence_count", "sentence_count_overflow",
         }
-        if not isinstance(payload, dict) or set(payload) not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
+        if not isinstance(payload, dict):
+            raise ValueError("native answer decision JSON has an invalid shape")
+        provenance = {"lms_access_contract", "lms_source_lessons"}
+        if provenance & set(payload):
+            if not provenance <= set(payload):
+                raise ValueError("native answer decision LMS provenance is incomplete")
+            expected |= provenance
+            payload["lms_source_lessons"] = parse_lms_groups(payload["lms_source_lessons"])
+        if set(payload) not in (expected, expected | {"observation_kind"}, expected | {"response_kind"}, expected | {"response_kind", "service_grounding_outcome"}):
             raise ValueError("native answer decision JSON has an invalid shape")
         try:
             decision = cls(**payload)

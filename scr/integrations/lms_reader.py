@@ -44,7 +44,7 @@ What this client guarantees
   ``min(MAX_LMS_FILE_BYTES, MAX_UPLOAD_BYTES)``, the ``content-type`` must be
   exactly ``application/octet-stream`` (an allowlist: an HTML or text page of
   the right length is not a file), and the SHA-256 must match the attachment's
-  digest when it has one.
+  digest, refreshing a targeted lesson manifest when necessary.
 * **No partial results.**  The catalogue iterator raises when a cursor repeats
   (a bridge that does not advance) or after ``max_catalog_pages``; it never
   stops quietly, because a consumer would read a truncated catalogue as the
@@ -60,11 +60,12 @@ What this client guarantees
   one probe request per method URL at construction, so a ``misconfigured``
   deployment fails when it is built, not at the first sync.
 
-What it cannot see: a file that grew on the bench after the bridge listed it
-is read only up to the listed size, and only the digest (when the bridge
-supplies one) would notice the difference.  Probing one byte past the end
-would cost a refused call per file, and the bridge refuses an offset at or
-past the end anyway.
+Every byte request binds the expected whole-file digest and size. The bridge
+checks both on the same descriptor pass that captures that range. A missing
+digest triggers a fresh targeted manifest read within the bridge's existing
+hash budget; if no manifest hint exists or hashing races a mutation, the read
+returns an explicit retryable failure without accepting any file bytes.
+
 """
 
 from __future__ import annotations
@@ -153,7 +154,7 @@ RejectedCode = Literal[
     "file_digest_mismatch",
     "misconfigured",
 ]
-UnavailableCode = Literal["transport", "timeout", "busy", "signing"]
+UnavailableCode = Literal["transport", "timeout", "busy", "signing", "file_digest_unavailable"]
 
 
 class LmsReaderError(RuntimeError):
@@ -338,6 +339,7 @@ class FrappeLmsReader:
         if client is not None and client.follow_redirects:
             raise ValueError("LMS reader client must not follow redirects")
         self._settings = settings
+        self._manifest_lessons: dict[str, str] = {}
         self._owns_client = client is None
         self._client = client or httpx.Client(follow_redirects=False)
 
@@ -361,11 +363,13 @@ class FrappeLmsReader:
             cursor = page.next_cursor
         raise LmsReaderRejected("LMS catalogue has too many pages", code="too_many_pages")
 
-    def lesson_content(self, lesson: str) -> LmsLessonContent:
-        request = _request(LmsLessonContentRequest, owner_user_id=self._settings.principal, lesson=lesson)
+    def lesson_content(self, lesson: str, *, digest_file: str | None = None) -> LmsLessonContent:
+        request = _request(LmsLessonContentRequest, owner_user_id=self._settings.principal, lesson=lesson, digest_file=digest_file)
         content = self._read_json(self._settings.lesson_content_url, request, LmsLessonContent)
         if content.lesson != lesson:
             raise LmsReaderRejected("LMS lesson answer names another lesson", code="invalid_response")
+        # A bounded hint for resolving a missing digest; never an authorization cache.
+        self._manifest_lessons = {attachment.file: lesson for attachment in content.attachments}
         return content
 
     def file_bytes(self, file: str, size: int, *, digest: str | None = None) -> bytes:
@@ -376,12 +380,24 @@ class FrappeLmsReader:
             raise LmsReaderRejected("LMS file exceeds the size limit", code="file_too_large")
         if digest is not None and (not isinstance(digest, str) or _SHA256.fullmatch(digest) is None):
             raise LmsReaderRejected("LMS file digest is invalid", code="invalid_request")
+        if digest is None:
+            lesson = self._manifest_lessons.get(file)
+            if lesson is None:
+                raise LmsReaderUnavailable("Refresh the lesson manifest before reading a file without a digest", code="file_digest_unavailable")
+            refreshed = self.lesson_content(lesson, digest_file=file)
+            attachment = next((item for item in refreshed.attachments if item.file == file), None)
+            if attachment is None or attachment.size != size:
+                raise LmsReaderRejected("LMS file listing changed", code="file_size_mismatch")
+            digest = attachment.digest
+            if digest is None:
+                raise LmsReaderUnavailable("LMS file changed while hashing; refresh the lesson manifest", code="file_digest_unavailable")
         content = bytearray()
         offset = 0
         while offset < size:
             length = min(settings.file_chunk_bytes, size - offset)
             request = _request(
-                LmsFileRequest, owner_user_id=settings.principal, file=file, offset=offset, length=length
+                LmsFileRequest, owner_user_id=settings.principal, file=file, offset=offset, length=length,
+                expected_digest=digest, expected_size=size
             )
             chunk = self._read_range(settings.file_url, request, length=length)
             content += chunk
