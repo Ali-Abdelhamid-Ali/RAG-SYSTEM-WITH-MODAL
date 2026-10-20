@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / 'infrastructure/modal/manifest.toml'
 CONTENT_MANIFEST = Path(__file__).with_name('query_path_inference') / 'medmo_content_manifest.json'
+PUBLIC_REGISTRIES = frozenset({'docker.io', 'public.ecr.aws', 'nvcr.io'})
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,7 @@ class DeploymentManifest:
     image_ref: str
     template_digest: str
     profile: str = 'production'
+    image_pull_secret: str = ''
 
     def validate(self) -> None:
         integer_fields = ('min_containers', 'max_containers', 'buffer_containers', 'target_concurrency',
@@ -57,6 +59,8 @@ class DeploymentManifest:
             raise ValueError('deployment identities and digests must be strings')
         if not isinstance(self.approved_data_classes, list) or any(not isinstance(c, str) for c in self.approved_data_classes):
             raise ValueError('approved cloud data classes must be a list of names')
+        if self.image_pull_secret and not re.fullmatch('[A-Za-z0-9_.-]{1,253}', self.image_pull_secret):
+            raise ValueError('image_pull_secret must be a Modal Secret name')
         if (self.app_name, self.server_class, self.model_id, self.legacy_model_id, self.gpu) != (
             'university-assistant-generation-prod', 'Server', 'medmo-8b-fp8', 'medmo_8b_fp8', 'L4'
         ):
@@ -100,6 +104,11 @@ class DeploymentManifest:
             raise ValueError('approved image, template and policy digests must be explicitly set')
         if not self.image_ref.endswith('@sha256:' + self.image_digest):
             raise ValueError('generation image must be content pinned')
+        # Docker references without an explicit registry resolve to Docker Hub.
+        first = self.image_ref.split('/', 1)[0]
+        host = first if '/' in self.image_ref and ('.' in first or ':' in first or first == 'localhost') else 'docker.io'
+        if host not in PUBLIC_REGISTRIES and not self.image_pull_secret:
+            raise ValueError('image_pull_secret is required for registries outside the public allowlist')
         if workspace is not None and workspace != self.workspace:
             raise ValueError('active Modal account is not the approved university workspace')
 

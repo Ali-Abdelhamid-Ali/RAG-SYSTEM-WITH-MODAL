@@ -254,7 +254,8 @@ def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path
               'modal_url': 'https://university--generation.modal.run', 'approved_data_classes': '["academic"]',
               'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',
               'policy_digest': 'a' * 64, 'image_digest': 'b' * 64, 'template_digest': 'c' * 64,
-              'image_ref': 'registry.invalid/university/generation@sha256:' + 'b' * 64}
+              'image_ref': 'registry.invalid/university/generation@sha256:' + 'b' * 64,
+              'image_pull_secret': 'synthetic-pull-secret'}
     for field, value in values.items():
         text = text.replace(f'{field} = []' if field == 'approved_data_classes' else f'{field} = ""',
                             f'{field} = {value}' if field == 'approved_data_classes' else f'{field} = "{value}"')

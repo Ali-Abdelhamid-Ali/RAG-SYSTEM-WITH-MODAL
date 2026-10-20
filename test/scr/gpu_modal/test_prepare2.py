@@ -543,3 +543,22 @@ def test_a_failed_deploy_stops_before_urls_and_still_runs_the_runtime_check(monk
     assert code == module.EXIT_FAILED
     assert [call[0] for call in ops.calls] == ["identity", "prepare", "deploy", "runtime_check"]
     assert not (tmp_path / ".modal-endpoints.runtime.env").exists()
+
+
+@pytest.mark.parametrize('command', [['plan', '--json'], ['run', '--yes']])
+@pytest.mark.parametrize('with_secret', [False, True])
+def test_private_registry_pull_secret_gate(monkeypatch, isolated_modules, tmp_path, approved_manifest, command, with_secret):
+    text = approved_manifest.read_text().replace('docker.io/university', 'ghcr.io/bdcbiz')
+    if with_secret:
+        text = text.replace('image_pull_secret = ""', 'image_pull_secret = "generation-registry"')
+    approved_manifest.write_text(text)
+    module, _ = _load(monkeypatch)
+    ops = FakeOps()
+    operations = ops.operations(module) if with_secret else _forbidden(module)
+    code, output = _run(module, monkeypatch, tmp_path, command, operations)
+    assert code == (module.EXIT_OK if with_secret else module.EXIT_REFUSED)
+    if with_secret:
+        assert 'generation-registry' in output
+    else:
+        assert 'image_pull_secret is required' in output
+    assert 'REGISTRY_PASSWORD' not in output and TOKEN_SECRET not in output

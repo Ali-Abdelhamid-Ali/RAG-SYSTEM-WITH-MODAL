@@ -86,3 +86,24 @@ account/region report and the WP3 adapters; no live call was attempted offline.
 WP1 currently pins the inference `Deployment` concurrency fields to literal 1.
 The Server manifest supports 2/4, but generation correctly refuses a mismatched
 wire deployment until WP1 extends those literals and the snapshot is refreshed.
+
+Private registry image pulls (including GHCR) require a Modal Secret in the
+approved university workspace and deployment environment. Activate that
+workspace/environment using the Modal CLI, then create the Secret locally:
+
+```sh
+modal secret create <name> REGISTRY_USERNAME=… REGISTRY_PASSWORD=…
+```
+
+Substitute a registry username and read-only pull token/password locally; never
+commit these values or put them in the manifest. Set only
+`image_pull_secret = "<name>"` in the approved manifest copy. For GHCR use
+`image_ref = "ghcr.io/bdcbiz/rag-assistant-generation:<tag>@sha256:<digest>"`
+and the matching `image_digest`. Deployment passes
+`secret=modal.Secret.from_name(name)` to `Image.from_registry`; the Secret is
+used to pull the image, rather than added to the serving container environment.
+Both `prepare2 plan --json` and `prepare2 run --yes` refuse a missing Secret name
+outside the public registry allowlist (`docker.io`, `public.ecr.aws`, `nvcr.io`)
+and print the name only. Docker references without a registry default to
+`docker.io`. Public registry images may also specify a Secret when credentials
+are needed. Digest pinning remains mandatory for every image.
