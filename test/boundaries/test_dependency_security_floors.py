@@ -177,6 +177,7 @@ MANIFESTS = frozenset(
         "infrastructure/raven_isolated/api.Dockerfile",
         "scr/gpu_modal/gateway/Dockerfile",
         "scr/gpu_modal/query_path_inference/Dockerfile",
+        "scr/gpu_modal/retrieval_server/Dockerfile",
         "pyproject.toml",
         "scr/pyproject.toml",
         "scr/shared/pyproject.toml",
