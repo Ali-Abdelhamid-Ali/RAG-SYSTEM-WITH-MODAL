@@ -1,5 +1,23 @@
 {
   "baseline_commit": "06b2753c",
+  "phase2_contract": {
+    "revision": "assistant-v2-phase2-v1",
+    "revives_legacy_routes": false,
+    "consumers": {
+      "private_resources": ["WP2-DELETE", "WP2-PRIVATE", "WP2-UX", "WP2-SOURCES", "WP2-DIAG"],
+      "images": ["WP2-IMAGE", "WP2-PRIVATE", "WP2-DELETE"],
+      "history": ["WP2-MEMORY", "WP2-UX", "WP2-STREAM"],
+      "memory": ["WP2-MEMORY", "WP2-DELETE", "WP2-STREAM"],
+      "selection": ["WP2-UX", "WP2-PRIVATE", "WP2-SOURCES", "WP2-FEEDBACK"]
+    },
+    "replacement_tests": [
+      "test/contracts/assistant_v2/test_phase2.py::test_extended_defaults_do_not_enable_any_feature",
+      "test/contracts/assistant_v2/test_phase2.py::test_legacy_extended_label_never_authorizes_deferred_inputs",
+      "test/contracts/assistant_v2/test_phase2.py::test_old_consumers_refuse_unnegotiated_phase2_fields",
+      "test/contracts/assistant_v2/test_inventory.py::test_no_s2s_bridge_whitelist_is_kept_by_the_target_contract"
+    ],
+    "runtime_obligation": "Retain 404/410 or absent-method tests for all retired routes; consume Phase-2 via reviewed native-session and Frappe-initiated typed adapters only."
+  },
   "exposures": [
     {
       "source": "bridge/raven_chat_bridge/api.py",

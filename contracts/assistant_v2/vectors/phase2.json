@@ -1,0 +1,1703 @@
+{
+  "revision": "assistant-v2-phase2-v1",
+  "valid": [
+    {
+      "name": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "value": {
+        "contract": "assistant-v2-phase2-v1",
+        "binding": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "source_id": "msg-test-a",
+          "source_revision": 1,
+          "job_id": "job-test-a"
+        },
+        "thread_id": "TEST-thread-a",
+        "course_id": "course-a",
+        "profile": "extended",
+        "capabilities": {
+          "private_resources": true,
+          "images": true,
+          "history": true,
+          "memory": true,
+          "selection": true
+        },
+        "private_resources": [
+          {
+            "created_at_ms": 1792361600000,
+            "expires_at_ms": 1792448000000,
+            "resource": {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-private-a",
+              "resource_version": 1
+            },
+            "visibility": "owner-only",
+            "source_digest": "8bbd31e81b052d51bda2838901d10514ce4e75d09e8817b8bb4c7bddc2b3f421",
+            "byte_length": 1024,
+            "page_count": 1,
+            "media_type": "application/pdf",
+            "generation": 1
+          }
+        ],
+        "images": [
+          {
+            "created_at_ms": 1792361600000,
+            "expires_at_ms": 1792448000000,
+            "dependency_id": "TEST-image-a",
+            "resource": {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-image-resource-a",
+              "resource_version": 1
+            },
+            "file_id": "TEST-native-file-a",
+            "file_revision": 1,
+            "source_digest": "97300f0c0c96694cd7e153590973ba64b350c0ca616323166c71117c4378dcee",
+            "digest": "6bd1877bcd9a6576efc24740016975923e3a7d8d1e2f34a9f7634243c52333ef",
+            "source_byte_length": 1024,
+            "byte_length": 768,
+            "source_width": 4000,
+            "source_height": 3000,
+            "width": 2000,
+            "height": 1500,
+            "media_type": "image/jpeg",
+            "reencoded": true,
+            "exif_stripped": true,
+            "animated": false
+          }
+        ],
+        "history": {
+          "scope": {
+            "site": "university.invalid",
+            "owner_pseudonym": "p-test-a",
+            "channel_id": "dm-test-a",
+            "thread_id": "TEST-thread-a"
+          },
+          "entries": [
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-summary-a",
+              "source_id": "TEST-summary-source-a",
+              "source_revision": 1,
+              "role": "summary",
+              "digest": "52fb66555e3970049484f4bcb536431a6e6aa8cd9c42705deca5e75604fd06a5",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-history-a"
+              ]
+            }
+          ]
+        },
+        "memory_facts": [
+          {
+            "created_at_ms": 1792361600000,
+            "expires_at_ms": 1792448000000,
+            "fact_id": "TEST-fact-a",
+            "version": 1,
+            "scope": {
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "channel_id": "dm-test-a",
+              "thread_id": "TEST-thread-a"
+            },
+            "digest": "89abfbd663626db60eb599b2885429028e31225fef15475989ebbe9cb6cc58cd",
+            "derived_from": [
+              "TEST-summary-a"
+            ],
+            "approved": true,
+            "revocation_revision": 1,
+            "revoked_at_ms": null
+          }
+        ],
+        "selection": {
+          "scope": {
+            "site": "university.invalid",
+            "owner_pseudonym": "p-test-a",
+            "channel_id": "dm-test-a",
+            "thread_id": "TEST-thread-a"
+          },
+          "revision": 1,
+          "choice": {
+            "course_id": "course-a",
+            "chapter_id": "TEST-chapter-a",
+            "lesson_id": "lesson-a",
+            "private_resource_ids": [
+              "TEST-private-a"
+            ]
+          },
+          "private_resources": [
+            {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-private-a",
+              "resource_version": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "value": {
+        "contract": "assistant-v2-phase2-v1",
+        "inputs": {
+          "contract": "assistant-v2-phase2-v1",
+          "binding": {
+            "site": "university.invalid",
+            "owner_pseudonym": "p-test-a",
+            "channel_id": "dm-test-a",
+            "source_id": "msg-test-a",
+            "source_revision": 1,
+            "job_id": "job-test-a"
+          },
+          "thread_id": "TEST-thread-a",
+          "course_id": "course-a",
+          "profile": "extended",
+          "capabilities": {
+            "private_resources": true,
+            "images": true,
+            "history": true,
+            "memory": true,
+            "selection": true
+          },
+          "private_resources": [
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "resource": {
+                "kind": "private",
+                "site": "university.invalid",
+                "owner_pseudonym": "p-test-a",
+                "resource_id": "TEST-private-a",
+                "resource_version": 1
+              },
+              "visibility": "owner-only",
+              "source_digest": "8bbd31e81b052d51bda2838901d10514ce4e75d09e8817b8bb4c7bddc2b3f421",
+              "byte_length": 1024,
+              "page_count": 1,
+              "media_type": "application/pdf",
+              "generation": 1
+            }
+          ],
+          "images": [
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-image-a",
+              "resource": {
+                "kind": "private",
+                "site": "university.invalid",
+                "owner_pseudonym": "p-test-a",
+                "resource_id": "TEST-image-resource-a",
+                "resource_version": 1
+              },
+              "file_id": "TEST-native-file-a",
+              "file_revision": 1,
+              "source_digest": "97300f0c0c96694cd7e153590973ba64b350c0ca616323166c71117c4378dcee",
+              "digest": "6bd1877bcd9a6576efc24740016975923e3a7d8d1e2f34a9f7634243c52333ef",
+              "source_byte_length": 1024,
+              "byte_length": 768,
+              "source_width": 4000,
+              "source_height": 3000,
+              "width": 2000,
+              "height": 1500,
+              "media_type": "image/jpeg",
+              "reencoded": true,
+              "exif_stripped": true,
+              "animated": false
+            }
+          ],
+          "history": {
+            "scope": {
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "channel_id": "dm-test-a",
+              "thread_id": "TEST-thread-a"
+            },
+            "entries": [
+              {
+                "created_at_ms": 1792361600000,
+                "expires_at_ms": 1792448000000,
+                "dependency_id": "TEST-history-a",
+                "source_id": "TEST-prior-source-a",
+                "source_revision": 1,
+                "role": "assistant",
+                "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+                "token_count": 200,
+                "byte_length": 800,
+                "derived_from": [
+                  "TEST-private-chunk-a"
+                ]
+              },
+              {
+                "created_at_ms": 1792361600000,
+                "expires_at_ms": 1792448000000,
+                "dependency_id": "TEST-summary-a",
+                "source_id": "TEST-summary-source-a",
+                "source_revision": 1,
+                "role": "summary",
+                "digest": "52fb66555e3970049484f4bcb536431a6e6aa8cd9c42705deca5e75604fd06a5",
+                "token_count": 200,
+                "byte_length": 800,
+                "derived_from": [
+                  "TEST-history-a"
+                ]
+              }
+            ]
+          },
+          "memory_facts": [
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "fact_id": "TEST-fact-a",
+              "version": 1,
+              "scope": {
+                "site": "university.invalid",
+                "owner_pseudonym": "p-test-a",
+                "channel_id": "dm-test-a",
+                "thread_id": "TEST-thread-a"
+              },
+              "digest": "89abfbd663626db60eb599b2885429028e31225fef15475989ebbe9cb6cc58cd",
+              "derived_from": [
+                "TEST-summary-a"
+              ],
+              "approved": true,
+              "revocation_revision": 1,
+              "revoked_at_ms": null
+            }
+          ],
+          "selection": {
+            "scope": {
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "channel_id": "dm-test-a",
+              "thread_id": "TEST-thread-a"
+            },
+            "revision": 1,
+            "choice": {
+              "course_id": "course-a",
+              "chapter_id": "TEST-chapter-a",
+              "lesson_id": "lesson-a",
+              "private_resource_ids": [
+                "TEST-private-a"
+              ]
+            },
+            "private_resources": [
+              {
+                "kind": "private",
+                "site": "university.invalid",
+                "owner_pseudonym": "p-test-a",
+                "resource_id": "TEST-private-a",
+                "resource_version": 1
+              }
+            ]
+          }
+        },
+        "dependencies": [
+          {
+            "dependency_id": "msg-test-a",
+            "kind": "question",
+            "digest": "a81b1f6fc60f8d75165fd155beb2f45e31d897a54f2861e47dc385009bea8f8f",
+            "version": 1,
+            "resource": null,
+            "derived_from": []
+          },
+          {
+            "dependency_id": "chunk-a",
+            "kind": "chunk",
+            "digest": "76a6f94813952730a3acbaf18139ed953cb5d098c22f7e44f993a262b96472fe",
+            "version": 1,
+            "resource": {
+              "kind": "academic",
+              "site": "university.invalid",
+              "resource_id": "res-a",
+              "resource_version": 1,
+              "course_id": "course-a",
+              "lesson_id": "lesson-a",
+              "placement_id": "placement-a",
+              "semester_id": "semester-a"
+            },
+            "derived_from": []
+          },
+          {
+            "dependency_id": "TEST-private-chunk-a",
+            "kind": "chunk",
+            "digest": "6d67cf5e3fdd16406c8ec40b9480ed916261d5e45523a2a04eda935933ba1a52",
+            "version": 1,
+            "resource": {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-private-a",
+              "resource_version": 1
+            },
+            "derived_from": []
+          },
+          {
+            "dependency_id": "TEST-image-a",
+            "kind": "image",
+            "digest": "6bd1877bcd9a6576efc24740016975923e3a7d8d1e2f34a9f7634243c52333ef",
+            "version": 1,
+            "resource": {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-image-resource-a",
+              "resource_version": 1
+            },
+            "derived_from": []
+          },
+          {
+            "dependency_id": "TEST-history-a",
+            "kind": "history",
+            "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+            "version": 1,
+            "resource": null,
+            "derived_from": [
+              "TEST-private-chunk-a"
+            ]
+          },
+          {
+            "dependency_id": "TEST-summary-a",
+            "kind": "summary",
+            "digest": "52fb66555e3970049484f4bcb536431a6e6aa8cd9c42705deca5e75604fd06a5",
+            "version": 1,
+            "resource": null,
+            "derived_from": [
+              "TEST-history-a"
+            ]
+          },
+          {
+            "dependency_id": "TEST-fact-a",
+            "kind": "memory",
+            "digest": "89abfbd663626db60eb599b2885429028e31225fef15475989ebbe9cb6cc58cd",
+            "version": 1,
+            "resource": null,
+            "derived_from": [
+              "TEST-summary-a"
+            ]
+          }
+        ],
+        "pins": {
+          "model_id": "medmo-8b-fp8",
+          "model_digest": "a2180e3331e72c839099bc3ac48fca5bc8a0c258ed69b50165228f0ca72ae9d7",
+          "tokenizer_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "image_digest": "10c009867dcbac0636a2ecf3b238eda6cb7ec117fda30582e50c334a4116eb67",
+          "template_version": "template-1",
+          "template_digest": "941e36cd5fcfb959b89b9c93dec823584963d237fe77182730ac19f59e4c758d",
+          "policy_version": "policy-1",
+          "policy_digest": "7300da428e9f6d5143340942008433e2fe957c12417b13bbe875da88247d546c",
+          "embedding_digest": "d4bcf08b0a2f777eff6b1ca35b76cdae16a90addba6a572c37faaf3f731f4d26",
+          "reranker_digest": "d2ccf545fc5005ce4ba42b5441e1d46b9cefbfd9dcf383ec09fad9fb1f0a1128"
+        },
+        "deployment": {
+          "processor": "university-modal",
+          "workspace_id": "TEST-workspace",
+          "app_id": "TEST-app",
+          "deployment_id": "TEST-deployment",
+          "compute_region": "TEST-compute-region",
+          "routing_region": "TEST-routing-region",
+          "data_class": "TEST-approved-class",
+          "approval_version": "TEST-approval-1",
+          "runtime": "server",
+          "gpu": "L4",
+          "min_containers": 1,
+          "max_containers": 4,
+          "buffer_containers": 0,
+          "target_concurrency": 1,
+          "max_concurrency": 1
+        },
+        "assembled_prompt_digest": "ef064b96acce869acf2bb8664531b65bde0447e557502cd0ef677f631bf2aaa5",
+        "answer_mode": "grounded"
+      }
+    },
+    {
+      "name": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "value": {
+        "question": "Synthetic TEST question",
+        "selection": {
+          "course_id": "course-a",
+          "chapter_id": "TEST-chapter-a",
+          "lesson_id": "lesson-a",
+          "private_resource_ids": [
+            "TEST-private-a"
+          ]
+        },
+        "expected_selection_revision": 1
+      }
+    },
+    {
+      "name": "phase2_private_resource",
+      "schema": "phase2_private_resource",
+      "value": {
+        "created_at_ms": 1792361600000,
+        "expires_at_ms": 1792448000000,
+        "resource": {
+          "kind": "private",
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "resource_id": "TEST-private-a",
+          "resource_version": 1
+        },
+        "visibility": "owner-only",
+        "source_digest": "8bbd31e81b052d51bda2838901d10514ce4e75d09e8817b8bb4c7bddc2b3f421",
+        "byte_length": 1024,
+        "page_count": 1,
+        "media_type": "application/pdf",
+        "generation": 1
+      }
+    },
+    {
+      "name": "phase2_image",
+      "schema": "phase2_image",
+      "value": {
+        "created_at_ms": 1792361600000,
+        "expires_at_ms": 1792448000000,
+        "dependency_id": "TEST-image-a",
+        "resource": {
+          "kind": "private",
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "resource_id": "TEST-image-resource-a",
+          "resource_version": 1
+        },
+        "file_id": "TEST-native-file-a",
+        "file_revision": 1,
+        "source_digest": "97300f0c0c96694cd7e153590973ba64b350c0ca616323166c71117c4378dcee",
+        "digest": "6bd1877bcd9a6576efc24740016975923e3a7d8d1e2f34a9f7634243c52333ef",
+        "source_byte_length": 1024,
+        "byte_length": 768,
+        "source_width": 4000,
+        "source_height": 3000,
+        "width": 2000,
+        "height": 1500,
+        "media_type": "image/jpeg",
+        "reencoded": true,
+        "exif_stripped": true,
+        "animated": false
+      }
+    },
+    {
+      "name": "phase2_history_window",
+      "schema": "phase2_history_window",
+      "value": {
+        "scope": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "thread_id": "TEST-thread-a"
+        },
+        "entries": [
+          {
+            "created_at_ms": 1792361600000,
+            "expires_at_ms": 1792448000000,
+            "dependency_id": "TEST-history-a",
+            "source_id": "TEST-prior-source-a",
+            "source_revision": 1,
+            "role": "assistant",
+            "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+            "token_count": 200,
+            "byte_length": 800,
+            "derived_from": [
+              "TEST-private-chunk-a"
+            ]
+          },
+          {
+            "created_at_ms": 1792361600000,
+            "expires_at_ms": 1792448000000,
+            "dependency_id": "TEST-summary-a",
+            "source_id": "TEST-summary-source-a",
+            "source_revision": 1,
+            "role": "summary",
+            "digest": "52fb66555e3970049484f4bcb536431a6e6aa8cd9c42705deca5e75604fd06a5",
+            "token_count": 200,
+            "byte_length": 800,
+            "derived_from": [
+              "TEST-history-a"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "phase2_memory_fact",
+      "schema": "phase2_memory_fact",
+      "value": {
+        "created_at_ms": 1792361600000,
+        "expires_at_ms": 1792448000000,
+        "fact_id": "TEST-fact-a",
+        "version": 1,
+        "scope": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "thread_id": "TEST-thread-a"
+        },
+        "digest": "89abfbd663626db60eb599b2885429028e31225fef15475989ebbe9cb6cc58cd",
+        "derived_from": [
+          "TEST-summary-a"
+        ],
+        "approved": true,
+        "revocation_revision": 1,
+        "revoked_at_ms": null
+      }
+    },
+    {
+      "name": "phase2_memory_revocation",
+      "schema": "phase2_memory_revocation",
+      "value": {
+        "scope": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "thread_id": "TEST-thread-a"
+        },
+        "fact_id": "TEST-fact-a",
+        "revocation_revision": 2,
+        "generation": 2,
+        "reason": "forgotten",
+        "occurred_at_ms": 1792361601000
+      }
+    },
+    {
+      "name": "phase2_selection_revision",
+      "schema": "phase2_selection_revision",
+      "value": {
+        "scope": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "thread_id": "TEST-thread-a"
+        },
+        "revision": 1,
+        "choice": {
+          "course_id": "course-a",
+          "chapter_id": "TEST-chapter-a",
+          "lesson_id": "lesson-a",
+          "private_resource_ids": [
+            "TEST-private-a"
+          ]
+        },
+        "private_resources": [
+          {
+            "kind": "private",
+            "site": "university.invalid",
+            "owner_pseudonym": "p-test-a",
+            "resource_id": "TEST-private-a",
+            "resource_version": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "phase2_refusal",
+      "schema": "phase2_refusal",
+      "value": {
+        "contract": "assistant-v2-phase2-v1",
+        "feature": "selection",
+        "code": "stale_revision",
+        "request_id": "TEST-request-a",
+        "retryable": false
+      }
+    },
+    {
+      "name": "extended-defaults-off",
+      "schema": "phase2_inputs",
+      "value": {
+        "contract": "assistant-v2-phase2-v1",
+        "binding": {
+          "site": "university.invalid",
+          "owner_pseudonym": "p-test-a",
+          "channel_id": "dm-test-a",
+          "source_id": "msg-test-a",
+          "source_revision": 1,
+          "job_id": "job-test-a"
+        },
+        "thread_id": "TEST-thread-a",
+        "course_id": "course-a"
+      }
+    }
+  ],
+  "negative": [
+    {
+      "name": "client-owner",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "owner"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "picker-owner",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "owner"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "client-owner_user_id",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "owner_user_id"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "picker-owner_user_id",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "owner_user_id"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "client-owner_pseudonym",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "owner_pseudonym"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "picker-owner_pseudonym",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "owner_pseudonym"
+          ],
+          "value": "p-test-a"
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "private-byte_length",
+      "base": "phase2_private_resource",
+      "schema": "phase2_private_resource",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "byte_length"
+          ],
+          "value": 26214401
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "private-page_count",
+      "base": "phase2_private_resource",
+      "schema": "phase2_private_resource",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "page_count"
+          ],
+          "value": 201
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "private-visibility",
+      "base": "phase2_private_resource",
+      "schema": "phase2_private_resource",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "visibility"
+          ],
+          "value": "public"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-byte_length",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "byte_length"
+          ],
+          "value": 5242881
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-source_byte_length",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "source_byte_length"
+          ],
+          "value": 5242881
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-reencoded",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "reencoded"
+          ],
+          "value": false
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-exif_stripped",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "exif_stripped"
+          ],
+          "value": false
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-animated",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "animated"
+          ],
+          "value": true
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-digest",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "digest"
+          ],
+          "value": "bad"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-file_url",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "file_url"
+          ],
+          "value": "https://forbidden.invalid"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "image-decoded-bomb",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "source_height"
+          ],
+          "value": 3001
+        }
+      ],
+      "code": "size_limit",
+      "structural": false
+    },
+    {
+      "name": "image-output-pixels",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "height"
+          ],
+          "value": 6001
+        }
+      ],
+      "code": "size_limit",
+      "structural": false
+    },
+    {
+      "name": "image-wrong-file-revision",
+      "base": "phase2_image",
+      "schema": "phase2_image",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "file_revision"
+          ],
+          "value": 2
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "disabled-private_resources",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "private_resources"
+          ],
+          "value": false
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "disabled-images",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "images"
+          ],
+          "value": false
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "disabled-history",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "history"
+          ],
+          "value": false
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "disabled-memory",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "memory"
+          ],
+          "value": false
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "disabled-selection",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "selection"
+          ],
+          "value": false
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "omitted-capabilities",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "delete",
+          "path": [
+            "capabilities"
+          ],
+          "value": null
+        }
+      ],
+      "code": "profile_disabled",
+      "structural": false
+    },
+    {
+      "name": "coerced-capability",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "capabilities",
+            "history"
+          ],
+          "value": "true"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "cross-owner-private",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "private_resources",
+            0,
+            "resource",
+            "owner_pseudonym"
+          ],
+          "value": "TEST-foreign"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "cross-thread-memory",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "memory_facts",
+            0,
+            "scope",
+            "thread_id"
+          ],
+          "value": "TEST-foreign"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "cross-channel-history",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "history",
+            "scope",
+            "channel_id"
+          ],
+          "value": "TEST-foreign"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "cross-site-image",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "images",
+            0,
+            "resource",
+            "site"
+          ],
+          "value": "foreign.invalid"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "cross-thread-selection",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "scope",
+            "thread_id"
+          ],
+          "value": "TEST-foreign"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "revoked-fact",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "memory_facts",
+            0,
+            "revoked_at_ms"
+          ],
+          "value": 1792361600000
+        }
+      ],
+      "code": "memory_revoked",
+      "structural": false
+    },
+    {
+      "name": "memory-ttl",
+      "base": "phase2_memory_fact",
+      "schema": "phase2_memory_fact",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "expires_at_ms"
+          ],
+          "value": 1794953600001
+        }
+      ],
+      "code": "deadline_exceeded",
+      "structural": false
+    },
+    {
+      "name": "memory-unapproved",
+      "base": "phase2_memory_fact",
+      "schema": "phase2_memory_fact",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "approved"
+          ],
+          "value": false
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "memory-untracked",
+      "base": "phase2_memory_fact",
+      "schema": "phase2_memory_fact",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "derived_from"
+          ],
+          "value": []
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "history-token-window",
+      "base": "phase2_history_window",
+      "schema": "phase2_history_window",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "entries",
+            0,
+            "token_count"
+          ],
+          "value": 2048
+        }
+      ],
+      "code": "history_window_limit",
+      "structural": false
+    },
+    {
+      "name": "history-byte-window",
+      "base": "phase2_history_window",
+      "schema": "phase2_history_window",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "entries",
+            0,
+            "byte_length"
+          ],
+          "value": 32768
+        }
+      ],
+      "code": "history_window_limit",
+      "structural": false
+    },
+    {
+      "name": "history-message-window",
+      "base": "phase2_history_window",
+      "schema": "phase2_history_window",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "entries"
+          ],
+          "value": [
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            },
+            {
+              "created_at_ms": 1792361600000,
+              "expires_at_ms": 1792448000000,
+              "dependency_id": "TEST-history-a",
+              "source_id": "TEST-prior-source-a",
+              "source_revision": 1,
+              "role": "assistant",
+              "digest": "948c351ad8501107c8533c2614637a4e4a104cb2ecfc52638e37e99360750098",
+              "token_count": 200,
+              "byte_length": 800,
+              "derived_from": [
+                "TEST-private-chunk-a"
+              ]
+            }
+          ]
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "history-untracked-answer",
+      "base": "phase2_history_window",
+      "schema": "phase2_history_window",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "entries",
+            0,
+            "derived_from"
+          ],
+          "value": []
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "lesson-without-chapter",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "chapter_id"
+          ],
+          "value": null
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": false
+    },
+    {
+      "name": "picker-owner-tuple",
+      "base": "phase2_client_submission",
+      "schema": "phase2_client_submission",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "selection",
+            "private_resources"
+          ],
+          "value": [
+            {
+              "kind": "private",
+              "site": "university.invalid",
+              "owner_pseudonym": "p-test-a",
+              "resource_id": "TEST-private-a",
+              "resource_version": 1
+            }
+          ]
+        }
+      ],
+      "code": "client_owner_forbidden",
+      "structural": true
+    },
+    {
+      "name": "selection-unresolved-private",
+      "base": "phase2_selection_revision",
+      "schema": "phase2_selection_revision",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "private_resources"
+          ],
+          "value": []
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "missing-ancestor",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "dependencies",
+            6,
+            "derived_from"
+          ],
+          "value": [
+            "TEST-missing"
+          ]
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "summary-cycle",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "dependencies",
+            5,
+            "derived_from"
+          ],
+          "value": [
+            "TEST-fact-a"
+          ]
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "image-substitution",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "dependencies",
+            3,
+            "digest"
+          ],
+          "value": "8cbc0fb4c7491cd66ad618790be4fb7db2cabf80a228349f16b285d619e7169a"
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "dropped-history",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "delete",
+          "path": [
+            "dependencies",
+            4
+          ],
+          "value": null
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "untracked-summary",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "dependencies",
+            5,
+            "dependency_id"
+          ],
+          "value": "TEST-foreign-summary"
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "selection-course-swap",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "inputs",
+            "selection",
+            "choice",
+            "course_id"
+          ],
+          "value": "TEST-other-course"
+        }
+      ],
+      "code": "not_authorized",
+      "structural": false
+    },
+    {
+      "name": "private-version-swap",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "dependencies",
+            2,
+            "resource",
+            "resource_version"
+          ],
+          "value": 2
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "derived-ttl-extension",
+      "base": "phase2_prompt_manifest",
+      "schema": "phase2_prompt_manifest",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "inputs",
+            "memory_facts",
+            0,
+            "expires_at_ms"
+          ],
+          "value": 1792448000001
+        }
+      ],
+      "code": "deadline_exceeded",
+      "structural": false
+    },
+    {
+      "name": "colliding-input-ids",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "memory_facts",
+            0,
+            "fact_id"
+          ],
+          "value": "TEST-image-a"
+        }
+      ],
+      "code": "dependency_mismatch",
+      "structural": false
+    },
+    {
+      "name": "unknown-revision",
+      "base": "phase2_inputs",
+      "schema": "phase2_inputs",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "contract"
+          ],
+          "value": "assistant-v2-phase2-unknown"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "unknown-refusal",
+      "base": "phase2_refusal",
+      "schema": "phase2_refusal",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "code"
+          ],
+          "value": "free-form-exception"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": true
+    },
+    {
+      "name": "wrong-feature-refusal",
+      "base": "phase2_refusal",
+      "schema": "phase2_refusal",
+      "changes": [
+        {
+          "op": "set",
+          "path": [
+            "code"
+          ],
+          "value": "image_not_sanitized"
+        }
+      ],
+      "code": "invalid_contract",
+      "structural": false
+    }
+  ],
+  "manifest_hash": "a12978fc829bd402927c2c682604a2248d1692692d1ff932f335deb49bce1473"
+}
