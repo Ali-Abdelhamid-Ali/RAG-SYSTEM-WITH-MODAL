@@ -96,6 +96,7 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
     class Image:
         def add_local_file(self, *args, **kwargs):
             assert kwargs['copy'] is False
+            assert args == (approved_manifest, '/app/infrastructure/modal/manifest.toml')
             return self
     class App:
         def __init__(self, name):
@@ -117,6 +118,7 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
     assert recorded['app'] == load_manifest().app_name
     server = recorded['server']
     assert server['name'] == 'Server'
+    assert server['include_source'] is False
     assert server['volumes'] == {'/weights/medmo': 'medmo-model'}
     assert server['compute_region'] == server['routing_region'] == 'eu-west'
     assert server['min_containers'] == server['target_concurrency'] == server['max_concurrency'] == 1
@@ -141,3 +143,90 @@ with patch.object(socket.socket, "connect", deny):
     root = Path(__file__).resolve().parents[4]
     result = subprocess.run([sys.executable, '-c', script], cwd=root, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
+
+
+def test_fresh_container_import_retains_real_sdk_lifecycle():
+    import subprocess
+    import sys
+
+    script = '''
+import socket
+from unittest.mock import patch
+from modal._partial_function import _find_partial_methods_for_user_cls, _PartialFunctionFlags
+def deny(*args, **kwargs):
+    raise AssertionError("container import tried to connect")
+with patch.object(socket.socket, "connect", deny):
+    from scr.gpu_modal.query_path_inference.modal_server import Server
+    assert set(_find_partial_methods_for_user_cls(Server, _PartialFunctionFlags.ENTER_POST_SNAPSHOT)) == {"start"}
+    assert set(_find_partial_methods_for_user_cls(Server, _PartialFunctionFlags.EXIT)) == {"stop"}
+'''
+    result = subprocess.run([sys.executable, '-c', script], text=True, capture_output=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+def test_generation_dockerfile_contains_only_the_reviewed_serving_sources():
+    import shlex
+
+    root = Path(__file__).resolve().parents[4]
+    text = (root / 'scr/gpu_modal/query_path_inference/Dockerfile').read_text()
+    assert text.startswith('FROM lmsysorg/sglang:v0.5.19-cu129@sha256:1173f6a57ac63209b1bfb054e6a7366896fd3df5539c809bbd6d332694e91d15\n')
+    copies = [shlex.split(line)[1:] for line in text.splitlines() if line.startswith('COPY ')]
+    sources = {source for copy in copies for source in copy[:-1] if not source.startswith('--')}
+    assert sources == {'scr/gpu_modal/query_path_inference/requirements-generation.txt',
+        'scr/gpu_modal/__init__.py', 'scr/gpu_modal/manifest.py', 'scr/gpu_modal/query_path_inference',
+        'scr/gpu_modal/shared/__init__.py', 'scr/gpu_modal/shared/model_files.py', 'scr/gpu_modal/shared/server_process.py'}
+    assert 'pip install --no-cache-dir -r /tmp/requirements-generation.txt' in text
+    assert 'USER 10001\n' in text and 'useradd --create-home --uid 10001 appuser' in text
+    assert 'WORKDIR /app\n' in text and text.endswith('ENTRYPOINT []\n')
+    assert 'HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1' in text
+    # The image must ship main's loader, including additive policy fields.
+    assert 'image_pull_secret: str' in (root / 'scr/gpu_modal/manifest.py').read_text()
+    for source in sources:
+        assert (root / source).exists()
+
+
+def test_bootstrap_start_cannot_load_weights_or_start_generation(monkeypatch, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    monkeypatch.setenv('ASSISTANT_MODAL_BOOTSTRAP', '1')
+    monkeypatch.setattr(module, 'verify_model_content', lambda *a, **k: pytest.fail('bootstrap cannot load weights'))
+    calls = []
+    monkeypatch.setattr(module.subprocess, 'Popen', lambda args, **kwargs: calls.append((args, kwargs)))
+    module.Server.start(SimpleNamespace())
+    assert calls[0][0] == ['python', '-m', 'scr.gpu_modal.query_path_inference.bootstrap_http']
+    options = module.server_options(QueryPathSettings.from_env({}), bootstrap=True)
+    assert options['env']['ASSISTANT_MODAL_BOOTSTRAP'] == '1'
+    with pytest.raises(ValueError, match='Modal URL'):
+        module.server_options(QueryPathSettings.from_env({}))
+
+
+def test_empty_url_without_bootstrap_refuses_server_start(monkeypatch, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    monkeypatch.delenv('ASSISTANT_MODAL_BOOTSTRAP', raising=False)
+    monkeypatch.setattr(module.subprocess, 'Popen', lambda *a, **k: pytest.fail('cannot spawn'))
+    with pytest.raises(ValueError, match='Modal URL'):
+        module.Server.start(SimpleNamespace())
+
+
+@pytest.mark.parametrize('method', ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'UNKNOWN'])
+def test_bootstrap_http_always_refuses_without_echo_or_logs(method, capsys):
+    from io import BytesIO
+
+    from scr.gpu_modal.query_path_inference.bootstrap_http import BootstrapHandler
+
+    class Socket:
+        def __init__(self):
+            self.response = BytesIO()
+        def makefile(self, mode, *_):
+            return BytesIO(f'{method} /private-canary HTTP/1.1\r\nHost: example\r\n\r\n'.encode())
+        def sendall(self, data):
+            self.response.write(data)
+
+    connection = Socket()
+    BootstrapHandler(connection, ('127.0.0.1', 1234), object())
+    response = connection.response.getvalue()
+    assert response.startswith(b'HTTP/1.0 503')
+    assert b'Content-Length: 0' in response and response.endswith(b'\r\n\r\n')
+    assert b'private-canary' not in response
+    assert capsys.readouterr() == ('', '')

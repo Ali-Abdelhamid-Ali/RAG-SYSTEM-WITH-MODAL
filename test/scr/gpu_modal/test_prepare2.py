@@ -562,3 +562,169 @@ def test_private_registry_pull_secret_gate(monkeypatch, isolated_modules, tmp_pa
     else:
         assert 'image_pull_secret is required' in output
     assert 'REGISTRY_PASSWORD' not in output and TOKEN_SECRET not in output
+
+
+def test_bootstrap_pins_only_sdk_metadata_then_redeploys_strictly(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    before = approved_manifest.read_text()
+    module, _ = _load(monkeypatch)
+    url = 'https://university--actual-server-42.modal.run'
+    ops = FakeOps(urls={('university-assistant-generation-prod', 'Server'): url})
+    deployments = []
+    def deploy(serving, environment):
+        deployments.append(dict(environment))
+        if len(deployments) == 1:
+            assert module.load_manifest().modal_url == ''
+            with pytest.raises(ValueError, match='Modal URL'):
+                module.load_manifest().require_ready()
+        else:
+            module.load_manifest().require_ready()
+        return 0
+    ops.deploy = deploy
+    code, output = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_OK
+    assert deployments == [{'ASSISTANT_MODAL_BOOTSTRAP': '1'}, {}]
+    assert approved_manifest.read_text() == before.replace('modal_url = ""', f'modal_url = "{url}"')
+    assert stat.S_IMODE(approved_manifest.stat().st_mode) == 0o644
+    assert '-modal_url = ""' in output and f'+modal_url = "{url}"' in output
+    assert 'review and commit' in output
+    assert (tmp_path / '.modal-endpoints.runtime.env').read_text().endswith(f'MEDMO_SERVER_URL={url}\n')
+    assert stat.S_IMODE((tmp_path / '.modal-endpoints.runtime.env').stat().st_mode) == 0o600
+    assert sum(c[0] == 'server_url' for c in ops.calls) == 2
+    assert TOKEN_SECRET not in output
+    code, _ = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+    assert code == module.EXIT_OK
+
+
+@pytest.mark.parametrize('command', [['plan', '--json'], ['run', '--yes'], ['run', '--bootstrap']])
+def test_unpinned_url_requires_explicit_bootstrap_yes(monkeypatch, isolated_modules, tmp_path, approved_manifest, command):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    module, _ = _load(monkeypatch)
+    code, _ = _run(module, monkeypatch, tmp_path, command, _forbidden(module))
+    assert code == module.EXIT_REFUSED
+
+
+def test_bootstrap_refuses_already_pinned_manifest(monkeypatch, isolated_modules, tmp_path):
+    module, _ = _load(monkeypatch)
+    code, text = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'empty modal_url' in text
+
+
+@pytest.mark.parametrize('field', ['compute_region', 'workspace', 'image_ref', 'policy_digest', 'approval_version'])
+def test_bootstrap_does_not_relax_other_approvals(monkeypatch, isolated_modules, tmp_path, approved_manifest, field):
+    import re
+    text = re.sub(r'^modal_url = .*$', 'modal_url = ""', approved_manifest.read_text(), flags=re.M)
+    approved_manifest.write_text(re.sub(rf'^{field} = .*$', f'{field} = ""', text, flags=re.M))
+    module, _ = _load(monkeypatch)
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], _forbidden(module))
+    assert code == module.EXIT_REFUSED
+
+
+@pytest.mark.parametrize('url', [None, 'https://other--generation.modal.run', 'https://university--a.modal.run:443',
+    'https://university--a.modal.run/', 'https://university--a.modal.run.evil', 'https://university--a.b.modal.run',
+    'https://university--a.modal.run?x=1', 'https://university--a.modal.run#fragment',
+    'https://user:secret@university--a.modal.run', 'https://university--a_.modal.run',
+    'https://university--a.modal.run\n', 'https://university--.modal.run'])
+def test_bootstrap_bad_metadata_cannot_modify_approval_or_runtime_files(monkeypatch, isolated_modules, tmp_path, approved_manifest, url):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    before = approved_manifest.read_bytes()
+    endpoint = tmp_path / '.modal-endpoints.runtime.env'
+    endpoint.write_text('previous wiring\n')
+    module, _ = _load(monkeypatch)
+    ops = FakeOps(urls={('university-assistant-generation-prod', 'Server'): url})
+    code, output = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_FAILED
+    assert approved_manifest.read_bytes() == before
+    assert endpoint.read_text() == 'previous wiring\n'
+    assert not any(c[0] == 'create_proxy_token' for c in ops.calls)
+    assert 'secret' not in output
+
+
+def test_bootstrap_deploy_failure_does_not_pin_url(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    before = approved_manifest.read_bytes()
+    module, _ = _load(monkeypatch)
+    ops = FakeOps(deploy_code=1)
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_FAILED
+    assert approved_manifest.read_bytes() == before
+    assert not any(c[0] == 'server_url' for c in ops.calls)
+
+
+def test_bootstrap_pinned_redeploy_failure_requires_normal_retry(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    module, _ = _load(monkeypatch)
+    ops = FakeOps()
+    ops.deploy = lambda serving, env: 0 if env.get('ASSISTANT_MODAL_BOOTSTRAP') == '1' else 1
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_FAILED
+    assert module.load_manifest().modal_url == 'https://university--generation.modal.run'
+    assert not (tmp_path / '.modal-endpoints.runtime.env').exists()
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--yes'], FakeOps().operations(module))
+    assert code == module.EXIT_OK
+
+
+def test_bootstrap_manifest_edit_during_deploy_is_preserved(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    module, _ = _load(monkeypatch)
+    ops = FakeOps()
+    def deploy(serving, env):
+        approved_manifest.write_text(approved_manifest.read_text() + '\n# operator edit\n')
+        return 0
+    ops.deploy = deploy
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_FAILED and module.load_manifest().modal_url == ''
+    assert approved_manifest.read_text().endswith('# operator edit\n')
+
+
+def test_runtime_files_inside_repo_are_refused_before_contact(monkeypatch, isolated_modules, tmp_path):
+    module, _ = _load(monkeypatch)
+    code, text = _run(module, monkeypatch, tmp_path,
+                      ['run', '--yes', '--endpoints-file', str(REPOSITORY / 'bad.runtime.env')], _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'outside the repository' in text
+
+
+def test_inherited_bootstrap_override_cannot_relax_normal_run(monkeypatch, isolated_modules, tmp_path):
+    module, _ = _load(monkeypatch)
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--yes'], _forbidden(module),
+                   environ={'ASSISTANT_MODAL_BOOTSTRAP': '1'})
+    assert code == module.EXIT_REFUSED
+
+
+@pytest.mark.parametrize('workspace', [None, '', 'other-workspace'])
+def test_bootstrap_refuses_unknown_or_wrong_workspace_before_preparation(monkeypatch, isolated_modules, tmp_path, approved_manifest, workspace):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    module, _ = _load(monkeypatch)
+    ops = FakeOps()
+    ops.identity = lambda: {'workspace': workspace}
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_REFUSED and ops.calls == []
+
+
+def test_bootstrap_still_requires_private_registry_pull_secret(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""').replace(
+        'docker.io/university', 'ghcr.io/bdcbiz'))
+    module, _ = _load(monkeypatch)
+    code, output = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], _forbidden(module))
+    assert code == module.EXIT_REFUSED and 'image_pull_secret is required' in output
+
+
+def test_changed_sdk_url_after_pinned_redeploy_never_writes_runtime_wiring(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace(
+        'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
+    module, _ = _load(monkeypatch)
+    ops = FakeOps()
+    urls = iter(['https://university--first.modal.run', 'https://university--second.modal.run'])
+    ops.server_url = lambda *args: next(urls)
+    code, _ = _run(module, monkeypatch, tmp_path, ['run', '--bootstrap', '--yes'], ops.operations(module))
+    assert code == module.EXIT_FAILED and module.load_manifest().modal_url.endswith('--first.modal.run')
+    assert not (tmp_path / '.modal-endpoints.runtime.env').exists()
+    assert not any(c[0] == 'create_proxy_token' for c in ops.calls)

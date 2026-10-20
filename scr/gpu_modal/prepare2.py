@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import hashlib
 import importlib.metadata
 import inspect
@@ -21,12 +22,12 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
-from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.manifest import DEFAULT_MANIFEST, DeploymentManifest, load_manifest
 from scr.gpu_modal.query_path_inference.deployment import server_options
 
 from . import account_names as ACCOUNT
@@ -46,12 +47,10 @@ MEDMO_CONTENT_MANIFEST_NAME = "medmo_content_manifest.json"
 
 ACCOUNT_TABLE = Path(ACCOUNT.__file__).resolve()
 
-#: prepare2's two generated files.  Both match the root ``.gitignore`` pattern
-#: ``*.runtime.env`` and are loaded by the gateway service after its own
-#: ``.gateway.runtime.env`` (infrastructure/raven_isolated/api.compose.yml), so
-#: they take precedence.  The first holds URLs only; the second holds the
-#: proxy token only and is always mode 0600.
-GENERATED_DIRECTORY = REPOSITORY_ROOT / "infrastructure" / "modal"
+#: Runtime wiring belongs outside the checkout. Operators mount these files
+#: explicitly into the gateway. The first holds URLs only; the second holds
+#: the proxy token only. Both are mode 0600.
+GENERATED_DIRECTORY = Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'makka-ai/modal'
 ENDPOINTS_FILE = GENERATED_DIRECTORY / ".modal-endpoints.runtime.env"
 PROXY_TOKEN_FILE = GENERATED_DIRECTORY / ".modal-proxy-token.runtime.env"
 RUNTIME_COST_TOOL = REPOSITORY_ROOT / "tools" / "check_modal_runtime_cost.py"
@@ -253,11 +252,11 @@ def read_modal_declarations(path: Path) -> ModalDeclarations:
         if isinstance(node, ast.keyword) and node.arg == "volumes" and isinstance(node.value, ast.Dict):
             volume_maps.append(node.value)
         if isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values):
+            for key, value in zip(node.keys, node.values, strict=True):
                 if isinstance(key, ast.Constant) and key.value == "volumes" and isinstance(value, ast.Dict):
                     volume_maps.append(value)
         for mapping in volume_maps:
-            for key, value in zip(mapping.keys, mapping.values):
+            for key, value in zip(mapping.keys, mapping.values, strict=True):
                 mount = _resolve_string(key, constants) if key is not None else None
                 if mount is None or not isinstance(value, ast.Name):
                     continue
@@ -625,7 +624,7 @@ def _serves_route(app: ServingApp, route: str) -> bool:
 def endpoint_mismatches(names: AccountNames = NAMES) -> list[str]:
     """Each gateway upstream variable is mapped to a deployed app that serves its route."""
 
-    gateway_where = lambda name: f"{GATEWAY_CONFIG.relative_to(REPOSITORY_ROOT)} os.getenv"  # noqa: E731
+    gateway_where = lambda _name: f"{GATEWAY_CONFIG.relative_to(REPOSITORY_ROOT)} os.getenv"  # noqa: E731
     variables = set(gateway_account_variables())
     problems = _compare("gateway upstream variable", sorted(ACCOUNT.ENDPOINT_VARIABLES),
                         sorted(variables - {ACCOUNT.PROXY_TOKEN_VARIABLE}), gateway_where)
@@ -676,12 +675,12 @@ def deploy_environment(app: ServingApp, base: Mapping[str, str]) -> dict[str, st
     return dict(base)
 
 
-def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str]) -> dict[str, Any]:
+def scale_to_zero_proof(app: ServingApp, environment: Mapping[str, str], *, bootstrap: bool = False) -> dict[str, Any]:
     """Prove the selected manifest profile, including refusal of legacy min0."""
     try:
         scale_to_zero_overrides(app)
         settings = QueryPathSettings.from_env(environment)
-        options = server_options(settings)
+        options = server_options(settings, bootstrap=bootstrap)
     except ValueError as error:
         raise Refused(str(error)) from None
     return {**options, 'scaledown_window_seconds': settings.scaledown_window_seconds,
@@ -747,8 +746,9 @@ def _settings_or_error(factory: Callable[[], Any]) -> tuple[Any | None, str | No
         return None, f"{type(error).__name__}: {error}"
 
 
-def deploy_proofs(names: AccountNames, base_environment: Mapping[str, str]) -> dict[str, dict[str, Any]]:
-    return {app.app_name: scale_to_zero_proof(app, deploy_environment(app, base_environment)) for app in names.deployed_apps}
+def deploy_proofs(names: AccountNames, base_environment: Mapping[str, str], *, bootstrap: bool = False) -> dict[str, dict[str, Any]]:
+    return {app.app_name: scale_to_zero_proof(app, deploy_environment(app, base_environment), bootstrap=bootstrap)
+            for app in names.deployed_apps}
 
 
 def build_plan(names: AccountNames = NAMES, *, medmo_source: str = "mirror", verify_load: bool = False,
@@ -808,12 +808,12 @@ def build_plan(names: AccountNames = NAMES, *, medmo_source: str = "mirror", ver
         "auxiliary_apps": sorted(names.auxiliary_app_names),
         "superseded_preparation_apps": [{"app": name, "module": module} for name, module in names.preparation_apps],
         "generated_files": {
-            "endpoints": {"path": str(ENDPOINTS_FILE.relative_to(REPOSITORY_ROOT)), "mode": "0600",
+            "endpoints": {"path": str(ENDPOINTS_FILE), "mode": "0600",
                           "variables": sorted(ACCOUNT.ENDPOINT_VARIABLES), "holds": "URLs only"},
-            "proxy_token": {"path": str(PROXY_TOKEN_FILE.relative_to(REPOSITORY_ROOT)), "mode": "0600",
+            "proxy_token": {"path": str(PROXY_TOKEN_FILE), "mode": "0600",
                             "variables": [ACCOUNT.PROXY_TOKEN_VARIABLE],
                             "holds": "the gateway proxy token; created only when the existing one is not on the active account; never printed"},
-            "loaded_by": "infrastructure/raven_isolated/api.compose.yml raven-isolated-gateway env_file, after .gateway.runtime.env",
+            "loaded_by": "explicit external runtime mounts selected by the operator",
         },
         "medmo_content_manifest_sha256": medmo_manifest_sha256,
         "functions": {
@@ -1073,7 +1073,7 @@ def prepare_artifact_at(
 
 def _hf_download(repository: str, revision: str, local_dir: Path, *,
                  allow_patterns: Sequence[str] | None = None, ignore_patterns: Sequence[str] | None = None) -> None:
-    from huggingface_hub import snapshot_download
+    from huggingface_hub import snapshot_download  # noqa: PLC0415 - deployment-only dependency
 
     snapshot_download(repo_id=repository, revision=revision, local_dir=str(local_dir),
                       allow_patterns=list(allow_patterns) if allow_patterns else None,
@@ -1092,11 +1092,11 @@ def downloader_for(spec: Mapping[str, Any]) -> Callable[[str, str, Path], None]:
 def _requantize_medmo(spec: Mapping[str, Any], volume_root: Path) -> None:
     """Re-apply the current text-only FP8 recipe to the pinned base model."""
 
-    import torch
-    from huggingface_hub import snapshot_download
-    from llmcompressor import oneshot
-    from llmcompressor.modifiers.quantization import QuantizationModifier
-    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+    import torch  # noqa: PLC0415 - preparation-only dependencies; offline planning stays light
+    from huggingface_hub import snapshot_download  # noqa: PLC0415
+    from llmcompressor import oneshot  # noqa: PLC0415
+    from llmcompressor.modifiers.quantization import QuantizationModifier  # noqa: PLC0415
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration  # noqa: PLC0415
 
     source = volume_root / spec["base_path"]
     target = volume_root / spec["path"]
@@ -1155,8 +1155,25 @@ def render_endpoints_file(urls: Mapping[str, str]) -> str:
     if set(urls) != set(ACCOUNT.ENDPOINT_VARIABLES):
         raise RuntimeError("the endpoint file must hold exactly the gateway upstream variables")
     header = ("# Generated by `python -m scr.gpu_modal.prepare2 run`. URLs only; rewritten on every run.\n"
-              "# Loaded by the gateway after .gateway.runtime.env (api.compose.yml), so these win.\n")
+              "# Mount this external runtime wiring explicitly into the gateway.\n")
     return header + "".join(f"{name}={validate_endpoint_url(name, urls[name])}\n" for name in sorted(urls))
+
+
+def pin_bootstrap_url(path: Path, before: str, manifest: DeploymentManifest, url: str, out: Any) -> None:
+    """Pin only SDK metadata, preserving other approval fields and comments."""
+    replace(manifest, modal_url=url).require_ready()
+    if path.read_text() != before or load_manifest(path) != manifest:
+        raise ValueError('deployment manifest changed during bootstrap; refusing to overwrite it')
+    after, count = re.subn(r'^modal_url\s*=\s*.*$', 'modal_url = ' + json.dumps(url), before, flags=re.M)
+    if count != 1:
+        raise ValueError('bootstrap requires exactly one modal_url assignment')
+    _say(out, ''.join(difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                                        fromfile=str(path), tofile=str(path))))
+    _write_private_file(path, after)
+    # Modal preserves mount permission bits. This policy contains no secrets;
+    # keep it readable by the image's UID 10001 after the atomic replacement.
+    os.chmod(path, 0o644)
+    _say(out, 'Pinned SDK-resolved modal_url; review and commit the manifest diff before enabling traffic.')
 
 
 def stored_proxy_token_id(path: Path = PROXY_TOKEN_FILE) -> str | None:
@@ -1198,7 +1215,7 @@ class Operations:
 
 
 def _real_identity() -> dict[str, Any]:
-    import modal
+    import modal  # noqa: PLC0415 - offline planning must not require the SDK
 
     workspace = modal.Workspace.from_context()
     workspace.hydrate()
@@ -1261,9 +1278,9 @@ def _real_prepare(specs: Sequence[ArtifactSpec], force: bool) -> list[dict[str, 
     with tempfile.TemporaryDirectory(prefix="prepare2-source-") as scratch:
         SOURCE_SNAPSHOT, _digest = take_source_snapshot(Path(scratch))
         try:
-            import modal
+            import modal  # noqa: PLC0415 - import only during preparation
 
-            from . import prepare2_modal as remote
+            from . import prepare2_modal as remote  # noqa: PLC0415 - preparation-only image declarations
 
             with modal.enable_output():
                 if downloads:
@@ -1286,19 +1303,19 @@ def _real_deploy(serving: ServingApp, environment: Mapping[str, str]) -> int:
 
 
 def _real_server_url(app_name: str, server_class: str) -> str | None:
-    import modal
+    import modal  # noqa: PLC0415 - deployment-only SDK
 
     return modal.Server.from_name(app_name, server_class).get_url()
 
 
 def _real_proxy_tokens() -> dict[str, bool]:
-    import modal
+    import modal  # noqa: PLC0415 - deployment-only SDK
 
     return {token.token_id: bool(token.scoped) for token in modal.Workspace.from_context().proxy_tokens.list()}
 
 
 def _real_create_proxy_token(label: str) -> tuple[str, str]:
-    import modal
+    import modal  # noqa: PLC0415 - deployment-only SDK
 
     token = modal.Workspace.from_context().proxy_tokens.create(name=label)
     return token.token_id, token.token_secret
@@ -1346,6 +1363,9 @@ def _parser() -> argparse.ArgumentParser:
     plan.add_argument("--json", action="store_true")
     run = commands.add_parser("run", help="prepare and deploy the approved generation manifest")
     run.add_argument("--yes", action="store_true", help="proceed on the active Modal account without asking")
+    run.add_argument('--bootstrap', action='store_true', help='with --yes, deploy a non-serving endpoint and pin its SDK-resolved URL')
+    run.add_argument('--endpoints-file', type=Path, help='runtime URL file outside the repository (mode 0600)')
+    run.add_argument('--proxy-token-file', type=Path, help='runtime proxy token file outside the repository (mode 0600)')
     run.add_argument("--force", action="store_true", help="re-download even when an artifact is current")
     run.add_argument("--only", action="append", default=[], metavar="KEY", help="prepare only this artifact key")
     run.add_argument("--max-gpu-usd", type=float, default=DEFAULT_MAX_GPU_USD,
@@ -1393,6 +1413,15 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         return EXIT_REFUSED
     interactive = sys.stdin.isatty() if interactive is None else interactive
     try:
+        if args.bootstrap and not args.yes:
+            raise Refused('bootstrap requires explicit --bootstrap --yes; nothing was contacted')
+        if environ.get('ASSISTANT_MODAL_BOOTSTRAP'):
+            raise Refused('use --bootstrap --yes, not an inherited ASSISTANT_MODAL_BOOTSTRAP override')
+        endpoints_file = args.endpoints_file or endpoints_file
+        proxy_token_file = args.proxy_token_file or proxy_token_file
+        for runtime_path in (endpoints_file, proxy_token_file):
+            if runtime_path.resolve().is_relative_to(REPOSITORY_ROOT.resolve()):
+                raise Refused('runtime endpoint and credential files must be outside the repository')
         if args.verify_load:
             raise Refused('legacy co-load diagnostic is not deployed; verify generation startup in the approved Server')
         if args.medmo_source != 'mirror':
@@ -1402,12 +1431,19 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
             raise Refused(f"{len(mismatches)} name mismatch(es) between account_names.py and the serving code; see `plan`")
         specs = build_artifacts(medmo_source=args.medmo_source)
         manifest = load_manifest()
-        manifest.require_ready()
+        manifest_path = Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', DEFAULT_MANIFEST))
+        manifest_before = manifest_path.read_text()
+        if args.bootstrap:
+            manifest.require_deployable()
+            if manifest.modal_url:
+                raise Refused('bootstrap requires an empty modal_url; use normal run for a pinned deployment')
+        else:
+            manifest.require_ready()
         _say(out, f"Image pull Secret: {manifest.image_pull_secret or '(none; public registry)'}")
         unknown = sorted(set(args.only) - {spec.key for spec in specs})
         if unknown:
             raise Refused(f"unknown artifact keys: {unknown}")
-        proofs = deploy_proofs(NAMES, environ)
+        proofs = deploy_proofs(NAMES, environ, bootstrap=args.bootstrap)
         cost = cost_estimate(NAMES, specs, proofs, verify_load=args.verify_load)
         for line in render_cost(cost):
             _say(out, line)
@@ -1429,7 +1465,12 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
               f"(profile: {identity.get('profile') or '-'}; credentials: {identity.get('credentials')}; "
               f"environment: {identity.get('environment')}). Shown only; not stored.")
     try:
-        load_manifest().require_ready(workspace=identity.get('workspace'))
+        if not isinstance(identity.get('workspace'), str) or not identity['workspace']:
+            raise ValueError('active Modal account is not the approved university workspace')
+        if args.bootstrap:
+            manifest.require_deployable(workspace=identity['workspace'])
+        else:
+            manifest.require_ready(workspace=identity['workspace'])
     except ValueError as error:
         _say(out, f'REFUSED: {error}')
         return EXIT_REFUSED
@@ -1458,7 +1499,9 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         _say(out, "2/5 deploying (manifest profile)")
         for serving in NAMES.deployed_apps:
             environment = deploy_environment(serving, environ)
-            scale_to_zero_proof(serving, environment)  # re-proved on the exact env handed to the subprocess
+            if args.bootstrap:
+                environment['ASSISTANT_MODAL_BOOTSTRAP'] = '1'
+            scale_to_zero_proof(serving, environment, bootstrap=args.bootstrap)
             code = ops.deploy(serving, environment)
             _say(out, f"  {serving.app_name}: {'deployed' if code == 0 else 'DEPLOY FAILED'} (manifest profile)")
             if code != 0:
@@ -1469,13 +1512,29 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
         try:
             resolved = {name: ops.server_url(name, NAMES.app(name).server_class) for name in set(ACCOUNT.ENDPOINT_VARIABLES.values())}
             urls = {variable: resolved[target] for variable, target in ACCOUNT.ENDPOINT_VARIABLES.items()}
-            if urls.get('MEDMO_SERVER_URL', '').rstrip('/') != load_manifest().modal_url:
+            url = urls.get('MEDMO_SERVER_URL')
+            if not isinstance(url, str):
+                raise ValueError('Modal returned no Server URL')
+            manifest.validate_modal_url(url)
+            if args.bootstrap:
+                pin_bootstrap_url(manifest_path, manifest_before, manifest, url, out)
+                # The bootstrap listener never serves inference. Redeploy the
+                # same digest with strict readiness and the now-pinned policy.
+                for serving in NAMES.deployed_apps:
+                    environment = deploy_environment(serving, environ)
+                    scale_to_zero_proof(serving, environment)
+                    if ops.deploy(serving, environment) != 0:
+                        raise RuntimeError('pinned deployment failed; manifest retained for a normal run retry')
+            if url != load_manifest().modal_url:
                 raise ValueError('resolved endpoint differs from approved manifest')
+            # Re-read metadata after the pinned deployment, too.
+            if args.bootstrap and ops.server_url(manifest.app_name, manifest.server_class) != url:
+                raise ValueError('resolved endpoint changed after the pinned deployment')
             _write_private_file(endpoints_file, render_endpoints_file(urls))
             for variable in sorted(urls):
                 _say(out, f"  {variable} -> {ACCOUNT.ENDPOINT_VARIABLES[variable]}")
-        except Exception as error:  # noqa: BLE001 - reported by class; the URL file is left unchanged
-            _say(out, f"  FAILED to resolve endpoint URLs ({type(error).__name__}: {error})")
+        except Exception as error:  # noqa: BLE001 - metadata may contain credentials or input text
+            _say(out, f"  FAILED to resolve/pin endpoint URLs ({type(error).__name__}); runtime wiring unchanged")
             status = EXIT_FAILED
     if status == EXIT_OK:
         _say(out, f"4/5 {ACCOUNT.PROXY_TOKEN_VARIABLE} -> {proxy_token_file.name}")

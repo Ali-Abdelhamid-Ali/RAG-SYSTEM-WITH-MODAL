@@ -75,7 +75,7 @@ def build_manifest(app: Path, images_path: Path, commit: str, alembic_head: str)
         raise ValueError('image/source commit mismatch')
     images = record['images']
     roles = [item['role'] for item in images]
-    if len(roles) != len(set(roles)) or set(roles) != {'api', 'gateway', 'retrieval'}:
+    if len(roles) != len(set(roles)) or set(roles) not in ({'api', 'gateway', 'retrieval'}, {'api', 'gateway', 'retrieval', 'generation'}):
         raise ValueError('release must bind API, gateway and local retrieval images')
     for item in images:
         archive = item['archive']

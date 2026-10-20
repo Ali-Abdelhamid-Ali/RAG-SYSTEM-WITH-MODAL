@@ -1,0 +1,6 @@
+# SGLang/torch/CUDA come from the reviewed, digest-pinned base image.
+fastapi==0.141.1
+uvicorn[standard]==0.52.4
+pillow==12.3.0
+pydantic==2.13.5
+httpx==0.28.1
