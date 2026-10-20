@@ -412,7 +412,7 @@ pilot: bound وexact native scope؛ LMS course server-side للمحتوى.
 المدخل:
 
 ```python
-*, owner_user_id: str, lesson: str
+*, owner_user_id: str, lesson: str, digest_file: str | None=None
 ```
 
 المخرج: LmsLessonContent: contract_version، lesson/course/chapter/modified، body_html/body_format/body_digest، attachments؛ lms-read-v1.
@@ -428,7 +428,7 @@ pilot: bound وexact native scope؛ LMS course server-side للمحتوى.
 المدخل:
 
 ```python
-*, owner_user_id: str, file: str, offset: int, length: int
+*, owner_user_id: str, file: str, offset: int, length: int, expected_digest: str, expected_size: int
 ```
 
 المخرج: binary download: filename=lms-file.bin، application/octet-stream، filecontent bytes؛ ليس JSON body.
@@ -678,3 +678,10 @@ channel وnative read/membership وcanonicalownbot/parent/thread. mixed أوcros
 | `create_direct_message_channel` | `user_id:str`؛ POST | native channel ID؛ reject foreign قبل delegate، وbound returned ID مثبت | `raven.api.raven_channel.create_direct_message_channel` |
 
 الـprefix لكل callable في الجدول هو `raven_chat_bridge.managed_visibility.`. لا تغيير في IDs أو نقل ملكية أو حذف legacy DMs. visibility مستقلة عن dispatch enabled. الاستثناء الإداري الموثق Administrator/System Manager؛ لا وعد بإخفاء البيانات عن مسؤولي الخادم. فشل تصنيف metadata، ومنها race بين native cached user list وBot metadata، يرفض الطلب مؤقتًا بدل fallback قد يكشف هوية.
+
+
+تحديث mvp-0.0.2: قراءة LMS تطبق عازل `eye_college.demo.isolation.record_is_demo` الأصلي عند تثبيت التطبيق، بما يشمل روابط Education Course. ينطبق على الكتالوج والمحتوى والملفات وهوية التسجيل والتفويض، مع رفض فشل العازل أو نتيجته المشوهة. تبقى مواقع LMS العادية مدعومة.
+
+يقبل `lms_lesson_content` معامل `digest_file` الاختياري لإعطاء ملف مدرج أولوية داخل ميزانية SHA-256 نفسها. يتطلب `lms_file` معاملَي `expected_digest` و`expected_size` لكل نطاق؛ يقرأ الملف المحدود كاملًا ويلتقط النطاق في المرور نفسه على descriptor واحد ويثبت الحجم والبصمة وثبات stat قبل الرد. العميل يطلب manifest موجهًا عند غياب digest ويرفض التجميع المختلط.
+
+قراءة الصور تختار File خاصًا مطابقًا للمالك ورسالة الصورة والرابط، وتفحص مساره الحقيقي داخل مجلد ملفات الموقع الخاصة وحجمه قبل القراءة المحدودة؛ لا تستخدم `File.get_content()`.

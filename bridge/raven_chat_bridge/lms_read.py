@@ -57,19 +57,20 @@ What a student can see is what is readable
 
 Integrity of the bytes
 ----------------------
-``lms_lesson_content`` fills ``LmsAttachment.digest`` (SHA-256 of the whole
-file) for the listed files, in ``file`` order, while a per-request hashing
-budget of ``MAX_LMS_FILE_BYTES`` lasts; the API checks the reassembled chunks
-against it, so a file rewritten between chunks is refused rather than indexed
-as a mix of two versions.  A file past the budget keeps ``digest=None`` and
-only its size is checked.  ``lms_file`` adds no per-chunk ``Content-Digest``
-header: a chunk digest would not detect that mix, and HTTPS
-already covers the transport (decision, B1 review).
+``lms_lesson_content`` hashes listed attachments within a shared 50 MiB budget.
+``digest_file`` prioritizes one listed attachment on a fresh request, so a file
+past the shared budget can obtain its digest without increasing the budget.
+Every ``lms_file`` request requires ``expected_digest`` and ``expected_size``.
+The bridge hashes the entire bounded file and captures the range in the same
+pass on one descriptor, checks before/after descriptor stats, and refuses a
+changed size or SHA-256. The API also verifies the final assembled digest.
+No bytes are accepted without a whole-file version binding.
+
 """
 
 from __future__ import annotations
 
-from . import lms_placement, pilot_scope
+from . import lms_placement, lms_policy, pilot_scope
 
 import hashlib
 import hmac
@@ -187,7 +188,7 @@ def lms_catalog(*, owner_user_id: str, cursor: str | None = None, limit: int | N
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @pilot_scope.request_boundary
-def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
+def lms_lesson_content(*, owner_user_id: str, lesson: str, digest_file: str | None = None) -> dict:
     """Return one lesson's student body and indexable attachments (``LmsLessonContent``)."""
 
     _require_lms_principal(owner_user_id)
@@ -196,7 +197,7 @@ def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
     encoded = body.encode("utf-8")
     if len(encoded) > MAX_LESSON_BODY_BYTES:
         raise frappe.ValidationError("Raven LMS lesson body exceeds its bound")
-    attachments = [public for public, _path in _lesson_attachments(row, digests=True)]
+    attachments = [public for public, _path in _lesson_attachments(row, digests=True, digest_file=_request_name(digest_file) if digest_file is not None else None)]
     return {
         "contract_version": LMS_READ_CONTRACT_VERSION,
         "lesson": row["name"],
@@ -212,7 +213,8 @@ def lms_lesson_content(*, owner_user_id: str, lesson: str) -> dict:
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @pilot_scope.request_boundary
-def lms_file(*, owner_user_id: str, file: str, offset: int, length: int) -> None:
+def lms_file(*, owner_user_id: str, file: str, offset: int, length: int,
+             expected_digest: str, expected_size: int) -> None:
     """Answer ``[offset, offset + length)`` of one listed attachment as raw bytes.
 
     The file must be a listed attachment of a lesson a student can open,
@@ -225,13 +227,36 @@ def lms_file(*, owner_user_id: str, file: str, offset: int, length: int) -> None
     _require_lms_principal(owner_user_id)
     name = _request_name(file)
     start, size = _range(offset, length)
+    if (not isinstance(expected_digest, str) or re.fullmatch(r"[0-9a-f]{64}", expected_digest) is None
+            or isinstance(expected_size, bool) or not isinstance(expected_size, int)
+            or not 1 <= expected_size <= _file_cap()):
+        raise frappe.ValidationError("Raven LMS expected file version is required")
     path = _authorized_file_path(name)
     with open(path, "rb") as handle:
-        total = os.fstat(handle.fileno()).st_size
-        if not 1 <= total <= _file_cap() or start >= total:
+        before = os.fstat(handle.fileno())
+        if start >= expected_size:
             raise frappe.ValidationError("Raven LMS file range is invalid")
-        handle.seek(start)
-        data = handle.read(min(size, total - start))
+        if before.st_size != expected_size:
+            raise frappe.ValidationError("Raven LMS file version changed; refresh the lesson listing")
+        # Hash and capture the requested range from the same bounded pass and
+        # descriptor. A seek after hashing could read a different in-place edit.
+        digest = hashlib.sha256()
+        data = bytearray()
+        position = 0
+        while position < expected_size:
+            chunk = handle.read(min(1024 * 1024, expected_size - position))
+            if not chunk:
+                break
+            digest.update(chunk)
+            left, right = max(start, position), min(start + size, position + len(chunk))
+            if right > left:
+                data.extend(chunk[left - position:right - position])
+            position += len(chunk)
+        after = os.fstat(handle.fileno())
+        if (position != expected_size or _file_stamp(before) != _file_stamp(after)
+                or not hmac.compare_digest(digest.hexdigest(), expected_digest)):
+            raise frappe.ValidationError("Raven LMS file version changed; refresh the lesson listing")
+        data = bytes(data)
     response = frappe.local.response
     response["type"] = "download"
     # A fixed name: the File's own name never reaches a response header.
@@ -379,7 +404,7 @@ class _Tree:
             )
         if kind == "chapter":
             order = self.chapter_order.get(row["name"])
-            if order is None:
+            if order is None or not lms_policy.visible("Course Chapter", row["name"]):
                 return None
             return _node("Course Chapter", "chapter", row, parent=_name(row.get("course")), sort_order=order)
         placed = self.lesson_place(row)
@@ -391,10 +416,13 @@ class _Tree:
     def lesson_place(self, row) -> tuple[str, int, str] | None:
         """Return ``(chapter, idx, course)`` for a readable lesson, else ``None``."""
 
-        return lms_placement.lesson_place(
+        place = lms_placement.lesson_place(
             row, chapters=self.chapters, chapter_order=self.chapter_order,
             references=self.lesson_refs,
         )
+        if place is None or not lms_policy.visible("Course Lesson", row["name"]) or not lms_policy.visible("Course Chapter", place[0]):
+            return None
+        return place
 
     def _load_chapters(self, rows: list) -> None:
         fresh = [row for row in rows if row["name"] not in self.chapters]
@@ -466,7 +494,7 @@ def _course_states(names: list[str]) -> dict[str, bool]:
 def _is_live(row) -> bool:
     # ``upcoming`` courses are in the LMS catalogue but no student can open
     # them, so they are not live (decision, M13 B1).
-    return _flag(row.get("published")) and not _flag(row.get("upcoming"))
+    return _flag(row.get("published")) and not _flag(row.get("upcoming")) and lms_policy.visible("LMS Course", row["name"])
 
 
 def _education_links(courses: list[str]) -> dict[str, tuple[str | None, list[str]]]:
@@ -647,7 +675,7 @@ def _editorjs_blocks(raw) -> list[dict]:
     except ValueError:
         return []
     blocks = data.get("blocks") if isinstance(data, dict) else None
-    return [block for block in blocks if isinstance(block, dict)] if isinstance(blocks, list) else []
+    return [block for block in blocks if isinstance(block, dict) and ("data" not in block or isinstance(block["data"], dict))] if isinstance(blocks, list) else []
 
 
 def _editorjs_text(blocks: list[dict]) -> str:
@@ -750,7 +778,7 @@ def _inline_text(value) -> str:
 # --- attachments ----------------------------------------------------------
 
 
-def _lesson_attachments(row, *, only: str | None = None, digests: bool = False) -> list[tuple[dict, str]]:
+def _lesson_attachments(row, *, only: str | None = None, digests: bool = False, digest_file: str | None = None) -> list[tuple[dict, str]]:
     """The lesson's indexable attachments as ``(LmsAttachment, disk path)``, by ``file``.
 
     ``only`` (``lms_file``) answers whether that one file is listed without
@@ -759,7 +787,7 @@ def _lesson_attachments(row, *, only: str | None = None, digests: bool = False) 
     the full list is built only when they exceed it.  ``digests``
     (``lms_lesson_content``) hashes the listed files in ``file`` order while
     ``_DIGEST_BUDGET_BYTES`` lasts; a file past the budget has ``digest=None``
-    and the API checks its size only.
+    and the API requests a fresh targeted digest before any byte transfer.
     """
 
     lesson = row["name"]
@@ -801,11 +829,12 @@ def _lesson_attachments(row, *, only: str | None = None, digests: bool = False) 
         return [item for item in attachments if item[0]["file"] == only]
     if digests:
         budget = _DIGEST_BUDGET_BYTES
-        for public, path in attachments:
+        ordered = sorted(attachments, key=lambda item: item[0]["file"] != digest_file)
+        for public, path in ordered:
             if public["size"] <= budget:
+                budget -= public["size"]
                 digest = _sha256_file(path, public["size"])
                 if digest is not None:
-                    budget -= public["size"]
                     public["digest"] = digest
     return attachments
 
@@ -816,12 +845,21 @@ def _sha256_file(path: str, size: int) -> str | None:
     digest = hashlib.sha256()
     read = 0
     with open(path, "rb") as handle:
-        while chunk := handle.read(1024 * 1024):
+        before = os.fstat(handle.fileno())
+        if before.st_size != size:
+            return None
+        while read < size:
+            chunk = handle.read(min(1024 * 1024, size - read))
+            if not chunk:
+                break
             read += len(chunk)
-            if read > size:
-                return None
             digest.update(chunk)
-    return digest.hexdigest() if read == size else None
+        after = os.fstat(handle.fileno())
+    return digest.hexdigest() if read == size and _file_stamp(before) == _file_stamp(after) else None
+
+
+def _file_stamp(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _linked_files(row) -> list[dict]:

@@ -26,7 +26,8 @@
       "lms_sync_notify",
       "lms_placement",
       "lms_access",
-      "lms_compatibility"
+      "lms_compatibility",
+      "lms_policy"
     ],
     "library": [
       "library_selection",
@@ -56,24 +57,25 @@
   },
   "allowed_internal_dependencies": {
     "browser_auth": [
+      "browser_handoff",
       "events",
+      "lms_read",
       "pilot_scope",
       "provisioning",
-      "service_auth",
-      "lms_read",
-      "browser_handoff"
+      "service_auth"
     ],
     "events": [
+      "browser_handoff",
+      "browser_library",
       "library_selection",
+      "lms_access",
+      "native_feedback",
       "pilot_scope",
       "provisioning",
       "service_auth",
       "stream_relay",
       "timing",
-      "transport_tls",
-      "browser_handoff",
-      "browser_library",
-      "lms_access"
+      "transport_tls"
     ],
     "hooks": [],
     "identity_retirement": [
@@ -107,33 +109,35 @@
     "lms_fixture": [],
     "lms_read": [
       "events",
+      "lms_placement",
+      "lms_policy",
       "pilot_scope",
-      "service_auth",
-      "lms_placement"
+      "service_auth"
     ],
     "lms_sync_notify": [
       "events",
       "lms_read",
+      "notice_scope",
       "pilot_scope",
       "service_auth",
-      "transport_tls",
-      "notice_scope"
+      "transport_tls"
     ],
     "native_reader": [
       "events",
+      "lms_access",
+      "lms_policy",
       "lms_read",
       "pilot_scope",
-      "service_auth",
-      "lms_access"
+      "service_auth"
     ],
     "overrides": [
       "events"
     ],
     "pilot_scope": [],
     "provisioning": [
-      "pilot_scope",
       "browser_handoff",
-      "lms_compatibility"
+      "lms_compatibility",
+      "pilot_scope"
     ],
     "service_auth": [],
     "stream_adapter": [
@@ -155,6 +159,7 @@
     "wsgi_s2s_guard": [],
     "raven_message_guard": [
       "events",
+      "lms_compatibility",
       "pilot_scope"
     ],
     "managed_visibility": [
@@ -168,23 +173,23 @@
     ],
     "api": [
       "browser_auth",
-      "browser_submit",
-      "browser_library"
+      "browser_library",
+      "browser_submit"
     ],
     "browser_handoff": [],
     "browser_submit": [
-      "events",
       "browser_handoff",
+      "events",
       "library_selection",
       "provisioning",
       "service_auth"
     ],
     "browser_library": [
-      "events",
-      "pilot_scope",
       "browser_handoff",
+      "events",
       "library_actions",
       "library_selection",
+      "pilot_scope",
       "provisioning",
       "service_auth"
     ],
@@ -196,11 +201,13 @@
       "pilot_scope"
     ],
     "lms_access": [
-      "pilot_scope",
+      "events",
+      "lms_policy",
       "lms_read",
+      "pilot_scope",
       "provisioning",
-      "service_auth",
-      "events"
-    ]
+      "service_auth"
+    ],
+    "lms_policy": []
   }
 }

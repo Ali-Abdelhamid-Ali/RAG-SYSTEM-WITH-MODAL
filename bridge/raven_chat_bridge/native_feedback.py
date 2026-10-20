@@ -5,7 +5,9 @@ import frappe
 from . import events
 
 PREFIX='rag_feedback_'
-FIELDS=('desired','revision','ack_revision','attempts','next_attempt_at','failure_code')
+PAYLOAD_FIELDS=('reason_code','detail','suggested_answer')
+FIELDS=('desired','revision','ack_revision','attempts','next_attempt_at','failure_code',*PAYLOAD_FIELDS)
+TEXT_FIELDS=('desired','next_attempt_at','failure_code',*PAYLOAD_FIELDS)
 FIELDNAMES=tuple(PREFIX+name for name in FIELDS)
 REACTION_CAP=64
 RECONCILE_CAP=20
@@ -26,7 +28,7 @@ def desired_from_rows(rows,previous):
 def guard_fields(doc,method=None):
     """All client save/REST/client.set_value paths run this; no request flag bypass."""
     if getattr(doc,'is_new',lambda:False)():
-        if any(getattr(doc,PREFIX+name,None)not in ((None,'')if name in ('desired','next_attempt_at','failure_code')else(None,0))for name in FIELDS):
+        if any(getattr(doc,PREFIX+name,None)not in ((None,'')if name in TEXT_FIELDS else(None,0))for name in FIELDS):
             raise frappe.PermissionError('native feedback state is server managed')
         return
     previous=doc.get_doc_before_save()
@@ -79,6 +81,33 @@ def _write(message_id,values):
     # Private Python helper, never whitelisted; bypasses client doc.save only internally.
     frappe.db.set_value('Raven Message',message_id,values,update_modified=False)
 
+def _payload(reply):
+    # SQL text fields can materialize an unset value as NULL or empty text.
+    return {name:reply.get(PREFIX+name)or None for name in PAYLOAD_FIELDS}
+
+def _enqueue(message_id):
+    # Acceleration only; durable state survives queue/restart/connection failure.
+    try:frappe.enqueue('raven_chat_bridge.native_feedback.deliver_one',message_id=message_id,enqueue_after_commit=True,queue='short',timeout=45)
+    except Exception:pass
+
+def _store_intent(reply,desired,payload):
+    if desired==(reply.get(PREFIX+'desired')or'') and payload==_payload(reply):
+        return {'status':'updated'if integer(reply.get(PREFIX+'ack_revision')or 0)>=integer(reply.get(PREFIX+'revision')or 0)else'queued'}
+    revision=integer(reply.get(PREFIX+'revision')or 0)+1;integer(revision)
+    values={PREFIX+'desired':desired,PREFIX+'revision':revision,PREFIX+'attempts':0,PREFIX+'next_attempt_at':frappe.utils.now_datetime(),PREFIX+'failure_code':None}
+    values.update({PREFIX+name:value for name,value in payload.items()})
+    _write(reply['name'],values)
+    _enqueue(reply['name'])
+    return {'status':'queued'}
+
+def set_intent(message_id,*,owner,channel_id,payload):
+    """Internal entry for validated button/form intent; never accepts a revision."""
+    if not events._feature_enabled():raise frappe.PermissionError('native feedback unavailable')
+    reply=_locked(message_id)
+    if not reply or reply.get('channel_id')!=channel_id:raise frappe.PermissionError('native feedback reply unavailable')
+    _authorize(reply,owner)
+    return _store_intent(reply,payload['feedback']or'cleared',{name:payload[name]or None for name in PAYLOAD_FIELDS})
+
 def reaction_changed(doc,method=None):
     if doc.get('is_custom')or doc.get('reaction')not in ('👍','👎'):return
     owner=frappe.session.user
@@ -103,11 +132,7 @@ def recompute(message_id,owner):
     rows=frappe.db.get_values('Raven Message Reaction',filters={'message':message_id,'owner':owner,'is_custom':0,'reaction':['in',['👍','👎']]},fieldname=['name','creation','reaction','is_custom'],order_by='creation asc,name asc',limit=REACTION_CAP+1,as_dict=True,for_update=True,cache=False)
     old=reply.get(PREFIX+'desired')or'';desired=desired_from_rows(rows,old)
     if desired==old:return
-    revision=integer(reply.get(PREFIX+'revision')or 0)+1;integer(revision)
-    _write(message_id,{PREFIX+'desired':desired,PREFIX+'revision':revision,PREFIX+'attempts':0,PREFIX+'next_attempt_at':frappe.utils.now_datetime(),PREFIX+'failure_code':None})
-    # Acceleration only; durable state survives enqueue/restart/connection failure.
-    try:frappe.enqueue('raven_chat_bridge.native_feedback.deliver_one',message_id=message_id,enqueue_after_commit=True,queue='short',timeout=45)
-    except Exception:pass
+    _store_intent(reply,desired,_payload(reply))
 
 def ack_valid(value,sent):
     if not isinstance(value,dict)or set(value)!={'status','native_source_revision','current_revision','native_source_status'}:return False
@@ -116,6 +141,7 @@ def ack_valid(value,sent):
 
 def settlement(reply,snapshot,*,ack=None,failure=None,now=None):
     if any(reply.get(key)!=value for key,value in snapshot.get('binding',{}).items()):return None
+    if 'payload'in snapshot and _payload(reply)!=snapshot['payload']:return None
     if snapshot.get('attempt')is not None and reply.get(PREFIX+'attempts')!=snapshot['attempt']:return None
     if reply.get(PREFIX+'revision')!=snapshot['revision']or reply.get(PREFIX+'desired')!=snapshot['desired']or integer(reply.get(PREFIX+'ack_revision')or 0)>=snapshot['revision']:return None
     if ack is not None:
@@ -156,7 +182,7 @@ def deliver_one(message_id):
     if not events._feature_enabled():return
     reply=_locked(message_id)
     if not reply:return
-    snapshot={'revision':integer(reply.get(PREFIX+'revision')or 0),'desired':reply.get(PREFIX+'desired')or'','binding':{key:reply.get(key)for key in ('name','channel_id','bot','message_batch_id')}}
+    snapshot={'revision':integer(reply.get(PREFIX+'revision')or 0),'desired':reply.get(PREFIX+'desired')or'','payload':_payload(reply),'binding':{key:reply.get(key)for key in ('name','channel_id','bot','message_batch_id')}}
     if snapshot['revision']<=integer(reply.get(PREFIX+'ack_revision')or 0)or snapshot['desired']not in ('like','dislike','cleared')or integer(reply.get(PREFIX+'attempts')or 0)>=MAX_ATTEMPTS:return
     due=reply.get(PREFIX+'next_attempt_at');now=frappe.utils.now_datetime()
     if due is None or due>now:return
@@ -174,7 +200,9 @@ def deliver_one(message_id):
     # Explicit worker-only commit releases native row lock BEFORE bounded HTTP.
     frappe.db.commit();ack=None;failure='transport'
     try:
-        ack=events._service_json('patch',f'/v1/chats/{events._canonical_chat_locator(channel)}/messages/{message_id}/feedback',{'feedback':None if snapshot['desired']=='cleared'else snapshot['desired'],'native_source_revision':snapshot['revision']},purpose=events.service_purpose('native-feedback'),user=owner,channel_id=channel,timeout=(3.05,15))
+        payload={'feedback':None if snapshot['desired']=='cleared'else snapshot['desired'],'native_source_revision':snapshot['revision']}
+        payload.update({name:value for name,value in snapshot['payload'].items()if value is not None})
+        ack=events._service_json('patch',f'/v1/chats/{events._canonical_chat_locator(channel)}/messages/{message_id}/feedback',payload,purpose=events.service_purpose('native-feedback'),user=owner,channel_id=channel,timeout=(3.05,15))
         if not ack_valid(ack,snapshot['revision']):ack=None;failure='invalid_ack'
     except timeout_exception:raise
     except Exception:ack=None

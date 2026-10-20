@@ -248,9 +248,36 @@ def test_native_override_signature_and_hook_target_match_pinned_composer(isolate
     fixture=ast.parse((Path(__file__).with_name("fixtures")/"pinned_send_batch.py.fixture").read_text())
     guard=next(node for node in source.body if isinstance(node,ast.FunctionDef) and node.name=="send_message_with_attachments")
     native=next(node for node in fixture.body if isinstance(node,ast.FunctionDef) and node.name=="send_message_with_attachments")
+    assert guard.args.args[-1].arg=='library_selection_token' and guard.args.defaults[-1].value is None
+    guard.args.args.pop();guard.args.defaults.pop()
     assert ast.unparse(guard.args)==ast.unparse(native.args)
     hooks=runpy.run_path(str(APP/"raven_chat_bridge/hooks.py"))
     assert hooks["override_whitelisted_methods"]["raven.api.raven_message.send_message_with_attachments"]=="raven_chat_bridge.raven_message_guard.send_message_with_attachments"
+
+
+def test_selection_token_rejects_original_composer_before_native_write(isolated):
+    with pytest.raises(ValueError,match='selection tokens'):
+        isolated.guard.send_message_with_attachments(channel_id='thread-a',content='new',client_id='fresh',library_selection_token='token')
+    assert isolated.writes==[] and isolated.reads==[]
+
+
+def test_selection_token_reaches_only_supported_extended_composer(isolated,monkeypatch):
+    received=[]
+    original=isolated.native.send_message_with_attachments
+    def extended(channel_id,content=None,files=None,client_id=None,is_reply=False,linked_message=None,send_silently=False,link_doctype=None,link_document=None,library_selection_token=None):
+        received.append(library_selection_token)
+        return original(channel_id,content,files,client_id,is_reply,linked_message,send_silently,link_doctype,link_document)
+    monkeypatch.setattr(isolated.native,'send_message_with_attachments',extended)
+    isolated.guard.send_message_with_attachments(channel_id='thread-a',content='new',client_id='fresh',library_selection_token='token')
+    assert received==['token'] and len(isolated.writes)==1
+
+
+def test_selection_token_rejects_permissive_unknown_native_signature(isolated,monkeypatch):
+    def unknown(**kwargs):raise AssertionError('must reject before native write')
+    monkeypatch.setattr(isolated.native,'send_message_with_attachments',unknown)
+    with pytest.raises(ValueError,match='incompatible'):
+        isolated.guard.send_message_with_attachments(channel_id='thread-a',content='new',library_selection_token='token')
+    assert isolated.writes==[]
 
 
 def test_display_cache_invalidates_native_user_list_and_document_only_after_commit(isolated):

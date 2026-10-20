@@ -1,0 +1,123 @@
+def is_demo(*values) -> bool:
+	return any(isinstance(value, str) and re.match(DEMO_RE, value) for value in values)
+
+def _row(doctype, name, fields):
+	if not name or not frappe.db.exists(doctype, name):
+		return None
+	return frappe.db.get_value(doctype, name, fields, as_dict=True)
+
+def _all_rows(doctype, filters, fields, batch_size=200):
+	rows = []
+	start = 0
+	while True:
+		batch = frappe.get_all(
+			doctype,
+			filters=filters,
+			fields=fields,
+			order_by="name asc",
+			limit_start=start,
+			limit_page_length=batch_size,
+		)
+		rows.extend(batch)
+		if len(batch) < batch_size:
+			return rows
+		start += len(batch)
+
+def lms_course_is_demo(course):
+	row = _row("LMS Course", course, ["name", "title"])
+	if row and is_demo(row.name, row.title):
+		return True
+	# Education Course may carry the explicit marker while the linked LMS Course
+	# has an ordinary title. Check every link; do not select an arbitrary row.
+	for linked in _all_rows("Course", {"lms_course": course}, ["name", "course_name"]):
+		if is_demo(linked.name, linked.course_name):
+			return True
+	return False
+
+def record_is_demo(doctype, name):
+	"""Return true for the record itself or a marked LMS parent relationship."""
+	if not name:
+		return False
+	fields = {
+		"Course": ["name", "course_name"],
+		"Course Chapter": ["name", "title", "course"],
+		"Course Lesson": ["name", "title", "course", "chapter"],
+		"LMS Course": ["name", "title"],
+		"LMS Assignment": ["name", "title", "course"],
+		"LMS Quiz": ["name", "title", "course", "lesson"],
+		"LMS Programming Exercise": ["name", "title"],
+		"LMS Certificate": ["name", "course", "batch_name", "course_title", "batch_title"],
+		"LMS Certificate Request": ["name", "course", "batch_name", "course_title", "batch_title"],
+		"LMS Certificate Evaluation": ["name", "course", "batch_name"],
+		"LMS Course Progress": ["name", "course", "chapter", "lesson"],
+		"LMS Video Watch Duration": ["name", "course", "chapter", "lesson"],
+		"LMS Assignment Submission": ["name", "course", "assignment", "lesson"],
+		"LMS Quiz Submission": ["name", "course", "quiz"],
+		"LMS Programming Exercise Submission": ["name", "exercise", "exercise_title"],
+		"LMS Batch": ["name", "title"],
+		"LMS Live Class": ["name", "title", "batch_name"],
+		"Notification Log": ["name", "subject", "email_content", "document_type", "document_name"],
+	}.get(doctype)
+	if not fields:
+		return False
+	row = _row(doctype, name, fields)
+	if not row:
+		return False
+	if is_demo(*(row.get(field) for field in fields if field not in {"course", "chapter", "lesson", "batch_name"})):
+		return True
+	if doctype == "Course":
+		return False
+	if doctype == "LMS Course":
+		return lms_course_is_demo(name)
+	if doctype == "LMS Batch":
+		return lms_batch_is_demo_only(name)
+	if doctype in {"LMS Certificate", "LMS Certificate Request", "LMS Certificate Evaluation"}:
+		if row.get("course") and lms_course_is_demo(row.course):
+			return True
+		if row.get("batch_name") and record_is_demo("LMS Batch", row.batch_name):
+			return True
+	if doctype in {"LMS Course Progress", "LMS Video Watch Duration"}:
+		if row.get("course") and lms_course_is_demo(row.course):
+			return True
+		if row.get("chapter") and record_is_demo("Course Chapter", row.chapter):
+			return True
+		if row.get("lesson") and record_is_demo("Course Lesson", row.lesson):
+			return True
+	if doctype == "LMS Assignment Submission":
+		if row.get("course") and lms_course_is_demo(row.course):
+			return True
+		if row.get("assignment") and record_is_demo("LMS Assignment", row.assignment):
+			return True
+		if row.get("lesson") and record_is_demo("Course Lesson", row.lesson):
+			return True
+	if doctype == "LMS Quiz Submission":
+		if row.get("course") and lms_course_is_demo(row.course):
+			return True
+		if row.get("quiz") and record_is_demo("LMS Quiz", row.quiz):
+			return True
+	if doctype == "LMS Programming Exercise Submission":
+		if row.get("exercise") and record_is_demo("LMS Programming Exercise", row.exercise):
+			return True
+	if doctype == "Notification Log" and row.get("document_type") and row.get("document_name"):
+		document_type = row.get("document_type")
+		if document_type in {"Course", "LMS Course", "Course Chapter", "Course Lesson", "LMS Assignment", "LMS Quiz", "LMS Batch", "LMS Certificate", "LMS Certificate Request", "LMS Certificate Evaluation", "LMS Live Class"}:
+			return record_is_demo(document_type, row.get("document_name"))
+	if doctype in {"Course Chapter", "Course Lesson", "LMS Assignment", "LMS Quiz"}:
+		if row.get("course") and lms_course_is_demo(row.course):
+			return True
+		# LMS 2.63 content may point at an Education Course instead of an LMS
+		# Course (or leave `course` blank and only retain the chapter link).
+		if row.get("course") and frappe.db.exists("Course", row.course):
+			education_course = _row("Course", row.course, ["name", "course_name", "lms_course"])
+			if education_course and is_demo(education_course.name, education_course.course_name):
+				return True
+		chapter = row.get("chapter")
+		if chapter and record_is_demo("Course Chapter", chapter):
+			return True
+		lesson = row.get("lesson")
+		if lesson and record_is_demo("Course Lesson", lesson):
+			return True
+	if doctype == "LMS Live Class":
+		if lms_batch_is_demo_only(row.get("batch_name")):
+			return True
+	return False

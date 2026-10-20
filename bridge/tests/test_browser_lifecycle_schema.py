@@ -67,10 +67,11 @@ def test_actual_feedback_fields_are_additive_strict_and_indexed(lifecycle):
  m._test_actual_feedback();m._test_actual_feedback()
  assert [(v['fieldname'],v['fieldtype'])for v in inserted]==[
   ('rag_feedback_desired','Select'),('rag_feedback_revision','Int'),('rag_feedback_ack_revision','Int'),
-  ('rag_feedback_attempts','Int'),('rag_feedback_next_attempt_at','Datetime'),('rag_feedback_failure_code','Data')]
+  ('rag_feedback_attempts','Int'),('rag_feedback_next_attempt_at','Datetime'),('rag_feedback_failure_code','Data'),
+  ('rag_feedback_reason_code','Data'),('rag_feedback_detail','Long Text'),('rag_feedback_suggested_answer','Long Text')]
  assert all(v['dt']=='Raven Message'and v['hidden']==v['read_only']==v['no_copy']==1 for v in inserted)
  assert [v['default']for v in inserted if v['fieldtype']=='Int']==['0']*3
  assert indexes==[('Raven Message',['is_bot_message','rag_feedback_next_attempt_at','name'],'rag_native_feedback_due')]*2
  rows['rag_feedback_revision']['fieldtype']='Data'
  with pytest.raises(ValueError):m._test_actual_feedback()
- assert len(inserted)==6
+ assert len(inserted)==9

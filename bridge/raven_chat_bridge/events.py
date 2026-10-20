@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import pilot_scope, library_selection
+from . import pilot_scope, library_selection, native_feedback
 from .browser_handoff import browser_dispatch_enabled, announce_pending
 
 import hmac
@@ -33,6 +33,7 @@ from .provisioning import (
     has_configured_student_role,
     has_required_student_record,
     require_message_handoff_custom_fields,
+    require_student_eligibility,
 )
 from .service_auth import (
     BridgeServiceAuthError,
@@ -360,13 +361,7 @@ def set_message_feedback(
     detail: str | None = None,
     suggested_answer: str | None = None,
 ) -> dict:
-    """Set owner-authorized assistant feedback without accepting a browser owner.
-
-    The existing message action supplies only ``feedback``.  Optional detail
-    fields support a later native form and are validated here before the S2S
-    call.  Clearing every field removes the canonical feedback record and the
-    legacy message rating together in the API transaction.
-    """
+    """Queue feedback in the same server-owned revision stream as native thumbs."""
     user = _session_owner_for_thread(channel_id)
     _require_native_identifier(message_id, "message ID")
     if feedback not in {"like", "dislike", None}:
@@ -382,8 +377,7 @@ def set_message_feedback(
     if suggested_answer is not None and (
         not isinstance(suggested_answer, str)
         or not suggested_answer.strip()
-        or len(suggested_answer) > 12_000
-        or len(suggested_answer.encode("utf-8")) > 65_535
+        or len(suggested_answer.encode("utf-8")) > 12_000
     ):
         raise frappe.ValidationError("suggested answer is invalid")
     payload = {
@@ -392,10 +386,7 @@ def set_message_feedback(
         "detail": detail,
         "suggested_answer": suggested_answer,
     }
-    return _canonical_chat_json(
-        "patch", user=user, channel_id=channel_id,
-        suffix=f"/messages/{message_id}/feedback", payload=payload,
-    )
+    return native_feedback.set_intent(message_id, owner=user, channel_id=channel_id, payload=payload)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -656,15 +647,26 @@ def library_citations_for_reply(channel_id: str, reply_message_id: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def library_relevance_for_reply(channel_id: str, reply_message_id: str) -> dict:
-    """Return developer diagnostics without widening native thread ownership."""
+def library_relevance_for_reply(channel_id: str, reply_message_id: str, target_owner_user_id: str | None = None) -> dict:
+    """Inspect an explicitly selected student's thread under privileged authority."""
 
     session_user = getattr(frappe.session, "user", None)
     if not isinstance(session_user, str) or not session_user or session_user == "Guest" or (
         session_user != "Administrator" and "System Manager" not in frappe.get_roles(session_user)
     ):
         raise frappe.PermissionError("developer diagnostics require System Manager access")
-    user = _session_owner_for_thread(channel_id)
+    if target_owner_user_id is None:
+        user = _session_owner_for_thread(channel_id)
+    else:
+        if not isinstance(channel_id, str) or not channel_id.strip() or len(channel_id) > 255:
+            raise frappe.ValidationError("Raven channel is invalid")
+        if not isinstance(target_owner_user_id, str) or not target_owner_user_id or len(target_owner_user_id) > 255:
+            raise frappe.ValidationError("diagnostic target owner is invalid")
+        require_student_eligibility(target_owner_user_id)
+        user = target_owner_user_id
+        pair = _student_and_bot(user)
+        if pair is None or not _has_current_channel_access(user, pair[0], channel_id):
+            raise frappe.PermissionError("diagnostic target thread is not available")
     if not isinstance(reply_message_id, str) or not reply_message_id or len(reply_message_id) > 255:
         raise frappe.ValidationError("assistant reply is invalid")
     bot = _authorized_thread_bot(user, channel_id)

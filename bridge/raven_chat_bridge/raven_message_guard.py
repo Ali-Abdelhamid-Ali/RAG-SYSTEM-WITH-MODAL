@@ -10,6 +10,7 @@ import frappe
 
 from . import pilot_scope
 from .events import _student_and_bot, _is_owned_parent_dm, _has_current_channel_access
+from .lms_compatibility import native_compose_supports_selection
 
 
 def _deny():
@@ -108,6 +109,7 @@ def send_message_with_attachments(
     send_silently: bool = False,
     link_doctype: str | None = None,
     link_document: str | None = None,
+    library_selection_token: str | None = None,
 ):
     """Delegate native compose after protecting managed batch idempotency results."""
     user = getattr(getattr(frappe, "session", None), "user", None)
@@ -127,7 +129,12 @@ def send_message_with_attachments(
             _deny()
     # An RPC override changes route resolution, not this native Python callable.
     from raven.api.raven_message import send_message_with_attachments as native_send
-    result = native_send(channel_id=channel_id, content=content, files=files, client_id=client_id, is_reply=is_reply, linked_message=linked_message, send_silently=send_silently, link_doctype=link_doctype, link_document=link_document)
+    arguments = dict(channel_id=channel_id, content=content, files=files, client_id=client_id, is_reply=is_reply, linked_message=linked_message, send_silently=send_silently, link_doctype=link_doctype, link_document=link_document)
+    if library_selection_token is not None:
+        if not native_compose_supports_selection(native_send):
+            raise frappe.ValidationError('Native Raven composer does not support library selection tokens')
+        arguments['library_selection_token'] = library_selection_token
+    result = native_send(**arguments)
     # Recheck metadata and returned documents before Frappe serializes anything.
     # This closes a batch appearing/changing between the precheck and delegation.
     classifications.clear()

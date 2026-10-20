@@ -16,7 +16,7 @@ from uuid import UUID, uuid5
 
 import frappe
 
-from .provisioning import has_configured_student_role
+from .provisioning import has_configured_student_role, HANDOFF_CHANNEL_FIELD, HANDOFF_STATE_FIELD
 from .service_auth import BridgeServiceAuthError, signed_stream_headers
 from .stream_relay import NativeBindingAuthorizer, RavenStreamRelay, RealtimePublisher, StreamRelayError, StreamSubscription, send_control_subscription
 
@@ -185,8 +185,6 @@ def _active_source_ids(*, user: str, channel_id: str) -> list[str]:
         if not isinstance(values, (list, tuple)) or any(not isinstance(value, str) for value in values):
             raise frappe.ValidationError("Raven stream source resolver returned an invalid result")
         return list(values[:4])
-
-    from .provisioning import HANDOFF_CHANNEL_FIELD, HANDOFF_STATE_FIELD
 
     meta = frappe.get_meta("Raven Message")
     if not meta.has_field(HANDOFF_STATE_FIELD) or not meta.has_field(HANDOFF_CHANNEL_FIELD):

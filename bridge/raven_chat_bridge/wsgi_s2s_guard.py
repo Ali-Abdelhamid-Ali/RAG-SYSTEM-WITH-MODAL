@@ -29,6 +29,8 @@ S2S_METHODS = frozenset(
         "raven_chat_bridge.api.read_browser_private_pdf",
         "raven_chat_bridge.api.native_browser_library_preference",
         "raven_chat_bridge.native_reader.resolve_native_source",
+        "raven_chat_bridge.native_reader.resolve_native_image_reference",
+        "raven_chat_bridge.native_reader.read_native_image",
         "raven_chat_bridge.native_reader.native_history_window",
         "raven_chat_bridge.native_reader.native_conversation",
         "raven_chat_bridge.native_reader.native_history_page",

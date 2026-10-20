@@ -26,6 +26,7 @@ def pilot(monkeypatch):
     frappe.session = types.SimpleNamespace(user=USER)
     frappe.local = types.SimpleNamespace(site="pilot.invalid")
     frappe.PermissionError = PermissionError
+    frappe.get_installed_apps = lambda: []
     frappe.ValidationError = ValueError
     frappe.whitelist = lambda **kwargs: lambda fn: fn
     reads = []
@@ -278,7 +279,7 @@ def test_foreign_file_never_reads_body_or_disk_bytes(pilot, monkeypatch):
 @pytest.mark.parametrize("method,kwargs", [
     ("lms_catalog", {}),
     ("lms_lesson_content", {"lesson": "lesson"}),
-    ("lms_file", {"file": "file", "offset": 0, "length": 1}),
+    ("lms_file", {"file": "file", "offset": 0, "length": 1, "expected_digest": "a" * 64, "expected_size": 1}),
 ])
 def test_lms_invalid_signature_performs_no_pilot_user_or_enrollment_reads(pilot, monkeypatch, method, kwargs):
     _, frappe, reads, _ = pilot
@@ -381,7 +382,7 @@ def test_linked_file_candidates_reuse_one_live_scope_per_endpoint(pilot, monkeyp
     frappe.get_all = get_all
     monkeypatch.setattr(module, "_Tree", lambda: types.SimpleNamespace(prepare=lambda *a: None, lesson_place=lambda row: ("chapter", 1, COURSE)))
     monkeypatch.setattr(module, "_lesson_attachments", lambda *a, **kw: [])
-    with pytest.raises(PermissionError): module.lms_file(owner_user_id="lms-sync@service.invalid", file="linked-file", offset=0, length=1)
+    with pytest.raises(PermissionError): module.lms_file(owner_user_id="lms-sync@service.invalid", file="linked-file", offset=0, length=1, expected_digest="a" * 64, expected_size=1)
     assert sum(doctype == "LMS Enrollment" for doctype, _ in reads) == 1
     assert scope_context_cleared(pilot)
 

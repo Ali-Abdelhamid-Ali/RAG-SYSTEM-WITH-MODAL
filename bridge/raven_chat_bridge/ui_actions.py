@@ -58,13 +58,18 @@ def approve_memory_fact_from_action(source_message_id: str, kind: str = "prefere
 
 
 @frappe.whitelist(methods=["POST"])
-def set_message_feedback_from_action(source_message_id: str, feedback: str | None = None) -> dict:
+def set_message_feedback_from_action(
+    source_message_id: str, feedback: str | None = None,
+    reason_code: str | None = None, detail: str | None = None,
+    suggested_answer: str | None = None,
+) -> dict:
     """Rate only a selected reply from the authenticated student's managed bot."""
     source, channel_id = _authorized_source(source_message_id, require_student_message=False)
     bot = _authorized_thread_bot(frappe.session.user, channel_id)
     if not getattr(source, "is_bot_message", False) or getattr(source, "bot", None) != getattr(bot, "raven_user", None):
         raise frappe.PermissionError("feedback is only available for this assistant's reply")
-    return set_message_feedback(channel_id, source_message_id, feedback)
+    return set_message_feedback(channel_id, source_message_id, feedback,
+                                reason_code=reason_code, detail=detail, suggested_answer=suggested_answer)
 
 
 @frappe.whitelist(methods=["POST"])

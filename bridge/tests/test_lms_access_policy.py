@@ -20,6 +20,7 @@ def bridge(monkeypatch):
               'raven_chat_bridge_require_student_record': 0,
               'raven_chat_bridge_lms_sync_principal': 'sync-principal'}
     f.PermissionError = PermissionError
+    f.get_installed_apps = lambda: []
     f.ValidationError = ValueError
     f.whitelist = lambda **kw: lambda fn: fn
     user = ContextVar('test_user', default='Guest')
@@ -224,6 +225,15 @@ def test_compatibility_schema_and_closed_install_policy(bridge, monkeypatch):
         return types.SimpleNamespace(has_field=lambda name: (dt, name) not in missing, get_field=field)
     f.get_meta = meta
     f.conf['raven_chat_bridge_enabled'] = 0
+    compat.assert_native_compatibility(installing=True)
+    f.conf['raven_chat_bridge_patch_features'] = True
+    with pytest.raises(ValueError,match='selection tokens'):compat.assert_native_compatibility()
+    def extended(channel_id, content=None, files=None, client_id=None, is_reply=False,
+                 linked_message=None, send_silently=False, link_doctype=None, link_document=None,
+                 library_selection_token=None): pass
+    sys.modules['raven.api.raven_message'].send_message_with_attachments = extended
+    compat.assert_native_compatibility()
+    f.conf['raven_chat_bridge_patch_features'] = False
     compat.assert_native_compatibility(installing=True)
     missing.add(('LMS Course Progress', 'lesson'))
     with pytest.raises(ValueError, match='schema'): compat.assert_native_compatibility()

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from . import pilot_scope
+from . import pilot_scope, lms_compatibility
 from .browser_handoff import browser_dispatch_enabled
 
 from contextlib import contextmanager
@@ -842,6 +842,9 @@ _FEEDBACK_FIELDS=(
     {'fieldname':'rag_feedback_attempts','label':'Managed feedback attempts','fieldtype':'Int','default':'0'},
     {'fieldname':'rag_feedback_next_attempt_at','label':'Managed feedback next attempt','fieldtype':'Datetime'},
     {'fieldname':'rag_feedback_failure_code','label':'Managed feedback failure code','fieldtype':'Data'},
+    {'fieldname':'rag_feedback_reason_code','label':'Managed feedback reason','fieldtype':'Data'},
+    {'fieldname':'rag_feedback_detail','label':'Managed feedback detail','fieldtype':'Long Text'},
+    {'fieldname':'rag_feedback_suggested_answer','label':'Managed feedback suggested answer','fieldtype':'Long Text'},
 )
 
 def _feedback_field_specs():
@@ -915,8 +918,7 @@ def provision_lifecycle_schema() -> None:
     global _handoff_schema_verified
     _handoff_schema_verified = False
     # The recovery entry point must enforce the same guard as installation.
-    from .lms_compatibility import assert_native_compatibility
-    assert_native_compatibility()
+    lms_compatibility.assert_native_compatibility()
     # Validate dispatch/auth configuration before any lifecycle mutation.
     browser_mode = browser_dispatch_enabled()
     patch_mode = patch_features_enabled()
@@ -934,16 +936,14 @@ def provision_lifecycle_schema() -> None:
 
 def before_install() -> None:
     """Refuse incompatible native dependencies before bridge installation."""
-    from .lms_compatibility import assert_native_compatibility
-    assert_native_compatibility(installing=True)
+    lms_compatibility.assert_native_compatibility(installing=True)
     _preflight_owned_fields(selection=False)
 
 
 def after_install() -> None:
     """Installing our own app may fail loudly: nothing of the site depends on it."""
 
-    from .lms_compatibility import assert_native_compatibility
-    assert_native_compatibility(installing=True)
+    lms_compatibility.assert_native_compatibility(installing=True)
     provision_lifecycle_schema()
 
 
@@ -968,8 +968,7 @@ def after_migrate() -> None:
     """
 
     try:
-        from .lms_compatibility import assert_native_compatibility
-        assert_native_compatibility()
+        lms_compatibility.assert_native_compatibility()
         provision_lifecycle_schema()
     except Exception as exc:  # noqa: BLE001 - must not fail the site's migrate
         _log_bridge_error("raven_chat_bridge: after_migrate provisioning failed; bridge disabled")

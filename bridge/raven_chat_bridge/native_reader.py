@@ -7,13 +7,15 @@ student/bot/thread proof as the handoff path before returning plain text.
 
 from __future__ import annotations
 
-from . import pilot_scope
+from . import lms_policy, pilot_scope
 
 from datetime import UTC, datetime
 from base64 import b64encode
 from hashlib import sha256
 from html import unescape
 import logging
+import os
+from urllib.parse import unquote
 import re
 import time
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,6 +24,7 @@ import frappe
 
 from .events import _authorized_thread_bot, _require_callback_request, _text
 from .lms_read import LmsEnrollmentBoundExceeded, enrolled_live_lms_courses
+from .lms_access import CONTRACT_VERSION as LMS_ACCESS_CONTRACT, require_access_contract
 from .service_auth import service_purpose
 
 _MAX_HISTORY = 100
@@ -257,7 +260,6 @@ def library_identity(*, owner_user_id: str, lms_access_contract: str | None = No
         require_channel_claim=False,
         allow_pilot_discovery=True,
     )
-    from .lms_access import CONTRACT_VERSION as LMS_ACCESS_CONTRACT, require_access_contract
     require_access_contract(lms_access_contract)
     owner = _identity(owner_user_id)
     if not _user_is_enabled(owner):
@@ -279,7 +281,7 @@ def library_identity(*, owner_user_id: str, lms_access_contract: str | None = No
     student = _student_record(owner)
     if pilot_scope.enabled():
         current = pilot_scope.scope(discovery=True)
-        courses = enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES)[0] if current["phase"] == "discovery" else [current["course"]]
+        courses = enrolled_live_lms_courses(owner, limit=_MAX_IDENTITY_COURSES)[0] if current["phase"] == "discovery" else ([current["course"]] if lms_policy.visible("LMS Course", current["course"]) else [])
         return {"lms_access_contract": LMS_ACCESS_CONTRACT, "owner_user_id": owner, "enabled": True, "has_student_record": student is not None, "roles": roles, "program": None, "course_source_ids": [], "lms_course_ids": courses}
     enrollment = _submitted_enrollment(student) if student is not None else None
     program = None
@@ -560,7 +562,7 @@ def _payload(*, source, owner_user_id: str, bot, channel) -> dict:
     message_channel_id = getattr(source, "channel_id", None)
     _identifier(message_channel_id, "message channel")
     source_revision = getattr(source, "rag_chat_source_revision", 0)
-    if isinstance(source_revision, bool) or not isinstance(source_revision, int) or source_revision < 0:
+    if isinstance(source_revision, bool) or not isinstance(source_revision, int) or not 0 <= source_revision <= 2_147_483_647:
         raise frappe.ValidationError("Raven native source revision is invalid")
     return {
         # Raven assistant rows can be owned by a system user. The authorized
@@ -623,25 +625,47 @@ def _verified_native_image(
     if not _is_valid_image_message(image, owner=owner_user_id, channel=channel, bot=bot, question=question):
         raise frappe.PermissionError("Raven native image is not authorized")
     file_url = _identifier(getattr(image, "file", None), "image file")
-    file_doc = frappe.get_doc("File", {"file_url": file_url})
-    if (
-        getattr(file_doc, "owner", None) != owner_user_id
-        or not bool(getattr(file_doc, "is_private", False))
-        or getattr(file_doc, "attached_to_doctype", None) != "Raven Message"
-        or getattr(file_doc, "attached_to_name", None) != attachment_id
-        or getattr(file_doc, "attached_to_field", None) not in {None, "file"}
-    ):
+    if not file_url.startswith("/private/files/") or ".." in unquote(file_url).split("/"):
         raise frappe.PermissionError("Raven native image file is not authorized")
-    getter = getattr(file_doc, "get_content", None)
-    if not callable(getter):
-        raise frappe.ValidationError("Raven native image content is unavailable")
-    content = getter()
-    if isinstance(content, str):
-        # Frappe File content for a binary Image must be bytes.  Encoding an
-        # arbitrary string could change the evidence that its digest binds.
-        raise frappe.ValidationError("Raven native image content is invalid")
-    if not isinstance(content, bytes) or not 1 <= len(content) <= _MAX_NATIVE_IMAGE_BYTES:
-        raise frappe.ValidationError("Raven native image content is invalid")
+    # file_url is nonunique after Frappe deduplication. Select the exact
+    # private owner/message link, then recheck the document with Python equality.
+    rows = frappe.get_all("File", filters={"file_url": file_url, "owner": owner_user_id,
+        "is_private": 1, "attached_to_doctype": "Raven Message", "attached_to_name": attachment_id},
+        fields=["name"], or_filters=[["attached_to_field", "is", "not set"], ["attached_to_field", "=", "file"]],
+        order_by="name asc", limit=3)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 2:
+        raise frappe.PermissionError("Raven native image file is not authorized")
+    candidates = []
+    for row in rows:
+        doc = frappe.get_doc("File", _identifier(row.get("name"), "image handle"))
+        if (getattr(doc, "file_url", None) == file_url
+                and getattr(doc, "owner", None) == owner_user_id
+                and getattr(doc, "is_private", None) == 1
+                and not getattr(doc, "is_folder", False)
+                and getattr(doc, "attached_to_doctype", None) == "Raven Message"
+                and getattr(doc, "attached_to_name", None) == attachment_id
+                and getattr(doc, "attached_to_field", None) in {None, "file"}):
+            candidates.append(doc)
+    if len(candidates) != 1:
+        raise frappe.PermissionError("Raven native image file is not authorized")
+    file_doc = candidates[0]
+    raw_path = file_doc.get_full_path()
+    if not isinstance(raw_path, str):
+        raise frappe.ValidationError("Raven native image path is invalid")
+    path = os.path.realpath(raw_path)
+    root = os.path.realpath(frappe.get_site_path("private", "files"))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise frappe.PermissionError("Raven native image file is not authorized")
+    with open(path, "rb") as handle:
+        before = os.fstat(handle.fileno())
+        if not 1 <= before.st_size <= _MAX_NATIVE_IMAGE_BYTES:
+            raise frappe.ValidationError("Raven native image content is invalid")
+        content = handle.read(_MAX_NATIVE_IMAGE_BYTES + 1)
+        after = os.fstat(handle.fileno())
+        if (not 1 <= len(content) <= _MAX_NATIVE_IMAGE_BYTES or len(content) != before.st_size
+                or (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+                != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+            raise frappe.ValidationError("Raven native image content changed")
     media_type = _image_media_type(content)
     handle = _identifier(getattr(file_doc, "name", None), "image handle")
     return {

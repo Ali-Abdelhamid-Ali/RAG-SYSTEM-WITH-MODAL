@@ -37,6 +37,59 @@ def test_latest_surviving_native_thumb_delete_reveals_older_then_clear(native):
     rows.clear();m.reaction_deleted(reply['name']);assert reply['rag_feedback_desired']=='cleared'and reply['rag_feedback_revision']==3
     m.reaction_deleted(reply['name']);assert reply['rag_feedback_revision']==3
 
+def test_button_and_reaction_share_server_revisions_and_preserve_rich_metadata(native):
+    m,f,e,r,rows,calls,now=native
+    payload={'feedback':'dislike','reason_code':'incorrect','detail':'تفصيل','suggested_answer':'corrected answer'}
+    assert m.set_intent(r['name'],owner='studentA',channel_id='threadA',payload=payload)=={'status':'queued'}
+    assert r['rag_feedback_revision']==1 and r['rag_feedback_detail']=='تفصيل'
+    m.set_intent(r['name'],owner='studentA',channel_id='threadA',payload=payload)
+    assert r['rag_feedback_revision']==1
+    rows.append({'name':'thumb','creation':now,'reaction':'👍','is_custom':0})
+    m.recompute(r['name'],'studentA')
+    assert r['rag_feedback_revision']==2 and r['rag_feedback_desired']=='like'
+    assert m._payload(r)=={name:payload[name]for name in m.PAYLOAD_FIELDS}
+    m.set_intent(r['name'],owner='studentA',channel_id='threadA',payload=payload)
+    assert r['rag_feedback_revision']==3 and r['rag_feedback_desired']=='dislike'
+    assert not any(c[0]=='commit'for c in calls)
+
+@pytest.mark.parametrize('channel,owner',[('foreign','studentA'),('threadA','studentB')])
+def test_button_reauthorizes_exact_reply_owner_and_channel_before_write(native,channel,owner):
+    m,f,e,r,rows,calls,now=native
+    with pytest.raises(f.PermissionError):m.set_intent(r['name'],owner=owner,channel_id=channel,payload={'feedback':'like','reason_code':None,'detail':None,'suggested_answer':None})
+    assert not any(c[0]in('write','enqueue','commit')for c in calls)
+
+def test_rich_payload_is_snapshotted_across_transport_retry_and_clear(native):
+    m,f,e,r,rows,calls,now=native
+    payload={'feedback':'dislike','reason_code':'incorrect','detail':'detail','suggested_answer':'answer'}
+    m.set_intent(r['name'],owner='studentA',channel_id='threadA',payload=payload)
+    sent=[]
+    def fail(*args,**kwargs):sent.append(args[2]);raise RuntimeError('transport down')
+    e._service_json=fail;m.deliver_one(r['name'])
+    assert sent==[{**payload,'native_source_revision':1}] and r['rag_feedback_attempts']==1
+    f.utils.now_datetime=lambda:now+timedelta(seconds=31)
+    def success(*args,**kwargs):
+        sent.append(args[2]);return {'status':'updated','native_source_revision':1,'current_revision':1,'native_source_status':'applied'}
+    e._service_json=success;m.deliver_one(r['name'])
+    assert sent[0]==sent[1] and r['rag_feedback_ack_revision']==1
+    m.set_intent(r['name'],owner='studentA',channel_id='threadA',payload=dict.fromkeys(payload))
+    assert r['rag_feedback_revision']==2 and r['rag_feedback_desired']=='cleared'
+    assert m._payload(r)==dict.fromkeys(m.PAYLOAD_FIELDS)
+
+def test_rich_payload_change_cannot_accept_stale_worker_settlement(native):
+    m,f,e,r,rows,calls,now=native
+    r.update(rag_feedback_revision=1,rag_feedback_desired='dislike',rag_feedback_detail='new')
+    snap={'revision':1,'desired':'dislike','payload':{'reason_code':None,'detail':'old','suggested_answer':None}}
+    assert m.settlement(r,snap,failure='transport',now=now)is None
+    assert m.settlement(r,snap,ack={'status':'updated','native_source_revision':1,'current_revision':1,'native_source_status':'duplicate'})is None
+
+@pytest.mark.parametrize('field',['reason_code','detail','suggested_answer'])
+def test_rich_metadata_is_server_guarded_on_insert_and_update(native,field):
+    m,f,e,r,rows,calls,now=native
+    doc=types.SimpleNamespace(is_new=lambda:True,**{m.PREFIX+field:'forged'})
+    with pytest.raises(f.PermissionError):m.guard_fields(doc)
+    doc.is_new=lambda:False;doc.get_doc_before_save=lambda:types.SimpleNamespace()
+    with pytest.raises(f.PermissionError):m.guard_fields(doc)
+
 def test_ordinary_custom_emoji_no_intent_no_enqueue(native):
     m,f,e,reply,rows,calls,now=native
     m.reaction_changed({'owner':'studentA','message':reply['name'],'reaction':'🎉','is_custom':0});m.reaction_changed({'owner':'studentA','message':reply['name'],'reaction':'👍','is_custom':1})
