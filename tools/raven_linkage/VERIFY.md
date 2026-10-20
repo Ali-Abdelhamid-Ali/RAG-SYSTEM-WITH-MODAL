@@ -23,3 +23,15 @@ who is intentionally refused before job creation, set `expect_bot_message` to
 existing positive source/history and cross-student denial checks still run.
 Missing cards otherwise remain failures. Sample IDs and expectations are
 operator inputs, not evidence of a successful generation or production acceptance.
+
+WP-ACCEPT v2 now requires grounded **and** general generation scenarios. The
+owner-readable general question card and Vault viewer must carry exactly
+`إجابة عامة غير مستندة إلى مواد الجامعة`, with no citations; realtime remains
+IDs/status only. See `tools/acceptance_v2/README.md` for the exact live command
+and version 2 plan/collector contract. The full harness also verifies native
+received/searching/generating/ready or refused sequences, revision/sequence
+binding and reconnect, nine live revocation barriers, edit/duplicate/restart,
+job-scoped Modal-off and the Error Log classifier. Linkage verification alone
+never sets `production_accepted=true`. Missing collectors fail before canary
+writes; a synthetic PASS is not production evidence. No live acceptance was
+run from the network-isolated WP-ACCEPT worktree.

@@ -1,5 +1,55 @@
 # EVIDENCE-HOOKS integration
 
+## Required versus optional: executable harness audit
+
+All 12 entries in `harness.REQUIRED_HOOKS` are mandatory for a live
+`production_accepted=true`: **chain, index, modal_execution, negative,
+revocation_barrier, failure, hygiene, purge, general, status, lifecycle,
+error_log**. Removing any one fails preflight before canary writes. There is
+no reduced live profile or skip flag. A complete declaration is necessary but
+every corresponding observed record must also satisfy the later validators.
+
+| Required hook | Consumer / minimum evidence | Implementation boundary |
+|---|---|---|
+| chain | `positive()` in both modes: exact native/backend binding, outbox, checkpoints, full manifest, gateway provenance, result, native receipt/sealed metadata | `scr/exchange/evidence.py` + `bridge/raven_chat_bridge/commissioning.py` |
+| general | `general_retrieval()` + `manifest_evidence()`: result mode/reason/policy/citations; observed zero text/rerank and completed empty search, or complete authorized empty-course catalog | Backend dispatcher observations + evidence projection; existing native sealed general metadata must be preserved |
+| index | `canary()`: approved PDF digest, exact tuple/version/index job and writer-verified readback, not catalog active | Library/index writer + operator collector |
+| modal_execution | `positive()` twice: independent run/request/HTTP/execution/account/network/deployment/pin/time correlation | University Modal operator audit, not a gateway self-report |
+| negative | `negatives()`: B's terminal authorization refusal, no retrieved/cited resources, zero general fallback, exact binding | Backend evidence projection + native status observations |
+| status | `status_sequence()`: actual published payloads/commit times/stage causes, ready after Vault commit, native authorized reconnect; both successes, B refusal and fault | `bridge/raven_chat_bridge/ui_actions.py`, `control.py`, `vault.py` + operator observer |
+| revocation_barrier | `revocations()`: nine distinct source jobs held at exact mode/stage/checkpoint before release; native revocation and later refusal, zero bytes/fallback, hold restored | Commissioned controller + native `commissioning.acceptance_revocation_state`; GET only observes |
+| failure | `negatives()`: authorized canary-job Modal-unreachable upstream attempt; failed/deferred/uncertain, native refused/deferred, zero fallback/plaintext, restoration | Gateway/Modal controller + native status observer |
+| lifecycle | `lifecycle()`: duplicate event submissions/one dispatch/card/receipt; actual owner edit/new revision/new job/old view denial; process change, durable sequence/cursor/reconnect | Commissioned native/backend process controller + signed operator collector |
+| hygiene | `hygiene()`: complete nonempty samples for all nine components, both nonce/identity canaries absent, zero backend-initiated native connections | Operator-local native log reader and independent network/log collectors |
+| error_log | `hygiene()`: same-run time window enclosing start through collection, complete before/after count and classified groups | Operator-local native Error Log reader; existing in-memory classifier |
+| purge | `cleanup()` in finally: exact run/resource tombstone, fences, drained producers, verified zero vectors/text/Vault and writer receipt | Mediated writer + native Vault cleanup + signed operator collector |
+
+**Optional hooks deferred:** the alternative job-ID audit selector
+`GET /v2/bridge/evidence/jobs/{job_id}` and standalone library audit projection
+`GET /v2/bridge/evidence/library/{resource_id}` are not called by the harness.
+Their underlying index/purge facts remain mandatory. The separate Error Log CLI
+is optional because the same classifier runs inside mandatory `hygiene()`.
+Supporting both empty-search and empty-course paths is optional; one observed
+valid path suffices. A `seal_verified` boolean is unused: actual authorized native
+decryption is mandatory. DR/performance/host-isolation/rollout drills are outside
+this engine report; they remain release requirements, not optional release gates.
+
+**Scope and deployment:** runtime paths above belong to WP2/3/4/5 under §7;
+WP-ACCEPT cannot edit them under the work-package ownership rule. These are
+required owner requests, not implemented endpoints or optional deferrals.
+The current backend capabilities omit v2/general/status/lifecycle/error_log;
+the native revocation endpoint has no stage/mode/run selector or observed hold.
+Do not enable capabilities to bypass these missing records. **Needs Press
+redeploy: yes**, when WP2 adds the native revocation/status/commissioning hooks.
+Backend/collector changes additionally require their own Host3 rollout.
+
+Signed collector responses must use the existing separate `result-write` key
+and virtual-request signing format; each signed target in the reviewed plan
+must configure `response_keyring_file`. The CLI verifies signatures and keeps
+response nonces for the entire run without contacting Redis. This rejects
+repeated observed responses; it does not add request-nonce/status binding to
+the existing response protocol or provide a cross-process replay ledger.
+
 This checkout exposes these **read-only** hooks. It does not claim production
 acceptance. The complete acceptance preflight still refuses missing independent
 Modal/network/log collection, a commissioned revocation hold, canary ownership
@@ -78,9 +128,34 @@ collector routes remain synthetic and require operator composition. The live
 command remains (after commissioning and deployment approval):
 
 ```sh
-PY='/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python'
+PY=python3.12
 "$PY" tools/acceptance_v2/run.py \
   --plan /secure/acceptance/motc-plan.json \
   --manifest /secure/acceptance/approved-modal-manifest.toml \
   --timeout 300 --output /secure/acceptance/runs/motc-evidence-01
 ```
+
+## WP-ACCEPT v2 collector requirements (not runtime endpoints added by this WP)
+
+The inventory above describes source availability. The v2 harness deliberately
+requires more than today's projections; it cannot pass production from that
+inventory alone. Report/plan/capability `schema_version=2` is mandatory. Never
+advertise hooks until their commissioned records can satisfy the validators.
+
+| Owner / file | Exact requested integration |
+|---|---|
+| Backend / `scr/exchange/evidence.py` | Return a content-free full `PromptManifest` as `manifest` on chain; project result `answer_mode/no_evidence_reason/decision_policy_version/citations`. Handle course/question-only scope dependencies without dereferencing a null resource. Project general `text_reads=0/rerank_requests=0/search_completed` (or explicit complete empty-course catalog + course authorization); empty retrieval dependencies alone cannot prove no text access. Add version 2 capabilities only when all collectors are commissioned. |
+| Bridge / `bridge/raven_chat_bridge/commissioning.py` | Preserve general sealed metadata, add observed run/binding/stage/checkpoint revocation evidence: `enrolled=false`, `revoked_at_ms`, subsequent `decided_at_ms`, `next_release=refused`, `released_bytes_after_revoke=0`, `general_fallback_requests=0`, `hold_released=true`. Existing native canary ownership approval projection remains required; do not mint permits from read-only evidence hooks. Stage/mode query parameters in the reviewed plan need a supported projection or a separate operator-local collector. |
+| STATUS + operator collector | Collect actual published metadata events, commit timestamps and stage causes, native authorized reconnect snapshot, and `vault_committed_at_ms`. Exact payload keys: `job_id/channel_id/source_id/source_revision/sequence/status/card_id/answer_id/answer_mode`. No content or warning text in realtime. Successful paths are received/searching/generating/ready; denied paths a prefix followed by refused. Correlate stage causes with actual retrieval/dispatch/Vault records, not timers. |
+| Modal/operator audit | Preserve independent request/HTTP request/execution/deployment/account/network binding for **both** flows. Commission only canary-job Modal-off faults, with `general_fallback_requests=0`, refused/deferred native status metadata (`native_status`) and fault restoration. No global outage or alternate provider. |
+| Operator controller / reviewed `/v2/acceptance/revocation_barrier` collector | Hold nine distinct jobs in sequence, before grounded scope/text-rerank/generation/delivery/view and general scope/generation/delivery/view. Observe exact `binding/source_id/stage/answer_mode`, `decision=pending`, `held_before_release=true`, `held_before_view=true`, checkpoint and issued timestamp. GET is observational; the already-commissioned controller owns hold/resume and guaranteed restoration. |
+| Operator controller / reviewed `/v2/acceptance/lifecycle` collector | Observe duplicate original event IDs with at least two submissions but one job/dispatch/card/receipt and the same Vault/card. Observe the harness's owner PUT revision: old binding release refused, newer revision/new job and no stale event applied. Restart evidence: old/new process identity, nonregressing persisted sequence/cursor, one dispatch/card/receipt and native reconnect identical to durable metadata for the edited binding. No raw message/prompt fields. |
+| Operator hygiene collector | Add run-bound `error_log` with `started_at_ms/finished_at_ms/error_count_before/error_count_after/error_groups[{method,n}]`, covering run start through collection. Classifier runs in memory; counts only are saved. Both nonce/identity canaries and complete source coverage remain mandatory. Use operator/local collection for native logs; no RAG credentials or inbound S2S to Frappe. |
+
+The harness reads actual owner cards through native Raven resource GET, edits
+only its own general source through native Raven PUT, and invokes the existing
+POST Vault viewer. It introduces no Frappe endpoint and cannot bypass native
+edit permission. Owners must review the exact live REST plan against deployed
+Raven/LMS versions. Missing collector support is a failure, never a fabricated
+field. `fixtures/happy.json` is the complete synthetic shape reference;
+`assertions.py` and `harness.py` implement all relationships.

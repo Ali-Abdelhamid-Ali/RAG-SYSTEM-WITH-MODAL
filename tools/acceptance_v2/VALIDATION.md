@@ -1,146 +1,120 @@
-# EVIDENCE-HOOKS validation update
+# WP-ACCEPT review validation — 2026-10-20
 
-The original WP10 handoff below is historical. This follow-up changes runtime
-readers, the optional sealed-provenance contract, corresponding packaged copies,
-fixtures, and the vendored shared-auth wheel. Hook inventory, security limits and
-remaining operator work are in [EVIDENCE-HOOKS.md](EVIDENCE-HOOKS.md).
+Changes remain in `tools/acceptance_v2/**`, `test/tools/acceptance_v2/**` and
+`tools/raven_linkage/VERIFY.md`. Shared fixtures and other WP runtime paths were
+not edited. No commits, pushes, PRs, deployments, university mutations, installs
+or provider requests were completed. No production acceptance is claimed.
 
-```sh
-PY='/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python'
-"$PY" -m pytest test bridge/tests -q
-```
+## Implementation reviewed
 
-**4874 passed, 0 failed, 282 skipped, 3 xfailed, 1 xpassed; 4 subtests passed.**
-The skips include 261 disposable-MariaDB tests, missing local ML/tokenizer
-artifacts, sandbox TCP listeners and the absent Raven source cache. No live
-MariaDB, Press, native Frappe, model execution, network or production acceptance
-is claimed. A subsequent drill-isolation review added explicit protection from
-shared circuit-breaker/fallback effects; its final targeted verification was:
+- `harness.py`, `assertions.py`, `run.py`, `evidence.schema.json`: both modes,
+  full manifest and native bindings, status metadata/reconnect/commit order,
+  nine revoke barriers, duplicate/edit/restart, Modal-off and Error Log gates.
+- `transport.py`: verify signed evidence response bytes before JSON parsing
+  with a separate `result-write` keyring; check target/site/owner/channel,
+  freshness and response nonce. A bounded ledger retains all response nonces
+  for one run, including pending responses; exhaustion refuses further reads.
+  The existing response protocol does not bind request nonce or HTTP status;
+  no cross-process replay guarantee is added.
+- `run.py`: reject missing response keyrings before any live probe/canary;
+  `harness.py`: require an integer capability schema version 2.
+- `fixtures/happy.json`: synthetic full transcript and private response-keyring
+  configuration examples. Native answers/prompts remain memory-only.
+- `README.md`, `EVIDENCE-HOOKS.md`, Raven linkage verifier documentation:
+  portable commands, exact mandatory/optional consumers, owner requests and
+  Press redeploy requirement. No machine-specific absolute paths remain.
 
-```sh
-"$PY" -m pytest test/scr/gpu_modal/gateway/test_permits.py -q
-```
+## Commands and results
 
-**40 passed, 0 failed.** The canary test uses a breaker threshold of one, observes
-zero generation POSTs for the tagged request, a closed shared breaker, no fallback
-header, a consumed permit, a cleared in-worker flag and a successful unrelated ID.
-
-```sh
-"$PY" -m ruff check $(git diff --name-only -- '*.py' | rg -v '^tools/press_rollout/') scr/exchange/evidence.py test/scr/integrations/test_evidence.py bridge/tests/test_evidence_hooks.py --output-format concise
-make lint-ratchet PY="$PY"
-git diff --check
-```
-
-Ruff **0 findings** on changed Python files/new hooks; boundary ratchet **PASS,
-105/105**, no increase, zero private/unmapped imports or business cycles;
-whitespace check **PASS**. Existing parallel `tools/press_rollout` edits are
-excluded from this WP's Ruff invocation and were not modified by this WP.
-Python 3.14 syntax compilation passed for **81** changed/new Python files; no
-Python 3.14 dependency installation or native bench runtime is claimed.
+Commands below use `PY=python3.12` for portability. The actual interpreter for
+this review was the shared `repo/.venv312/bin/python` specified by the operator.
 
 ```sh
-"$PY" tools/acceptance_v2/run.py --dry-run --output /tmp/evidence-hooks-strict-dryrun
-```
-
-**26 assertions PASS, 0 FAIL**, fixture mode, `production_accepted=false`.
-The fixture now checks matching native/API AAD and ciphertext digests and the
-actual Vault view; a self-reported `seal_verified` boolean cannot pass that check.
-
-No tests were deleted. Legacy absence/route-inventory tests retain their old
-refusal checks and enumerate only the added protected audit readers. Provenance
-tampering fails real AES-GCM decryption; unknown writers prevent drain proof.
-The retrieval input file was renamed `requirements.in` ->
-`requirements-input.txt` (pins unchanged), with Docker/test references updated
-and the new file explicitly included in the dependency security inventory. This
-fixes three inherited full-suite failures without bypassing the security guard.
-
-The shared environment has no `pip`, so the normal offline-wheel shell script
-could not build. No installation/download was attempted. The available local
-setuptools backend built the SDK directly from the script's staged `scr/shared`
-source, with `SOURCE_DATE_EPOCH=1720000000`. Vendored wheel SHA256 is
-`db0afc09a8600f854e2ce15782d70cb0eb0512d82d9b7470b5d059af4d4c6fc5`;
-Bridge metadata and the exporter pin were refreshed. Release/source-parity tests
-passed (**210 passed, 1 skipped**).
-
-Definition of done:
-
-- [x] Protected read-only native chain/current-gate and Host3 evidence readers.
-- [x] Gateway manifest/request provenance authenticated in AES-GCM and persisted.
-- [x] One exact canary dispatch refusal; zero fallback/shared breaker effects.
-- [x] Loaded retrieval manifest fingerprint and writer/index/drain metadata.
-- [x] Harness uses actual paths, native revisions/POST view and native AAD proof.
-- [x] Tests/gates, packaged auth source parity, no commit or live mutation.
-- [ ] Commission an actual revocation hold and native canary/cleanup projection.
-- [ ] Finish catalog-to-index completion and wire writer vector readback into the
-      operator collector; API SQL snapshots correctly report unknown vector count.
-- [ ] Independently corroborate Modal execution/account/network and complete
-      metadata log collection; approve production pins and execute live acceptance.
-
----
-
-# WP10 validation handoff
-
-Only new `tools/acceptance_v2/**`, `test/tools/acceptance_v2/**` and
-`test/end_to_end/test_acceptance_v2_entrypoint.py` were written. No existing
-code/tests/retirement records were removed or changed. No commit, installation,
-download, deployment, live mutation, paid request or sub-agent was used.
-
-```sh
-PY='/Users/ibrahimabosham/Developer/Makka college AI/repo/.venv312/bin/python'
 "$PY" -m pytest test/tools/acceptance_v2 test/end_to_end -q
 ```
 
-**155 passed, 0 failed, 0 skipped**, 13.39s. This includes the unchanged actual
-A0 Bridge-pump/exchange/runner/encrypted-Vault offline flow and the standalone
-WP10 CLI from both file/module entrypoints. Tests disable sockets. Adversarial
-fixtures cover crossed source/job/revision/event/question digest, stage permits,
-tuples/semester, gateway inference-vs-HTTP IDs, workspace/model digest/execution,
-sealed metadata, receipt/card duplicates, B's retrieval/view, revocation,
-job-scoped no-fallback failure, non-vacuous log coverage/leaks, purge/drain,
-malformed JSON/HTTP and protected artifacts/credential handling.
+Final scoped suite: **360 passed, 0 failed, 0 skipped** (55.26s), up from the
+review-start **330 passed**. New coverage verifies actual RFC 9421 signatures,
+tampered/unsigned/expired/replayed/wrong-purpose/cross-binding responses,
+duplicate headers and missing response keyrings before network use. Every one
+of the 12 missing capabilities and invalid schema types fails before writes.
 
 ```sh
-"$PY" -m ruff check tools/acceptance_v2 test/tools/acceptance_v2 test/end_to_end/test_acceptance_v2_entrypoint.py --output-format concise
+"$PY" -m pytest -q
+```
+
+Review-start full suite: **5085 passed, 282 skipped, 3 xfailed, 1 xpassed,
+6 warnings, 4 subtests passed**, exit 0 (406.10s). The MariaDB skip set did not
+run without a disposable schema. **Final-source rerun: 5115 passed, 282 skipped,
+3 xfailed, 1 xpassed, 6 warnings, 4 subtests passed**, exit 0 (365.01s).
+
+```sh
+"$PY" -m ruff check tools/acceptance_v2 test/tools/acceptance_v2 --output-format concise
 make lint-ratchet PY="$PY"
 git diff --check
+"$PY" tools/acceptance_v2/run.py --dry-run --output .cache/wp-accept-reviewed-20261020-final2
 ```
 
-Ruff **0 findings**. Ratchet **PASS, 105/105**, zero unmapped/private imports or
-business cycles. Diff whitespace check passed. Python 3.14 syntax compilation of
-all **8 new Python files** passed; no Python 3.14 runtime/bench install is claimed.
+Ruff: **0 findings**. Ratchet: **105 / baseline 105**, private-name imports and
+unmapped paths zero. Whitespace: **PASS**. Dry run: **26 core + 30 v2 details
+passed**, exit 0, `mode=fixture`, `production_accepted=false`. Artifacts use
+0700 directories / 0600 files. Reuse requires a fresh output directory.
 
 ```sh
-"$PY" -c 'from importlinter.cli import lint_imports_command; lint_imports_command()'
+gitleaks dir --no-banner --redact --config .github/gitleaks.toml tools/acceptance_v2
+gitleaks dir --no-banner --redact --config .github/gitleaks.toml test/tools/acceptance_v2
+gitleaks dir --no-banner --redact --config .github/gitleaks.toml tools/raven_linkage/VERIFY.md
 ```
 
-Report-only import-linter exits 1: **2 contracts kept, 8 broken** in the existing
-`scr` graph (170 files / 309 dependencies). These are inherited, consistent with
-`scr/runner/VERIFICATION.md`; WP10 changes no `scr` module or root lint config.
+Tools scan: **exit 1, 9 reviewed generic-api-key false positives**, all the
+public tokenizer SHA256 already pinned in
+`scr/gpu_modal/query_path_inference/medmo_content_manifest.json` and
+`infrastructure/modal/manifest.toml`. It is validated by the real manifest
+loader and must remain accurate. Test and linkage-document scans: **0 findings**.
+No secrets or unrelated files were found in the reviewed diff/untracked set.
+No scanner rules or shared allowlists were changed.
 
-```sh
-"$PY" tools/acceptance_v2/run.py --dry-run --output /tmp/wp10-final-evidence
-```
+## Retirements and replacement coverage
 
-**26 assertions PASS, 0 FAIL**, exit 0. Outputs are
-`acceptance-report.json`, `evidence-journal.jsonl`, `summary-ar.txt` under that
-private directory. `mode=fixture`, `production_accepted=false`. Use a fresh output
-directory on repetition. The plan/manifest/IDs are synthetic and are not a
-production receipt.
+- Legacy unversioned/grounded-only plans are refused with replacement tests.
+- The single revocation sample is replaced by nine held decisions and native
+  enrollment mutations/view denials, with binding/time/bytes/fallback tests.
+- B's former no-citation outcome is refused along with general/ready; only an
+  authorization refusal passes. Existing security tests were retained.
+- The missing-general-capability regression is generalized to every required
+  capability; the original general case remains in that parameterization.
 
-Definition of done:
+## Landing and required runtime work
 
-- [x] Reviewable native REST sequence, bounded HTTPS/HMAC/replay-fixture transport.
-- [x] Fresh nonce PDF/citations, source-to-view ID/revision assertions, negatives.
-- [x] Real config egress dry-run, metadata-only durable JSON/Arabic output.
-- [x] Cleanup in finally, mediated-writer evidence required; unknown cleanup fails.
-- [x] Offline adversarial tests, preserved A0 end-to-end and enforced gates green.
-- [x] Existing/missing evidence inventory, exact live command and owner requests
-  in `README.md`.
-- [ ] Native audit projections, platform execution binding in sealed provenance,
-  deployment/retrieval readiness pins and complete writer/log evidence hooks.
-- [ ] Approved production pins, two commissioned native identities/canary course,
-  job-scoped fault/barrier commissioning and real motc/Modal acceptance plus purge.
+The initial restricted session could not write Git metadata. After the operator
+enabled full access, `git fetch origin` succeeded and the uncommitted changes
+were preserved through a stash/rebase onto `origin/main@50754ac` and reapplied
+without conflicts. PR 1 reruns the scoped suite, ratchet, whitespace and dry-run
+before commit/push/merge. PR 2 has an explicit ownership override for the runtime
+collector sources and their tests; the earlier §7 ownership blocker is lifted
+for that follow-up. No live university acceptance is claimed by either PR.
 
-The last two items require WP2/3/4/5/6/operator work outside this scope. The
-missing evidence is broader than a tiny read-only endpoint; no false production
-acceptance or fabricated platform identifiers were substituted for it.
+**Required hooks implemented:** existing acceptance consumers plus signed-response
+verification; **no missing runtime collector endpoint was implemented**.
+All 12 capabilities are required. Required runtime hooks remain owner requests
+because §7 explicitly forbids editing WP2/3/4/5 files from WP-ACCEPT. The exact
+files/fields and consumers are in `EVIDENCE-HOOKS.md`; advertising capabilities
+without records must continue to fail acceptance.
+
+**Optional hooks deferred:** alternate job-ID and standalone library audit
+selectors; standalone Error Log invocation (the classifier is integrated).
+One valid general no-evidence path suffices. Required underlying index/purge
+facts and all release-level operational drills remain required.
+**Needs Press redeploy: yes**, for the requested native commissioning/status/
+revocation projections. Host3/operator collectors also need rollout.
+
+## Definition of done
+
+- [x] Review scope, security semantics, private artifacts and portable docs.
+- [x] Both modes, manifest/status/card/view assertions and nine revoke consumers.
+- [x] Signed-response consumer, per-run replay ledger and security regressions.
+- [x] Scoped tests, ruff, ratchet, whitespace and synthetic dry run.
+- [x] Final-source full suite: 5115 passed, zero failures; skip limits recorded.
+- [ ] Fetch/rebase, two reviewed PRs, green remote CI and merge SHAs.
+- [ ] Required runtime collectors/holds/fault/restart hooks implemented by owners.
+- [ ] Press/Host3 rollout and real native-to-Modal-to-Vault production acceptance.
