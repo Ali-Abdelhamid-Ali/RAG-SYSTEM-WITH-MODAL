@@ -18,7 +18,7 @@ from scr.shared.assistant_v2 import stage_hash
 from test.scr.v2_support import academic, binding, deployment, envelope, event_for, now_ms, pins, request
 
 
-async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None):
+async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume=False, expired_admission=False, provenance=False, runner_pins=None, job_envelope=None):
     calls = []
     chunk = b"TEST chunk canary with protected course content"
     candidate = PromptDependency(dependency_id="chunk-a", kind="chunk", digest=sha256(chunk), version=1,
@@ -62,7 +62,7 @@ async def run_world(world, *, deny_stage=None, bad_candidate=False, omit_consume
             return world.sealer.seal(result_id=req.request_id, manifest=req.manifest,
                                      plaintext=b"TEST answer canary", now_ms=now_ms(), provenance=metadata)
     dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=runner_pins or pins(), deployment=deployment())
-    world.exchange_direct(request([event_for(envelope())]))
+    world.exchange_direct(request([event_for(job_envelope or envelope())]))
     task = asyncio.create_task(dispatcher.run_once())
     seen = set()
     for _ in range(300):

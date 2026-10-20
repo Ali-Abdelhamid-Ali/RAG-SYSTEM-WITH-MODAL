@@ -118,7 +118,10 @@ def test_no_backend_fallback_or_http_on_web_hook(site, monkeypatch):
     control.pump()
     assert calls and len(site.rows[site.storage.OUTBOX]) == 1
     assert next(iter(site.rows[site.storage.OUTBOX].values()))['state'] == 'pending'
-    assert len(site.rows['Raven Message']) == 2 and not site.rows.get(site.storage.VAULT)
+    assert not site.rows.get(site.storage.VAULT)
+    card = next(row for row in site.rows['Raven Message'].values() if row.get('is_bot_message'))
+    assert json.loads(card['text'])['status'] == 'deferred'
+    assert json.loads(card['text'])['answer_id'] is None
 
 
 def test_result_is_ciphertext_card_and_receipt_in_same_transaction(site, tmp_path):
@@ -127,12 +130,18 @@ def test_result_is_ciphertext_card_and_receipt_in_same_transaction(site, tmp_pat
     vault.store_result(result, job)
     stored = next(iter(site.rows[site.storage.VAULT].values()))
     card = site.rows['Raven Message'][stored['card_id']]
-    assert json.loads(card['text']) == {'type': 'assistant_answer_reference', 'answer_id': stored['vault_id'], 'job_id': result.binding.job_id, 'status': 'ready'}
+    assert json.loads(card['text']) == {'type': 'assistant_answer_reference', 'answer_id': stored['vault_id'],
+        'job_id': result.binding.job_id, 'status': 'ready'}
     assert 'ANSWER CANARY' not in json.dumps(site.rows, default=str)
     assert any(row['record_kind'] == 'receipt' for row in site.rows[site.storage.INBOX].values())
-    assert set(site.realtime[0][1]) == {'vault_id', 'card_id', 'status'} and site.realtime[0][2]['after_commit']
+    assert site.realtime[0][1] == {'answer_id': stored['vault_id'], 'job_id': result.binding.job_id,
+        'status': 'ready', 'channel_id': result.binding.channel_id, 'source_id': result.binding.source_id,
+        'source_revision': result.binding.source_revision, 'card_id': stored['card_id'], 'sequence': 1, 'answer_mode': 'grounded'}
+    assert site.realtime[0][2]['after_commit']
     site.f.db.rollback()
-    assert not site.rows.get(site.storage.VAULT) and len(site.rows['Raven Message']) == 2
+    assert not site.rows.get(site.storage.VAULT)
+    cards = [json.loads(row['text']) for row in site.rows['Raven Message'].values() if row.get('is_bot_message')]
+    assert all(card['status'] == 'refused' and card['answer_id'] is None for card in cards)
 
 
 def test_result_retry_after_lost_receipt_is_one_card_one_vault(site, tmp_path):
@@ -176,7 +185,9 @@ def test_revoke_after_generation_permit_prevents_delivery(site, tmp_path):
     vault, _, _, _, result, job = sealed(site, tmp_path)
     site.state['enrolled'] = False
     vault.store_result(result, job)
-    assert not site.rows.get(site.storage.VAULT) and len(site.rows['Raven Message']) == 2
+    assert not site.rows.get(site.storage.VAULT)
+    cards = [json.loads(row['text']) for row in site.rows['Raven Message'].values() if row.get('is_bot_message')]
+    assert all(card['status'] == 'refused' and card['answer_id'] is None for card in cards)
     receipt = next(r for r in site.rows[site.storage.INBOX].values() if r['record_kind'] == 'receipt')
     assert receipt['outcome'] == 'refused' and receipt['refusal_code'] == 'not_authorized'
 

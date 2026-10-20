@@ -150,7 +150,11 @@ def test_generation_off_pushes_outbox_and_signed_terminal_card_once(site, monkey
     assert len(pushed) == 1 and pushed[0].type == 'submit'
     assert site.rows[site.storage.OUTBOX][row['name']]['state'] == 'complete'
     cards = [r for r in site.rows['Raven Message'].values() if r.get('is_bot_message')]
-    assert len(cards) == 1 and cards[0]['text'] == 'المساعد غير متاح حاليًا'
+    assert len(cards) == 1
+    card = json.loads(cards[0]['text'])
+    assert card['type'] == 'assistant_question_reference' and card['status'] == 'refused'
+    assert card['job_id'] == binding.job_id and card['channel_id'] == binding.channel_id
+    assert card['source_revision'] == binding.source_revision and card['answer_id'] is None
     assert not site.rows.get(site.storage.VAULT)
     assert 'question a' not in json.dumps(site.rows.get(site.storage.INBOX, {}), default=str) + caplog.text
     assert 'question a' not in json.dumps(site.rows[site.storage.OUTBOX], default=str)

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import frappe
 
 from . import config, policy, provisioning, service_auth, storage
+from . import library_selection as general
 from .v2_models import Binding, GenerationProvenance, PromptManifest
 
 
@@ -118,12 +119,13 @@ def _chain(source_id, source_revision):
     b = binding.model_dump(mode='json')
     inbox = _rows(storage.INBOX, {'job_id': binding.job_id, 'source_revision': revision},
         ['name', 'record_kind', 'checkpoint_id', 'stage', 'permit_id', 'permit_consumed_at', 'committed_at',
-         'dependency_hash', 'result_id', 'vault_id', 'card_id', 'outcome', 'refusal_code'])
+         'dependency_hash', 'result_id', 'vault_id', 'card_id', 'outcome', 'refusal_code', 'fence'])
     receipts = [row for row in inbox if row['record_kind'] == 'receipt']
     receipt = receipts[0] if len(receipts) == 1 else {}
     gate = 'unavailable'
     vault = None
     sealed_metadata = None
+    manifest = None
     if receipt.get('vault_id'):
         # Inspect the local encrypted manifest for a fresh native gate. Never
         # decrypt, mint a permit, update a receipt, enqueue or contact Host3.
@@ -136,11 +138,14 @@ def _chain(source_id, source_revision):
             sealed_metadata = {'result_id': vault['result_id'], 'dependency_hash': vault['dependency_hash'],
                 'ciphertext_digest': vault['ciphertext_digest'], 'aad_digest': vault['aad_digest'],
                 'provenance': provenance}
+            if manifest.decision_policy_version is not None:
+                sealed_metadata.update(answer_mode=manifest.answer_mode, no_evidence_reason=manifest.no_evidence_reason,
+                                       decision_policy_version=manifest.decision_policy_version)
             try:
                 with policy.gate() as version:
                     if manifest.binding != binding:
                         policy.deny()
-                    policy.authorize(binding, source['native_owner'], manifest.dependencies)
+                    general.authorize_manifest(manifest, source['native_owner'])
                     gate = 'allow' if version == manifest.pins.policy_version else 'refused'
             except frappe.PermissionError:
                 gate = 'refused'
@@ -154,10 +159,19 @@ def _chain(source_id, source_revision):
     if len(cards) == 1 and vault:
         card = storage.row('Raven Message', cards[0]['name'])
         try:
+            expected = {'type': 'assistant_answer_reference', 'answer_id': receipt['vault_id'],
+                        'job_id': binding.job_id, 'status': 'ready'}
+            if manifest is not None and manifest.answer_mode == 'general':
+                states = [row for row in inbox if row['record_kind'] == 'question-status']
+                if len(states) != 1 or states[0]['outcome'] != 'ready':
+                    raise ValueError('status_unavailable')
+                expected = {'type': 'assistant_question_reference', 'answer_id': receipt['vault_id'],
+                    'job_id': binding.job_id, 'status': 'ready', 'channel_id': binding.channel_id,
+                    'source_id': binding.source_id, 'source_revision': binding.source_revision,
+                    'card_id': receipt['card_id'], 'sequence': states[0]['fence'], 'answer_mode': 'general', 'warning': general.WARNING}
             reference_only = (card['channel_id'] == binding.channel_id
                 and receipt['card_id'] == storage.identity('card', binding.job_id, binding.source_revision)
-                and json.loads(card['text']) == {'type': 'assistant_answer_reference', 'answer_id': receipt['vault_id'],
-                'job_id': binding.job_id, 'status': 'ready'})
+                and json.loads(card['text']) == expected)
         except (ValueError, TypeError, KeyError):
             pass
     return {'binding': b,
@@ -226,7 +240,7 @@ def linkage_status(bot_name=None):
     label = getattr(bot, 'bot_name', None) or name
     if bot_name is not None and bot_name not in (name, label):
         raise frappe.PermissionError('Assistant linkage is not authorized')
-    flags = {key: config.enabled(key) for key in ('assistant_generation_enabled', 'assistant_view_enabled',
+    flags = {key: config.enabled(key) for key in ('assistant_generation_enabled', 'assistant_general_answer_enabled', 'assistant_view_enabled',
         'assistant_library_push_enabled', 'assistant_policy_lock_coverage')}
     hooks = {key: frappe.get_hooks(key, {}) or {} for key in ('override_whitelisted_methods', 'override_doctype_class', 'extend_doctype_class')}
     hooks['after_request'] = frappe.get_hooks('after_request', []) or []

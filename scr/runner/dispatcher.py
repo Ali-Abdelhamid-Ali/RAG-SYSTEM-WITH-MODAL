@@ -8,10 +8,11 @@ from __future__ import annotations
 import asyncio
 from datetime import timedelta
 
-from contracts.assistant_v2.models import ErrorCode, InferenceRequest, PromptDependency, PromptManifest, TupleFilter
+from contracts.assistant_v2.models import GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION, CourseQuestionScope, ErrorCode, InferenceRequest, PromptDependency, PromptManifest, TupleFilter
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, dependency_hash, sha256, validate_inference_bytes
 from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now, millis
 from scr.DB.models.assistant_v2 import Dependency, DerivativeText, Permit
+from scr.exchange.library import require_index_ready
 from scr.exchange.results import persist_result
 from scr.permits.service import PermitService
 from scr.runner.prompt import TEMPLATE_DIGEST, TEMPLATE_VERSION, assemble
@@ -22,7 +23,8 @@ from scr.trace_export import refuse_trace_configuration
 class Dispatcher:
     def __init__(self, session_factory, *, retrieval, text_store, gateway, pins, deployment):
         refuse_trace_configuration()
-        if pins.template_version != TEMPLATE_VERSION or pins.template_digest != TEMPLATE_DIGEST:
+        if (pins.template_version, pins.template_digest) not in {(TEMPLATE_VERSION, TEMPLATE_DIGEST),
+                (GENERAL_TEMPLATE_VERSION, GENERAL_TEMPLATE_DIGEST)}:
             raise ContractRefusal(ErrorCode.DEPLOYMENT_MISMATCH)
         self.sessions = session_factory
         self.retrieval, self.text_store, self.gateway = retrieval, text_store, gateway
@@ -77,36 +79,49 @@ class Dispatcher:
             pins = self.pins.model_copy(update={"policy_version": envelope.scope.policy_version})
             # Envelope scope is provenance only. The native worker must confirm
             # this whole tuple set with current primary reads after our claim.
-            tuples = envelope.scope.allowed
-            scope_deps = [PromptDependency(dependency_id=t.resource_id,
+            question = PromptDependency(dependency_id=b.source_id, kind="question", digest=envelope.question_digest, version=b.source_revision)
+            course_only = isinstance(envelope.scope, CourseQuestionScope)
+            tuples = [] if course_only else envelope.scope.allowed
+            scope_deps = [question] if course_only else [PromptDependency(dependency_id=t.resource_id,
                 kind="chunk", digest=sha256(canonical_json(t.model_dump(mode="json"))), version=t.resource_version,
                 resource=t) for t in tuples]
             scope_hash = stage_hash(b, "scope", pins.policy_version, scope_deps)
             scope_permit = await self.checkpoint(claim, stage="scope", dependencies=scope_deps, digest=scope_hash)
             self.permits.consume(scope_permit, binding=b, stage="scope", dependency_hash=scope_hash, now_ms=0)
-            scope = TupleFilter(site=b.site, owner_pseudonym=b.owner_pseudonym, any_of=tuples)
-            # Each seam runs after its short SQL transaction has closed.
-            candidates = await self._bounded_call(claim, self.retrieval.search, question=envelope.question, scope=scope)
-            if not candidates or len(candidates) > 99 or len({c.dependency_id for c in candidates}) != len(candidates):
+            scope = None if course_only else TupleFilter(site=b.site, owner_pseudonym=b.owner_pseudonym, any_of=tuples)
+            # None/errors are not a successful empty search. Only an actual
+            # empty result can enter the negotiated no-evidence policy.
+            candidates = [] if course_only else await self._bounded_call(claim, self.retrieval.search, question=envelope.question, scope=scope)
+            if not isinstance(candidates, list) or len(candidates) > 99 or len({c.dependency_id for c in candidates}) != len(candidates):
                 raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
             if any(c.kind not in {"chunk", "neighbor"} or c.resource not in scope.any_of or c.derived_from for c in candidates):
                 raise ContractRefusal(ErrorCode.NOT_AUTHORIZED)
-            question = PromptDependency(dependency_id=b.source_id, kind="question", digest=envelope.question_digest, version=b.source_revision)
+            mode, reason = "grounded", None
+            if not candidates:
+                if envelope.general_answer_policy is None:
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                if pins.template_version != GENERAL_TEMPLATE_VERSION:
+                    raise ContractRefusal(ErrorCode.DEPLOYMENT_MISMATCH)
+                if not course_only:
+                    require_index_ready(self.sessions, scope)
+                mode, reason = "general", "course_no_resources" if course_only else "search_no_evidence"
             dependencies = [question, *sorted(candidates, key=lambda d: d.dependency_id)]
             manifest = PromptManifest(contract="assistant-v2", binding=b, dependencies=dependencies,
-                pins=pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest)
-            text_hash = stage_hash(b, "text-rerank", pins.policy_version, dependencies)
-            text_permit = await self.checkpoint(claim, stage="text-rerank", dependencies=dependencies, digest=text_hash)
-            # WP4 consumes this permit before decryption. Require SQL evidence
-            # before using the returned bytes or sending anything to rerank.
-            texts = await self._bounded_call(claim, self.text_store.read, permit=text_permit, manifest=manifest, scope=scope)
-            self._require_consumed(text_permit, claim)
-            if set(texts) != {c.dependency_id for c in candidates} or any(sha256(texts[c.dependency_id]) != c.digest for c in candidates):
-                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
-            selected = await self._bounded_call(claim, self.retrieval.rerank, question=envelope.question, texts=texts)
-            if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
-                raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
-            prompt = assemble(envelope.question, texts, selected)
+                pins=pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest,
+                answer_mode=mode, no_evidence_reason=reason, decision_policy_version=envelope.general_answer_policy,
+                course_id=envelope.course_id if envelope.general_answer_policy else None)
+            texts, selected = {}, []
+            if candidates:
+                text_hash = stage_hash(b, "text-rerank", pins.policy_version, dependencies)
+                text_permit = await self.checkpoint(claim, stage="text-rerank", dependencies=dependencies, digest=text_hash)
+                texts = await self._bounded_call(claim, self.text_store.read, permit=text_permit, manifest=manifest, scope=scope)
+                self._require_consumed(text_permit, claim)
+                if set(texts) != {c.dependency_id for c in candidates} or any(sha256(texts[c.dependency_id]) != c.digest for c in candidates):
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                selected = await self._bounded_call(claim, self.retrieval.rerank, question=envelope.question, texts=texts)
+                if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(texts):
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+            prompt = assemble(envelope.question, texts, selected, answer_mode=mode, template_version=pins.template_version)
             manifest = manifest.model_copy(update={"assembled_prompt_digest": sha256(prompt.encode())})
             digest = dependency_hash(manifest)
             with self.sessions.begin() as session:

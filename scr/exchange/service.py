@@ -7,10 +7,10 @@ from datetime import timedelta
 
 from sqlalchemy import or_, select
 
-from contracts.assistant_v2.models import CONTROL_BYTES, Binding, ControlResponse, ErrorCode, EventAck, JobStatus
+from contracts.assistant_v2.models import CONTROL_BYTES, Binding, ControlResponse, ErrorCode, EventAck, JobStatus, PromptManifest
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json, idempotency_key, sha256, validate_control_principal
 from scr.DB.crud.jobs import RagChatJobRepository, db_now, lock_record, millis, record, stream_record
-from scr.DB.models.assistant_v2 import Checkpoint, Result
+from scr.DB.models.assistant_v2 import Checkpoint, Permit, Result
 from scr.DB.models.rag_chat_job import RagChatJob
 from scr.exchange.results import receive_receipt, result_wire
 from scr.permits.service import PermitService, checkpoint_wire
@@ -83,7 +83,10 @@ class ExchangeService:
                     Checkpoint.state == "pending", Checkpoint.deadline_at > now).order_by(Checkpoint.stream_sequence).limit(26)):
                     job = session.scalar(select(RagChatJob).where(RagChatJob.v2_site == cp.site, RagChatJob.wire_job_id == cp.job_id))
                     if job is not None and job.envelope_json and cp.job_fence == job.lease_fence and job.state in {"waiting", "processing"}:
-                        pending.append((cp.stream_sequence, checkpoint_wire(cp, self._binding(job))))
+                        manifest = PromptManifest.model_validate_json(job.rag_library_selection_json) if cp.stage == "generation" and job.rag_library_selection_json else None
+                        if manifest is not None and manifest.decision_policy_version is None:
+                            manifest = None
+                        pending.append((cp.stream_sequence, checkpoint_wire(cp, self._binding(job), manifest)))
                 # Cursor acknowledgement does not acknowledge a Vault commit.
                 # Unreceipted ciphertext always reappears with the SAME IDs.
                 for result in session.scalars(select(Result).where(Result.site == request.site,
@@ -108,12 +111,28 @@ class ExchangeService:
             if request.purpose != "library-admin" and len(events) < 25:
                 jobs = session.scalars(select(RagChatJob).where(RagChatJob.record_kind == "job",
                     RagChatJob.v2_site == request.site, RagChatJob.v2_owner == owner, RagChatJob.v2_channel == channel,
-                    RagChatJob.state.in_(("pending", "failed", "cancelled", "uncertain", "expired")))
+                    RagChatJob.state.in_(("pending", "processing", "waiting", "generating", "generated", "failed", "cancelled", "uncertain", "expired")))
                     .order_by(RagChatJob.accepted_at.desc()).limit(25)).all()
                 for job in jobs:
+                    modern = (job.envelope_json or {}).get("status_protocol") == "question-card-v1"
+                    sequence = None
                     status = {"pending": "accepted", "uncertain": "deferred"}.get(job.state, job.state)
+                    if job.state in {"processing", "waiting", "generating", "generated"}:
+                        if not modern:
+                            continue
+                        consumed = session.scalar(select(Permit).where(Permit.site == job.v2_site,
+                            Permit.job_id == job.wire_job_id, Permit.job_fence == job.lease_fence,
+                            Permit.stage == "scope", Permit.consumed_at.is_not(None)))
+                        course_only = (job.envelope_json or {}).get("scope", {}).get("contract") == "course-question-v1"
+                        status = "generating" if job.generation_started_at else "searching" if consumed and not course_only else "accepted"
+                    if modern:
+                        # Durable claim fence plus phase: duplicates are stable,
+                        # a recovered attempt always supersedes the prior one.
+                        phase = {"accepted": 1, "searching": 2, "generating": 3}.get(status, 4)
+                        sequence = job.lease_fence * 10 + phase
                     event = JobStatus(event_id=stable_id("status", job.wire_job_id, job.lease_fence, status),
-                        binding=self._binding(job), status=status, code=ErrorCode(job.failure_kind) if job.failure_kind else None)
+                        binding=self._binding(job), status=status, sequence=sequence,
+                        code=ErrorCode(job.failure_kind) if job.failure_kind else None)
                     candidate = response.model_copy(update={"events": [*events, event]})
                     if len(events) == 25 or len(canonical_json(candidate.model_dump(mode="json"))) > CONTROL_BYTES:
                         more = True

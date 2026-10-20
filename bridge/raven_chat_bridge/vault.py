@@ -7,7 +7,9 @@ import secrets
 import frappe
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config, events, policy, service_auth, storage
+from . import config, policy, service_auth, storage
+from . import library_selection as general
+from . import ui_actions as status
 from .v2_models import EncryptedResult, Receipt, ReceiptEvent
 from .v2_rules import canonical_json, idempotency_key, result_aad, sha256, validate_result_digests
 
@@ -24,7 +26,12 @@ def _pins(manifest):
     expected = frappe.conf.get('assistant_manifest_pins')
     if not isinstance(expected, dict) or set(expected) != {'pins', 'deployment'}:
         policy.deny()
-    if expected['pins'] != manifest.pins.model_dump(mode='json') or expected['deployment'] != manifest.deployment.model_dump(mode='json'):
+    historical = frappe.conf.get('assistant_manifest_legacy_pins', [])
+    if (not isinstance(historical, list) or len(historical) > 16
+            or any(not isinstance(item, dict) or set(item) != {'pins', 'deployment'} for item in historical)):
+        policy.deny()
+    actual = {'pins': manifest.pins.model_dump(mode='json'), 'deployment': manifest.deployment.model_dump(mode='json')}
+    if actual not in [expected, *historical]:
         policy.deny()
 
 
@@ -73,7 +80,7 @@ def store_result(result, job):
         _pins(result.manifest)
         _key(result.key_id)  # Only check mounted key availability; no decryption.
         with policy.gate() as version:
-            policy.authorize(result.binding, job['native_owner'], result.manifest.dependencies)
+            general.authorize_manifest(result.manifest, job['native_owner'])
             if result.manifest.pins.policy_version != version:
                 policy.deny()
             dependencies_digest = sha256(canonical_json([d.model_dump(mode='json') for d in sorted(result.manifest.dependencies, key=lambda item: item.dependency_id)]))
@@ -93,14 +100,8 @@ def store_result(result, job):
                 nonce_b64=result.nonce_b64, ciphertext_b64=result.ciphertext_b64, ciphertext_digest=result.ciphertext_digest,
                 aad_digest=result.aad_digest, created_at=storage.utc(result.created_at_ms), expires_at=storage.utc(result.expires_at_ms),
                 state='ready', delivery_receipt_id=receipt_id)
-            bot = events.require_channel(job['native_owner'], result.binding.channel_id)
-            # IDs and status only. No answer, titles, excerpt, prompt or source URL.
-            card = {'channel_id': result.binding.channel_id, 'is_bot_message': 1, 'bot': bot.raven_user,
-                    'message_type': 'Text', 'message_batch_id': card_id,
-                    'text': json.dumps({'type': 'assistant_answer_reference', 'answer_id': vault_id, 'job_id': result.binding.job_id, 'status': 'ready'}, separators=(',', ':'))}
-            if frappe.db.exists('Raven Message', card_id):
-                policy.deny()  # A card without the atomic receipt is a conflict.
-            storage.insert('Raven Message', card_id, **card)
+            status.publish(result.binding, job['native_owner'], 'ready', vault_id=vault_id,
+                           answer_mode=result.manifest.answer_mode)
     except frappe.PermissionError:
         frappe.db.rollback(save_point='assistant_delivery')
         outcome, code = 'refused', 'not_authorized'
@@ -112,9 +113,12 @@ def store_result(result, job):
         payload_digest=digest, vault_id=vault_id, card_id=card_id, dependency_hash=result.dependency_hash,
         outcome=outcome, refusal_code=code, committed_at=storage.utc(now), fence=0)
     _queue_receipt(receipt)
-    if outcome == 'stored':
-        frappe.publish_realtime('assistant_status', {'vault_id': vault_id, 'card_id': card_id, 'status': 'ready'},
-                                user=job['native_owner'], after_commit=True)
+    if outcome == 'refused':
+        # A revoked session/channel may no longer receive even status metadata.
+        try:
+            status.publish(result.binding, job['native_owner'], 'refused')
+        except frappe.PermissionError:
+            pass
 
 
 def _from_vault(row):
@@ -146,7 +150,7 @@ def view_answer(vault_id):
             _pins(result.manifest)
             if result.manifest.pins.policy_version != version:
                 policy.deny()
-            policy.authorize(result.binding, user, result.manifest.dependencies)
+            general.authorize_manifest(result.manifest, user)
             started = _local_permit(result.binding, 'view', result.dependency_hash)
             key = _key(result.key_id)
             if storage.now_ms() >= started + 1000:
@@ -156,6 +160,8 @@ def view_answer(vault_id):
             # Explicit read endpoint: never include it in cache, search, export,
             # realtime, or Raven history. Client renders textContent only.
             payload = {'vault_id': vault_id, 'status': 'ready', 'answer': answer}
+            if result.manifest.answer_mode == 'general':
+                payload.update(answer_mode='general', warning=general.WARNING)
             # Pinned Frappe handler passes Response through unchanged; no-store
             # is an actual HTTP header, never a field in a JSON response dict.
             response_type = importlib.import_module('werkzeug.wrappers').Response

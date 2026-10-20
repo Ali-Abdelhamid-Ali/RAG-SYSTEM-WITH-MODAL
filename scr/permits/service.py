@@ -6,8 +6,8 @@ from datetime import timedelta
 
 from sqlalchemy import select, text, update
 
-from contracts.assistant_v2.models import CheckpointRequest, Decision, ErrorCode, PromptDependency, StagePermit
-from contracts.assistant_v2.rules import ContractRefusal, validate_start
+from contracts.assistant_v2.models import CheckpointRequest, Decision, ErrorCode, PromptDependency, PromptManifest, StagePermit
+from contracts.assistant_v2.rules import ContractRefusal, dependency_hash, validate_start
 from scr.DB.crud.jobs import RagChatJobRepository, at, binding_fields, bound_job, db_now, millis, stream_record
 from scr.DB.models.assistant_v2 import Checkpoint, Permit
 from scr.shared.assistant_v2 import stable_id
@@ -22,11 +22,11 @@ class PolicyVersionMismatch(ContractRefusal):
                      f"backend_policy_version={backend_version}",)
 
 
-def checkpoint_wire(row, binding):
+def checkpoint_wire(row, binding, manifest=None):
     return CheckpointRequest(event_id=row.event_id, checkpoint_id=row.checkpoint_id, binding=binding,
                              stage=row.stage, dependency_hash=row.dependency_hash,
                              dependencies=[PromptDependency.model_validate(d) for d in row.dependencies_json],
-                             requested_at_ms=millis(row.created_at), deadline_ms=millis(row.deadline_at))
+                             requested_at_ms=millis(row.created_at), deadline_ms=millis(row.deadline_at), manifest=manifest)
 
 
 def permit_wire(row, binding):
@@ -53,6 +53,18 @@ class PermitService:
             if job.generation_started_at is not None:
                 raise ContractRefusal(ErrorCode.PERMIT_USED)
             previous_stage = {"text-rerank": "scope", "generation": "text-rerank"}.get(stage)
+            manifest = None
+            if stage == "generation" and job.rag_library_selection_json:
+                manifest = PromptManifest.model_validate_json(job.rag_library_selection_json)
+                if manifest.dependencies != dependencies or dependency_hash(manifest) != digest or manifest.binding != b:
+                    raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
+                if manifest.answer_mode == "general":
+                    if ((job.envelope_json or {}).get("general_answer_policy") != manifest.decision_policy_version
+                            or (job.envelope_json or {}).get("course_id") != manifest.course_id):
+                        raise ContractRefusal(ErrorCode.NOT_AUTHORIZED)
+                    previous_stage = "scope"
+                if manifest.decision_policy_version is None:
+                    manifest = None
             if stage not in {"scope", "text-rerank", "generation"}:
                 raise ContractRefusal(ErrorCode.PURPOSE_DENIED)
             if previous_stage and session.scalar(select(Permit).where(Permit.site == b.site, Permit.job_id == b.job_id,
@@ -74,7 +86,7 @@ class PermitService:
             session.add(row)
             job.state = "waiting"
             session.flush()
-            return checkpoint_wire(row, b)
+            return checkpoint_wire(row, b, manifest)
 
     @staticmethod
     def decide(session, decision: Decision):

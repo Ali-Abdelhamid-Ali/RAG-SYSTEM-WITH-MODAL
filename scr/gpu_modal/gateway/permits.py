@@ -10,13 +10,14 @@ import base64
 import hashlib
 import inspect
 import json
+import re
 import time
 from typing import Protocol
 
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
-from scr.gpu_modal.gateway.assistant_v2 import EncryptedResult, GenerationProvenance, InferenceRequest, StagePermit
+from scr.gpu_modal.gateway.assistant_v2 import GENERAL_TEMPLATE, GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION, EncryptedResult, GenerationProvenance, InferenceRequest, StagePermit
 from scr.gpu_modal.manifest import load_manifest
 
 
@@ -33,6 +34,19 @@ def validate_envelope(request: Request, body: dict) -> dict:
                                           ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()).hexdigest()
         if digest != envelope.dependency_hash or hashlib.sha256(envelope.prompt.encode()).hexdigest() != envelope.prompt_digest or envelope.prompt_digest != envelope.manifest.assembled_prompt_digest:
             raise ValueError
+        if envelope.manifest.answer_mode == 'general':
+            # Exact question-only template: a manifest cannot hide chunks,
+            # history, images or invented citations in free-form prompt bytes.
+            if (envelope.manifest.pins.template_version != GENERAL_TEMPLATE_VERSION
+                    or envelope.manifest.pins.template_digest != GENERAL_TEMPLATE_DIGEST
+                    or not envelope.prompt.startswith(GENERAL_TEMPLATE)):
+                raise ValueError
+            data = parse_inference_json(envelope.prompt[len(GENERAL_TEMPLATE):].encode())
+            question = envelope.manifest.dependencies[0]
+            if (set(data) != {'answer_mode', 'question'} or data['answer_mode'] != 'general'
+                    or not isinstance(data['question'], str)
+                    or hashlib.sha256(data['question'].encode()).hexdigest() != question.digest):
+                raise ValueError
         policy = load_manifest()
         # Disabled mode still checks the typed permit, complete dependency
         # digest, prompt digest and tenant binding. It grants no dispatch and
@@ -94,6 +108,10 @@ async def seal_result(request: Request, plaintext: bytes) -> dict:
     """Return only a contract-valid ciphertext result; never queue plaintext."""
     envelope = request.state.generation_envelope
     try:
+        if envelope.manifest.answer_mode == 'general' and re.search(
+                r'\[(?:[Ss]\d+|\d+|(?:source|chunk|ref)[^\]\n]{0,128})\]|\[[^\]\n]+\]\([^)]+\)',
+                plaintext.decode('utf-8'), flags=re.IGNORECASE):
+            raise ValueError('general_citation_refused')
         provenance = GenerationProvenance.model_validate(request.state.generation_provenance)
         sealed = request.app.state.result_sealer.seal(result_id=envelope.request_id,
             manifest=envelope.manifest, plaintext=plaintext, now_ms=int(time.time()*1000), provenance=provenance)
@@ -106,6 +124,9 @@ async def seal_result(request: Request, plaintext: bytes) -> dict:
         aad['binding'] = result.binding.model_dump(mode='json')
         if result.provenance is not None:
             aad['provenance'] = result.provenance.model_dump(mode='json')
+        if result.manifest.decision_policy_version is not None:
+            aad.update({key: getattr(result.manifest, key) for key in
+                        ('answer_mode', 'no_evidence_reason', 'decision_policy_version', 'course_id')})
         aad_bytes = json.dumps(aad, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
         if (result.provenance != provenance or result.manifest != envelope.manifest or result.binding != envelope.manifest.binding
                 or result.result_id != envelope.request_id or result.dependency_hash != envelope.dependency_hash
