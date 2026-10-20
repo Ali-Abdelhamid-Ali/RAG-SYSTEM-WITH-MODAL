@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 from copy import deepcopy
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -22,6 +23,15 @@ BOT = "University Study Assistant"
 def fixture():
     value = read_json(FIXTURES / "a0.json")
     value["runtime"]["effective_hooks"]["after_request"] = ["raven_chat_bridge.ui_bootstrap.after_request"]
+    hooks=runpy.run_path(str(Path(__file__).resolve().parents[3]/'bridge/raven_chat_bridge/hooks.py'))
+    runtime=value['runtime']
+    runtime['effective_hooks']['after_request']=hooks['after_request']
+    runtime['effective_hooks']['auth_hooks']=hooks['auth_hooks']
+    runtime['effective_hooks']['override_whitelisted_methods']=hooks['override_whitelisted_methods']
+    runtime['effective_hooks']['extend_doctype_class']=hooks['extend_doctype_class']
+    kinds=('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message')
+    runtime['personal_hook_evidence']={'has_permission':{kind:hooks['has_permission'][kind] for kind in kinds},
+        'doc_events':{kind:{event:hooks['doc_events'][kind][event] for event in ('before_validate','before_insert','before_save','on_trash')} for kind in kinds}}
     return value
 
 
@@ -589,3 +599,16 @@ def test_loader_exception_does_not_weaken_other_hook_guards(api):
     status = api.method(STATUS_METHOD)
     status['effective_hooks']['after_request'].append('raven_chat_bridge.unknown.after_request')
     assert 'legacy_hook_after_request' in verify_config(collect(api, BOT), BOT, status)
+
+
+def test_full_auth_metadata_scope_and_exact_hooks_are_not_capability_acceptance(api):
+    status=api.method(STATUS_METHOD)
+    status['full_auth']={'configured':False,'enabled':False,'implemented_scope':'native-auth-only',
+        'full_capabilities_ready':False,'on_session_creation':['raven_chat_bridge.full_sessions.on_session_creation'],
+        'on_logout':['raven_chat_bridge.full_sessions.on_logout'],
+        'user_events':{'on_update':['raven_chat_bridge.full_sessions.revoke_user'],'on_trash':['raven_chat_bridge.full_sessions.revoke_user']}}
+    assert not any(code.startswith('full_auth_') for code in verify_config(collect(api,BOT),BOT,status))
+    status['full_auth']['on_logout'].append('raven_chat_bridge.full_sessions.unreviewed')
+    assert 'full_auth_native_hook_invalid' in verify_config(collect(api,BOT),BOT,status)
+    status['full_auth']['full_capabilities_ready']=True
+    assert 'full_auth_scope_invalid' in verify_config(collect(api,BOT),BOT,status)

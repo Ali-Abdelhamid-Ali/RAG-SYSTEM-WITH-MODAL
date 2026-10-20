@@ -80,12 +80,12 @@ def selected(name: str) -> str | None:
     parts = PurePosixPath(name).parts
     if any(p in IGNORED or p.endswith('.egg-info') for p in parts) or name.endswith(('.pyc', '.pyo')):
         return None
-    if name.startswith('contracts/assistant_v2/'):
+    if name.startswith(('contracts/assistant_v2/', 'contracts/assistant_v21/')):
         return name
     if not name.startswith('bridge/'):
         return None
     relative = name.removeprefix('bridge/')
-    if relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/', 'tests/')) or relative == f'vendor/{SDK}':
+    if relative == 'realtime/handlers.js' or relative in METADATA or ('/' not in relative and (relative.endswith('.md') or re.fullmatch(r'[a-z][a-z_-]*\.json', relative))) or relative.startswith(('raven_chat_bridge/', 'deploy/', 'contracts/', 'tests/')) or relative == f'vendor/{SDK}':
         return relative
     return None
 
@@ -95,7 +95,7 @@ def source_files(repo: Path, ref: str, worktree: bool) -> tuple[str, str, dict[s
     tree = git(repo, 'rev-parse', f'{commit}:bridge')
     files = {}
     if worktree:
-        for base in (repo / 'bridge', repo / 'contracts/assistant_v2'):
+        for base in (repo / 'bridge', repo / 'contracts/assistant_v2', repo / 'contracts/assistant_v21'):
             if base.is_symlink():
                 raise ValueError('source symlink refused')
             for path in sorted(base.rglob('*')):
@@ -114,7 +114,8 @@ def source_files(repo: Path, ref: str, worktree: bool) -> tuple[str, str, dict[s
             raw_contracts = subprocess.check_output(['git', '-C', str(repo), 'archive', '--format=tar', commit, 'contracts/assistant_v2'])
         else:
             raw_contracts = b''
-        for archive in (raw, raw_contracts):
+        raw_full = subprocess.check_output(['git', '-C', str(repo), 'archive', '--format=tar', commit, 'contracts/assistant_v21']) if git(repo, 'ls-tree', commit, '--', 'contracts/assistant_v21') else b''
+        for archive in (raw, raw_contracts, raw_full):
             if not archive:
                 continue
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -154,7 +155,7 @@ include-package-data = true
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["raven_chat_bridge", "raven_chat_bridge.*", "contracts.assistant_v2", "contracts.assistant_v2.*"]
+include = ["raven_chat_bridge", "raven_chat_bridge.*", "contracts.assistant_v2", "contracts.assistant_v2.*", "contracts.assistant_v21", "contracts.assistant_v21.*"]
 
 [tool.setuptools.package-data]
 raven_chat_bridge = ["**/*.txt", "**/*.json", "public/**/*"]
@@ -205,7 +206,7 @@ def verify_export(root: Path) -> dict:
     if entries != revision['files'] or digest(canonical(entries)) != revision['tree_sha256']:
         raise ValueError('export file digests/tree hash mismatch')
     required = {'pyproject.toml', 'MANIFEST.in', 'raven_chat_bridge/hooks.py', 'raven_chat_bridge/modules.txt',
-                'raven_chat_bridge/patches.txt', f'vendor/{SDK}', 'SBOM.cdx.json'}
+                'raven_chat_bridge/patches.txt', 'realtime/handlers.js', 'raven_chat_bridge/realtime/handlers.js', f'vendor/{SDK}', 'SBOM.cdx.json'}
     names = {e['path'] for e in entries}
     if not required <= names or not all(any(n.startswith(prefix) for n in names) for prefix in ('deploy/', 'contracts/', 'tests/', 'raven_chat_bridge/public/')):
         raise ValueError('incomplete app export')

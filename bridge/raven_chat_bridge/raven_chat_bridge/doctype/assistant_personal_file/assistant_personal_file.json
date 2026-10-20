@@ -1,0 +1,112 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Personal File",
+  "module": "Raven Chat Bridge",
+  "autoname": "hash",
+  "custom": 0,
+  "istable": 0,
+  "allow_import": 0,
+  "track_changes": 0,
+  "permissions": [],
+  "field_order": [
+    "native_file",
+    "ownership_id",
+    "ownership_version",
+    "native_owner",
+    "message_id",
+    "channel_id",
+    "url_digest",
+    "content_hash",
+    "state"
+  ],
+  "fields": [
+    {
+      "fieldname": "native_file",
+      "label": "native_file",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "File",
+      "unique": 1
+    },
+    {
+      "fieldname": "ownership_id",
+      "label": "ownership_id",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "Assistant Personal Ownership"
+    },
+    {
+      "fieldname": "ownership_version",
+      "label": "ownership_version",
+      "fieldtype": "Long Int",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "native_owner",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "User"
+    },
+    {
+      "fieldname": "message_id",
+      "label": "message_id",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "Raven Message"
+    },
+    {
+      "fieldname": "channel_id",
+      "label": "channel_id",
+      "fieldtype": "Link",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "Raven Channel"
+    },
+    {
+      "fieldname": "url_digest",
+      "label": "url_digest",
+      "fieldtype": "Data",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1
+    },
+    {
+      "fieldname": "content_hash",
+      "label": "content_hash",
+      "fieldtype": "Data",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "state",
+      "fieldtype": "Select",
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "reqd": 1,
+      "options": "pending\nactive\nretired"
+    }
+  ]
+}

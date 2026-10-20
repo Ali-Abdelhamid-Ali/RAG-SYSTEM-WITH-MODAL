@@ -1,0 +1,136 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Personal Conversation",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "conversation_id",
+    "site",
+    "native_owner",
+    "ownership_id",
+    "ownership_version",
+    "parent_channel_id",
+    "root_message_id",
+    "channel_id",
+    "state",
+    "conversation_version",
+    "creation_key"
+  ],
+  "fields": [
+    {
+      "fieldname": "conversation_id",
+      "label": "Conversation Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "Native Owner",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "User"
+    },
+    {
+      "fieldname": "ownership_id",
+      "label": "Ownership Id",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "Assistant Personal Ownership"
+    },
+    {
+      "fieldname": "ownership_version",
+      "label": "Ownership Version",
+      "fieldtype": "Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "parent_channel_id",
+      "label": "Parent Channel Id",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "Raven Channel"
+    },
+    {
+      "fieldname": "root_message_id",
+      "label": "Root Message Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "channel_id",
+      "label": "Channel Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "pending\nactive\nrevoked"
+    },
+    {
+      "fieldname": "conversation_version",
+      "label": "Conversation Version",
+      "fieldtype": "Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "creation_key",
+      "label": "Creation Key",
+      "fieldtype": "Data",
+      "unique": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

@@ -6,7 +6,7 @@ without adding a whitelisted wrapper or replacing Raven's message controller.
 """
 import frappe
 
-from . import config, events, provisioning, storage
+from . import config, events, provisioning, storage, personal_native_adapters as personal
 
 
 def _managed(channel):
@@ -68,6 +68,7 @@ def before_request():
     channel_id = data.get('channel_id')
     user = frappe.session.user
     requested = frappe.get_doc('Raven Channel', channel_id)
+    if personal.managed(requested):personal.permission(requested,ptype='read',user=user)
     if _managed(requested):
         events.require_channel(user, channel_id)
     client = data.get('client_id')

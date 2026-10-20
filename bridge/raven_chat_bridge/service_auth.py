@@ -29,7 +29,7 @@ def json_bytes(payload):
 
 
 def service_purpose(name):
-    if name not in ('jobs', 'chat-metadata', 'library-admin', 'result-write'):
+    if name not in ('jobs', 'chat-metadata', 'library', 'library-admin', 'result-write'):
         raise BridgeServiceAuthError('Assistant purpose denied')
     return _core().ServicePurpose(name)
 
@@ -46,7 +46,7 @@ def settings(purpose):
     if frappe.conf.get('raven_service_auth_mode') != 'signed' or frappe.conf.get('raven_service_auth_environment') != 'production':
         raise BridgeServiceAuthError('Assistant authentication unavailable')
     field = {'jobs': 'raven_service_auth_outbound_keyring_file', 'chat-metadata': 'raven_service_auth_outbound_keyring_file',
-             'library-admin': 'raven_service_auth_library_keyring_file', 'result-write': 'assistant_response_keyring_file'}[purpose]
+             'library': 'raven_service_auth_library_keyring_file', 'library-admin': 'raven_service_auth_library_keyring_file', 'result-write': 'assistant_response_keyring_file'}[purpose]
     path = frappe.conf.get(field)
     if not isinstance(path, str) or not path.startswith('/'):
         raise BridgeServiceAuthError('Assistant authentication unavailable')
@@ -57,7 +57,7 @@ def signed_headers(*, method, url, purpose, site, owner_user_id, channel_id, bod
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or parsed.netloc != frappe.conf.get('raven_service_auth_api_authority') or parsed.username or parsed.password or parsed.fragment:
         raise BridgeServiceAuthError('Assistant authority denied')
-    if purpose.value not in ('jobs', 'chat-metadata', 'library-admin'):
+    if purpose.value not in ('jobs', 'chat-metadata', 'library', 'library-admin'):
         raise BridgeServiceAuthError('Assistant purpose denied')
     if method == 'POST' and parsed.path == '/v2/bridge/control':
         # The control poll nonce and the authenticated RFC9421 nonce are one

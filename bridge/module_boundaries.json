@@ -8,7 +8,10 @@
       "v2_models",
       "v2_rules",
       "transport_tls",
-      "service_auth"
+      "service_auth",
+      "v21_models",
+      "v21_rules",
+      "private_doctypes"
     ],
     "native": [
       "api",
@@ -49,22 +52,36 @@
       "ui_actions",
       "ui_bootstrap",
       "vault",
-      "wsgi_s2s_guard"
+      "wsgi_s2s_guard",
+      "personal_ownership",
+      "personal_conversations",
+      "personal_lifecycle",
+      "personal_visibility",
+      "personal_factories",
+      "personal_entry",
+      "personal_native_adapters",
+      "full_browser",
+      "full_sessions",
+      "full_control",
+      "personal_subjects",
+      "personal_messages",
+      "personal_queries",
+      "personal_search",
+      "personal_files",
+      "personal_file_api",
+      "personal_generic",
+      "personal_realtime",
+      "full_sources",
+      "full_academic",
+      "full_file_transport",
+      "full_academic_outbox",
+      "full_turns",
+      "full_files",
+      "full_checkpoints",
+      "full_native_control",
+      "full_academic_sync"
     ]
   },
-  "doctype_modules": [
-    "raven_chat_bridge/doctype/__init__.py",
-    "raven_chat_bridge/doctype/assistant_answer_vault/__init__.py",
-    "raven_chat_bridge/doctype/assistant_answer_vault/assistant_answer_vault.py",
-    "raven_chat_bridge/doctype/assistant_inbox_receipt/__init__.py",
-    "raven_chat_bridge/doctype/assistant_inbox_receipt/assistant_inbox_receipt.py",
-    "raven_chat_bridge/doctype/assistant_outbox/__init__.py",
-    "raven_chat_bridge/doctype/assistant_outbox/assistant_outbox.py",
-    "raven_chat_bridge/doctype/assistant_policy_lock/__init__.py",
-    "raven_chat_bridge/doctype/assistant_policy_lock/assistant_policy_lock.py",
-    "raven_chat_bridge/doctype/assistant_tombstone/__init__.py",
-    "raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py"
-  ],
   "allowed_internal_dependencies": {
     "api": [],
     "browser_auth": [],
@@ -91,10 +108,13 @@
       "vault"
     ],
     "doctype_guard": [
-      "storage"
+      "storage",
+      "private_doctypes"
     ],
     "events": [
       "config",
+      "personal_native_adapters",
+      "personal_ownership",
       "provisioning",
       "storage",
       "v2_rules"
@@ -130,6 +150,7 @@
     ],
     "lms_entry": [
       "config",
+      "personal_entry",
       "provisioning"
     ],
     "lms_fixture": [],
@@ -140,6 +161,7 @@
     ],
     "lms_sync_notify": [
       "config",
+      "full_academic_sync",
       "storage",
       "v2_rules"
     ],
@@ -164,11 +186,13 @@
       "lms_compatibility",
       "pilot_scope",
       "policy",
-      "storage"
+      "storage",
+      "personal_generic"
     ],
     "raven_message_guard": [
       "config",
       "events",
+      "personal_native_adapters",
       "provisioning",
       "storage"
     ],
@@ -206,6 +230,254 @@
     "wsgi_s2s_guard": [],
     "ui_bootstrap": [
       "config"
+    ],
+    "personal_lifecycle": [
+      "personal_ownership",
+      "personal_queries",
+      "personal_realtime",
+      "personal_subjects"
+    ],
+    "personal_conversations": [
+      "personal_ownership",
+      "storage"
+    ],
+    "personal_visibility": [
+      "config",
+      "personal_conversations",
+      "personal_ownership",
+      "private_doctypes"
+    ],
+    "personal_ownership": [
+      "config",
+      "personal_conversations",
+      "personal_factories",
+      "personal_lifecycle",
+      "policy",
+      "provisioning",
+      "storage"
+    ],
+    "personal_entry": [
+      "config",
+      "personal_conversations",
+      "personal_factories",
+      "personal_ownership",
+      "policy",
+      "storage"
+    ],
+    "personal_factories": [
+      "personal_conversations",
+      "personal_ownership",
+      "storage",
+      "personal_subjects"
+    ],
+    "personal_native_adapters": [
+      "config",
+      "personal_factories",
+      "personal_lifecycle",
+      "personal_ownership",
+      "personal_visibility",
+      "personal_queries"
+    ],
+    "v21_models": [],
+    "v21_rules": [
+      "v21_models"
+    ],
+    "full_browser": [
+      "full_sessions",
+      "full_control",
+      "storage",
+      "v21_models"
+    ],
+    "full_sessions": [
+      "config",
+      "personal_ownership",
+      "storage",
+      "v21_models",
+      "v21_rules",
+      "full_control"
+    ],
+    "full_control": [
+      "config",
+      "full_sessions",
+      "service_auth",
+      "storage",
+      "transport_tls",
+      "v21_models",
+      "v21_rules"
+    ],
+    "personal_generic": [
+      "personal_files",
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "private_doctypes"
+    ],
+    "personal_search": [
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_realtime": [
+      "config",
+      "personal_generic",
+      "personal_messages",
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "personal_visibility"
+    ],
+    "personal_files": [
+      "config",
+      "personal_ownership",
+      "personal_queries",
+      "personal_subjects",
+      "personal_visibility",
+      "storage"
+    ],
+    "private_doctypes": [],
+    "personal_file_api": [
+      "personal_files",
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_messages": [
+      "personal_files",
+      "personal_ownership",
+      "personal_subjects"
+    ],
+    "personal_subjects": [
+      "personal_native_adapters",
+      "personal_ownership",
+      "personal_visibility",
+      "private_doctypes"
+    ],
+    "personal_queries": [
+      "config",
+      "personal_ownership"
+    ],
+    "full_sources": [
+      "config",
+      "full_sessions",
+      "policy",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_academic": [
+      "files",
+      "full_sources",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_file_transport": [
+      "config",
+      "service_auth",
+      "storage",
+      "transport_tls",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_academic_outbox": [
+      "config",
+      "full_sessions",
+      "full_sources",
+      "full_academic",
+      "full_file_transport",
+      "policy",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_turns": [
+      "config",
+      "full_academic",
+      "full_checkpoints",
+      "full_files",
+      "full_native_control",
+      "full_sessions",
+      "full_sources",
+      "personal_conversations",
+      "personal_files",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_files": [
+      "config",
+      "full_native_control",
+      "full_sessions",
+      "personal_conversations",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_checkpoints": [
+      "full_files",
+      "full_native_control",
+      "full_sessions",
+      "full_turns",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_native_control": [
+      "config",
+      "full_file_transport",
+      "service_auth",
+      "storage",
+      "v21_models",
+      "v21_rules"
+    ],
+    "full_academic_sync": [
+      "config",
+      "full_academic",
+      "full_academic_outbox",
+      "full_native_control",
+      "full_sources",
+      "storage",
+      "v21_models",
+      "v21_rules"
     ]
-  }
+  },
+  "doctype_modules": [
+    "raven_chat_bridge/doctype/__init__.py",
+    "raven_chat_bridge/doctype/assistant_answer_vault/__init__.py",
+    "raven_chat_bridge/doctype/assistant_answer_vault/assistant_answer_vault.py",
+    "raven_chat_bridge/doctype/assistant_inbox_receipt/__init__.py",
+    "raven_chat_bridge/doctype/assistant_inbox_receipt/assistant_inbox_receipt.py",
+    "raven_chat_bridge/doctype/assistant_outbox/__init__.py",
+    "raven_chat_bridge/doctype/assistant_outbox/assistant_outbox.py",
+    "raven_chat_bridge/doctype/assistant_policy_lock/__init__.py",
+    "raven_chat_bridge/doctype/assistant_policy_lock/assistant_policy_lock.py",
+    "raven_chat_bridge/doctype/assistant_tombstone/__init__.py",
+    "raven_chat_bridge/doctype/assistant_tombstone/assistant_tombstone.py",
+    "raven_chat_bridge/doctype/assistant_personal_ownership/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_ownership/assistant_personal_ownership.py",
+    "raven_chat_bridge/doctype/assistant_personal_conversation/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_conversation/assistant_personal_conversation.py",
+    "raven_chat_bridge/doctype/assistant_full_session/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_session/assistant_full_session.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_grant/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_grant/assistant_full_auth_grant.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_event/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_auth_event/assistant_full_auth_event.py",
+    "raven_chat_bridge/doctype/assistant_personal_file/__init__.py",
+    "raven_chat_bridge/doctype/assistant_personal_file/assistant_personal_file.py",
+    "raven_chat_bridge/doctype/assistant_full_source/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_event/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_event/assistant_full_academic_event.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_transfer/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_transfer/assistant_full_academic_transfer.py",
+    "raven_chat_bridge/doctype/assistant_full_turn/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_turn/assistant_full_turn.py",
+    "raven_chat_bridge/doctype/assistant_full_decision/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_decision/assistant_full_decision.py",
+    "raven_chat_bridge/doctype/assistant_full_private_resource/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_private_resource/assistant_full_private_resource.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_dirty/__init__.py",
+    "raven_chat_bridge/doctype/assistant_full_academic_dirty/assistant_full_academic_dirty.py"
+  ]
 }

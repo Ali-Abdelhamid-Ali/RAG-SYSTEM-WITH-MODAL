@@ -110,7 +110,7 @@ def test_export_metadata_supports_bench_and_only_bridge_packages(app):
     config = tomllib.loads((app / 'pyproject.toml').read_text())
     assert config['project']['name'] == config['tool']['bench']['app_name'] == 'raven_chat_bridge'
     assert config['project']['requires-python'] == '>=3.12'
-    assert config['tool']['setuptools']['packages']['find']['include'] == ['raven_chat_bridge', 'raven_chat_bridge.*', 'contracts.assistant_v2', 'contracts.assistant_v2.*']
+    assert config['tool']['setuptools']['packages']['find']['include'] == ['raven_chat_bridge', 'raven_chat_bridge.*', 'contracts.assistant_v2', 'contracts.assistant_v2.*', 'contracts.assistant_v21', 'contracts.assistant_v21.*']
     assert 'scr' not in (app / 'pyproject.toml').read_text().split('[tool.bench]')[0].replace('description', '')
 
 
@@ -127,8 +127,48 @@ def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):
         names = set(wheel.namelist())
         assert 'raven_chat_bridge/hooks.py' in names
         assert 'raven_chat_bridge/patches.txt' in names
+        assert 'raven_chat_bridge/full_file_transport.py' in names
+        assert 'raven_chat_bridge/full_academic_outbox.py' in names
+        for module in ('full_turns','full_files','full_checkpoints','full_native_control','full_academic_sync'):
+            assert 'raven_chat_bridge/'+module+'.py' in names
+        for doctype in ('assistant_full_turn','assistant_full_decision','assistant_full_private_resource','assistant_full_academic_dirty'):
+            assert 'raven_chat_bridge/raven_chat_bridge/doctype/'+doctype+'/'+doctype+'.json' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_academic_event/assistant_full_academic_event.json' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_academic_transfer/assistant_full_academic_transfer.json' in names
+        assert 'raven_chat_bridge/full_sources.py' in names
+        assert 'raven_chat_bridge/full_academic.py' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.json' in names
+        assert 'raven_chat_bridge/raven_chat_bridge/doctype/assistant_full_source/assistant_full_source.py' in names
+        assert 'raven_chat_bridge/v21_models.py' in names
+        assert 'contracts/assistant_v21/models.py' in names
+        assert 'contracts/assistant_v21/rules.py' in names
+        assert wheel.read('raven_chat_bridge/v21_models.py')==wheel.read('contracts/assistant_v21/models.py')
+        assert wheel.read('raven_chat_bridge/realtime/handlers.js')==(ROOT/'bridge/raven_chat_bridge/realtime/handlers.js').read_bytes()
         assert not any(n.startswith(('scr/', 'infrastructure/', 'tests/', 'vendor/', 'deploy/')) for n in names)
     with tarfile.open(next(output.glob('*.tar.gz'))) as tar:
         names = {m.name.split('/', 1)[1] for m in tar if '/' in m.name}
         assert {'vendor/' + SDK, 'SOURCE-REVISION.json', 'SBOM.cdx.json', 'contracts/endpoint_contracts.json'} <= names
         assert not any(n.startswith(('scr/', 'infrastructure/')) for n in names)
+        for relative in ('realtime/handlers.js','raven_chat_bridge/realtime/handlers.js'):
+            member=next(m for m in tar if m.name.endswith('/'+relative) and m.name.split('/',1)[1]==relative)
+            assert tar.extractfile(member).read()==(ROOT/'bridge'/relative).read_bytes()
+
+
+def test_exported_full_contracts_are_pure_and_mirrors_remain_exact(app, tmp_path):
+    canonical=app/'contracts/assistant_v21'
+    package=app/'raven_chat_bridge'
+    assert (canonical/'models.py').read_bytes()==(package/'v21_models.py').read_bytes()
+    assert (canonical/'rules.py').read_bytes().replace(b'from contracts.assistant_v21.models import (',b'from raven_chat_bridge.v21_models import (')==(package/'v21_rules.py').read_bytes()
+    assert not (app/'scr').exists()
+    assert not any(path.is_symlink() or path.name.startswith('.env') for path in app.rglob('*'))
+
+    # The same path-portable C1 mirror test must work in the standalone app.
+    import os
+    result=subprocess.run([sys.executable,'-I','-B','-m','pytest','-q','--noconftest','-c','/dev/null',
+        '-p','no:cacheprovider','--junitxml='+str(tmp_path/'standalone-c1.xml'),
+        str(app/'tests/test_v21_contract_mirror.py')],cwd=app,capture_output=True,text=True,timeout=30,
+        env={'PATH':os.defpath,'PYTEST_DISABLE_PLUGIN_AUTOLOAD':'1','PYTHONDONTWRITEBYTECODE':'1','PYTHON_DOTENV_DISABLED':'1'})
+    assert result.returncode==0,result.stdout+result.stderr
+    import xml.etree.ElementTree as ET
+    cases=list(ET.parse(tmp_path/'standalone-c1.xml').iter('testcase'))
+    assert len(cases)==3 and not any(case.find('skipped') is not None for case in cases)

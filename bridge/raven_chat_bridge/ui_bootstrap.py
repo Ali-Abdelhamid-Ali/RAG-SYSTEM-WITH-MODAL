@@ -12,16 +12,17 @@ SCRIPT = ('<script defer src="' + ASSET + '" data-raven-assistant="a0"></script>
 
 
 class _Scripts(HTMLParser):
-    def __init__(self, text):
+    def __init__(self, text, asset=ASSET):
         super().__init__(convert_charrefs=True)
         self.found = False
+        self.asset = asset
         self.body_starts = 0
         self.body_end = None
         self.ambiguous = False
         self.line_offsets = [0] + [match.end() for match in re.finditer('\n', text)]
 
     def handle_starttag(self, tag, attrs):
-        if tag.lower() == 'script' and any(key == 'src' and value == ASSET for key, value in attrs):
+        if tag.lower() == 'script' and any(key == 'src' and value == self.asset for key, value in attrs):
             self.found = True
         if tag.lower() == 'body':
             self.body_starts += 1
@@ -51,12 +52,13 @@ def after_request(response=None, request=None):
     if not isinstance(path, str) or not any(path == root or path.startswith(root + '/') for root in ('/raven', '/lms')):
         return
     user = getattr(frappe.session, 'user', None)
-    if not isinstance(user, str) or not user or user == 'Guest' or not config.profile():
+    if not isinstance(user, str) or not user or user == 'Guest' or not (config.profile() or config.full_auth_enabled()):
         return
     try:
         master = config.enabled('raven_chat_bridge_enabled')
         view = config.enabled('assistant_view_enabled')
-        active = master or view
+        full = config.full_auth_enabled()
+        active = master or view or full
     except frappe.ValidationError:
         return
     if not active or response.mimetype != 'text/html' or response.is_streamed or response.direct_passthrough:
@@ -80,7 +82,9 @@ def after_request(response=None, request=None):
         return
     try:
         text = body.decode('utf-8')
-        parser = _Scripts(text)
+        asset = '/assets/raven_chat_bridge/js/assistant_full_auth.js' if full else ASSET
+        script = ('<script defer src="' + asset + '" data-raven-assistant="full-auth"></script>') if full else SCRIPT
+        parser = _Scripts(text, asset)
         parser.feed(text)
         parser.close()
     except (UnicodeError, ValueError):
@@ -90,7 +94,7 @@ def after_request(response=None, request=None):
     if parser.ambiguous or parser.body_starts != 1 or parser.body_end is None:
         return
     position = parser.body_end
-    response.set_data((text[:position] + SCRIPT + text[position:]).encode('utf-8'))
+    response.set_data((text[:position] + script + text[position:]).encode('utf-8'))
     for key in ('ETag', 'Last-Modified', 'Content-MD5', 'Digest', 'Content-Digest'):
         response.headers.pop(key, None)
     response.headers['Cache-Control'] = 'private, no-store'

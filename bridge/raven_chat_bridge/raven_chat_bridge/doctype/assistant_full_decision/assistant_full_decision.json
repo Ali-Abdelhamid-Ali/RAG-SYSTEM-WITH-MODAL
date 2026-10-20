@@ -1,0 +1,259 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Decision",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "owner_json",
+    "owner_digest",
+    "family_id",
+    "session_epoch",
+    "channel_id",
+    "record_kind",
+    "event_id",
+    "event_digest",
+    "event_json",
+    "parent_kind",
+    "parent_id",
+    "direction",
+    "purpose",
+    "state",
+    "attempts",
+    "fence",
+    "lease_until_ms",
+    "next_eligible_ms",
+    "expires_at_ms",
+    "safe_code",
+    "response_json",
+    "claim_family_id",
+    "claim_session_epoch"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_json",
+      "label": "Owner Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_digest",
+      "label": "Owner Digest",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "family_id",
+      "label": "Family Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "session_epoch",
+      "label": "Session Epoch",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "channel_id",
+      "label": "Channel Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "record_kind",
+      "label": "Record Kind",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_id",
+      "label": "Event Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_digest",
+      "label": "Event Digest",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "event_json",
+      "label": "Event Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "parent_kind",
+      "label": "Parent Kind",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "parent_id",
+      "label": "Parent Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "direction",
+      "label": "Direction",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "purpose",
+      "label": "Purpose",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "attempts",
+      "label": "Attempts",
+      "fieldtype": "Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "lease_until_ms",
+      "label": "Lease Until Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "next_eligible_ms",
+      "label": "Next Eligible Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "safe_code",
+      "label": "Safe Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "response_json",
+      "label": "Response Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "claim_family_id",
+      "label": "Claim Family Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "claim_session_epoch",
+      "label": "Claim Session Epoch",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

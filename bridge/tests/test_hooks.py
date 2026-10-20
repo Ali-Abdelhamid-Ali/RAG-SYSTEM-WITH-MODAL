@@ -1,6 +1,7 @@
 """Tiny native hooks and dedicated queue/watchdog registration contracts."""
 import ast
 import runpy
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
@@ -8,18 +9,23 @@ ROOT = Path(__file__).resolve().parents[1] / 'raven_chat_bridge'
 
 def test_exact_spa_loader_without_raven_class_rpc_overrides():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert hooks['after_request'] == ['raven_chat_bridge.ui_bootstrap.after_request']
-    assert 'extend_doctype_class' not in hooks
-    assert not hooks.get('override_whitelisted_methods')
+    registry=json.loads((ROOT.parent/'endpoint_contracts.json').read_text())
+    assert hooks['after_request']==registry['native_after_request']
+    assert hooks['auth_hooks']==registry['native_auth_hooks']
+    assert hooks['extend_doctype_class']==registry['native_extensions']
+    assert hooks['override_whitelisted_methods']=={row['route']:row['target'] for row in registry['native_aliases']}
+    assert not hooks.get('override_doctype_class')
     assert not hooks.get('web_include_js')
-    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
+    assert hooks['scheduler_events'] == {'cron': {'* * * * *': ['raven_chat_bridge.control.tick', 'raven_chat_bridge.full_control.tick', 'raven_chat_bridge.full_academic_outbox.tick', 'raven_chat_bridge.full_academic_sync.tick']}}
 
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert hooks['doc_events']['Raven Message'] == {'before_insert': 'raven_chat_bridge.raven_message_guard.validate_message',
-        'before_save': 'raven_chat_bridge.raven_message_guard.validate_message', 'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
-        'on_update': 'raven_chat_bridge.events.enqueue_edited_student_message'}
+    messages=hooks['doc_events']['Raven Message']
+    assert messages['after_insert']=='raven_chat_bridge.events.enqueue_student_message'
+    assert messages['on_update']=='raven_chat_bridge.events.enqueue_edited_student_message'
+    for event in ('before_insert','before_save'):
+        assert messages[event]==['raven_chat_bridge.personal_native_adapters.doc_event','raven_chat_bridge.raven_message_guard.validate_message']
     source = (ROOT / 'events.py').read_text()
     assert 'frappe.enqueue' not in source and 'requests' not in source and 'ensure_assistant(' not in source
     assert 'commit(' not in source and 'close(' not in source
@@ -48,3 +54,14 @@ def test_python_314_has_no_removed_stdlib_or_deprecated_aio_loop_policy():
         for node in ast.walk(tree):
             if isinstance(node, ast.Import): assert not {n.name.split('.')[0] for n in node.names} & removed
             elif isinstance(node, ast.ImportFrom): assert (node.module or '').split('.')[0] not in removed
+
+
+def test_native_adapter_private_ledgers_have_exact_generic_denial_hooks():
+    hooks=runpy.run_path(str(ROOT/'hooks.py'))
+    for name in ('Assistant Full Turn','Assistant Full Decision','Assistant Full Private Resource','Assistant Full Academic Dirty'):
+        assert hooks['has_permission'][name]=='raven_chat_bridge.doctype_guard.permission'
+        assert hooks['permission_query_conditions'][name]=='raven_chat_bridge.doctype_guard.query_conditions'
+    tree=ast.parse((ROOT/'full_academic_sync.py').read_text())
+    notify=next(node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name=='notify')
+    calls={node.func.attr for node in ast.walk(notify) if isinstance(node,ast.Call) and isinstance(node.func,ast.Attribute)}
+    assert not calls & {'commit','close','exchange','read_pdf','read_lesson','publish','withdraw','put_part'}

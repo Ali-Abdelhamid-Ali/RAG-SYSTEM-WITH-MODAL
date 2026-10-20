@@ -1,0 +1,132 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Session",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "native_owner",
+    "owner_digest",
+    "owner_json",
+    "sid_digest",
+    "family_id",
+    "session_epoch",
+    "state",
+    "issued_at_ms",
+    "expires_at_ms",
+    "revision"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "Native Owner",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "User"
+    },
+    {
+      "fieldname": "owner_digest",
+      "label": "Owner Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_json",
+      "label": "Owner Json",
+      "fieldtype": "Long Text",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "sid_digest",
+      "label": "Sid Digest",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "family_id",
+      "label": "Family Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "session_epoch",
+      "label": "Session Epoch",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "active\nrevoked\nexpired"
+    },
+    {
+      "fieldname": "issued_at_ms",
+      "label": "Issued At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "revision",
+      "label": "Revision",
+      "fieldtype": "Long Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

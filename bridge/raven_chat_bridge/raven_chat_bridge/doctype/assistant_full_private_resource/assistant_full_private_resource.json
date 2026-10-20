@@ -1,0 +1,289 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Full Private Resource",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "site",
+    "native_owner",
+    "owner_json",
+    "owner_digest",
+    "resource_version",
+    "request_key",
+    "request_digest",
+    "upload_id",
+    "ingest_id",
+    "intent_json",
+    "resource_json",
+    "storage_json",
+    "ack_json",
+    "ready_json",
+    "tombstone_json",
+    "state",
+    "revision",
+    "fence",
+    "created_at_ms",
+    "upload_expires_at_ms",
+    "expires_at_ms",
+    "poll_attempts",
+    "lease_until_ms",
+    "claim_family_id",
+    "claim_session_epoch",
+    "safe_code",
+    "forget_deadline_ms"
+  ],
+  "fields": [
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "Native Owner",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_json",
+      "label": "Owner Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "owner_digest",
+      "label": "Owner Digest",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "resource_version",
+      "label": "Resource Version",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "request_key",
+      "label": "Request Key",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "request_digest",
+      "label": "Request Digest",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "upload_id",
+      "label": "Upload Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "ingest_id",
+      "label": "Ingest Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "intent_json",
+      "label": "Intent Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "resource_json",
+      "label": "Resource Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "storage_json",
+      "label": "Storage Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "ack_json",
+      "label": "Ack Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "ready_json",
+      "label": "Ready Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "tombstone_json",
+      "label": "Tombstone Json",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "revision",
+      "label": "Revision",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "fence",
+      "label": "Fence",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "created_at_ms",
+      "label": "Created At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "upload_expires_at_ms",
+      "label": "Upload Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "expires_at_ms",
+      "label": "Expires At Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "poll_attempts",
+      "label": "Poll Attempts",
+      "fieldtype": "Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "lease_until_ms",
+      "label": "Lease Until Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "claim_family_id",
+      "label": "Claim Family Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "claim_session_epoch",
+      "label": "Claim Session Epoch",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "safe_code",
+      "label": "Safe Code",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "forget_deadline_ms",
+      "label": "Forget Deadline Ms",
+      "fieldtype": "Long Int",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    }
+  ]
+}

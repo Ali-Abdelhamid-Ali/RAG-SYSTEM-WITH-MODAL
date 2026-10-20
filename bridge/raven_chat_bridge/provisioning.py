@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 import frappe
 
-from . import config, events, lms_compatibility, pilot_scope, policy, storage
+from . import config, events, lms_compatibility, pilot_scope, policy, storage, personal_generic
 
 STUDENT_USER_FIELD = "student_user"
 
@@ -350,6 +350,9 @@ def ensure_assistant():
 
 
 def provision_lifecycle_schema():
+    personal_generic.activation_preflight()
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled() or config.full_native_adapters_enabled() or config.full_academic_sync_enabled():
+        raise frappe.ValidationError('Disable personal assistant before schema lifecycle')
     """Schema/index changes run only on install/migrate with runtime switches off."""
     lms_compatibility.assert_native_compatibility()
     specs = {
@@ -372,10 +375,49 @@ def provision_lifecycle_schema():
         raise frappe.ValidationError('Assistant field conflicts')
     if not existing:
         frappe.get_doc({'doctype': 'Custom Field', **spec}).insert(ignore_permissions=True)
+    for doctype,columns in {
+        'Assistant Personal Ownership':['native_owner','student_raven_user','bot_id','bot_raven_user','assistant_id','owner_pseudonym','parent_channel_id'],
+        'Assistant Personal Conversation':['conversation_id','root_message_id','channel_id','creation_key'],
+    }.items():
+        for column in columns:
+            frappe.db.add_unique(doctype,[column],'u_'+storage.identity(doctype,column)[:20])
+    for doctype, fields in {
+        'Assistant Full Session': [('site', 'family_id')],
+        'Assistant Full Auth Grant': [('site', 'transaction_id'), ('site', 'code_digest')],
+        'Assistant Full Auth Event': [('site', 'event_id')],
+    }.items():
+        for columns in fields:
+            frappe.db.add_unique(doctype, list(columns), 'u_' + storage.identity(doctype, *columns)[:20])
+    frappe.db.add_index('Assistant Full Session', ['site', 'native_owner', 'sid_digest', 'state'], 'assistant_full_sid')
+    frappe.db.add_index('Assistant Full Session', ['site', 'native_owner', 'session_epoch'], 'assistant_full_owner_epoch')
+    frappe.db.add_index('Assistant Full Auth Grant', ['family_id', 'issued_at_ms'], 'assistant_full_grant_rate')
+    frappe.db.add_index('Assistant Full Auth Event', ['state', 'lease_until_ms'], 'assistant_full_auth_due')
+    frappe.db.add_unique('Assistant Full Source', ['site','alias'], 'assistant_full_source_alias')
+    frappe.db.add_index('Assistant Full Source', ['site','kind','native_name','parent_alias'], 'assistant_full_source_reverse')
+    frappe.db.add_index('Assistant Full Source', ['site','state','catalog_generation'], 'assistant_full_source_state')
+    frappe.db.add_unique('Assistant Full Academic Event',['site','event_id'],'assistant_full_academic_event_id')
+    frappe.db.add_index('Assistant Full Academic Event',['site','plan_id'],'assistant_full_academic_plan')
+    frappe.db.add_index('Assistant Full Academic Event',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_academic_due')
+    frappe.db.add_index('Assistant Full Academic Transfer',['site','state','next_eligible_ms','lease_until_ms'],'assistant_full_transfer_due')
+    frappe.db.add_index('Assistant Full Academic Transfer',['event_name'],'assistant_full_transfer_event')
+    for doctype, columns in {
+        'Assistant Full Turn': [('site','request_id','owner_digest'),('site','job_id')],
+        'Assistant Full Decision': [('site','record_kind','event_id')],
+        'Assistant Full Private Resource': [('site','request_key'),('site','upload_id')],
+        'Assistant Full Academic Dirty': [('site','record_kind','native_doctype','native_name')],
+    }.items():
+        for fields in columns:
+            frappe.db.add_unique(doctype,list(fields),'u_'+storage.identity(doctype,*fields)[:20])
+    frappe.db.add_index('Assistant Full Turn',['site','owner_digest','conversation_id','job_id'],'assistant_full_turn_owner')
+    frappe.db.add_index('Assistant Full Decision',['site','parent_kind','parent_id','state'],'assistant_full_decision_due')
+    frappe.db.add_index('Assistant Full Private Resource',['site','owner_digest','state'],'assistant_full_private_owner')
+    frappe.db.add_index('Assistant Full Academic Dirty',['site','record_kind','state','lease_until_ms'],'assistant_full_dirty_due')
     policy.provision_site_lock()
 
 
 def before_install():
+    if config.enabled('assistant_personal_enabled') or config.full_auth_configured() or config.full_sources_enabled() or config.full_academic_transport_enabled() or config.full_native_adapters_enabled() or config.full_academic_sync_enabled():
+        raise frappe.ValidationError('Disable personal assistant before install')
     lms_compatibility.assert_native_compatibility(installing=True)
 
 

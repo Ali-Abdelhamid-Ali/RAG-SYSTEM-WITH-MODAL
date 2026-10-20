@@ -6,6 +6,10 @@ from .v2_rules import canonical_json, sha256
 
 
 def _hook(doc, method=None):
+    if config.full_academic_sync_enabled():
+        # Exact native dispatch only AFTER Full ON; A0 imports no Full/LMS extension.
+        frappe.get_attr('raven_chat_bridge.full_academic_sync.notify')(doc,method)
+        return  # Exactly one protocol; Full OFF preserves the unchanged A0 notice path.
     try:
         enabled = config.files_enabled()
     except frappe.ValidationError:

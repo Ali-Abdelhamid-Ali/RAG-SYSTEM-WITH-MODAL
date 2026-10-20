@@ -1,0 +1,129 @@
+{
+  "doctype": "DocType",
+  "name": "Assistant Personal Ownership",
+  "module": "Raven Chat Bridge",
+  "custom": 0,
+  "autoname": "prompt",
+  "engine": "InnoDB",
+  "track_changes": 0,
+  "allow_import": 0,
+  "allow_rename": 0,
+  "allow_copy": 0,
+  "issingle": 0,
+  "is_submittable": 0,
+  "permissions": [],
+  "field_order": [
+    "assistant_id",
+    "site",
+    "native_owner",
+    "student_raven_user",
+    "bot_id",
+    "bot_raven_user",
+    "ownership_version",
+    "state",
+    "owner_pseudonym",
+    "parent_channel_id"
+  ],
+  "fields": [
+    {
+      "fieldname": "assistant_id",
+      "label": "Assistant Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "site",
+      "label": "Site",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "native_owner",
+      "label": "Native Owner",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1,
+      "options": "User"
+    },
+    {
+      "fieldname": "student_raven_user",
+      "label": "Student Raven User",
+      "fieldtype": "Link",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1,
+      "options": "Raven User"
+    },
+    {
+      "fieldname": "bot_id",
+      "label": "Bot Id",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "bot_raven_user",
+      "label": "Bot Raven User",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "ownership_version",
+      "label": "Ownership Version",
+      "fieldtype": "Int",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1
+    },
+    {
+      "fieldname": "state",
+      "label": "State",
+      "fieldtype": "Select",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "options": "pending\nactive\nrevoked"
+    },
+    {
+      "fieldname": "owner_pseudonym",
+      "label": "Owner Pseudonym",
+      "fieldtype": "Data",
+      "reqd": 1,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    },
+    {
+      "fieldname": "parent_channel_id",
+      "label": "Parent Channel Id",
+      "fieldtype": "Data",
+      "reqd": 0,
+      "read_only": 1,
+      "hidden": 1,
+      "no_copy": 1,
+      "unique": 1
+    }
+  ]
+}

@@ -230,7 +230,12 @@ def linkage_status(bot_name=None):
         'assistant_library_push_enabled', 'assistant_policy_lock_coverage')}
     hooks = {key: frappe.get_hooks(key, {}) or {} for key in ('override_whitelisted_methods', 'override_doctype_class', 'extend_doctype_class')}
     hooks['after_request'] = frappe.get_hooks('after_request', []) or []
+    hooks['auth_hooks'] = frappe.get_hooks('auth_hooks', []) or []
     events = frappe.get_hooks('doc_events', {}) or {}
+    personal_types=('Raven Bot','Raven User','Raven Channel','Raven Channel Member','Raven Message')
+    permission_hooks=frappe.get_hooks('has_permission',{}) or {}
+    personal_evidence={'has_permission':{kind:permission_hooks.get(kind,[]) for kind in personal_types},
+        'doc_events':{kind:{event:events.get(kind,{}).get(event,[]) for event in ('before_validate','before_insert','before_save','on_trash')} for kind in personal_types}}
     required = [('Raven Message', 'before_insert', 'validate_message'), ('Raven Message', 'before_save', 'validate_message'),
                 ('Raven Bot', 'before_save', 'validate_bot'), ('Raven Channel', 'validate', 'validate_private_assistant_channel')]
     guarded = all('raven_chat_bridge.raven_message_guard.' + target in set(_strings(events.get(doctype, {}).get(event)))
@@ -244,7 +249,15 @@ def linkage_status(bot_name=None):
     blocked = bool(bot and not getattr(bot, 'bot_functions', None) and guarded)
     payload = {'schema_version': 1, 'profile': frappe.conf.get('assistant_profile'), 'raven_version': version,
         'signer_selfcheck': selfcheck(), 'authorization_mode': config.authorization_mode(),
-        'service_bot': name, 'service_bot_names': _bot_inventory(name, label), 'bot_ready': bot is not None,
+        'full_auth': {'configured':config.full_auth_configured(), 'enabled':config.full_auth_enabled(),
+            'implemented_scope':'native-auth-only', 'full_capabilities_ready':False,
+            'on_session_creation':frappe.get_hooks('on_session_creation',[]) or [],
+            'on_logout':frappe.get_hooks('on_logout',[]) or [],
+            'user_events':{event:events.get('User',{}).get(event,[]) for event in ('on_update','on_trash')}},
+        'personal_hook_evidence':personal_evidence, 'personal_configured':config.personal_configured(),
+        'personal_principal_policy':'configured-list' if 'assistant_personal_pilot_principals' in frappe.conf else 'current-native-students',
+        'personal_metadata_enabled': config.personal_enabled(), 'personal_dispatch_enabled': False,
+        'personal_guards_implemented': config.PERSONAL_NATIVE_COVERAGE_COMPLETE, 'personal_required_external_evidence': ['native-hooks-order','native-query-share-race','native-file-provenance','native-socket-order-revocation'], 'service_bot': name, 'service_bot_names': _bot_inventory(name, label), 'bot_ready': bot is not None,
         'native_ai_dispatch_disabled': blocked, 'native_dispatch_blocked': blocked,
         'private_dm_count': len({r['name'] for r in channels + reverse}),
         'count_truncated': len(channels) > 100 or len(reverse) > 100, 'flags': flags,

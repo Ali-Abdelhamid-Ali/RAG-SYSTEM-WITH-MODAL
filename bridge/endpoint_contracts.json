@@ -1,6 +1,6 @@
 {
   "profile": "assistant-v2/a0",
-  "endpoint_count": 7,
+  "endpoint_count": 76,
   "endpoints": [
     {
       "endpoint": "raven_chat_bridge.commissioning.linkage_status",
@@ -14,7 +14,8 @@
       "output_type": null,
       "authorization": "Native authenticated operator; Administrator or current System Manager; read-only GET/POST (POST retains native CSRF); no arbitrary bot selection",
       "output_contract": "No-store runtime metadata: installed Raven version, complete managed bot inventory, resolved hooks, guard presence, A0 flags and queues; no secrets/text",
-      "pilot": "Operator attestation only; never provisions or enables generation"
+      "pilot": "Operator attestation only; never provisions or enables generation",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.library_tree",
@@ -27,7 +28,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current student/channel membership; native enrollment/lesson gates; native current-user metadata only",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.library_actions.save_library_selection",
@@ -40,7 +42,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current student/channel membership; native lesson tuple gate and exclusive policy mutation lock; approved course only",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.lms_entry.open_assistant",
@@ -53,7 +56,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; current eligible Website student and explicit pilot principal; A0/master enabled; one configured non-AI bot",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.vault.view_answer",
@@ -66,7 +70,8 @@
       "output_type": null,
       "authorization": "Native session + POST CSRF; independent view flag, exact owner/channel/source revision, fresh locked native lesson/dependency/tombstone/expiry/pin gates; AES-GCM; actual no-store response",
       "output_contract": "IDs/metadata only; vault.view_answer is the sole freshly authorized plaintext read",
-      "pilot": "Explicit A0 allowlists; empty denies"
+      "pilot": "Explicit A0 allowlists; empty denies",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_chain",
@@ -79,7 +84,8 @@
       "output_type": null,
       "authorization": "Current System Manager only; read-only native metadata projection",
       "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
-      "pilot": "Read-only; no network, provisioning, permits or mutations"
+      "pilot": "Read-only; no network, provisioning, permits or mutations",
+      "profile": "assistant-v2/a0"
     },
     {
       "endpoint": "raven_chat_bridge.commissioning.acceptance_revocation_state",
@@ -92,7 +98,1288 @@
       "output_type": null,
       "authorization": "Current System Manager only; read-only native metadata projection",
       "output_contract": "No-store IDs, timestamps, digests and status only; no text or keys",
-      "pilot": "Read-only; no network, provisioning, permits or mutations"
+      "pilot": "Read-only; no network, provisioning, permits or mutations",
+      "profile": "assistant-v2/a0"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.open_assistant",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Own persistent Owner metadata and native DM path; no model dispatch",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.new_conversation",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "assistant_id, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Own idempotent ordinary native thread projection/path; no model dispatch",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_entry.list_conversations",
+      "source": "raven_chat_bridge/personal_entry.py",
+      "input_signature": "assistant_id, cursor=None, limit=20",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Bounded own conversation metadata/path; no answer text",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_user_list",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native user-list shape with foreign personal identities removed",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_all_channels",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "hide_archived: bool | str=True",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native channel/dm list shape with personal owner scope",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.get_channels",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "hide_archived: bool | str=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native channel rows with personal owner scope",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_native_adapters.create_direct_message_channel",
+      "source": "raven_chat_bridge/personal_native_adapters.py",
+      "input_signature": "user_id: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native authenticated session; POST CSRF for POST methods; current managed ownership gate; unmanaged native behavior preserved",
+      "output_contract": "Native DM ID, foreign personal bot target denied",
+      "pilot": "Personal entry strict disabled-by-default gate; native visibility guards protect existing managed bindings independently",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.bootstrap",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "transaction_id, pkce_challenge, state_digest, nonce_digest",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.renew",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "transaction_id, pkce_challenge, state_digest, nonce_digest, family_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_browser.logout",
+      "source": "raven_chat_bridge/full_browser.py",
+      "input_signature": "family_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Full auth OFF by default; fresh native cookie-only student principal, explicit Origin+CSRF, C3 owned personal parent; no saved-row authority",
+      "output_contract": "Native auth metadata only; bootstrap/renew return one-use raw code to same browser, never outbound; logout preserves durable data",
+      "pilot": "Full and personal native coverage gates required; no capabilities readiness claim",
+      "profile": "assistant-full-r1/auth-native"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.unzip_file",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "name: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.get_attached_images",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, names: list[str] | str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": "frappe._dict",
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.get_files_in_folder",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "folder: str, start: int=0, page_length: int=20",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": "dict",
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.get_files_by_search_text",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "text: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": "list[dict]",
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.move_file",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "file_list: list[File | dict] | str, new_parent: str, old_parent: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": "None",
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.zip_files",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "files: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.download_file",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "file_url",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.get_preview_link",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "urls: list[str] | str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_file_api.get_previews",
+      "source": "raven_chat_bridge/personal_file_api.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "urls: list[str] | str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_generic.export_query",
+      "source": "raven_chat_bridge/personal_generic.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.get_pinned_messages",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.upload_file_with_message",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_messages_with_dates",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_all_files_shared_in_channel",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, file_name: str | None=None, file_type: str | None=None, start_after: int=0, page_length: int | None=None",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_count_for_pagination_of_files",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, file_name: str | None=None, file_type: str | None=None",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_unread_count_for_channel",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_forward_message",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_receivers: list[dict], forwarded_message: dict | None=None, message_id: str | None=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_message_batch",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_id: str",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_fetch_recent_files",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_get_message_readers",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_id: str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_save_message",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_id: str, add: str | bool=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_download_batch_files",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_ids: list[str] | str",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_message_attach_file_to_document",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "message_ids: list[str], doctype: str, docname: str",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.threads_get_number_of_replies",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "thread_id: str",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.threads_get_thread_details",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "thread_id: str",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.chat_stream_get_messages",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, limit: int=20, base_message: str | None=None, update_last_visit: bool=True, anchor_to_unread: bool=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.chat_stream_get_older_messages",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, from_message: str, limit: int=20",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.chat_stream_get_newer_messages",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, from_message: str, limit: int=20, update_last_visit: bool=True",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_channel_member_get_channel_members",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.raven_channel_member_mark_channel_as_unread",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, message_id: str=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_messages.document_link_get_preview_data",
+      "source": "raven_chat_bridge/personal_messages.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, docname: str | int",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.raven_message_get_saved_messages",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "limit: int | None=None, start: int=0, search: str | None=None, channel_id: str | None=None",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.raven_message_get_unread_count_for_channels",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.threads_get_all_threads",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "workspace: str=None, content: str=None, channel_id: str=None, is_ai_thread: int=0, start_after: int=0, limit: int=10, only_show_unread: bool=False, fetch_members: bool=True",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.threads_get_other_threads",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "workspace: str=None, content: str=None, channel_id: str=None, is_ai_thread: int=0, start_after: int=0, limit: int=10, fetch_members: bool=True",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.threads_get_unread_threads",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "workspace: str=None, thread_id: str=None",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.mentions_get_mentions",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "limit: int=10, start: int=0",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.mentions_get_unread_mention_count",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.notifications_get_notifications",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "notification_type: str=None, limit: int=10, start: int=0, unread_only: bool=False",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.notifications_get_unread_notification_message_ids",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.search_get_channel_files",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "channel_id: str, search_text: str | None=None, limit: int=20, cursor_creation: str | None=None, cursor_id: str | None=None",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.search_get_search_result",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "filter_type: str, search_text: str | None=None, from_user: str | None=None, in_channel: str | None=None, saved: bool=False, date: str | None=None, file_type: str | None=None, message_type: str | None=None, channel_type: str | None=None, my_channel_only: bool=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.search_search_links",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "search_text: str | None=None, channel_id: str | None=None, parent_channel_id: str | None=None, owner: str | None=None, channel_type: str | None=None, is_direct_message: int | None=None, is_thread_message: int | None=None, is_pinned: int | None=None, is_bot_message: int | None=None, bot: str | None=None, mentions: str | None=None, mentions_me: int | None=None, saved: int | None=None, has_reactions: int | None=None, providers: str | None=None, start_after: int=0, limit: int=20",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_queries.raven_message_get_timeline_message_content",
+      "source": "raven_chat_bridge/personal_queries.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, docname: str | int",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_realtime.check_packet",
+      "source": "raven_chat_bridge/personal_realtime.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "event, doctype=None, name=None, socket_user=None",
+      "http_methods": [
+        "GET"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_search.sqlite_search",
+      "source": "raven_chat_bridge/personal_search.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "query: str | None=None, filters: str | None=None, limit: int=20",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_search.search_widget",
+      "source": "raven_chat_bridge/personal_search.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, txt: str, query: str | None=None, searchfield: str | None=None, start: int=0, page_length: int=10, filters: str | None | dict | list=None, filter_fields: str | None=None, as_dict: bool=False, reference_doctype: str | None=None, ignore_user_permissions: bool=False, *, link_fieldname: str | None=None, for_link_validation: bool=False, query_filters_as_dict: bool=False",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_search.search_link",
+      "source": "raven_chat_bridge/personal_search.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, txt: str, query: str | None=None, filters: str | dict | list | None=None, page_length: int=10, searchfield: str | None=None, reference_doctype: str | None=None, ignore_user_permissions: bool=False, *, link_fieldname: str | None=None",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.personal_search.validate_link_and_fetch",
+      "source": "raven_chat_bridge/personal_search.py",
+      "profile": "assistant-full-r1/personal-native-c3b",
+      "input_signature": "doctype: str, docname: str | int, fields_to_fetch: list[str] | str | None=None, query: str | None=None, filters: dict | list | str | None=None, **search_args",
+      "http_methods": [],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Native final authenticated principal; native CSRF for mutations; current typed ownership/eligibility, no managed DocShare; unmanaged native behavior preserved",
+      "output_contract": "Pinned native response shape; managed projections scoped before aggregation or side effects; no model dispatch",
+      "pilot": "Personal master OFF by default; implemented is not native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.preview",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "scope_ids",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "plan digest/counts only; no source withdrawal",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.confirm",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "scope_ids, plan_digest, confirm_mass_withdrawal=False",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "durable plan IDs/counts only after exact forecast confirmation",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_academic_outbox.status",
+      "source": "raven_chat_bridge/full_academic_outbox.py",
+      "input_signature": "plan_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual native cookie POST + CSRF/Origin + current User/SID/System Manager; selectors never grant file access",
+      "output_contract": "bounded transport state counts; never vector/native ACK proof",
+      "pilot": "Academic service metadata/parts only; student authority and GPU disabled",
+      "profile": "assistant-full-r1/academic-transport"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.library_tree",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, course_alias=None, cursor=None",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "bounded taxonomy/resource IDs/cursor; observation only",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.prepare",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, native_message_id, academic_ids, private_ids, image_file_ids, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "immutable BrowserJobSubmit IDs and transport state; never API admission",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_turns.poll",
+      "source": "raven_chat_bridge/full_turns.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, job_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "bounded JobStatus metadata and current typed checkpoints; no answer plaintext",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_intent",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "conversation_id, expected_sha256, expected_bytes, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "PrivateUploadIntent after verified native registration transport ACK; not stored/indexed",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_reuse",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "fixed {state,authority}; authority only ready PrivateReuseAuthority, otherwise null",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_read",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "FileReadAuthority for owner original; no native file copy",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
+    },
+    {
+      "endpoint": "raven_chat_bridge.full_files.private_forget",
+      "source": "raven_chat_bridge/full_files.py",
+      "profile": "assistant-full-r1/native-adapters",
+      "input_signature": "resource_id, version, request_id",
+      "http_methods": [
+        "POST"
+      ],
+      "allow_guest": false,
+      "output_type": null,
+      "authorization": "Default OFF; actual current native cookie/CSRF/Origin/primary SID + persistent C3 ownership + current LMS/File source closure; body IDs are not grants",
+      "output_contract": "ResourceTombstone and cleanup pending; no deletion-complete claim",
+      "pilot": "Native adapters source only; no Full UI/results/backend consumer/C5/GPU/native acceptance"
     }
+  ],
+  "native_aliases": [
+    {
+      "route": "raven.api.raven_channel.create_direct_message_channel",
+      "target": "raven_chat_bridge.personal_native_adapters.create_direct_message_channel",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_channel.get_all_channels",
+      "target": "raven_chat_bridge.personal_native_adapters.get_all_channels",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_channel.get_channels",
+      "target": "raven_chat_bridge.personal_native_adapters.get_channels",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "raven.api.raven_users.get_list",
+      "target": "raven_chat_bridge.personal_native_adapters.get_user_list",
+      "profile": "assistant-full-r1/personal-native"
+    },
+    {
+      "route": "download_file",
+      "target": "raven_chat_bridge.personal_file_api.download_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.client.validate_link_and_fetch",
+      "target": "raven_chat_bridge.personal_search.validate_link_and_fetch",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.get_attached_images",
+      "target": "raven_chat_bridge.personal_file_api.get_attached_images",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.get_files_by_search_text",
+      "target": "raven_chat_bridge.personal_file_api.get_files_by_search_text",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.get_files_in_folder",
+      "target": "raven_chat_bridge.personal_file_api.get_files_in_folder",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.move_file",
+      "target": "raven_chat_bridge.personal_file_api.move_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.unzip_file",
+      "target": "raven_chat_bridge.personal_file_api.unzip_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.api.file.zip_files",
+      "target": "raven_chat_bridge.personal_file_api.zip_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.download_file",
+      "target": "raven_chat_bridge.personal_file_api.download_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.get_attached_images",
+      "target": "raven_chat_bridge.personal_file_api.get_attached_images",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.get_files_by_search_text",
+      "target": "raven_chat_bridge.personal_file_api.get_files_by_search_text",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.get_files_in_folder",
+      "target": "raven_chat_bridge.personal_file_api.get_files_in_folder",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.move_file",
+      "target": "raven_chat_bridge.personal_file_api.move_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.unzip_file",
+      "target": "raven_chat_bridge.personal_file_api.unzip_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.core.doctype.file.file.zip_files",
+      "target": "raven_chat_bridge.personal_file_api.zip_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.desk.reportview.export_query",
+      "target": "raven_chat_bridge.personal_generic.export_query",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.desk.search.search_link",
+      "target": "raven_chat_bridge.personal_search.search_link",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.desk.search.search_widget",
+      "target": "raven_chat_bridge.personal_search.search_widget",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.handler.download_file",
+      "target": "raven_chat_bridge.personal_file_api.download_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "frappe.utils.file_manager.download_file",
+      "target": "raven_chat_bridge.personal_file_api.download_file",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.chat_stream.get_messages",
+      "target": "raven_chat_bridge.personal_messages.chat_stream_get_messages",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.chat_stream.get_newer_messages",
+      "target": "raven_chat_bridge.personal_messages.chat_stream_get_newer_messages",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.chat_stream.get_older_messages",
+      "target": "raven_chat_bridge.personal_messages.chat_stream_get_older_messages",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.document_link.get_preview_data",
+      "target": "raven_chat_bridge.personal_messages.document_link_get_preview_data",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.mentions.get_mentions",
+      "target": "raven_chat_bridge.personal_queries.mentions_get_mentions",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.mentions.get_unread_mention_count",
+      "target": "raven_chat_bridge.personal_queries.mentions_get_unread_mention_count",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.notifications.get_notifications",
+      "target": "raven_chat_bridge.personal_queries.notifications_get_notifications",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.notifications.get_unread_notification_message_ids",
+      "target": "raven_chat_bridge.personal_queries.notifications_get_unread_notification_message_ids",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.preview_links.get_preview_link",
+      "target": "raven_chat_bridge.personal_file_api.get_preview_link",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.preview_links.get_previews",
+      "target": "raven_chat_bridge.personal_file_api.get_previews",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_channel_member.get_channel_members",
+      "target": "raven_chat_bridge.personal_messages.raven_channel_member_get_channel_members",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_channel_member.mark_channel_as_unread",
+      "target": "raven_chat_bridge.personal_messages.raven_channel_member_mark_channel_as_unread",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.attach_file_to_document",
+      "target": "raven_chat_bridge.personal_messages.raven_message_attach_file_to_document",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.download_batch_files",
+      "target": "raven_chat_bridge.personal_messages.raven_message_download_batch_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.fetch_recent_files",
+      "target": "raven_chat_bridge.personal_messages.raven_message_fetch_recent_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.forward_message",
+      "target": "raven_chat_bridge.personal_messages.raven_message_forward_message",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_all_files_shared_in_channel",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_all_files_shared_in_channel",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_count_for_pagination_of_files",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_count_for_pagination_of_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_message_batch",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_message_batch",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_message_readers",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_message_readers",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_messages_with_dates",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_messages_with_dates",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_pinned_messages",
+      "target": "raven_chat_bridge.personal_messages.get_pinned_messages",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_saved_messages",
+      "target": "raven_chat_bridge.personal_queries.raven_message_get_saved_messages",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_timeline_message_content",
+      "target": "raven_chat_bridge.personal_queries.raven_message_get_timeline_message_content",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_unread_count_for_channel",
+      "target": "raven_chat_bridge.personal_messages.raven_message_get_unread_count_for_channel",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.get_unread_count_for_channels",
+      "target": "raven_chat_bridge.personal_queries.raven_message_get_unread_count_for_channels",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.raven_message.save_message",
+      "target": "raven_chat_bridge.personal_messages.raven_message_save_message",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.search.get_channel_files",
+      "target": "raven_chat_bridge.personal_queries.search_get_channel_files",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.search.get_search_result",
+      "target": "raven_chat_bridge.personal_queries.search_get_search_result",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.search.search_links",
+      "target": "raven_chat_bridge.personal_queries.search_search_links",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.search.sqlite_search",
+      "target": "raven_chat_bridge.personal_search.sqlite_search",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.threads.get_all_threads",
+      "target": "raven_chat_bridge.personal_queries.threads_get_all_threads",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.threads.get_number_of_replies",
+      "target": "raven_chat_bridge.personal_messages.threads_get_number_of_replies",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.threads.get_other_threads",
+      "target": "raven_chat_bridge.personal_queries.threads_get_other_threads",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.threads.get_thread_details",
+      "target": "raven_chat_bridge.personal_messages.threads_get_thread_details",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.threads.get_unread_threads",
+      "target": "raven_chat_bridge.personal_queries.threads_get_unread_threads",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    },
+    {
+      "route": "raven.api.upload_file.upload_file_with_message",
+      "target": "raven_chat_bridge.personal_messages.upload_file_with_message",
+      "profile": "assistant-full-r1/personal-native-c3b"
+    }
+  ],
+  "doctype_profiles": {
+    "assistant-v2/a0": [
+      "Assistant Outbox",
+      "Assistant Inbox Receipt",
+      "Assistant Policy Lock",
+      "Assistant Answer Vault",
+      "Assistant Tombstone"
+    ],
+    "assistant-full-r1/personal-native": [
+      "Assistant Personal Ownership",
+      "Assistant Personal Conversation"
+    ],
+    "assistant-full-r1/auth-native": [
+      "Assistant Full Session",
+      "Assistant Full Auth Grant",
+      "Assistant Full Auth Event"
+    ],
+    "assistant-full-r1/personal-native-c3b": [
+      "Assistant Personal File"
+    ],
+    "assistant-full-r1/sources-core": [
+      "Assistant Full Source"
+    ],
+    "assistant-full-r1/academic-transport": [
+      "Assistant Full Academic Event",
+      "Assistant Full Academic Transfer"
+    ],
+    "assistant-full-r1/native-adapters": [
+      "Assistant Full Turn",
+      "Assistant Full Decision",
+      "Assistant Full Private Resource",
+      "Assistant Full Academic Dirty"
+    ]
+  },
+  "native_extensions": {
+    "Raven User": [
+      "raven_chat_bridge.personal_lifecycle.PersonalRavenUserMixin"
+    ],
+    "Raven Bot": [
+      "raven_chat_bridge.personal_realtime.PersonalBotMixin"
+    ],
+    "Raven Channel": [
+      "raven_chat_bridge.personal_realtime.PersonalChannelMixin"
+    ],
+    "Raven Channel Member": [
+      "raven_chat_bridge.personal_realtime.PersonalMemberMixin"
+    ],
+    "Raven Message": [
+      "raven_chat_bridge.personal_realtime.PersonalMessageMixin"
+    ],
+    "File": [
+      "raven_chat_bridge.personal_files.PersonalFileMixin"
+    ],
+    "Raven Mention": [
+      "raven_chat_bridge.personal_realtime.PersonalMentionMixin"
+    ],
+    "Raven Message Reaction": [
+      "raven_chat_bridge.personal_realtime.PersonalReactionMixin"
+    ],
+    "Raven Pinned Messages": [
+      "raven_chat_bridge.personal_realtime.PersonalPinMixin"
+    ],
+    "Raven Message Links": [
+      "raven_chat_bridge.personal_realtime.PersonalLinkMixin"
+    ]
+  },
+  "native_auth_hooks": [
+    "raven_chat_bridge.personal_generic.auth_fence"
+  ],
+  "native_after_request": [
+    "raven_chat_bridge.ui_bootstrap.after_request",
+    "raven_chat_bridge.personal_generic.after_request"
   ]
 }
