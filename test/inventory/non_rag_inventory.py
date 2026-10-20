@@ -55,6 +55,7 @@ CLASSIFICATION_BY_PREFIX = {
     "scr/DB/validation.py": "database_validation",
     "scr/DB/diagnose.py": "database_test_support",
     "scr/gpu_modal/gateway/": "gateway_http",
+    "scr/gpu_modal/schedule/": "generation_service_hours",
     "scr/gpu_modal/shared/": "model_runtime_support",
     "scr/integrations/chat_": "canonical_chat_api",
     "scr/integrations/browser_auth/": "raven_browser_auth",

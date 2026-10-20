@@ -1,0 +1,20 @@
+{
+  "contract": "service-hours-v1",
+  "enabled": false,
+  "timezone": "Africa/Cairo",
+  "weekly": [
+    {"weekday": 0, "start": "09:00", "end": "17:00"},
+    {"weekday": 1, "start": "09:00", "end": "17:00"},
+    {"weekday": 2, "start": "09:00", "end": "17:00"},
+    {"weekday": 3, "start": "09:00", "end": "17:00"},
+    {"weekday": 6, "start": "09:00", "end": "17:00"}
+  ],
+  "exceptions": {},
+  "holidays": [],
+  "warm_lead_seconds": 600,
+  "lease_seconds": 30,
+  "drain_grace_seconds": 2,
+  "operations_owner": "",
+  "budget_owner": "",
+  "approval_version": ""
+}
