@@ -110,8 +110,12 @@ def test_hmac_uses_exact_get_target_and_new_nonce(monkeypatch):
         captured.append((facts, kwargs))
         return {"Signature": "ephemeral-test-signature"}
     monkeypatch.setattr(transport, "sign_http_request", sign)
+    async def verify(*_args, **_kwargs):
+        return SimpleNamespace(owner_user_id="audit-owner", channel_id="audit-channel")
+    monkeypatch.setattr(transport, "verify_http_request", verify)
     instance = client(Response(json.dumps({"schema": "evidence"}).encode()), {"origin": "https://audit.example.invalid",
-        "keyring_file": "/run/secrets/audit.json", "purpose": "chat-metadata", "owner_pseudonym": "audit-owner", "channel_id": "audit-channel"})
+        "keyring_file": "/run/secrets/audit.json", "response_keyring_file": "/run/secrets/responses.json",
+        "purpose": "chat-metadata", "owner_pseudonym": "audit-owner", "channel_id": "audit-channel"})
     spec = {"target": "api", "method": "GET", "path": "/v2/acceptance/chain", "params": {"source_id": "a&b"}}
     for _ in range(2):
         instance.send(spec, {"site": "motc.albasarcamp.org"})
@@ -126,8 +130,12 @@ def test_evidence_signs_reviewed_source_owner_and_channel_with_dedicated_purpose
     captured = []
     monkeypatch.setattr(transport.ServiceAuthSettings, 'from_keyring_file', lambda **_kwargs: SimpleNamespace(signing_key=lambda **_kw: object()))
     monkeypatch.setattr(transport, 'sign_http_request', lambda facts, **kwargs: captured.append(kwargs) or {})
+    async def verify(*_args, **_kwargs):
+        return SimpleNamespace(owner_user_id="owner-a", channel_id="channel-a")
+    monkeypatch.setattr(transport, "verify_http_request", verify)
     instance = client(Response(b'{}'), {'origin': 'https://audit.example.invalid',
-        'keyring_file': '/run/secrets/audit.json', 'purpose': 'evidence', 'owner_pseudonym': 'generic', 'channel_id': 'generic'})
+        'keyring_file': '/run/secrets/audit.json', 'response_keyring_file': '/run/secrets/responses.json',
+        'purpose': 'evidence', 'owner_pseudonym': 'generic', 'channel_id': 'generic'})
     instance.send({'target': 'api', 'method': 'GET', 'path': '/v2/bridge/evidence',
         'claims': {'owner_pseudonym': '${native_owner}', 'channel_id': '${native_channel}'}},
         {'site': 'motc.albasarcamp.org', 'native_owner': 'owner-a', 'native_channel': 'channel-a'})

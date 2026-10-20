@@ -20,13 +20,15 @@ OPERATIONS = {
     "linkage", "settings", "gateway_ready", "retrieval_ready", "api_ready", "capabilities", "identity_a", "identity_b",
     "canary_state", "index", "post_a", "chain", "native_chain", "modal_execution", "view_a", "post_b", "negative_b", "view_b",
     "post_revoke", "revocation_barrier", "revocation_state", "view_revoked_a", "post_failure", "failure", "hygiene", "purge",
+    "card_a", "edit_a", "lifecycle",
 }
 RESOURCES = {"LMS Course", "Course Chapter", "Course Lesson", "File", "LMS Enrollment", "Student", "User"}
-NATIVE_OPERATIONS = {"linkage", "settings", "identity_a", "identity_b", "view_a", "view_b", "view_revoked_a", "native_chain", "canary_state", "revocation_state"}
+NATIVE_OPERATIONS = {"linkage", "settings", "identity_a", "identity_b", "view_a", "view_b", "view_revoked_a", "native_chain", "canary_state", "revocation_state", "card_a", "edit_a"}
 
 
 def validate_plan(plan):
-    if (plan.get("schema") != "acceptance-v2-plan" or set(plan["operations"]) != OPERATIONS
+    if (plan.get("schema") != "acceptance-v2-plan" or type(plan.get("schema_version")) is not int
+            or plan["schema_version"] != 2 or set(plan["operations"]) != OPERATIONS
             or not re.fullmatch(r"[0-9a-f]{40}", plan["context"]["release_commit"])
             or not is_digest(plan.get("owner_approval_sha256")) or not is_digest(plan["context"]["retrieval_manifest_sha256"])):
         raise Refused("invalid_reviewed_plan")
@@ -42,6 +44,11 @@ def validate_plan(plan):
         elif name in {'view_a', 'view_b', 'view_revoked_a'}:
             if request['method'] != 'POST':
                 raise Refused('native_view_requires_post')
+        elif name == "edit_a":
+            if (request["target"] != "student_a" or request["method"] != "PUT"
+                    or request["path"] != "/api/resource/Raven%20Message/${source_a}"
+                    or request.get("data") != {"text": "${edited_question}"}):
+                raise Refused("native_edit_contract_invalid")
         elif request["method"] != "GET":
             raise Refused("evidence_must_be_read_only")
         if name not in NATIVE_OPERATIONS and not name.startswith("post_"):
@@ -55,6 +62,7 @@ def validate_plan(plan):
         "view_a": ("student_a", "/api/method/raven_chat_bridge.vault.view_answer"),
         "view_b": ("student_b", "/api/method/raven_chat_bridge.vault.view_answer"),
         "view_revoked_a": ("student_a", "/api/method/raven_chat_bridge.vault.view_answer"),
+        "card_a": ("student_a", "/api/resource/Raven%20Message/${card_id}"),
     }
     for key, (target, path) in fixed.items():
         if plan["operations"][key]["target"] != target or plan["operations"][key]["path"] != path:
@@ -123,6 +131,8 @@ def main(argv=None):
                 raise Refused("live_site_mismatch")
             if not all(plan["targets"][role].get("keyring_file") for role in ("evidence", "modal_audit")):
                 raise Refused("live_evidence_requires_hmac")
+            if any(config.get("keyring_file") and not config.get("response_keyring_file") for config in plan["targets"].values()):
+                raise Refused("response_keyring_required")
         report = Harness(plan, transport, journal, context, manifest_path=manifest_path, timeout=args.timeout).run()
     except TRANSPORT_ERRORS:
         if journal:
@@ -132,7 +142,8 @@ def main(argv=None):
             print("FAIL — تعذر بدء التشغيل: ملف إعداد غير صالح أو مجلد إخراج موجود.", file=sys.stderr)
             return 2
     print(f"{report['status']} — نجح {report['passed']}، فشل {report['failed']}؛ قبول الإنتاج: "
-          + ("نعم" if report["production_accepted"] else "لم يُثبت"))
+          + ("نعم" if report["production_accepted"] else "لم يُثبت")
+          + f"؛ تفاصيل v2: نجح {report['detail_counts']['passed']}، فشل {report['detail_counts']['failed']}")
     return 0 if report["status"] == "PASS" else 1
 
 

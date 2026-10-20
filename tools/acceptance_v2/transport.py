@@ -1,6 +1,7 @@
 """Bounded, verified HTTPS and exact offline REST replay. Never record bodies."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -12,7 +13,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
-from scr.shared.service_auth import ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthRequest, ServiceAuthSettings, ServicePurpose, sign_http_request
+from contracts.assistant_v2.models import PromptManifest
+from contracts.assistant_v2.rules import dependency_hash
+from scr.shared.service_auth import ServiceAuthConfigurationError, ServiceAuthError, ServiceAuthRequest, ServiceAuthSettings, ServicePurpose, sign_http_request, verify_http_request
 from tools.raven_linkage.client import Client, LinkageError, NoRedirect, RestError, load_token
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -68,7 +71,13 @@ class Replay:
         request = expand(spec, context)
         if self.position >= len(self.records):
             raise Refused("fixture_exhausted")
-        record = expand(self.records[self.position], context)
+        recorded = self.records[self.position]
+        # Synthetic transcripts bind a fresh question digest into the actual
+        # wire manifest. Derive only its canonical hash, never execute templates.
+        if recorded.get("derive_manifest_digest"):
+            manifest = PromptManifest.model_validate(expand(recorded["body"]["manifest"], context))
+            context[manifest.answer_mode + "_manifest_digest"] = dependency_hash(manifest)
+        record = expand(recorded, context)
         if record["request"] != request:
             raise Refused("fixture_request_mismatch")
         self.position += 1
@@ -84,6 +93,7 @@ class Live:
     def __init__(self, targets):
         self.targets = targets
         self.clients = {}
+        self.response_replay = ResponseReplay()
         self.opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=ssl.create_default_context(cafile=os.getenv("SSL_CERT_FILE"))))
 
     def send(self, spec, context):
@@ -111,6 +121,7 @@ class Live:
         query = urlencode(spec.get("params", {}))
         url = origin.rstrip("/") + path + ("?" + query if query else "")
         headers = {"Accept": "application/json"}
+        response_auth = None
         if config.get("keyring_file"):
             auth = ServiceAuthSettings.from_keyring_file(environment="production", authority=parsed.netloc,
                 keyring_file=config["keyring_file"], replay_redis_url="redis://unused.invalid/0")
@@ -119,6 +130,10 @@ class Live:
                 raise Refused('dedicated_evidence_purpose_required')
             facts = ServiceAuthRequest("GET", "https", parsed.netloc, path, query, {}, b"")
             claims = spec.get('claims', config)
+            if not config.get("response_keyring_file"):
+                raise Refused("response_keyring_required")
+            response_auth = ServiceAuthSettings.from_keyring_file(environment="production", authority=parsed.netloc,
+                keyring_file=config["response_keyring_file"], replay_redis_url="redis://unused.invalid/0")
             headers.update(sign_http_request(facts, key=auth.signing_key(purpose=purpose, site=context["site"]),
                 owner_user_id=claims["owner_pseudonym"], channel_id=claims["channel_id"], nonce=secrets.token_urlsafe(24)))
         elif target not in {"api", "gateway", "retrieval"} or path not in {"/readyz", "/v1/health/ready"}:
@@ -129,6 +144,7 @@ class Live:
                     raise Refused("compressed_response_refused")
                 raw = response.read(MAX_BYTES + 1)
                 status = response.status
+                response_headers = list(response.headers.items())
         except HTTPError as error:
             status = error.code
             error.close()
@@ -137,6 +153,21 @@ class Live:
             raise Refused("transport_unavailable") from None
         if len(raw) > MAX_BYTES:
             raise Refused("response_too_large")
+        if response_auth is not None:
+            normalized = {}
+            for name, value in response_headers:
+                if name.lower() in normalized:
+                    raise Refused("duplicate_response_header")
+                normalized[name.lower()] = value
+            response_facts = ServiceAuthRequest("GET", "https", parsed.netloc, path, query, normalized, raw)
+            try:
+                principal = asyncio.run(verify_http_request(response_facts, settings=response_auth,
+                    purpose=ServicePurpose.RESULT_WRITE, expected_site=context["site"], replay_store=self.response_replay,
+                    require_owner_channel=True))
+                if (principal.owner_user_id, principal.channel_id) != (claims["owner_pseudonym"], claims["channel_id"]):
+                    raise Refused("response_binding_mismatch")
+            except (ServiceAuthError, ServiceAuthConfigurationError):
+                raise Refused("response_signature_refused") from None
         try:
             body = json.loads(raw, object_pairs_hook=unique_object)
         except (ValueError, UnicodeError, RecursionError):
@@ -147,6 +178,22 @@ class Live:
 
     def finish(self):
         pass
+
+
+class ResponseReplay:
+    """One CLI run owns this ledger; a new run never resumes an old journal.
+
+    Keep all verified nonces for the run, including pending responses. Refuse
+    exhaustion instead of dropping replay protection. No Redis or native access.
+    """
+    def __init__(self):
+        self.seen = set()
+
+    async def consume(self, *, key, ttl_seconds):  # noqa: ARG002 - retain every nonce until this CLI run ends
+        if key in self.seen or len(self.seen) >= 65536:
+            return False
+        self.seen.add(key)
+        return True
 
 
 TRANSPORT_ERRORS = (Refused, LinkageError, ServiceAuthError, ServiceAuthConfigurationError,
