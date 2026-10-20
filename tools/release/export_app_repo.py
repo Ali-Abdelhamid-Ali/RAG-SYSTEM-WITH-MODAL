@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 SDK = 'raven_service_auth-0.2.1-py3-none-any.whl'
 SDK_SHA256 = '205d31a1467332418666ae4d165a44981bbe8c083b2ea841e7026bf7d7461d1a'
+BENCH_PINS = {'openai': '3.35.1', 'starlette': '1.9.0', 'http-message-signatures': '2.0.1'}
 PROVENANCE = 'SOURCE-REVISION.json'
 SECRET_PATTERNS = (
     rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----',
@@ -133,6 +134,10 @@ def app_pyproject(raw: bytes) -> bytes:
     dependencies = project['dependencies']
     if not any(f'{SDK}#sha256={SDK_SHA256}' in dep for dep in dependencies):
         raise ValueError('app metadata must pin the reviewed vendored SDK wheel')
+    for name, version in BENCH_PINS.items():
+        matches = [dep for dep in dependencies if re.match(rf'{name}\b', dep, re.IGNORECASE)]
+        if matches != [f'{name}=={version}']:
+            raise ValueError(f'app metadata must preserve the reviewed bench pin: {name}')
     # Explicit discovery avoids accidental namespace packages for tests/vendor/deploy.
     text = f'''[build-system]
 requires = ["setuptools>=68"]

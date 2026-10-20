@@ -3,7 +3,7 @@ import hashlib
 
 import frappe
 
-from . import config, events, lms_access, policy, storage
+from . import config, events, lms_access, lms_policy, policy, storage
 from .v2_models import GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION
 
 WARNING = 'إجابة عامة غير مستندة إلى مواد الجامعة'
@@ -20,6 +20,10 @@ def course_resources(owner, course):
     config.allowed_course(course)
     config.allowed_principal(owner)
     events.provisioning.require_student_eligibility(owner)
+    # A deny-only course/parent policy is distinct from an empty catalog.
+    # Check before any no-lessons return; helper failures remain denials.
+    if not lms_policy.visible('LMS Course', course):
+        policy.deny()
     # Same native course policy as lesson authorization, without weakening the
     # lesson helper's nonempty input contract.
     from lms.lms.permissions import get_lesson_gate  # noqa: PLC0415

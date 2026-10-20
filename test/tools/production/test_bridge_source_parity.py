@@ -46,7 +46,7 @@ def test_existing_marker_dependency_gate_accepts_current_and_refuses_missing_or_
     import importlib.metadata
     import sys
     monkeypatch.setattr(sys, 'argv', ['dependency-gate', str(BRIDGE / 'pyproject.toml')])
-    versions = {'raven-service-auth': '0.2.0', 'pydantic': '2.12.0', 'cryptography': '50.0.2', 'websockets': '15.0.1', 'http-message-signatures': '2.0.1', 'requests': '2.32.0', 'redis': '7.1.0', 'typing_extensions': '4.16.0'}
+    versions = {'openai': '3.35.1', 'starlette': '1.9.0', 'raven-service-auth': '0.2.0', 'pydantic': '2.12.0', 'cryptography': '50.0.2', 'websockets': '15.0.1', 'http-message-signatures': '2.0.1', 'requests': '2.32.0', 'redis': '7.1.0', 'typing_extensions': '4.16.0'}
     monkeypatch.setattr(importlib.metadata, 'version', lambda name: versions[name])
     exec(compile(dependency_code(), '<actual-bootstrap-dependency-gate>', 'exec'), {})
     versions['typing_extensions'] = '4.15.0'

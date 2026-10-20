@@ -181,6 +181,36 @@ def _ack(event):
         raise ValueError('unavailable')
 
 
+def _file_stamp(stat):
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def _snapshot_part(path, catalog, part_no):
+    """Hash the complete version and capture its part in the same bounded pass."""
+    size = catalog.byte_length
+    start = part_no * 1_048_576
+    if not 0 < size <= 26_214_400 or not 0 <= start < size:
+        policy.deny()
+    digest, content, position = hashlib.sha256(), bytearray(), 0
+    with open(path, 'rb') as source:
+        before = os.fstat(source.fileno())
+        if before.st_size != size:
+            policy.deny()
+        while position < size:
+            chunk = source.read(min(1_048_576, size - position))
+            if not chunk:
+                break
+            digest.update(chunk)
+            left, right = max(start, position), min(start + 1_048_576, position + len(chunk))
+            if right > left:
+                content.extend(chunk[left - position:right - position])
+            position += len(chunk)
+        after = os.fstat(source.fileno())
+    if position != size or _file_stamp(before) != _file_stamp(after) or digest.hexdigest() != catalog.source_digest:
+        policy.deny()
+    return bytes(content)
+
+
 def _upload(row, event, stream, leader, deadline):
     catalog = event.catalog
     # Fresh full source and tuple check before every file part. Files are never
@@ -196,11 +226,7 @@ def _upload(row, event, stream, leader, deadline):
             attachments = lms_read._lesson_attachments(native, only=row['source_id'])
             if len(attachments) != 1:
                 policy.deny()
-            with open(attachments[0][1], 'rb') as source:
-                if hashlib.file_digest(source, 'sha256').hexdigest() != catalog.source_digest:
-                    policy.deny()
-                source.seek(part_no * 1_048_576)
-                content = source.read(1_048_576)
+            content = _snapshot_part(attachments[0][1], catalog, part_no)
         part = FilePart(site=config.site(), upload_id=catalog.upload_id, part_no=part_no,
             catalog_version=catalog.catalog_version, generation=catalog.generation, byte_length=len(content), digest=sha256(content))
         transport.put_part(part, content)

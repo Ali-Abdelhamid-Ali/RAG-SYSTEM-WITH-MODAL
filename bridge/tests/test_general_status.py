@@ -8,6 +8,8 @@ from datetime import timedelta
 import pytest
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from bridge.tests.test_v2_lms_policy import mark_demo
+from bridge.tests.test_v2_lms_policy import native as native
 from bridge.tests.test_v2_runtime import question_outbox, sealed
 from bridge.tests.v2_double import A, B
 from bridge.tests.v2_double import site as site
@@ -124,6 +126,50 @@ def test_native_policy_service_error_does_not_become_general(site, monkeypatch):
     monkeypatch.setattr(helper, 'get_membership', unavailable)
     with pytest.raises(RuntimeError): importlib.import_module('raven_chat_bridge.control').submit(question_outbox(site))
     assert not site.rows.get(site.storage.VAULT)
+
+
+@pytest.mark.parametrize('mode', ['fresh_reads', 'policy_locks'])
+@pytest.mark.parametrize('no_lessons', [False, True])
+@pytest.mark.parametrize('marker', ['course', 'linked_education'])
+def test_general_empty_catalog_never_overrides_native_course_or_parent_denial(site, native, mode, no_lessons, marker):
+    site.f.conf.update(assistant_general_answer_enabled=True, assistant_authorization_mode=mode)
+    site.rows['File'].clear()
+    if no_lessons:
+        site.rows['Course Lesson'].clear()
+    mark_demo(site, marker)
+    control = importlib.import_module('raven_chat_bridge.control')
+    with pytest.raises(PermissionError):
+        control.submit(question_outbox(site))
+    assert not site.rows.get(site.storage.VAULT)
+    assert not any(event[1]['status'] in ('received', 'ready') for event in site.realtime)
+
+
+def test_general_course_with_no_lessons_denies_when_native_policy_is_unavailable(site, native, monkeypatch):
+    site.f.conf['assistant_general_answer_enabled'] = True
+    site.rows['File'].clear()
+    site.rows['Course Lesson'].clear()
+    monkeypatch.delattr(native, 'record_is_demo')
+    with pytest.raises(PermissionError):
+        importlib.import_module('raven_chat_bridge.library_selection').course_resources(A, 'C')
+
+
+@pytest.mark.parametrize('phase', ['delivery', 'view'])
+def test_general_empty_course_parent_revoke_blocks_delivery_and_view_before_decrypt(site, native, tmp_path, monkeypatch, phase):
+    vault, _, result, job = general_result(site, tmp_path, no_resources=True)
+    site.rows['Course Lesson'].clear()
+    if phase == 'view':
+        vault.store_result(result, job)
+        vault_id = next(iter(site.rows[site.storage.VAULT]))
+    mark_demo(site, 'linked_education')
+    if phase == 'delivery':
+        vault.store_result(result, job)
+        assert not site.rows.get(site.storage.VAULT)
+        assert not any(event[1]['status'] == 'ready' for event in site.realtime)
+    else:
+        site.f.db.commit()
+        monkeypatch.setattr(vault, 'AESGCM', lambda *_: pytest.fail('denied general answer decrypted'))
+        with pytest.raises(PermissionError):
+            vault.view_answer(vault_id)
 
 
 def test_status_is_durable_bound_monotonic_metadata_and_uses_one_card(site):

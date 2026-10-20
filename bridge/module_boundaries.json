@@ -31,6 +31,7 @@
       "lms_entry",
       "lms_fixture",
       "lms_placement",
+      "lms_policy",
       "lms_read",
       "lms_sync_notify",
       "managed_visibility",
@@ -127,11 +128,13 @@
       "config",
       "events",
       "lms_access",
+      "lms_policy",
       "policy",
       "storage",
       "v2_models"
     ],
     "lms_access": [
+      "lms_policy",
       "lms_read",
       "pilot_scope",
       "provisioning"
@@ -145,6 +148,7 @@
     ],
     "lms_fixture": [],
     "lms_placement": [],
+    "lms_policy": [],
     "lms_read": [
       "lms_placement",
       "pilot_scope"
@@ -165,6 +169,7 @@
       "config",
       "events",
       "lms_access",
+      "lms_policy",
       "storage",
       "v2_models",
       "v2_rules"
@@ -216,6 +221,7 @@
       "config",
       "events",
       "library_selection",
+      "lms_policy",
       "policy",
       "service_auth",
       "storage",

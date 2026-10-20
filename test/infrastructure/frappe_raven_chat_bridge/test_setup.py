@@ -31,6 +31,8 @@ def test_bridge_package_metadata_declares_only_runtime_dependencies(monkeypatch)
         f"raven-service-auth @ file:///home/frappe/frappe-bench/apps/raven_chat_bridge/vendor/{SDK}#sha256={SDK_SHA256}",
         "websockets>=10,<17",
         "http-message-signatures==2.0.1",
+        "openai==3.35.1",
+        "starlette==1.9.0",
         "requests>=2.31,<3.0",
         "redis>=5,<8",
         "typing_extensions>=4.16,<5",

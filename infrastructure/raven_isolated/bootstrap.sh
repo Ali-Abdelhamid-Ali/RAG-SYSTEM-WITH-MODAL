@@ -327,6 +327,7 @@ bridge_python_files=(
   raven_chat_bridge/lms_entry.py
   raven_chat_bridge/lms_fixture.py
   raven_chat_bridge/lms_placement.py
+  raven_chat_bridge/lms_policy.py
   raven_chat_bridge/lms_read.py
   raven_chat_bridge/lms_sync_notify.py
   raven_chat_bridge/managed_visibility.py

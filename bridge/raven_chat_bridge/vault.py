@@ -7,7 +7,7 @@ import secrets
 import frappe
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from . import config, policy, service_auth, storage
+from . import config, lms_policy, policy, service_auth, storage
 from . import library_selection as general
 from . import ui_actions as status
 from .v2_models import EncryptedResult, Receipt, ReceiptEvent
@@ -150,6 +150,11 @@ def view_answer(vault_id):
             _pins(result.manifest)
             if result.manifest.pins.policy_version != version:
                 policy.deny()
+            channel = frappe.get_doc('Raven Channel', result.binding.channel_id)
+            if not lms_policy.visible('LMS Course', getattr(channel, 'assistant_course', None)):
+                policy.deny()
+            # Grounded authorization rechecks every lesson/placement; general
+            # authorization rechecks the course/question, including empty courses.
             general.authorize_manifest(result.manifest, user)
             started = _local_permit(result.binding, 'view', result.dependency_hash)
             key = _key(result.key_id)

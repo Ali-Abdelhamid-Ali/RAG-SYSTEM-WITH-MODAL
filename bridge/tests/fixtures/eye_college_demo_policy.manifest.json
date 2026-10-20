@@ -1,0 +1,13 @@
+{
+  "source_path": "apps/eye_college/eye_college/demo/isolation.py",
+  "source_sha256": "e28f73d8c0f5e7da6c82a9269e1b5125b7a6f6fe2a8e52d2ec6bc1fb42d7b0a2",
+  "excerpt_sha256": "16a84f991ddae978864deb4572ec78ced19f5fe38e7c803d12e7213cc4747047",
+  "functions": [
+    "_all_rows",
+    "_row",
+    "is_demo",
+    "lms_course_is_demo",
+    "record_is_demo"
+  ],
+  "source_only": true
+}

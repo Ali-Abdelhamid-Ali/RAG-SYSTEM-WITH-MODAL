@@ -2,7 +2,9 @@
 """Bounded catalog, resumable raw file parts, and durable deletion fences."""
 import importlib
 import json
+import os
 import time
+from types import SimpleNamespace
 
 import pytest
 from pypdf import PdfWriter
@@ -114,3 +116,102 @@ def test_native_tombstone_journal_uses_contiguous_dr_sequences(site, monkeypatch
     assert [record['sequence'] for record in records] == [1, 2]
     assert all(record['resource_ref'] == event.catalog.resource.resource_id for record in records)
     assert journal_state(tmp_path)['sequence'] == 2
+
+
+def test_snapshot_captures_first_middle_and_tail_parts_in_one_pass(site, tmp_path):
+    files = importlib.import_module('raven_chat_bridge.files')
+    content = b'a' * 1_048_576 + b'b' * 1_048_576 + b'tail'
+    path = tmp_path / 'parts.pdf'
+    path.write_bytes(content)
+    version = SimpleNamespace(byte_length=len(content), source_digest=files.sha256(content))
+    for number in range(3):
+        assert files._snapshot_part(path, version, number) == content[number * 1_048_576:(number + 1) * 1_048_576]
+
+
+def test_same_size_mutation_with_restored_mtime_sends_no_part(site, monkeypatch, tmp_path):
+    files, event, row = catalog(site, monkeypatch, tmp_path)
+    path = tmp_path / 'lecture.pdf'
+    stamp = path.stat()
+    path.write_bytes(b'x' * stamp.st_size)
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    monkeypatch.setattr(files.transport, 'put_part', lambda *_: pytest.fail('mutated bytes sent'))
+    with pytest.raises(PermissionError):
+        files._upload(row, event, None, None, time.monotonic() + 5)
+    assert row['attempt_count'] == 0 and row['state'] == 'pending'
+
+
+@pytest.mark.parametrize('mutation', ['same_size', 'truncate', 'grow'])
+def test_mutation_during_snapshot_is_refused_before_send(site, monkeypatch, tmp_path, mutation):
+    files, event, row = catalog(site, monkeypatch, tmp_path)
+    path = tmp_path / 'lecture.pdf'
+    original_open = open
+
+    class MutatingReader:
+        def __enter__(self):
+            self.source = original_open(path, 'rb')
+            return self
+
+        def __exit__(self, *args):
+            self.source.close()
+
+        def fileno(self):
+            return self.source.fileno()
+
+        def read(self, size):
+            data = self.source.read(size)
+            stamp = path.stat()
+            with original_open(path, 'wb') as writer:
+                writer.write(b'x' * (stamp.st_size + {'same_size': 0, 'truncate': -1, 'grow': 1}[mutation]))
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            return data  # Even an unchanged digest must not bypass the stat check.
+
+    monkeypatch.setattr(files, 'open', lambda *_: MutatingReader(), raising=False)
+    monkeypatch.setattr(files.transport, 'put_part', lambda *_: pytest.fail('unstable bytes sent'))
+    with pytest.raises(PermissionError):
+        files._upload(row, event, None, None, time.monotonic() + 5)
+    assert row['attempt_count'] == 0
+
+
+def test_snapshot_never_rereads_after_hashing(site, monkeypatch, tmp_path):
+    files = importlib.import_module('raven_chat_bridge.files')
+    path = tmp_path / 'stable.pdf'
+    path.write_bytes(b'original')
+    version = SimpleNamespace(byte_length=8, source_digest=files.sha256(b'original'))
+    original_open = open
+    reads = []
+
+    class Reader:
+        def __enter__(self):
+            self.source = original_open(path, 'rb')
+            return self
+
+        def __exit__(self, *args):
+            self.source.close()
+
+        def fileno(self):
+            return self.source.fileno()
+
+        def read(self, size):
+            reads.append(size)
+            assert len(reads) == 1, 'snapshot reread after hashing'
+            return self.source.read(size)
+
+        def seek(self, *_):
+            pytest.fail('snapshot sought after hashing')
+
+    monkeypatch.setattr(files, 'open', lambda *_: Reader(), raising=False)
+    assert files._snapshot_part(path, version, 0) == b'original'
+    assert reads == [8]
+
+
+@pytest.mark.parametrize('data', ['invalid', None, [], 7])
+def test_malformed_editorjs_uses_native_legacy_body_fallback(site, data):
+    read = importlib.import_module('raven_chat_bridge.lms_read')
+    row = {'content': json.dumps({'blocks': [{'type': 'paragraph', 'data': data}]}), 'body': '<p>legacy text</p>'}
+    assert read._lesson_body(row) == ('html', '<p>legacy text</p>')
+
+
+def test_editorjs_keeps_valid_blocks_and_ignores_malformed_data(site):
+    read = importlib.import_module('raven_chat_bridge.lms_read')
+    blocks = [{'type': 'paragraph', 'data': 'invalid'}, {'type': 'paragraph', 'data': {'text': 'valid text'}}]
+    assert read._lesson_body({'content': json.dumps({'blocks': blocks}), 'body': 'hidden legacy'}) == ('editorjs_text', 'valid text')
