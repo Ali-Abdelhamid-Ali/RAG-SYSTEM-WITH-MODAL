@@ -6,6 +6,7 @@ COPY scr/shared /tmp/raven-service-auth
 RUN pip install --no-cache-dir -r /tmp/requirements.txt /tmp/raven-service-auth \
     && useradd --create-home --uid 10001 appuser
 COPY --chown=appuser:appuser scr/gpu_modal/gateway /app/scr/gpu_modal/gateway
+COPY --chown=appuser:appuser scr/gpu_modal/schedule /app/scr/gpu_modal/schedule
 COPY --chown=appuser:appuser scr/gpu_modal/__init__.py /app/scr/gpu_modal/__init__.py
 COPY --chown=appuser:appuser contracts /app/contracts
 COPY --chown=appuser:appuser scr/DB /app/scr/DB

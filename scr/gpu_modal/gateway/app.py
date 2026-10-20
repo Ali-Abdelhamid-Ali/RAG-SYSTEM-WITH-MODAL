@@ -39,6 +39,7 @@ from starlette.datastructures import Headers, MutableHeaders
 from contracts.assistant_v2.models import ErrorCode, Refusal
 from contracts.assistant_v2.rules import canonical_json
 from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.schedule.state import ClosedHoursRefusal, closed_hours
 from scr.observability import (
     configure_observability_identity,
     configure_safe_namespace_logging,
@@ -1363,6 +1364,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         requested = request.query_params.getlist(READYZ_PROBE_PARAMETER)
         if requested not in ([], [READYZ_PROBE_UPSTREAM]):
             raise _error(400, "probe must be exactly 'upstream'", "invalid_request_error")
+        if closed_hours():
+            return JSONResponse(ClosedHoursRefusal(request_id=request.state.request_id).model_dump(mode='json'),
+                                status_code=503, headers={'Cache-Control': 'no-store'})
         health: _UpstreamReadiness = app.state.upstream_health
         probe = health.probes(requested=bool(requested))
         states = await health.report(app, request.state.request_id, probe=probe)
@@ -1521,6 +1525,11 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
                                 headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
                                          'X-RAG-Refusal-Reason': 'generation_disabled'})
+        if closed_hours():
+            refusal = ClosedHoursRefusal(request_id=request.state.generation_envelope.request_id)
+            return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
+                                headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
+                                         'X-RAG-Refusal-Reason': 'closed_hours'})
         if body.setdefault("model", MEDMO_MODEL) != MEDMO_MODEL:
             raise _model_error(MEDMO_MODEL)
         url = request.app.state.settings.medmo_url + "/v1/chat/completions"

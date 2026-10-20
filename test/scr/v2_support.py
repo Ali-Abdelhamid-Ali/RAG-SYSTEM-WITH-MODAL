@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from contracts.assistant_v2.models import (
     AcademicTuple,
@@ -110,7 +111,14 @@ def deployment():
 
 class World:
     def __init__(self, database_url=None):
-        self.engine = create_engine(database_url or "sqlite://", **({"poolclass": StaticPool} if database_url is None else {}), connect_args={"check_same_thread": False}, hide_parameters=True)
+        # Polling and generation use concurrent Sessions. A StaticPool shares
+        # one SQLite connection, so either thread can commit/roll back the
+        # other's transaction. Keep a separate database per World and let the
+        # file-backed pool give concurrent transactions separate connections.
+        self._database_directory = TemporaryDirectory(prefix="assistant-v2-test-") if database_url is None else None
+        if self._database_directory is not None:
+            database_url = "sqlite:///" + str(Path(self._database_directory.name) / "world.sqlite")
+        self.engine = create_engine(database_url, connect_args={"check_same_thread": False}, hide_parameters=True)
         tables = [RagChatJob.__table__, RagLibraryNode.__table__, RagLibraryResource.__table__, RagLibraryVersion.__table__, RagLibraryJob.__table__,
                   Checkpoint.__table__, Permit.__table__, Result.__table__, Dependency.__table__, DerivativeText.__table__]
         from scr.DB.models.assistant_v2 import EncryptedChunkRow, TombstoneRow, TupleCatalogRow, WriterSlotRow

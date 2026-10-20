@@ -48,6 +48,9 @@ class DeploymentManifest:
     template_digest: str
     profile: str = 'production'
     image_pull_secret: str = ''
+    schedule_enabled: bool = False
+    schedule_contract_file: str = ''
+    schedule_contract_sha256: str = ''
 
     def validate(self) -> None:
         integer_fields = ('min_containers', 'max_containers', 'buffer_containers', 'target_concurrency',
@@ -55,12 +58,17 @@ class DeploymentManifest:
         if any(type(getattr(self, name)) is not int for name in integer_fields):
             raise ValueError('deployment limits must be integers')
         if any(not isinstance(value, str) for name, value in vars(self).items()
-               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes'}):
+               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes', 'schedule_enabled'}):
             raise ValueError('deployment identities and digests must be strings')
         if not isinstance(self.approved_data_classes, list) or any(not isinstance(c, str) for c in self.approved_data_classes):
             raise ValueError('approved cloud data classes must be a list of names')
         if self.image_pull_secret and not re.fullmatch('[A-Za-z0-9_.-]{1,253}', self.image_pull_secret):
             raise ValueError('image_pull_secret must be a Modal Secret name')
+        if type(self.schedule_enabled) is not bool or (self.schedule_enabled and not self.schedule_contract_file):
+            raise ValueError('schedule enablement requires a pinned service-hours contract')
+        if bool(self.schedule_contract_file) != bool(self.schedule_contract_sha256) or (
+                self.schedule_contract_sha256 and not re.fullmatch('[0-9a-f]{64}', self.schedule_contract_sha256)):
+            raise ValueError('service-hours contract file and SHA256 must be paired')
         if (self.app_name, self.server_class, self.model_id, self.legacy_model_id, self.gpu) != (
             'university-assistant-generation-prod', 'Server', 'medmo-8b-fp8', 'medmo_8b_fp8', 'L4'
         ):
