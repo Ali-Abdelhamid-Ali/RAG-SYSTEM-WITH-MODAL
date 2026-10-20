@@ -58,6 +58,14 @@ def wrap_wsgi_app(app: WsgiApp, *, max_body_bytes: int = MAX_S2S_BODY_BYTES) -> 
     if max_body_bytes <= 0:
         raise ValueError("max_body_bytes must be positive")
 
+    if not callable(app):
+        raise TypeError("WSGI application must be callable")
+    existing_limit = getattr(app, "_raven_s2s_guard_limit", None)
+    if existing_limit is not None:
+        if existing_limit != max_body_bytes:
+            raise ValueError("existing S2S guard has a different body limit")
+        return app
+
     def guarded(environ: dict[str, Any], start_response: StartResponse) -> Iterable[bytes]:
         if not _is_signed_bridge_post(environ):
             return app(environ, start_response)
@@ -65,6 +73,7 @@ def wrap_wsgi_app(app: WsgiApp, *, max_body_bytes: int = MAX_S2S_BODY_BYTES) -> 
             return _rejected(start_response, "413 Payload Too Large")
         return app(environ, start_response)
 
+    guarded._raven_s2s_guard_limit = max_body_bytes
     return guarded
 
 
@@ -98,6 +107,11 @@ def _bound_request_body(environ: dict[str, Any], limit: int) -> bool:
             return False
         if content_length < 0 or content_length > limit:
             return False
+
+    # Gunicorn also marks ordinary input as terminated. Missing length is
+    # allowed only for explicitly chunked input, never an unframed POST.
+    if raw_content_length in (None, "") and str(environ.get("HTTP_TRANSFER_ENCODING", "")).lower() != "chunked":
+        return False
 
     # Gunicorn marks chunked/terminated input.  Do not trust a supplied small
     # Content-Length in that mode: buffer only the allowed body plus one

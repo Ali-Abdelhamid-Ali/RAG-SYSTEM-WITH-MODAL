@@ -42,15 +42,16 @@ def test_bootstrap_runs_only_the_strict_lifecycle_and_then_re_enables_the_bridge
     assert BOOTSTRAP.index(strict) > marker_end
 
 
-def test_bridge_source_manifest_refreshes_the_message_edit_hook_without_staged_guard() -> None:
+def test_bridge_source_manifest_refreshes_hooks_and_ships_opt_in_ingress_guard() -> None:
     """A ready marker must not leave the executable bridge hooks stale."""
     assert "raven_chat_bridge/hooks.py" in BOOTSTRAP
     assert 'install -D -m 0644 "$source_file" "$runtime_file"' in BOOTSTRAP
     assert 'if [ "$bridge_source_changed" -eq 1 ]; then' in BOOTSTRAP
     assert 'bench --site "$site" clear-cache' in BOOTSTRAP
-    assert '--exclude="raven_chat_bridge/wsgi_s2s_guard.py"' in BOOTSTRAP
+    assert '--exclude="raven_chat_bridge/wsgi_s2s_guard.py"' not in BOOTSTRAP
     manifest = BOOTSTRAP.split("bridge_python_files=(", 1)[1].split(")", 1)[0]
-    assert "raven_chat_bridge/wsgi_s2s_guard.py" not in manifest
+    assert "raven_chat_bridge/wsgi_s2s_guard.py" in manifest
+    assert "raven_chat_bridge/gunicorn_config.py" in manifest
 
 
 def test_signed_bench_includes_the_separate_library_keyring_and_library_bridge_modules() -> None:
@@ -229,7 +230,7 @@ def test_service_auth_source_copy_excludes_regenerated_packaging_artifacts(tmp_p
     assert missing.returncode != 0
 
 
-def test_bridge_source_manifest_is_every_bridge_python_file_but_the_staged_guard() -> None:
+def test_bridge_source_manifest_is_every_bridge_python_file() -> None:
     """The restart refresh copies only the listed files into the bench volume.
 
     A bridge module missing from the list stays absent (or stale) on the bench
@@ -249,9 +250,6 @@ def test_bridge_source_manifest_is_every_bridge_python_file_but_the_staged_guard
     manifest_block = BOOTSTRAP.split("bridge_python_files=(", 1)[1].split(")", 1)[0]
     manifest = [line.strip() for line in manifest_block.splitlines() if line.strip()]
     assert len(manifest) == len(set(manifest))
-    # The only documented exclusion: the staged WSGI body guard (see the
-    # comment above the manifest and the initial archive's --exclude).
-    excluded = {"raven_chat_bridge/wsgi_s2s_guard.py"}
-    assert set(manifest) == (set(package) - excluded) | {"setup.py"}
+    assert set(manifest) == set(package) | {"setup.py"}
     for name in manifest:
         assert (bridge_root / name).is_file(), name

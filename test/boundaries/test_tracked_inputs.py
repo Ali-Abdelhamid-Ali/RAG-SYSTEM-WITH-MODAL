@@ -110,6 +110,9 @@ PUBLISHED_RELEASE_DOCS = frozenset({
     "docs/releases/mvp-0.0.2/ENDPOINT-ACCEPTANCE.json",
     "docs/releases/mvp-0.0.2/DEPLOYMENT-GATE.ar.md",
     "docs/releases/mvp-0.0.2/NATIVE-SOURCE-PINS.json",
+    "docs/releases/mvp-0.0.2/DEPLOYMENT-PREFLIGHT-20261020.json",
+    "docs/releases/mvp-0.0.2/DEPLOYMENT-REFRESH-20261020.ar.md",
+    "docs/releases/mvp-0.0.2/MANAGED-PREPARSER.ar.md",
 })
 TRACKED_DOC_FILES = TRACKED_DOC_INPUTS | PUBLISHED_CONTRACT_DOCS | PUBLISHED_RELEASE_DOCS
 

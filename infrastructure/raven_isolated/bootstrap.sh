@@ -286,7 +286,6 @@ fi
 if [ ! -d apps/raven_chat_bridge ]; then
   mkdir -p apps/raven_chat_bridge
   tar --exclude="__pycache__" --exclude="*.pyc" --exclude="*.egg-info" \
-    --exclude="raven_chat_bridge/wsgi_s2s_guard.py" \
     -C /workspace/raven-chat-bridge -cf - . | tar -C apps/raven_chat_bridge -xf -
 fi
 
@@ -294,9 +293,9 @@ fi
 # every isolated restart.  The initial app copy above is intentionally
 # one-time, so it cannot on its own deliver a later hook fix.  This explicit
 # manifest owns bridge code, package metadata and pinned runtime assets; it never copies runtime config,
-# keyrings, site data, or any Raven source.  The staged WSGI body guard is
-# deliberately excluded both here and in the initial archive until a separate
-# ingress decision wires it in.  Every other Python file of the bridge
+# keyrings, site data, or any Raven source. The opt-in WSGI guard and Gunicorn
+# config ship with the app; copying them does not activate an ingress hook.
+# Every Python file of the bridge
 # package is listed: native_reader.py and lms_entry.py import lms_read at
 # module level and hooks.py names lms_sync_notify and identity_retirement by
 # dotted path, so one missing file is an ImportError in a bench process
@@ -313,6 +312,7 @@ bridge_python_files=(
   raven_chat_bridge/browser_submit.py
   raven_chat_bridge/events.py
   raven_chat_bridge/hooks.py
+  raven_chat_bridge/gunicorn_config.py
   raven_chat_bridge/identity_retirement.py
   raven_chat_bridge/library_actions.py
   raven_chat_bridge/library_fixture.py
@@ -320,6 +320,7 @@ bridge_python_files=(
   raven_chat_bridge/lms_access.py
   raven_chat_bridge/lms_compatibility.py
   raven_chat_bridge/lms_placement.py
+  raven_chat_bridge/lms_policy.py
   raven_chat_bridge/lms_entry.py
   raven_chat_bridge/lms_fixture.py
   raven_chat_bridge/lms_read.py
@@ -340,6 +341,7 @@ bridge_python_files=(
   raven_chat_bridge/timing.py
   raven_chat_bridge/transport_tls.py
   raven_chat_bridge/ui_actions.py
+  raven_chat_bridge/wsgi_s2s_guard.py
 )
 bridge_runtime_assets=(
   raven_chat_bridge/modules.txt

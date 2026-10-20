@@ -48,7 +48,8 @@
       "hooks",
       "wsgi_s2s_guard",
       "raven_message_guard",
-      "managed_visibility"
+      "managed_visibility",
+      "gunicorn_config"
     ],
     "fixtures": [
       "lms_fixture",
@@ -208,6 +209,9 @@
       "provisioning",
       "service_auth"
     ],
-    "lms_policy": []
+    "lms_policy": [],
+    "gunicorn_config": [
+      "wsgi_s2s_guard"
+    ]
   }
 }

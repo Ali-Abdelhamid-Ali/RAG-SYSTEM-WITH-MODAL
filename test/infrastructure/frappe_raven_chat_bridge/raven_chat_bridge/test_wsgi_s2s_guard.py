@@ -50,6 +50,7 @@ def _environ(path: str, *, body: bytes = b"", content_length: str | None = None,
         environ["CONTENT_LENGTH"] = content_length
     if chunked:
         environ["wsgi.input_terminated"] = True
+        environ["HTTP_TRANSFER_ENCODING"] = "chunked"
     return environ
 
 

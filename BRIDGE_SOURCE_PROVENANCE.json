@@ -32,7 +32,8 @@
       "tests/test_pilot_scope.py",
       "tests/test_student_isolation.py",
       "pyproject.toml",
-      "setup.py"
+      "setup.py",
+      "raven_chat_bridge/gunicorn_config.py"
     ],
     "reason": "LMS native policy, version-pinned reads, bounded images, compatible compose, revisioned rich feedback and deployment guard coverage; original import and bench pin history preserved in original_import",
     "packaging_refresh": {
@@ -44,6 +45,12 @@
       },
       "sdk_version": "0.1.2",
       "reason": "Deployment refresh of reviewed bench metadata; original_import and historical rehearsal provenance preserved."
+    },
+    "managed_preparser": {
+      "base_commit": "eed87a6",
+      "date": "2026-10-20",
+      "activation": "GUNICORN_CMD_ARGS=--config python:raven_chat_bridge.gunicorn_config",
+      "scope": "Opt-in post_worker_init wraps worker.wsgi before serving, preserving native application and managed CLI settings; fail-closed initialization and idempotent limiter."
     }
   },
   "release": "mvp-0.0.2",
@@ -171,8 +178,8 @@
     },
     {
       "path": "module_boundaries.json",
-      "sha256": "25ac42a817a9c37c64ef1cb9483822bf8e996819cd8fc1b1d7809c35436bd9a0",
-      "bytes": 4003,
+      "sha256": "79fd6ac8ac978bc08e1e2f98e677aec8ee61d155d956dd9f5b8716c9f26f3aed",
+      "bytes": 4083,
       "mode": "0o644"
     },
     {
@@ -233,6 +240,12 @@
       "path": "raven_chat_bridge/events.py",
       "sha256": "003b7c5ffeb910baa6d9a7be316e19d571f0a26452b9283dedb5563668a9137c",
       "bytes": 82611,
+      "mode": "0o644"
+    },
+    {
+      "path": "raven_chat_bridge/gunicorn_config.py",
+      "sha256": "1696a9ec6bed3f3cfa731353049c86ab894d7fd00480b4a05963e37cdfee568d",
+      "bytes": 719,
       "mode": "0o644"
     },
     {
@@ -453,8 +466,8 @@
     },
     {
       "path": "raven_chat_bridge/wsgi_s2s_guard.py",
-      "sha256": "1ed2a18cddc6bf3e78d2d425c781e380506e9e2b5ef75df5c065967a1da466b6",
-      "bytes": 6024,
+      "sha256": "480cc3b2aa8dd2f723d9c2e59d073cee055f0a601057cb02adbf380ec2c438e1",
+      "bytes": 6689,
       "mode": "0o644"
     },
     {
