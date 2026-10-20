@@ -144,3 +144,13 @@ def load_manifest(path: Path | str | None = None, *, profile: str | None = None)
     except (TypeError, KeyError):
         raise ValueError('invalid deployment manifest fields') from None
     return manifest
+
+
+def load_retrieval_manifest(path: Path | str | None = None) -> dict:
+    """Read ADR V2-05 policy fields offline; retrieval_server validates them."""
+    selected = Path(path or os.environ.get('ASSISTANT_MODAL_RETRIEVAL_MANIFEST',
+                                          DEFAULT_MANIFEST.with_name('retrieval-manifest.toml')))
+    try:
+        return tomllib.loads(selected.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        raise ValueError('retrieval deployment manifest is missing or invalid') from None

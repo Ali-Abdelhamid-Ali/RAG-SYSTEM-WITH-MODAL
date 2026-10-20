@@ -103,6 +103,7 @@ CLASSIFICATION_BY_PREFIX = {
     # its pure name table (2026-10-11, GPU pass).  Run by an operator, never
     # imported by a serving app, so they are tooling like ``tools/``.
     "scr/gpu_modal/prepare2": "operational_tooling",
+    "scr/gpu_modal/prepare_retrieval.py": "operational_tooling",
     "scr/gpu_modal/account_names.py": "operational_tooling",
     "scr/helper/__init__.py": "environment_settings",
     "scr/integrations/__init__.py": "package_marker",
@@ -136,6 +137,7 @@ CLASSIFICATION_BY_PREFIX = {
     # signal. `test_no_source_path_is_unclassified` now fails on a fall-through.
     "scr/gpu_modal/bge_m3_hybrid_inference/": "model_serving",
     "scr/gpu_modal/query_path_inference/": "model_serving",
+    "scr/gpu_modal/retrieval_server/": "model_serving",
     "scr/integrations/api_documentation.py": "api_documentation",
     "scr/integrations/library_access.py": "library_access_adapter",
     "scr/integrations/library_api.py": "library_api",

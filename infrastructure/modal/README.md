@@ -1,6 +1,6 @@
 # University generation deployment
 
-`manifest.toml` is the only deployment policy. `scr.gpu_modal.manifest`, query
+`manifest.toml` is the only generation deployment policy. `scr.gpu_modal.manifest`, query
 settings, `prepare2`, and the Modal Server read it. The committed policy is
 intentionally **not deployable**: the university must supply compute and routing
 regions, workspace, exact authenticated Modal URL, approved cloud classes,
@@ -36,13 +36,13 @@ are verified against the hash-pinned content manifest. The public publisher's
 recorded hashes are pins, not evidence of a completed live verification.
 
 Only `/v1/chat/completions`, `/health`, and `/readyz` exist on the generation
-Server. BGE/reranker weights are neither mounted nor prepared on Modal.
-`LOCAL_RETRIEVAL_URL` configures all three gateway retrieval routes to WP6's
-private service (`http://retrieval:8080`, or an explicitly configured private IP).
-Legacy individual BGE/RERANKER/HYBRID URL variables remain available for local
-services. Public or Modal retrieval destinations are refused. Modal credentials
-are stripped from requests to retrieval. Redirects and environment HTTP proxies
-are disabled; every outbound URL also passes an exact allowlist at send time.
+Server. It mounts and prepares MedMo weights only.
+
+BGE embeddings وhybrid retrieval محليان افتراضيًا. يجوز تشغيل BGE reranker في Server مستقلة تديرها الجامعة على bdcenter-ai بعد اعتماد فئة query وجميع candidate passages، وcompute/routing regions والاحتفاظ وmodel/tokenizer/image digests. `prepare2` الخاص بـMedMo لا ينشر reranker. يختار runner المسار الموقع عبر `RETRIEVAL_RERANK_BACKEND=gateway` وتختار gateway `GATEWAY_RERANK_BACKEND=modal`، مع retrieval manifest مشتركة مثبتة SHA256 وcredential مستقلة وegress allowlist للوجهة المعتمدة. native scope وtext-rerank gates إلزامية؛ لا browser credentials أو callbacks أو fallback تلقائي. انتقال embeddings يحتاج قرارًا مستقلًا، وcloud hybrid يبقى مغلقًا حتى عقد مثبت. تُرفض approvals/classes/origins/pins المجهولة، وتُقاس latency وجودة النتائج والكلفة والاحتفاظ قبل التعميم.
+
+`LOCAL_RETRIEVAL_URL` remains the private local default. Local destinations never
+receive Modal credentials. Redirects and environment proxies stay disabled;
+every destination passes the gateway's exact egress allowlist.
 
 The gateway uses the WP1 `InferenceRequest` envelope, not a bare OpenAI request.
 It verifies all dependency and prompt hashes, deployment identity, approved data
@@ -107,3 +107,87 @@ outside the public registry allowlist (`docker.io`, `public.ecr.aws`, `nvcr.io`)
 and print the name only. Docker references without a registry default to
 `docker.io`. Public registry images may also specify a Secret when credentials
 are needed. Digest pinning remains mandatory for every image.
+
+## Independent reranker commissioning (ADR V2-05)
+
+`retrieval-manifest.toml` controls the separate
+`university-assistant-reranker-prod::Server`. Defaults: L4, min1/max2/buffer0,
+target/max concurrency1, 60s request timeout, 256KiB body limit, max20 documents,
+256 tokens/pair and micro-batches of 8. `min_containers`/`max_containers` may be
+1..2 with min<=max; buffer0 and concurrency1 are mandatory. Scale-to-zero is
+refused. T4 is an explicitly selectable cheaper commissioning candidate; select
+it only after measuring the same corpus/quality/latency/cost. Numerical behavior
+matches the local fp32/sigmoid/head-tail policy; no fp16 or quantization change.
+The weights-only Volume is independent of MedMo. Runtime never writes request
+content to it; caches use ephemeral temporary directories, snapshots and source
+overlays are disabled, and child stdout/stderr/access logs are discarded.
+
+Build the image on an approved connected builder, from the repository root:
+
+```sh
+docker build --build-arg GPU_RUNTIME_IMAGE=APPROVED_CUDA_BASE@sha256:REVIEWED_DIGEST -f scr/gpu_modal/retrieval_server/Dockerfile -t UNIVERSITY_RERANKER_IMAGE .
+```
+
+The required base contains Python3.12, CUDA torch2.14.1 and Modal1.6.2; the build
+asserts these and hash-installs the existing retrieval lock without CPU torch.
+Release engineering must supply/scan that base and record the final image digest;
+no compatible GPU image or GPU benchmark is established by this offline change.
+The image includes the reviewed MODEL_PINS.json, not arbitrary model code.
+Preparation downloads only its pinned reranker revision/files, rejects additional
+files/pickle/symlinks/digest changes, then publishes verified safetensors weights.
+Concurrent preparation commands are unsupported; a corrupt existing Volume
+refuses rather than overwriting artifacts. Only weight preparation uses a Modal
+Function; student requests always use the authenticated Server.
+
+Create an approved deployment TOML and set:
+
+```sh
+export ASSISTANT_MODAL_RETRIEVAL_MANIFEST=/approved/retrieval-manifest.toml
+export ASSISTANT_MODAL_MANIFEST=/approved/generation-manifest.toml
+export ASSISTANT_RETRIEVAL_MANIFEST_FILE=/approved/shared-retrieval.json
+export ASSISTANT_RETRIEVAL_MANIFEST_SHA256=REVIEWED_SHARED_MANIFEST_SHA256
+python -m scr.gpu_modal.prepare_retrieval plan --json
+python -m scr.gpu_modal.prepare_retrieval run --yes
+```
+
+The last line is the deploy command; it incurs continuous warm GPU billing.
+`plan` imports no Modal SDK, performs no network/GPU work and returns 2 until
+approvals are complete. `run` rechecks the active workspace before preparation,
+deploys the pinned image and refuses a resolved URL differing from the approved
+origin. The raw deployment entry (normally called by `run`) is
+`python -m modal deploy -m scr.gpu_modal.retrieval_server.modal_server::app`.
+MedMo `prepare2.py` is unchanged and never prepares this Server.
+
+Fill TOML `workspace` (approved production account bdcenter-ai), compute/routing
+regions, `modal_url`, `data_class`, `approval_version`, `policy_digest`,
+`deployment_id`, `image_digest`, `image_ref`. Cloud approvals must match the
+production generation policy. Private retrieval images also require
+`image_pull_secret`, a Modal Secret name; the same public registry allowlist and
+pull-only credential handling described above apply to this independent image.
+The Secret is never injected into the inference runtime environment.
+The SHA256-pinned shared JSON must also match its
+`cloud` fields and reranker model/tokenizer pins. Preserve embedding/local-origin
+and gateway fields as specified in [retrieval README](../retrieval/README.md#explicit-university-modal-retrieval-option).
+The plan reports the exact model digest (canonical file-digest map) and tokenizer
+digest; do not substitute the model file hash for that wire digest.
+
+Provision a **separate** Modal proxy token as a raw read-only
+`GATEWAY_RETRIEVAL_PROXY_TOKEN_FILE` on the gateway; never use the generation
+credential or browser credentials. `unauthenticated=False` delegates transport
+authentication to Modal's Server proxy. The internal HTTP socket is not a
+standalone public service. Caller/gateway share the reviewed JSON and SHA256;
+configure purpose=gateway signing/replay, TLS CA, and exact egress allowlist.
+Enable `RETRIEVAL_RERANK_BACKEND=gateway`, `GATEWAY_RERANK_BACKEND=modal` only
+after acceptance. Keep embedding backends local. Rollback sets both reranker
+backends explicitly to local; there is no automatic fallback.
+
+Use the same questions/corpus and 10×256/cap/neighbors for local and cloud trials:
+record warm/cold separately, p95/p99, queue/network time, recall/nDCG, citation
+quality, cost and retention evidence under indexing load. Goals rerank<=1s and
+query<=150ms are targets, not measured results. Verify authorization before every
+candidate release and after any dispatch delay/retry; reranker transport is not
+a native permission grant. Cloud rerank 503s return to the trusted caller without
+automatic gateway retry; redispatch requires a fresh native text-rerank checkpoint.
+Re-run the system acceptance chain after switching.
+Offline tests establish contracts/refusals only; live authenticated canaries,
+workspace/region/retention checks and load/quality acceptance remain required.

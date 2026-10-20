@@ -80,6 +80,7 @@ assertions. The test column in JSON assigns that obligation explicitly.
 | `scr/gpu_modal/query_path_inference/http_server.py` | `POST /v1/embeddings` | removed | local BGE/rerank service (WP6); Modal generation server must refuse this path | WP5 |
 | `scr/gpu_modal/query_path_inference/http_server.py` | `POST /v1/hybrid/embeddings` | removed | local BGE/rerank service (WP6); Modal generation server must refuse this path | WP5 |
 | `scr/gpu_modal/query_path_inference/http_server.py` | `POST /v1/rerank` | removed | local BGE/rerank service (WP6); Modal generation server must refuse this path | WP5 |
+| `scr/gpu_modal/retrieval_server/http_server.py` | `POST /v1/rerank` | kept | independent university Modal reranker; approved signed gateway-only retrieval contract (ADR V2-05) | WP5 |
 | `scr/integrations/browser_auth/http.py` | `GET /v1/context` | removed | none (A0 disabled) | WP3 |
 | `scr/integrations/browser_auth/http.py` | `POST /v1/jobs` | removed | none (A0 disabled) | WP3 |
 | `scr/integrations/browser_auth/http.py` | `POST /v1/jobs/pending` | removed | none (A0 disabled) | WP3 |

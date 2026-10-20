@@ -1426,6 +1426,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         backend = request.app.state.settings.reranker_backend if role == 'reranker' else request.app.state.settings.embedding_backend
         if service != MEDMO_MODEL and (backend == 'modal' or 'cloud_approval' in body):
             body = validate_cloud_request(request, body, role)
+        if service == RERANKER_MODEL and backend == 'modal':
+            # A0: redispatch requires a fresh native text-rerank checkpoint.
+            # The gateway cannot obtain one; return 503 to the trusted caller.
+            retry_upstream_503 = False
         if service != MEDMO_MODEL and configuration is not None:
             pin = configuration['reranker' if service == RERANKER_MODEL else 'embedding']
             body = {**body, **pin, 'model': body['model'], 'priority': _priority(request)}

@@ -1213,6 +1213,15 @@
       "added_in": "EVIDENCE-HOOKS",
       "replacement": "Dedicated evidence purpose, signed GET, owner/channel/site binding",
       "replacement_test": "test/scr/integrations/test_evidence.py; legacy paths remain 404/410"
+    },
+    {
+      "source": "scr/gpu_modal/retrieval_server/http_server.py",
+      "method": "POST",
+      "route": "/v1/rerank",
+      "owner": "WP5",
+      "status": "kept",
+      "replacement": "independent university Modal reranker; approved signed gateway-only retrieval contract (ADR V2-05)",
+      "replacement_test": "test/scr/gpu_modal/retrieval_server/test_http.py::test_response_matches_pinned_local_service; test/scr/gpu_modal/retrieval_server/test_http.py::test_invalid_inputs_refuse_before_inference; test/scr/gpu_modal/retrieval_server/test_http.py::test_legacy_and_unapproved_routes_absent (404/410 for legacy and unapproved routes)"
     }
   ]
 }
