@@ -83,6 +83,10 @@ def main():
             if 'mariadb-dump' in script:
                 sys.stdout.buffer.write(gzip.decompress(base64.b64decode(state['dump'])))
                 state['dumps'] = state.get('dumps', 0) + 1
+            elif b'FROM information_schema.columns' in sql:
+                for table, columns in state['columns'].items():
+                    for column in columns:
+                        print(table + '\t' + column)
             elif b'START TRANSACTION' in sql:
                 state['checks'] = state.get('checks', 0) + 1
                 print('head\t20261022_assistant_v2\nengine\trag_writer_slots\t' + state.get('engine', 'InnoDB'))

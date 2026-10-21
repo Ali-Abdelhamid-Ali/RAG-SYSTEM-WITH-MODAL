@@ -27,5 +27,9 @@ COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastr
 # The local production build overlay must ship the same startup policy path.
 COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
 
+# Private release staging can create owner-only source directories. Recovery
+# uses UID 0 with ALL capabilities dropped, so code must be traversable.
+# These paths contain only the reviewed COPY allowlist, never runtime secrets.
+RUN chmod -R a+rX /app /opt/rag
 USER 10001
 CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]

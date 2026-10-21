@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from infrastructure.production import dr
+from scr.DB.models.library_v2 import Base
 from tools.production import dr_backup
 
 
@@ -40,6 +41,8 @@ def online_env(tmp_path, monkeypatch):
     sql += '-- Dump completed on 2026-10-21\n'
     daemon = tmp_path / 'daemon.json'
     daemon.write_text(json.dumps({'dump': base64.b64encode(gzip.compress(sql.encode())).decode(), 'tables': tables,
+                                 'columns': {**{name: list(table.columns.keys()) for name, table in Base.metadata.tables.items()},
+                                             'rag_alembic_version': ['version_num']},
                                  'volumes': {'rag-assistant-' + name: {'data': base64.b64encode(name.encode()).decode()}
                                              for name in ('library-originals', 'lms-sync-reports', 'sandbox-input', 'sandbox-output')}}))
     fake = Path(__file__).with_name('fake_online_docker.py')

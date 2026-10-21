@@ -676,3 +676,50 @@ disarm restoration. Recovery validates the sealed baseline independently of the
 candidate, which may be damaged. Leave strict settings and permit enforcement
 unchanged while the owner resolves upstream capacity/budget; no automatic
 provider/region/workspace switch or redeploy loop is allowed.
+
+## Online schema and recovery image checks (DR-SCHEMA)
+
+Online capture uses the real library job lifecycle fields (`lease_fence`,
+`attempts`, lease/scheduling/completion timestamps and v2 generation metadata).
+`rag_library_jobs` has **no `updated_at` column** at head
+`20261022_assistant_v2`. Before selecting the consistency certificate, the
+host tool checks its metadata-only projection against live
+`information_schema.columns`. Missing fields refuse capture with the exact
+required table/column and migration guidance. Never add a guessed production
+column, stamp a head, or remove a fence to bypass this check. The host runner
+still requires only stdlib; model and actual-migration tests validate its SQL.
+
+The release builder preserves case with `git archive`; the reviewed COPY and
+ignore sets already include `scr/DB/config.py`. The observed image defect was
+owner-only source directory permissions, preventing recovery's UID 0 from
+traversing code with all capabilities dropped. API/gateway Dockerfiles now
+normalize read/traverse permissions on their existing code allowlist; no new
+source tree or runtime secret is copied. The offline preflight runs as the same
+UID 0 as scratch migration, with a read-only root, all capabilities dropped,
+no network and a private 64 MiB `/tmp` (required by `qdrant_client`/`portalocker`).
+
+**Rebuild the API/recovery image from the reviewed fix commit.** Use the release
+builder's `rag-api:<full-reviewed-fix-commit>` tag (or its verified image digest)
+for `dr.py drill --app-image`; rebuilding gateway is needed only when releasing
+its permission normalization. A host checkout/PYTHONPATH change cannot repair
+an existing image. There is no verified compatible interim recovery tag in the
+DR round-2 report: retained `a0-3c6ccc1` and `a0-e7212ad` are rollback images,
+not evidence of a passing drill. Keep the daily fallback enabled until fresh
+online captures, authenticated ERP receipts and actual online timer runs pass.
+A successful preflight alone does not prove restore, RPO or RTO.
+
+On a Linux root test runner, with reviewed images **already loaded**, exercise
+real migration DDL under the scratch identity and mounts (no pulls/builds):
+
+```sh
+RAG_DR_TEST_APP_IMAGE=rag-api:<full-reviewed-fix-commit> \
+RAG_DR_TEST_DB_IMAGE=mariadb@sha256:<reviewed-loaded-digest> \
+python -m pytest test/tools/production/test_dr_import.py::test_real_recovery_image_alembic_upgrade_head -q
+```
+
+The test creates an isolated internal network and disposable tmpfs MariaDB,
+runs the real image preflight and `alembic upgrade head`, checks the head and
+always destroys its containers/volumes. Without these explicit images it skips;
+that skip must not be reported as image/migration success. The separate guarded
+MariaDB test in `test_dr_schema.py` executes the exact certificate SQL against
+the repository's actual migrations; SQLite model tests also run by default.

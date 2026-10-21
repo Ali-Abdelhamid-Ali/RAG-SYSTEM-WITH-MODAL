@@ -27,5 +27,9 @@ COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/medmo_content_ma
 COPY --chown=appuser:appuser infrastructure/modal/manifest.toml /app/infrastructure/modal/manifest.toml
 # Keep the startup guard bound to this image, just like the application image.
 COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
+# Private release staging can create owner-only source directories. Recovery
+# uses UID 0 with ALL capabilities dropped, so code must be traversable.
+# These paths contain only the reviewed COPY allowlist, never runtime secrets.
+RUN chmod -R a+rX /app /opt/rag
 USER 10001
 CMD ["uvicorn", "scr.runner.gateway_app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]
