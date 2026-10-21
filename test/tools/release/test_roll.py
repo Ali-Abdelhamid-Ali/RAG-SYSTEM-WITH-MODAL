@@ -48,7 +48,7 @@ class Fake:
     def guard_dry_runs(self): self.event('guards')
     def verify_bundles(self): self.event('fingerprints')
     def local_check(self): self.event('local')
-    def strict_check(self): self.event('strict')
+    def strict_check(self, upstream_class, timeout): self.event('strict')
     def alert(self): self.event('alert')
     def rollback(self, timeout): self.event('rollback')
 
@@ -65,9 +65,9 @@ class Fake:
 BUDGETS = Budgets(preflight=3, postroll=3, retry=1, successes=3)
 
 
-def test_preexisting_503_refuses_without_mutation_or_rollback():
+def test_require_upstream_ready_refuses_503_without_mutation_or_rollback():
     backend = Fake([probe(503, 503)])
-    assert roll(backend, BUDGETS) == 78
+    assert roll(backend, BUDGETS, require_upstream_ready=True) == 78
     assert backend.records[-1] == {'status': 'REFUSED', 'changed_roles': [], 'reason': 'upstream_unavailable'}
     assert 'rollback' not in backend.events
     assert not any(e.startswith('up:') for e in backend.events)
@@ -81,13 +81,15 @@ def test_healthy_roll_matches_baseline_and_succeeds():
     assert backend.events.index('guards') < backend.events.index('up:dispatcher')
 
 
-def test_200_before_shared_503_after_is_blocked_alerted_and_never_rolled_back():
+def test_ready_before_503_after_completes_alerted_without_rollback():
     backend = Fake([probe()] * 3 + [probe(503, 503)])
-    assert roll(backend, BUDGETS) == 78
-    assert backend.records[-1]['status'] == 'BLOCKED_UPSTREAM_UNAVAILABLE'
+    assert roll(backend, BUDGETS) == 0
+    assert backend.records[-1]['status'] == 'DEPLOYED'
     assert backend.records[-1]['local_verified'] is True
+    assert backend.records[-1]['baseline_upstream_class'] == 'ready'
+    assert backend.records[-1]['fresh_upstream_gate'] == 'upstream_unavailable'
     assert 'strict' in backend.events and 'alert' in backend.events
-    assert 'rollback' not in backend.events and 'up:gateway' not in backend.events
+    assert 'rollback' not in backend.events and 'up:gateway' in backend.events
 
 
 @pytest.mark.parametrize('bad', [probe(200, 503), probe(503, 503, pins_match=False),
@@ -115,15 +117,16 @@ def test_local_process_failure_rolls_back_even_if_upstream_is_down():
     assert 'rollback' in backend.events
 
 
-def test_strict_refusal_check_must_pass_before_settling_outage():
+def test_strict_refusal_check_must_pass_before_any_mutation():
     backend = Fake([probe()] * 3 + [probe(503, 503)], failure='strict')
     assert roll(backend, BUDGETS) == 1
-    assert 'rollback' in backend.events
+    assert backend.records[-1]['status'] == 'REFUSED'
+    assert not any(e.startswith('up:') for e in backend.events)
 
 
 def test_alert_failure_preserves_settled_upstream_state():
     backend = Fake([probe()] * 3 + [probe(503, 503)], failure='alert')
-    assert roll(backend, BUDGETS) == 78
+    assert roll(backend, BUDGETS) == 0
     assert backend.records[-1]['alert_failed'] is True
     assert 'rollback' not in backend.events
 
@@ -138,7 +141,7 @@ def test_stale_gate_is_reprobed_before_next_service():
         backend.now += 121
 
     backend.verify_bundles = slow_verify
-    assert roll(backend, BUDGETS) == 78
+    assert roll(backend, BUDGETS, require_upstream_ready=True) == 78
     assert not any(e.startswith('up:') for e in backend.events)
 
 
@@ -303,7 +306,8 @@ def test_compose_snapshot_escapes_literal_dollars(tmp_path):
     assert json.loads(fresh.paths['candidate'].read_text())['services']['gateway']['environment']['EXAMPLE'] == '$$literal'
 
 
-def test_probe_runs_authenticated_exact_origin_and_tls_without_leaking_body(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('status,expected', [(200, 'ready'), (503, 'upstream_unavailable'), (401, 'auth_failure')])
+def test_probe_runs_authenticated_exact_origin_and_tls_without_leaking_body(tmp_path, monkeypatch, capsys, status, expected):
     import sys
     from types import SimpleNamespace
 
@@ -335,14 +339,17 @@ def test_probe_runs_authenticated_exact_origin_and_tls_without_leaking_body(tmp_
             calls.append((url, headers))
             body = {'status': 'ready'} if len(calls) == 1 else {
                 'verified': True, 'generation': 'enabled', 'deployment': {'model_id': 'approved'},
-                'pools': {'generation': {'upstream': 'ready'}, 'retrieval': {'upstream': 'ready'}},
+                'pools': {'generation': {'upstream': 'ready' if status == 200 else 'not_ready'},
+                          'retrieval': {'upstream': 'ready'}},
                 'ignored': 'private-body-canary'}
-            return SimpleNamespace(status_code=200, content=json.dumps(body).encode())
+            # A non-JSON auth denial must keep its HTTP classification.
+            content = b'private-body-canary' if status == 401 else json.dumps(body).encode()
+            return SimpleNamespace(status_code=status, content=content)
 
     monkeypatch.setattr('httpx.Client', Client)
     exec(PROBE, {})
     out = capsys.readouterr().out
-    assert classify(json.loads(out), Fake.pools, Fake.generation_pool) == 'ready'
+    assert classify(json.loads(out), Fake.pools, Fake.generation_pool) == expected
     assert calls == [('https://university.example/readyz', {'Authorization': 'Bearer fixture-credential'}),
                      ('https://gateway:8443/readyz?probe=upstream', {})]
     assert 'fixture-credential' not in out and 'private-body-canary' not in out
@@ -351,8 +358,8 @@ def test_probe_runs_authenticated_exact_origin_and_tls_without_leaking_body(tmp_
 def test_generation_circuit_open_with_confirmed_direct_503_is_upstream_only():
     outage = probe(503, 503, pools={'generation': 'circuit_open', 'retrieval': 'ready'})
     backend = Fake([probe()] * 3 + [outage])
-    assert roll(backend, BUDGETS) == 78
-    assert backend.records[-1]['status'] == 'BLOCKED_UPSTREAM_UNAVAILABLE'
+    assert roll(backend, BUDGETS) == 0
+    assert backend.records[-1]['status'] == 'DEPLOYED'
     assert 'rollback' not in backend.events
 
 
@@ -363,8 +370,8 @@ def test_interrupt_during_alert_cannot_rollback_settled_upstream_outage():
         raise KeyboardInterrupt
 
     backend.alert = interrupt
-    assert roll(backend, BUDGETS) == 78
-    assert backend.records[-1]['status'] == 'BLOCKED_UPSTREAM_UNAVAILABLE'
+    assert roll(backend, BUDGETS) == 0
+    assert backend.records[-1]['status'] == 'DEPLOYED'
     assert 'rollback' not in backend.events
 
 
@@ -618,11 +625,12 @@ def test_acceptance_state_and_journal_must_share_the_same_run_window(tmp_path, m
         fingerprint(config)
 
 
-def test_config_reload_cli_reports_upstream_unavailable_without_failure(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize('config_only,require_ready', [(True, False), (False, False), (False, True)])
+def test_roll_cli_policy_and_upstream_report(tmp_path, monkeypatch, capsys, config_only, require_ready):
     from tools.release.roll import main
 
     backend = Fake([probe(503, 503)])
-    backend.config_only = True
+    backend.config_only = config_only
     state = tmp_path / 'state.json'
     record = backend.record
 
@@ -636,7 +644,101 @@ def test_config_reload_cli_reports_upstream_unavailable_without_failure(tmp_path
     plan.write_text(json.dumps({'state': str(state), 'backup_root': str(tmp_path),
         'scratch_root': str(tmp_path), 'mode': 'config-only',
         'budgets': {'preflight': 3, 'postroll': 3, 'retry': 1, 'successes': 3}}))
-    assert main(['roll', '--plan', str(plan)]) == 0
+    argv = ['roll', '--plan', str(plan), '--strict-probe-timeout', '2']
+    if require_ready:
+        assert main([*argv, '--require-upstream-ready']) == 78
+        assert not any(e.startswith('up:') for e in backend.events)
+        assert json.loads(capsys.readouterr().out)['reason'] == 'upstream_unavailable'
+        return
+    assert main(argv) == 0
     assert json.loads(capsys.readouterr().out) == {
         'status': 'DEPLOYED', 'reason': None, 'mutated': True,
-        'mode': 'config-only', 'fresh_upstream_gate': 'upstream_unavailable'}
+        'mode': 'config-only' if config_only else 'image-roll', 'fresh_upstream_gate': 'upstream_unavailable',
+        'baseline_upstream_class': 'upstream_unavailable'}
+
+
+@pytest.mark.parametrize('after', [probe(503, 503), probe()])
+def test_image_roll_accepts_outage_baseline_and_same_or_ready_after(after):
+    backend = Fake([probe(503, 503)] * 3 + [after])
+    assert roll(backend, BUDGETS) == 0
+    final = backend.records[-1]
+    assert final['status'] == 'DEPLOYED'
+    assert final['baseline_upstream_class'] == 'upstream_unavailable'
+    assert final['fresh_upstream_gate'] == 'upstream_unavailable'
+    assert final['strict_verified'] is True
+    assert [e for e in backend.events if e.startswith('up:')] == ['up:dispatcher', 'up:gateway']
+    assert backend.events.index('strict') < backend.events.index('up:dispatcher')
+    assert 'rollback' not in backend.events
+
+
+@pytest.mark.parametrize('direct,gateway', [(401, 503), (403, 503), (503, 401), (503, 403)])
+def test_outage_to_auth_failure_rolls_back(direct, gateway):
+    backend = Fake([probe(503, 503)] * 3 + [probe(direct, gateway)])
+    assert roll(backend, BUDGETS) == 1
+    assert backend.records[-1]['status'] == 'ROLLED_BACK'
+    assert backend.records[-1]['reason'] == 'auth_failure'
+    assert 'up:gateway' not in backend.events
+
+
+def test_strict_probe_failure_after_outage_recreation_rolls_back():
+    backend = Fake([probe(503, 503)])
+    def strict(upstream_class, timeout):
+        assert upstream_class == 'upstream_unavailable'
+        assert timeout == 10
+        if 'up:dispatcher' in backend.events:
+            raise Refused('expired_permit_proof_missing')
+    backend.strict_check = strict
+    assert roll(backend, BUDGETS) == 1
+    assert backend.records[-1]['status'] == 'ROLLED_BACK'
+
+
+def test_expired_permit_adapter_receives_class_and_bounded_deadline(tmp_path, monkeypatch):
+    backend = backend_for(tmp_path)
+    calls = []
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, stdout='')
+    monkeypatch.setattr('tools.release.roll.subprocess.run', run)
+    backend.strict_check('upstream_unavailable', 2)
+    assert calls[0][1]['timeout'] == 2
+    assert calls[0][1]['env']['RAG_ROLL_UPSTREAM_CLASS'] == 'upstream_unavailable'
+    assert calls[0][1]['env']['RAG_ROLL_PROBE_TIMEOUT_SECONDS'] == '2'
+
+
+def test_expired_permit_timeout_fails_closed_without_logging(tmp_path, monkeypatch, capsys):
+    backend = backend_for(tmp_path)
+    def timeout(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs['timeout'], output='private-canary')
+    monkeypatch.setattr('tools.release.roll.subprocess.run', timeout)
+    with pytest.raises(Refused, match='^command_failed$'):
+        backend.strict_check('upstream_unavailable', 2)
+    assert capsys.readouterr().out == ''
+
+
+@pytest.mark.parametrize('value', [0, -1, float('nan'), float('inf')])
+def test_invalid_strict_probe_timeout_is_refused(value):
+    with pytest.raises(Refused):
+        Budgets(strict=value)
+
+
+
+def test_require_ready_postroll_outage_retains_safe_incomplete_settlement():
+    backend = Fake([probe()] * 3 + [probe(503, 503)])
+    assert roll(backend, BUDGETS, require_upstream_ready=True) == 78
+    assert backend.records[-1]['status'] == 'BLOCKED_UPSTREAM_UNAVAILABLE'
+    assert 'rollback' not in backend.events
+    assert 'up:gateway' not in backend.events
+    assert 'alert' in backend.events
+
+
+def test_failed_alert_journal_update_cannot_rollback_deployed_outage():
+    backend = Fake([probe(503, 503)], failure='alert')
+    record = backend.record
+    def fail_alert_record(status, changed, **metadata):
+        if metadata.get('alert_failed'):
+            raise OSError('synthetic_journal_failure')
+        record(status, changed, **metadata)
+    backend.record = fail_alert_record
+    assert roll(backend, BUDGETS) == 0
+    assert backend.records[-1]['status'] == 'DEPLOYED'
+    assert 'rollback' not in backend.events

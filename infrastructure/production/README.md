@@ -607,34 +607,55 @@ Any failed guard dry-run refuses the roll without touching live services.
 Immediately afterward, it probes from the existing gateway runtime with its
 existing proxy-token file and CA: authenticated GET of the manifest's exact
 Modal origin `/readyz`, and TLS GET of `https://gateway:8443/readyz?probe=upstream`.
-Redirects and ambient proxies are disabled. Three consecutive pairs must return
-200; Modal must return exactly `{"status":"ready"}`; gateway must report
-`verified=true`, `generation=enabled`, every expected pool ready, and deployment
-metadata equal to the approved runtime manifest projection (model/content,
-tokenizer, image, template, policy, region and deployment identity). The gate is
-captured in this process using monotonic time. It expires after 120 seconds and
-is repeated before the next service if stale. No historical record is reused.
+Redirects and ambient proxies are disabled. The controller records a fresh
+baseline class: `ready`, `upstream_unavailable`, `auth_failure`, or
+`gateway_failure`. Three consecutive observations of the same acceptable class
+and stable identity are required. `ready` requires paired 200, Modal's exact
+`{"status":"ready"}`, `verified=true`, `generation=enabled`, every expected pool
+ready, and deployment metadata equal to the approved runtime manifest projection.
+`upstream_unavailable` requires paired 503, only the generation pool `not_ready`
+or `circuit_open`, retrieval ready, and the same verified pins/deployment.
+Timeouts, TLS errors, unknown evidence and direct 200/gateway 503 never qualify;
+401/403 are explicitly `auth_failure` and refuse before mutation or trigger
+rollback afterward. Identity changes also trigger rollback.
 
-Plan `budgets` are configurable: `max_age=120` (the
-`UPSTREAM_PREFLIGHT_MAX_AGE_SECONDS` setting), `preflight=120`, `postroll=120`,
-`retry=10`, `successes=3`, `local=180`. Each probe phase has **one monotonic total
-deadline**, including request time and sleeps. Direct health uses a 3-second
-connect/10-second request timeout, additionally bounded by that total deadline.
-No student text or generation request is used.
+**Baseline equality is the default for image rolls and config-only reloads.**
+An unavailable Modal GPU does not prevent a backend release when packaged guard
+dry-runs, gateway-local health, pins, signed self-checks and strict permit
+refusals pass. The baseline may remain unavailable or become ready. A ready
+baseline followed by a confirmed shared 503 also completes the roll, alerts,
+and records `fresh_upstream_gate=upstream_unavailable`; it never causes a
+capacity-only rollback. Local/authorization failures still restore baseline.
+Permits must remain CLOSED through fail-closed refusal while generation is
+unavailable. No fallback, generation request, Modal start or billing change is
+performed. Deployment completion is **not production inference acceptance**.
 
-A pre-roll outage exits **78**, `status=BLOCKED`,
-`reason=upstream_unavailable`, `mutated=false`. No rollback is needed. After a
-recreate, container health and the signed local check must pass. A stable direct
-and gateway 200 with the same identity as baseline permits continuation. If
-**both** direct Modal and gateway persistently return 503, only the generation
-pool is `not_ready` or `circuit_open`, pins/identity still match, and local and strict refusal
-checks pass, the controller fsyncs `BLOCKED_UPSTREAM_UNAVAILABLE`, alerts and
-exits **78**. It stops the remaining roll, records the exact changed-role list,
-and preserves the healthy image. This is an **incomplete deployment**, never
-production acceptance. Gateway-local process/config/pin/TLS/auth/retrieval
-failure, direct200/gateway503, unknown evidence or changed identity restores the
-baseline bundle. A rollback failure leaves `ROLLBACK_REQUIRED` for recovery.
-Permit-level refusal remains mandatory; readiness never grants generation.
+Use `--require-upstream-ready` explicitly before enabling a canary or any
+operation requiring fresh inference readiness. In this mode a pre-roll 503
+refuses with exit 78 and no mutation. A shared 503 after mutation settles as
+`BLOCKED_UPSTREAM_UNAVAILABLE`, alerts and exits 78 without rollback, stopping
+the remaining roles. Do not wrap exit 78 in automatic rollback.
+
+```sh
+# Routine backend image roll, including confirmed shared 503 baselines:
+python3 -m tools.release.roll roll --plan /srv/rag/releases/roll-ID/plan.json
+# Explicit readiness requirement before canary enablement:
+python3 -m tools.release.roll roll --plan /srv/rag/releases/roll-ID/plan.json --require-upstream-ready --strict-probe-timeout 10
+```
+
+Plan `budgets` default to `max_age=120`, `preflight=120`, `postroll=120`,
+`retry=10`, `successes=3`, `local=180`, `strict=10`. Each upstream phase has one
+monotonic total deadline including request time and sleeps. Gates expire after
+120 seconds and repeat before a service if stale. Direct health uses a 3-second
+connect/10-second request timeout, also bounded by the phase deadline.
+`--strict-probe-timeout SECONDS` overrides the strict adapter deadline. It must
+be positive and finite. Partial/late streaks never authorize mutation.
+
+Completed rolls exit 0 with `DEPLOYED`, `baseline_upstream_class`,
+`fresh_upstream_gate` (unavailable if any gate saw that class), and local/strict
+verification flags. The CLI exposes both classes. Outages alert even when the
+roll completes; alert failure records `alert_failed=true` and preserves the
+completed deployment. Rollback failure leaves `ROLLBACK_REQUIRED` for recovery.
 
 Prepare a private plan, for example `/srv/rag/releases/roll-ID/plan.json`:
 
@@ -653,7 +674,7 @@ Prepare a private plan, for example `/srv/rag/releases/roll-ID/plan.json`:
   "watchdog_check": ["/srv/rag/releases/roll-ID/check-watchdog-armed"],
   "alert": ["/srv/rag/releases/roll-ID/alert-upstream-unavailable"],
   "budgets": {"max_age": 120, "preflight": 120, "postroll": 120,
-              "retry": 10, "successes": 3, "local": 180}
+              "retry": 10, "successes": 3, "local": 180, "strict": 10}
 }
 ```
 
@@ -666,6 +687,15 @@ and signed self-checks without requiring Modal availability. It must accept the
 expected mixed-role state during a staged roll and restored baseline after a
 rollback. `strict_check` proves unavailable generation remains refused/deferred
 at the permit boundary, without dispatching generation or enabling fallback.
+This includes the signed expired-permit probe. The controller supplies
+`RAG_ROLL_UPSTREAM_CLASS` and `RAG_ROLL_PROBE_TIMEOUT_SECONDS` in its environment
+and bounds the whole adapter subprocess (default 10 seconds). The adapter must
+use a shorter HTTP timeout and test local refusal without waiting for upstream
+readiness or GPU allocation. A shared 503 health classification may skip its
+upstream-ready assertion, **never** the signed local refusal proof. A timeout
+or missing proof fails closed; a timed-out probe is not evidence of refusal.
+Remove the external wrapper's 180-second pre-roll expired-permit/ready wait:
+run these checks through the controller's bounded `strict_check` adapter.
 `watchdog_check` proves an independent host supervisor will invoke `recover`
 with this exact sealed plan after controller exit/loss; it must not depend on
 the controller's terminal session. `alert` delivers a metadata-only operator
@@ -764,31 +794,19 @@ original config/key files at separate immutable baseline paths for rollback.
 Changes to a readonly directory source need an ordinary roll. Do not point both
 bundles at a file that was overwritten in place.
 
-Both bundles' packaged guard dry-runs remain mandatory. Local checks and strict
-permit-refusal checks must pass before mutation. The fresh upstream gate must
-produce three consecutive `ready` or three consecutive verified
-`upstream_unavailable` observations with stable identity. Only the existing
-paired direct503/gateway503 classification qualifies: generation unavailable,
-retrieval ready, verified pins/deployment and unchanged upstream identity.
-Timeouts, TLS/auth failures, missing evidence, direct200/gateway503 and retrieval
-failures do not qualify. A partial/late streak cannot authorize mutation.
-Fresh checks repeat after each recreation and whenever the pre-roll gate ages.
-Local/pin/identity failures restore baseline through the same core rollback.
-
-A completed config-only reload exits0 and records `DEPLOYED`,
-`mode=config-only`, `fresh_upstream_gate=upstream_unavailable` if any gate saw
-that condition, and local/strict verification flags. This reports a completed
-configuration change with generation still unavailable; it is **not fresh
-production inference acceptance**. Ordinary image rolls retain their exit78
-outage refusal/settlement behavior. Config-only mode does not start Modal,
-change billing/capacity, skip the watchdog, or install a native keyring.
+Both bundles' packaged guard dry-runs, local checks and bounded strict
+permit-refusal checks remain mandatory. Config-only uses the same baseline
+equality policy as image rolls, including identity, pin, retrieval and
+consecutive-observation requirements. `--require-upstream-ready` applies to
+both modes. Completed reloads record `mode=config-only` with both upstream
+classes and verification flags; they do not constitute inference acceptance.
 
 ## Acceptance controller volume migration on db-server
 
 This is a coordinated operator operation on **db-server**, not a command to run
 on the development host. Do not migrate while acceptance/fault/network journal
 writers are active. This storage migration changes mounts and therefore needs
-an **ordinary roll** during a ready upstream window; it cannot be combined with
+an **ordinary roll** with the baseline equality gates above; it cannot be combined with
 a key-only config reload. For the existing legacy baseline that cannot seal,
 first perform the separately reviewed, backed-up controller storage recreation
 below, then capture that migrated live baseline for future guarded rolls. The
