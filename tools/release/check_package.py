@@ -10,9 +10,9 @@ import zipfile
 from pathlib import Path
 
 try:
-    from .export_app_repo import SDK, verify_export
+    from .export_app_repo import SDK, provenance_name, verify_export
 except ImportError:
-    from export_app_repo import SDK, verify_export
+    from export_app_repo import SDK, provenance_name, verify_export
 
 
 def check_package(app: Path, out: Path) -> None:
@@ -30,7 +30,7 @@ def check_package(app: Path, out: Path) -> None:
         if any(not (m.isfile() or m.isdir()) for m in members):
             raise ValueError('sdist contains nonphysical entries')
         names = {m.name.split('/', 1)[1] for m in members if '/' in m.name}
-        required = {'vendor/' + SDK, 'SOURCE-REVISION.json', 'SBOM.cdx.json', 'raven_chat_bridge/patches.txt'}
+        required = {'vendor/' + SDK, provenance_name(names), 'SBOM.cdx.json', 'raven_chat_bridge/patches.txt'}
         if not required <= names or any(n.startswith(('scr/', 'infrastructure/', '.env')) for n in names):
             raise ValueError('sdist package boundary violated')
 

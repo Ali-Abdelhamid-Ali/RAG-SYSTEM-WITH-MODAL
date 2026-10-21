@@ -1,0 +1,149 @@
+"""Real Git object comparisons: no network or live Press operations."""
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from tools.press_rollout.code_only_check import PROVENANCE, canonical, check, tree
+
+
+def git(repo, *args):
+    return subprocess.check_output(['git', '-C', str(repo), *args], text=True).strip()
+
+
+def commit(repo, *, refresh=True):
+    git(repo, 'add', '.')
+    if refresh:
+        files = {}
+        for entry in subprocess.check_output(['git', '-C', str(repo), 'ls-files', '-z']).split(b'\0'):
+            if not entry or entry.decode() == PROVENANCE:
+                continue
+            name = entry.decode()
+            path = repo / name
+            # Git stores a symlink's target string as its blob.
+            raw = str(path.readlink()).encode() if path.is_symlink() else path.read_bytes()
+            mode = '0755' if path.stat().st_mode & 0o111 else '0644'
+            files[name] = {'path': name, 'mode': mode, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+        entries = [files[name] for name in sorted(files)]
+        (repo / PROVENANCE).write_bytes(canonical({'schema': 'raven-app-source/1',
+            'monorepo_commit': 'a' * 40, 'source_mode': 'git', 'files': entries,
+            'tree_sha256': hashlib.sha256(canonical(entries)).hexdigest()}))
+        git(repo, 'add', '.')
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'fixture')
+    return git(repo, 'rev-parse', 'HEAD')
+
+
+@pytest.fixture
+def exported(tmp_path):
+    git(tmp_path, 'init', '-q')
+    (tmp_path / 'raven_chat_bridge').mkdir()
+    (tmp_path / 'raven_chat_bridge/hooks.py').write_text('')
+    (tmp_path / 'raven_chat_bridge/api.py').write_text('VALUE = 1\n')
+    (tmp_path / 'pyproject.toml').write_text('[project]\nname = "raven_chat_bridge"\n')
+    return tmp_path, commit(tmp_path)
+
+
+@pytest.mark.parametrize('name', ['raven_chat_bridge/api.py', 'tests/test_api.py',
+                                 'raven_chat_bridge/public/chat.js', 'raven_chat_bridge/templates/card.html'])
+def test_regular_code_and_template_changes_pass(exported, name):
+    repo, live = exported
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('updated\n')
+    assert check(repo, live, commit(repo)) == []
+
+
+@pytest.mark.parametrize('name', [
+    'pyproject.toml', 'setup.py', 'requirements.txt', 'package.json', 'yarn.lock',
+    'raven_chat_bridge/hooks.py', 'raven_chat_bridge/patches.txt',
+    'raven_chat_bridge/patches/v1.py', 'raven_chat_bridge/doctype/task/task.json',
+    'raven_chat_bridge/doctype/task/task.py', 'raven_chat_bridge/fixtures/a.json',
+    'raven_chat_bridge/config/desktop.py', 'raven_chat_bridge/install.py',
+    'raven_chat_bridge/new.json', 'vendor/sdk.whl', 'deploy/worker.py',
+    'SOURCE-REVISION.json', 'raven_chat_bridge/public/chat.css',
+])
+def test_migration_dependency_schema_config_and_unknown_paths_refused(exported, name):
+    repo, live = exported
+    target = repo / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('changed\n')
+    assert check(repo, live, commit(repo))
+
+
+@pytest.mark.parametrize('change', ['delete', 'rename', 'symlink', 'mode'])
+def test_destructive_and_nonregular_changes_refused(exported, change):
+    repo, live = exported
+    target = repo / 'raven_chat_bridge/api.py'
+    if change == 'delete':
+        target.unlink()
+    elif change == 'rename':
+        target.rename(target.with_name('renamed.py'))
+    elif change == 'symlink':
+        target.unlink()
+        target.symlink_to('hooks.py')
+    else:
+        target.chmod(0o755)
+    assert check(repo, live, commit(repo))
+
+
+@pytest.mark.parametrize('tamper', ['missing', 'stale', 'review', 'malformed'])
+def test_provenance_is_required_and_bound_to_git_tree(exported, tamper):
+    repo, live = exported
+    target = repo / PROVENANCE
+    if tamper == 'missing':
+        target.unlink()
+    elif tamper == 'stale':
+        (repo / 'raven_chat_bridge/api.py').write_text('not in manifest\n')
+    elif tamper == 'review':
+        revision = json.loads(target.read_bytes())
+        revision['source_mode'] = 'worktree-review'
+        target.write_bytes(canonical(revision))
+    else:
+        target.write_text('[]')
+    candidate = commit(repo, refresh=False)
+    assert any('candidate:' in reason for reason in check(repo, live, candidate))
+
+
+def test_noop_passes_and_refs_are_not_accepted(exported):
+    repo, live = exported
+    assert check(repo, live, live) == []
+    assert check(repo, 'HEAD', live)
+    assert tree(repo, live)['raven_chat_bridge/api.py'][0] == '100644'
+
+
+def test_cli_returns_failure_for_missing_commit_without_traceback(exported):
+    repo, live = exported
+    script = Path(__file__).resolve().parents[3] / 'tools/press_rollout/code_only_check.py'
+    result = subprocess.run([sys.executable, str(script), live, 'f' * 40, '--repo', str(repo)],
+                            capture_output=True, text=True)
+    assert result.returncode == 1
+    assert 'REFUSED' in result.stdout
+    assert not result.stderr
+
+
+def test_monorepo_is_refused(exported):
+    repo, live = exported
+    (repo / 'bridge').mkdir()
+    (repo / 'bridge/pyproject.toml').write_text('')
+    assert any('monorepo' in reason for reason in check(repo, live, commit(repo)))
+
+
+def test_legacy_live_readable_until_flip_but_transition_needs_regular_deploy(exported, monkeypatch):
+    from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE
+
+    repo, _live = exported
+    (repo / PROVENANCE).rename(repo / LEGACY_PROVENANCE)
+    legacy = commit(repo, refresh=False)
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
+    assert check(repo, legacy, legacy) == []
+    (repo / LEGACY_PROVENANCE).rename(repo / PROVENANCE)
+    candidate = commit(repo)
+    reasons = check(repo, legacy, candidate)
+    assert any('deletion' in reason for reason in reasons)
+    assert not any(reason.startswith('live:') for reason in reasons)
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '0')
+    assert any('legacy JSON provenance refused' in reason for reason in check(repo, legacy, candidate))

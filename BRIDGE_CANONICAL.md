@@ -20,7 +20,7 @@ from WP1 is included when present at that revision. No backend, infrastructure,
 private keys, common provider tokens and literal credential assignments; it is
 an additional gate, not a claim to recognize every possible secret.
 
-`SOURCE-REVISION.json` binds the monorepo commit, Git bridge tree, file modes,
+`SOURCE-REVISION` (legacy `SOURCE-REVISION.json` during transition) binds the monorepo commit, Git bridge tree, file modes,
 sizes, SHA-256 digests and export tree hash. The hash covers canonical JSON of
 all file entries except that self-referential source record. Files and dirs use
 normalized permissions and the commit timestamp. Two exports of the same
@@ -72,3 +72,12 @@ physical exported repo and proves build/install/migrate/rebuild discovery,
 remove those links in a separate change and retire the opt-in command. The old
 `BRIDGE_SOURCE_PROVENANCE.json` records the initial import only; current release
 parity is proved against canonical source and the generated provenance.
+
+Provenance transition: readers share `PROVENANCE` / `LEGACY_PROVENANCE` and the
+selector in `tools/release/export_app_repo.py`; exactly one metadata file is
+allowed. `RAVEN_ALLOW_LEGACY_PROVENANCE=1` defaults on for deployed legacy
+releases. After the first regular deployment of the new export passes WP9 and
+postflight, operators persist `RAVEN_ALLOW_LEGACY_PROVENANCE=0` in verification
+processes, refusing the legacy form. See `tools/press_rollout/README.md` for the
+flip and historical rollback procedure. Hash inventories and tamper checks do
+not change with the filename.

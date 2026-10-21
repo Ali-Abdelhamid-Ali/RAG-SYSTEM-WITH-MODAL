@@ -11,10 +11,10 @@ from pathlib import Path
 
 try:
     from .archive_app import verify_archive
-    from .export_app_repo import canonical, digest, file_digest, verify_export
+    from .export_app_repo import canonical, digest, file_digest, provenance_path, verify_export
 except ImportError:  # Direct script invocation.
     from archive_app import verify_archive
-    from export_app_repo import canonical, digest, file_digest, verify_export
+    from export_app_repo import canonical, digest, file_digest, provenance_path, verify_export
 
 
 DIGEST = re.compile(r'sha256:[0-9a-f]{64}')
@@ -87,7 +87,7 @@ def build_manifest(app: Path, images_path: Path, commit: str, alembic_head: str)
             raise ValueError('image archive checksum mismatch')
     archive_sha256 = verify_archive(images_path.parent / 'app-repo.tar', revision)
     return {'schema': 'university-assistant-release/2', 'source_commit': commit, 'alembic_head': alembic_head,
-            'app_export': {'tree_sha256': revision['tree_sha256'], 'archive': 'app-repo.tar', 'archive_sha256': archive_sha256, 'source_revision_sha256': digest((app / 'SOURCE-REVISION.json').read_bytes()),
+            'app_export': {'tree_sha256': revision['tree_sha256'], 'archive': 'app-repo.tar', 'archive_sha256': archive_sha256, 'source_revision_sha256': digest(provenance_path(app).read_bytes()),
                            'sbom_sha256': digest((app / 'SBOM.cdx.json').read_bytes())},
             'images': images, 'retrieval': 'included'}
 

@@ -3,7 +3,9 @@
 
 --worktree is for development review only. Releases must use --ref <commit>.
 The tree hash covers path, normalized mode, size and digest of every file except
-SOURCE-REVISION.json (which contains that hash). No timestamps or host paths enter it.
+SOURCE-REVISION (which contains that hash). No timestamps or host paths enter it.
+The extensionless metadata avoids the installed Press Agent rule that every
+changed .json file triggers migration.
 """
 from __future__ import annotations
 
@@ -25,7 +27,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SDK = 'raven_service_auth-0.2.1-py3-none-any.whl'
 SDK_SHA256 = '205d31a1467332418666ae4d165a44981bbe8c083b2ea841e7026bf7d7461d1a'
 BENCH_PINS = {'openai': '3.35.1', 'starlette': '1.9.0', 'http-message-signatures': '2.0.1'}
-PROVENANCE = 'SOURCE-REVISION.json'
+PROVENANCE = 'SOURCE-REVISION'
+LEGACY_PROVENANCE = PROVENANCE + '.json'
+LEGACY_POLICY_ENV = 'RAVEN_ALLOW_LEGACY_PROVENANCE'
 SECRET_PATTERNS = (
     rb'-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----',
     rb'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b',
@@ -34,6 +38,30 @@ SECRET_PATTERNS = (
 )
 IGNORED = {'__pycache__', '.pytest_cache', '.ruff_cache', 'build', 'dist'}
 METADATA = {'pyproject.toml', 'MANIFEST.in', 'README.md', 'THIRD_PARTY_NOTICES.md', 'LICENSE', 'LICENSE.txt', 'LICENSE.md'}
+
+
+def provenance_name(names, *, allow_legacy: bool | None = None) -> str:
+    """Select exactly one metadata file; an operator flips legacy off after deploy.
+
+    The environment policy applies equally to directory, archive and Git readers.
+    Never infer the flip from the untrusted artifact being verified.
+    """
+    if allow_legacy is None:
+        policy = os.environ.get(LEGACY_POLICY_ENV, '1')
+        if policy not in {'0', '1'}:
+            raise ValueError('invalid legacy provenance policy; expected 0 or 1')
+        allow_legacy = policy == '1'
+    present = set(names) & {PROVENANCE, LEGACY_PROVENANCE}
+    if len(present) != 1:
+        raise ValueError('exactly one provenance metadata file required')
+    name = present.pop()
+    if name == LEGACY_PROVENANCE and not allow_legacy:
+        raise ValueError('legacy JSON provenance refused by post-deploy policy')
+    return name
+
+
+def provenance_path(root: Path) -> Path:
+    return root / provenance_name(path.name for path in root.iterdir())
 
 
 def canonical(value: object) -> bytes:
@@ -195,7 +223,7 @@ def inventory(root: Path) -> list[dict]:
             raise ValueError(f'export special file refused: {name}')
         raw = path.read_bytes()
         scan(name, raw)
-        if name != PROVENANCE:
+        if name not in {PROVENANCE, LEGACY_PROVENANCE}:
             entries.append({'path': name, 'mode': f'{path.stat().st_mode & 0o777:04o}', 'bytes': len(raw), 'sha256': digest(raw)})
     return entries
 
@@ -204,7 +232,7 @@ def verify_export(root: Path) -> dict:
     if root.is_symlink():
         raise ValueError('export root symlink refused')
     entries = inventory(root)
-    revision = json.loads((root / PROVENANCE).read_text())
+    revision = json.loads(provenance_path(root).read_text())
     if revision.get('schema') != 'raven-app-source/1' or not re.fullmatch(r'[0-9a-f]{40}', revision.get('monorepo_commit', '')):
         raise ValueError('invalid source revision')
     if entries != revision['files'] or digest(canonical(entries)) != revision['tree_sha256']:
@@ -239,7 +267,7 @@ def export_app(repo: Path, out: Path, ref: str = 'HEAD', *, worktree: bool = Fal
             files['contracts/' + name] = files[name]
     # Extend the canonical manifest for the generated release metadata.
     mode, template = files['MANIFEST.in']
-    files['MANIFEST.in'] = (mode, template + b'\ninclude SOURCE-REVISION.json SBOM.cdx.json\nrecursive-include contracts *.json *.md *.py *.yaml *.yml\n')
+    files['MANIFEST.in'] = (mode, template + f'\ninclude {PROVENANCE} SBOM.cdx.json\nrecursive-include contracts *.json *.md *.py *.yaml *.yml\n'.encode())
     out.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix='.raven-app-', dir=out.parent))
     try:

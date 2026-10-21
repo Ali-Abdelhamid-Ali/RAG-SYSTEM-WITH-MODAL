@@ -6,7 +6,7 @@ import pytest
 
 from tools.release.archive_app import archive_app
 from tools.release.build_manifest import build_manifest
-from tools.release.export_app_repo import canonical, digest, export_app
+from tools.release.export_app_repo import PROVENANCE, canonical, digest, export_app
 
 
 def image_archive(path, commit):
@@ -78,7 +78,7 @@ def test_manifest_refuses_broken_binding(release, tamper):
         record['images'][0]['role'] = 'backend-in-bench'
     else:
         revision['source_mode'] = 'worktree-review'
-        (app / 'SOURCE-REVISION.json').write_bytes(canonical(revision))
+        (app / PROVENANCE).write_bytes(canonical(revision))
     path.write_bytes(canonical(record))
     with pytest.raises((ValueError, tarfile.TarError)):
         build_manifest(app, path, revision['monorepo_commit'], 'head')
@@ -99,3 +99,20 @@ def test_sbom_is_honest_about_unresolved_ranges(release):
     sdk = next(c for c in components if c['name'] == 'raven-service-auth')
     assert sdk['version'] == '0.2.1' and sdk['hashes']
     assert any('version' not in c and c['properties'] for c in components)
+
+
+def test_manifest_accepts_legacy_only_until_operator_flip(release, monkeypatch):
+    from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE
+
+    app, path, record, revision = release
+    (app / PROVENANCE).rename(app / LEGACY_PROVENANCE)
+    archive = path.parent / 'app-repo.tar'
+    archive.unlink()
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
+    archive_app(app, archive)
+    manifest = build_manifest(app, path, record['source_commit'], 'head')
+    assert manifest['app_export']['source_revision_sha256'] == digest(canonical(revision))
+    assert manifest['app_export']['tree_sha256'] == revision['tree_sha256']
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '0')
+    with pytest.raises(ValueError, match='legacy JSON provenance refused'):
+        build_manifest(app, path, record['source_commit'], 'head')
