@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -225,7 +226,51 @@ def is_reference_card(message: dict) -> bool:
         return False
 
 
-def verify_students(admin, students: list, samples: list[dict], bot: dict, allowed_roles: list[str], *, generation_enabled=True) -> list[str]:
+def creation_policy(message: dict) -> tuple[dict | None, str | None]:
+    """Read native creation evidence, never sample-supplied or current flags.
+
+    This is an integrity/binding check of an authenticated native projection,
+    not a signature verifier or a replacement for live Vault authorization.
+    """
+    metadata = message.get('assistant_creation_metadata')
+    if metadata in (None, ''):
+        return None, 'card_creation_metadata_missing'
+    try:
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
+        if not isinstance(metadata, dict) or set(metadata) != {
+            'schema_version', 'policy_version', 'pins', 'flags', 'answer_mode',
+            'card_id', 'channel_id', 'text_digest',
+        }:
+            raise ValueError
+        if type(metadata['schema_version']) is not int or metadata['schema_version'] != 1:
+            raise ValueError
+        pins = metadata['pins']
+        digests = {'model_digest', 'tokenizer_digest', 'image_digest', 'template_digest',
+                   'policy_digest', 'embedding_digest', 'reranker_digest'}
+        if (not isinstance(pins, dict) or set(pins) != digests | {'model_id', 'template_version', 'policy_version'}
+                or pins['model_id'] != 'medmo-8b-fp8'
+                or any(not isinstance(pins[key], str) or not re.fullmatch('[0-9a-f]{64}', pins[key]) for key in digests)
+                or any(not isinstance(pins[key], str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', pins[key])
+                       for key in ('template_version', 'policy_version'))
+                or metadata['policy_version'] != pins['policy_version']):
+            raise ValueError
+        flags = metadata['flags']
+        if (not isinstance(flags, dict) or set(flags) != {'assistant_generation_enabled', 'assistant_general_answer_enabled'}
+                or any(type(value) is not bool for value in flags.values())
+                or metadata['answer_mode'] not in ('grounded', 'general', 'refusal')
+                or metadata['card_id'] != message['name'] or metadata['channel_id'] != message['channel_id']
+                or metadata['text_digest'] != hashlib.sha256(message['text'].encode()).hexdigest()):
+            raise ValueError
+        return metadata, None
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None, 'card_creation_metadata_invalid'
+
+
+def verify_students(admin, students: list, samples: list[dict], bot: dict, allowed_roles: list[str], *,
+                    generation_enabled=True, pending: list[str] | None = None) -> list[str]:
+    # Retain the keyword for callers; present-day flags never classify old cards.
+    del generation_enabled
     if len(students) != 2 or len(samples) != 2 or not allowed_roles or len({s.get("user") for s in samples}) != 2 or len({s.get("channel") for s in samples}) != 2:
         raise LinkageError("two_distinct_student_samples_required")
     failures = []
@@ -256,13 +301,16 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
             failures.append(label + "_dm_members")
         # Prove own history is accessible; cross checks alone could pass on a broken ACL.
         own = api.list("Raven Message", filters={"channel_id": sample["channel"]})
-        if not own:
+        if not own and sample.get('message'):
             failures.append(label + "_own_history_missing")
-        own_message = api.get("Raven Message", sample["message"])
-        if own_message.get("channel_id") != sample["channel"]:
+        own_message = api.get("Raven Message", sample['message']) if sample.get('message') else None
+        if own_message is not None and own_message.get("channel_id") != sample["channel"]:
             failures.append(label + "_own_message_binding")
         other = samples[1 - index]
-        for doctype, name in (("Raven Channel", other["channel"]), ("Raven Message", other["message"])):
+        controls = [("Raven Channel", other["channel"])]
+        if other.get('message'):
+            controls.append(("Raven Message", other['message']))
+        for doctype, name in controls:
             try:
                 api.get(doctype, name)
             except RestError as error:
@@ -289,20 +337,33 @@ def verify_students(admin, students: list, samples: list[dict], bot: dict, allow
         latest = ([{"name": card_id}] if card_id else api.list("Raven Message",
             filters={"channel_id": sample["channel"], "is_bot_message": 1, "bot": bot["raven_user"]},
             order_by="creation desc, name desc", limit=1))
-        # An explicitly identified negative student may be silent when native
-        # authorization refuses submission before any backend job is created.
-        expect_bot = not (generation_enabled is False and sample.get("expect_bot_message") is False)
-        if not latest and expect_bot:
-            failures.append(label + "_bot_message_missing")
+        expect_bot = sample.get('expect_bot_message', False)
+        if type(expect_bot) is not bool:
+            raise LinkageError('expect_bot_message_requires_boolean')
+        if not latest:
+            if pending is not None:
+                pending.append(label + '_bot_message_not_yet_observed')
+            if expect_bot:
+                failures.append(label + "_bot_message_missing")
         elif latest:
+            if own_message is None:
+                failures.append(label + '_source_message_sample_required')
             message = api.get("Raven Message", latest[0]["name"])
-            unavailable = (generation_enabled is False and message.get('text') == 'المساعد غير متاح حاليًا'
+            metadata, reason = creation_policy(message)
+            if reason:
+                failures.append(label + '_' + reason)
+            unavailable = (metadata is not None and metadata['answer_mode'] == 'refusal'
+                and metadata['flags']['assistant_generation_enabled'] is False
+                and message.get('text') == 'المساعد غير متاح حاليًا'
                 and message.get('content') in (None, '', 'المساعد غير متاح حاليًا')
                 and not any(message.get(key) for key in ('file', 'image', 'link_preview')))
+            reference = (metadata is not None and metadata['answer_mode'] == 'grounded'
+                and metadata['flags']['assistant_generation_enabled'] is True and is_reference_card(message))
             if (message.get("bot") != bot["raven_user"] or message.get("is_bot_message") != 1
-                    or message.get("channel_id") != sample["channel"] or not (is_reference_card(message) or unavailable)):
+                    or message.get('name') != latest[0]['name']
+                    or message.get("channel_id") != sample["channel"] or not (reference or unavailable)):
                 failures.append(label + "_plaintext_or_invalid_reference_card")
         # The positive owner read above proves this negative control exists.
-        if own_message.get("name") != sample["message"]:
+        if own_message is not None and own_message.get("name") != sample["message"]:
             failures.append(label + "_message_sample_binding")
     return sorted(set(failures))

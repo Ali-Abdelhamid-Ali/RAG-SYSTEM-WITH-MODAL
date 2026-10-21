@@ -7,13 +7,15 @@
       "user": "student-a@example.invalid",
       "channel": "dm-a",
       "message": "source-a",
-      "bot_message": "message-a"
+      "bot_message": "message-a",
+      "expect_bot_message": true
     },
     {
       "user": "student-b@example.invalid",
       "channel": "dm-b",
       "message": "source-b",
-      "bot_message": "message-b"
+      "bot_message": "message-b",
+      "expect_bot_message": true
     }
   ]
 }
