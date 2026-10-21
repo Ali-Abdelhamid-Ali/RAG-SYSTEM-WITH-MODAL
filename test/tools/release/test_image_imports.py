@@ -56,3 +56,32 @@ def test_signing_pin_matches_vendored_sdk_metadata_and_release_reference():
         dependency = next(Requirement(value) for value in metadata.get_all('Requires-Dist') if Requirement(value).name == 'http-message-signatures')
         assert str(dependency.specifier) == '==2.0.1'
         assert metadata['Version'] == '0.2.1'
+
+
+@pytest.mark.parametrize('dockerfile', [
+    'infrastructure/images/api.Dockerfile',
+    'infrastructure/raven_isolated/api.Dockerfile',
+    'scr/gpu_modal/gateway/Dockerfile',
+])
+def test_canonical_db_package_survives_git_archive_and_dockerignore(tmp_path, dockerfile):
+    import io
+    import subprocess
+    import tarfile
+
+    # Release builds use Git archive, not the host's case-insensitive checkout.
+    # Overlay only candidate Dockerfiles/ignore files so this runs pre-commit too.
+    archive = subprocess.check_output(['git', 'archive', 'HEAD'], cwd=ROOT)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as stream:
+        stream.extractall(tmp_path, filter='data')
+    for name in (dockerfile, dockerfile + '.dockerignore', '.dockerignore'):
+        if (ROOT / name).exists():
+            (tmp_path / name).write_bytes((ROOT / name).read_bytes())
+    copied = copy_set(tmp_path, dockerfile)
+    assert copied['scr/DB/config.py'] == 'scr/DB/config.py'
+    assert 'scr/db/config.py' not in copied
+    if 'api.' in dockerfile:
+        assert copied['alembic/env.py'] == 'alembic/env.py'
+    # Root without DAC_OVERRIDE must traverse imported packages. Restrict the
+    # permission normalization to already reviewed code COPY destinations.
+    recipe = (tmp_path / dockerfile).read_text()
+    assert 'RUN chmod -R a+rX /app /opt/rag\nUSER 10001' in recipe

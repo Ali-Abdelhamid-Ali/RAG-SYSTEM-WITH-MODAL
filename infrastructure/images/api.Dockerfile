@@ -26,5 +26,9 @@ COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
 # Library worker startup checks remain available to the production role.
 COPY --chown=appuser:appuser tools/production/semantic_preflight.py /app/tools/production/semantic_preflight.py
+# Private release staging can create owner-only source directories. Recovery
+# uses UID 0 with ALL capabilities dropped, so code must be traversable.
+# These paths contain only the reviewed COPY allowlist, never runtime secrets.
+RUN chmod -R a+rX /app /opt/rag
 USER 10001
 CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]

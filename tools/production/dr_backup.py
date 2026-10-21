@@ -30,28 +30,54 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / 'tools/production'
 ONLINE_FORMAT = 'rag-online/1'
 ONLINE_BACKUP_FORMAT = 'rag-assistant-backup/2'
-# Metadata only. Completed slots persist for 30 days, so even an upsert/delete
-# pair with unchanged point counts changes this certificate. A deleting catalog
-# is never a drained writer, even if no publish slot is currently in flight.
-WATERMARK_SQL = b"""SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+# Metadata-only projection of the current SQLAlchemy models (rag_library.py and
+# library_v2.py). Keep the host runner stdlib-only: tests execute these exact
+# projections against model-created SQLite and the guarded migrated MariaDB.
+# Completed slots persist for 30 days, detecting same-count upsert/delete ABA.
+# Deleting catalogs and unknown slots remain busy even without active jobs.
+# No timestamp is assumed to exist: jobs have lease_fence/attempts and lifecycle
+# timestamps, not updated_at. Never select staged bytes, JSON content or errors.
+WATERMARK_ROWS = {
+    'head': ('rag_alembic_version', ('version_num',), ('version_num',)),
+    'slot': ('rag_writer_slots', ('token', 'state', 'generation'), ('token',)),
+    'tuple': ('rag_tuple_catalog', ('site', 'tuple_tag', 'generation', 'catalog_version', 'state', 'fence'), ('site', 'tuple_tag')),
+    'delete': ('rag_library_tombstones', ('site', 'resource_id', 'generation', 'catalog_version', 'state', 'journal_digest'), ('site', 'resource_id')),
+    'job': ('rag_library_jobs', ('id', 'job_key', 'kind', 'state', 'lease_fence', 'attempts', 'max_attempts',
+                              'lease_expires_at', 'available_at', 'created_at', 'completed_at',
+                              'resource_id', 'version_id', 'v2_catalog_version', 'v2_generation', 'v2_digest',
+                              'v2_part_no', 'v2_expires_at'), ('id',)),
+}
+# Validate identifiers against live metadata *before* executing the fence SQL.
+# Missing fields get a fixed, actionable refusal rather than leaking a DB error.
+WATERMARK_SCHEMA_SQL = ("SELECT table_name, column_name FROM information_schema.columns "
+                        "WHERE table_schema = DATABASE() AND table_name IN ("
+                        + ', '.join("'" + table + "'" for table, _, _ in WATERMARK_ROWS.values())
+                        + ") ORDER BY table_name, ordinal_position;\n").encode()
+WATERMARK_SQL = ("""SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 START TRANSACTION WITH CONSISTENT SNAPSHOT;
-SELECT 'head', version_num FROM rag_alembic_version ORDER BY version_num;
 SELECT 'engine', table_name, engine FROM information_schema.tables
  WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name;
 SELECT 'busy', (SELECT COUNT(*) FROM rag_writer_slots WHERE state <> 'completed')
  + (SELECT COUNT(*) FROM rag_tuple_catalog WHERE state NOT IN ('active', 'purged'))
  + (SELECT COUNT(*) FROM rag_library_jobs WHERE state IN ('extracting', 'indexing'));
-SELECT 'slot', token, state, generation FROM rag_writer_slots ORDER BY token;
-SELECT 'tuple', site, tuple_tag, generation, catalog_version, state, COALESCE(fence, '')
- FROM rag_tuple_catalog ORDER BY site, tuple_tag;
-SELECT 'delete', site, resource_id, generation, catalog_version, state, journal_digest
- FROM rag_library_tombstones ORDER BY site, resource_id;
-SELECT 'job', id, job_key, kind, state, lease_fence, updated_at FROM rag_library_jobs ORDER BY id;
-COMMIT;
-"""
+""" + ''.join("SELECT '" + label + "', " + ', '.join(columns) + ' FROM ' + table
+              + ' ORDER BY ' + ', '.join(order) + ';\n'
+              for label, (table, columns, order) in WATERMARK_ROWS.items()) + 'COMMIT;\n').encode()
+
+
+def watermark_schema(env):
+    present = {tuple(line.split(b'\t')) for line in helper(env, 'mariadb_query', input=WATERMARK_SCHEMA_SQL).splitlines()}
+    for table, columns, _ in WATERMARK_ROWS.values():
+        for column in columns:
+            if (table.encode(), column.encode()) not in present:
+                # Only tool-owned identifiers enter this message, never DB text.
+                raise dr.Refused('online_schema_incompatible: missing ' + table + '.' + column
+                                 + '; keep the daily fallback; verify actual migrations and restore a complete '
+                                 'current schema before retrying; never stamp the head or skip the fence')
 
 
 def watermark(env):
+    watermark_schema(env)
     raw = helper(env, 'mariadb_query', input=WATERMARK_SQL)
     rows = [line.split(b'\t') for line in raw.splitlines()]
     if [row[1:] for row in rows if row[0] == b'head'] != [[dr.SCHEMA_REVISION.encode()]]:
@@ -620,7 +646,8 @@ print('DR_IMAGE_PREFLIGHT_OK')
 """
     try:
         output = dr.captured(['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
-                              '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                              '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
+                              '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', '--security-opt', 'no-new-privileges:true',
                               '--log-driver', 'none', '--memory', '768m', '--memory-swap', '768m',
                               '--cpus', '0.5', '--pids-limit', '128', '--workdir', '/app',
                               '--env', 'PYTHONPATH=/app', '--env', 'PYTHONDONTWRITEBYTECODE=1',
@@ -630,7 +657,8 @@ print('DR_IMAGE_PREFLIGHT_OK')
             raise dr.Refused('image_preflight_invalid')
     except (dr.Refused, OSError, subprocess.TimeoutExpired):
         raise dr.Refused('dr_image_preflight_failed: keep fenced; use a rebuilt reviewed DR-capable app image '
-                         'with /app/scr/DB/config.py (case-sensitive), /app/alembic/env.py and recovery dependencies; '
+                         'with traversable public code including /app/scr/DB/config.py (case-sensitive), '
+                         '/app/alembic/env.py and recovery dependencies under UID 0 with all capabilities dropped; '
                          'host PYTHONPATH or host pip installs cannot repair the image') from None
 
 

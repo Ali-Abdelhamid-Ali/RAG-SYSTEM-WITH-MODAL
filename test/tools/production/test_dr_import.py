@@ -86,3 +86,82 @@ def test_runbook_drill_clean_host_subprocess(online_env, clean_checkout, tmp_pat
         assert any('down' in call and '--volumes' in call for call in calls)
     assert not list(Path(online_env['RAG_DR_SCRATCH_DIR']).iterdir())
     assert (state / 'readers-ready.json').read_text() == 'LIVE-READINESS-MUST-SURVIVE'
+
+
+def test_image_preflight_matches_scratch_uid_and_private_temporary_storage(monkeypatch):
+    calls = []
+    def capture(command):
+        calls.append(command)
+        return b'DR_IMAGE_PREFLIGHT_OK'
+    monkeypatch.setattr(dr_backup.dr, 'captured', capture)
+    dr_backup.image_preflight('app:reviewed')
+    command, = calls
+    assert command[command.index('--user') + 1] == '0:0'
+    assert command[command.index('--tmpfs') + 1] == '/tmp:rw,noexec,nosuid,size=64m'
+    assert command[command.index('--network') + 1] == 'none'
+    assert '--read-only' in command and command[command.index('--cap-drop') + 1] == 'ALL'
+    assert 'command.upgrade' in command[-1] and "runpy.run_path('/run/reencrypt.py'" in command[-1]
+
+
+@pytest.mark.integration
+def test_real_recovery_image_alembic_upgrade_head(tmp_path):
+    """Opt-in: real reviewed image + disposable MariaDB, no downloads/production."""
+    import time
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    image = os.environ.get('RAG_DR_TEST_APP_IMAGE')
+    db_image = os.environ.get('RAG_DR_TEST_DB_IMAGE')
+    if not image or not db_image:
+        pytest.skip('set RAG_DR_TEST_APP_IMAGE and RAG_DR_TEST_DB_IMAGE to locally loaded reviewed images')
+    if os.geteuid() != 0 or sys.platform != 'linux':
+        pytest.skip('real recovery scratch ownership requires a Linux root test runner')
+    # Fail, rather than skip or pull, when explicitly selected images are absent.
+    for candidate in (image, db_image):
+        subprocess.run(['docker', 'image', 'inspect', candidate], check=True, capture_output=True)
+    dr_backup.image_preflight(image)
+    config = tmp_path / 'config'
+    config.mkdir(mode=0o700)
+    paths = {}
+    for name in ('pins', 'retrieval', 'text', 'parts', 'result', 'journal'):
+        path = config / name
+        path.write_text(json.dumps({'approved_origin': 'https://retrieval.invalid'}) if name != 'journal' else '')
+        path.chmod(0o600)
+        paths[name] = path
+    work = tmp_path / 'scratch'
+    work.mkdir(mode=0o700)
+    project = 'rag-dr-image-test-' + uuid4().hex[:12]
+    args = SimpleNamespace(app_image=image, db_image=db_image, qdrant_image='unused:never-started',
+                           journal=paths['journal'], pins=paths['pins'], retrieval_pins=paths['retrieval'],
+                           text_keyring=paths['text'], parts_keyring=paths['parts'], result_keyring=paths['result'], site='test.invalid')
+    document = dr_backup.make_config(work, args, project)
+    # A fresh empty DB also traverses historical retirement revisions. This flag
+    # authorizes only this disposable test schema; the real drill restores SQL.
+    document['services']['mediated-writer']['environment']['RAVEN_NATIVE_PERSISTENCE_ENABLED'] = '1'
+    compose = tmp_path / 'compose.json'
+    compose.write_text(json.dumps(document))
+    compose.chmod(0o600)
+    command = ['docker', 'compose', '-p', project, '-f', str(compose)]
+    try:
+        subprocess.run([*command, 'up', '-d', '--no-deps', 'mariadb-rag'], check=True, capture_output=True, timeout=120)
+        for _attempt in range(60):
+            ready = subprocess.run([*command, 'exec', '-T', 'mariadb-rag', 'sh', '-c',
+                                    'mariadb --user=rag --password="$(cat /run/secrets/app-password)" rag_assistant -e "SELECT 1"'],
+                                   capture_output=True, timeout=10)
+            if ready.returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            pytest.fail('disposable MariaDB did not become ready')
+        # Same UID0, dropped capabilities, immutable code, private /tmp and
+        # scratch mounts as the actual drill, with real migration DDL.
+        result = subprocess.run([*command, 'run', '--rm', '--no-deps', 'mediated-writer',
+                                 '-m', 'alembic', 'upgrade', 'head'], capture_output=True, timeout=300)
+        assert result.returncode == 0, 'real image Alembic upgrade failed; inspect private test evidence'
+        head = subprocess.run([*command, 'exec', '-T', 'mariadb-rag', 'sh', '-c',
+                               'mariadb --batch --skip-column-names --user=rag --password="$(cat /run/secrets/app-password)" '
+                               'rag_assistant -e "SELECT version_num FROM rag_alembic_version"'],
+                              check=True, capture_output=True, timeout=10)
+        assert head.stdout.strip() == dr_backup.dr.SCHEMA_REVISION.encode()
+    finally:
+        subprocess.run([*command, 'down', '--volumes', '--remove-orphans'], check=True, capture_output=True, timeout=120)
