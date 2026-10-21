@@ -62,6 +62,17 @@ def test_route_requires_both_signed_authorities_and_response_is_signed(evidence_
     assert evidence_world.client.post(path + '?' + query).status_code == 405
 
 
+@pytest.mark.parametrize('changes', [
+    {'run_id': 'b' * 31}, {'doctype': 'LMS Enrollment\n'}, {'name': 'a' * 129},
+    {'name': '../temporary'}, {'name': '2026-10-21T14:30:00+00:00'},
+    {'site_timezone': 'UTC'}, {'started_at_utc': '2026-10-21T14:30:00Z'}, {'unknown': 'value'},
+])
+def test_native_delete_selectors_remain_closed_and_bounded(evidence_world, deletion, changes):
+    selectors, _, _ = deletion
+    reply = get(evidence_world, path='/v2/acceptance/native_delete', query=urlencode({**selectors, **changes}))
+    assert reply.status_code == 400 and 'signature' in reply.headers
+
+
 @pytest.mark.parametrize('side,key,value', [('writer', 'resource', {}), ('writer', 'intent_sha256', 'd' * 64),
     ('writer', 'tombstone_id', 'foreign'), ('writer', 'job_ids', ['foreign-job']), ('writer', 'writer_fenced', False), ('writer', 'producers_drained', False),
     ('writer', 'readback_verified', False), ('writer', 'text_count', False), ('writer', 'vector_count', 1),

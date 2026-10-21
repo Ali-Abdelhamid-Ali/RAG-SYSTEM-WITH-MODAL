@@ -262,6 +262,15 @@ python -m tools.acceptance_v2.deploy.runtime --config /secure/config.json \
   System Settings `time_zone`. Preserve its `site_timezone`, `started_at_utc`
   and `finished_at_utc` fields alongside the epoch-millisecond boundaries in
   the signed hygiene `error_log` object. The baseline ledger remains UTC.
+  The collector accepts these three fields only as a complete projection with
+  both epoch boundaries: `site_timezone` is a resolvable IANA zone (at most 255
+  characters); timestamps are RFC3339 UTC with `Z` or `+00:00`, seconds and up
+  to six fractional digits (at most 32 characters). They must match their
+  epoch-millisecond boundaries and finish at or after the start. Other string
+  fields and the `native_delete` selector vocabulary remain closed. No new
+  wire schema version is needed for this signed metadata projection.
+  Rebuild API/gateway images from the reviewed release before commissioning;
+  an operator-only rebuild cannot update the API's collector validator.
   An unresolved site zone, nonexistent local timestamp, or repeated DST hour
   with uncertain interval membership refuses evidence. The reader bounds its
   candidate query to the UTC interval plus 24 hours at each end, then checks
