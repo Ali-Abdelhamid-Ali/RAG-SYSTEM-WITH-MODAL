@@ -404,6 +404,9 @@ def make_config(work, args, project):
            'volumes': [bind(work / 'state', '/run/rag-dr'), bind(work / 'config', '/run/config'),
                        bind(ROOT / 'tools/production/reencrypt.py', '/run/reencrypt.py'),
                        bind(work / 'input', '/var/lib/rag-sandbox/input', False), bind(work / 'output', '/var/lib/rag-sandbox/output', False)]}
+    if getattr(args, 'synthetic_tombstone', False):
+        app['environment']['RAG_DR_SYNTHETIC_ISOLATED'] = '1'
+        app['volumes'].append(bind(ROOT / 'infrastructure/production/dr.py', '/run/dr-synthetic.py'))
     return {'name': project, 'services': {'mariadb-rag': db, 'qdrant': qdrant, 'mediated-writer': app},
             'networks': {'isolated': {'internal': True, 'name': project + '-isolated'}}}
 
@@ -721,10 +724,21 @@ def drill(args):
         finally:
             os.environ.clear()
             os.environ.update(old_env)
+        real_later_delete = receipt['sequence'] > manifest.get('online', {}).get('fence', {}).get('sequence', 0)
+        synthetic = None
+        if getattr(args, 'synthetic_tombstone', False) and receipt['sequence'] == 0:
+            probe = "import json, runpy; print(json.dumps(runpy.run_path('/run/dr-synthetic.py')['run_synthetic_tombstone']()))"
+            synthetic = json.loads(dr.captured([*run, '-c', probe]))
+            if any(synthetic.get(key) is not True for key in ('proven', 'sql_verified', 'vault_projection_verified', 'qdrant_verified', 'unrelated_unchanged')):
+                raise dr.Refused('synthetic_tombstone_proof_invalid')
+            if dr.private_file(args.journal) != (work / 'state/tombstones.jsonl').read_bytes():
+                raise dr.Refused('external_journal_changed: repeat drill')
         result = {'status': 'ISOLATED_RESTORE_MIGRATE_VERIFY_COMPLETE', 'legacy_diagnostic': args.legacy,
                   'dry_run': dry_run, 'applied': applied, 'verified': verified, 'tombstones': receipt['sequence'], 'recovered_jobs': recovered,
+                  'synthetic_tombstone': synthetic,
+                  'later_delete_proof': 'real-journal' if real_later_delete else 'synthetic' if synthetic else None,
                   'recovery_proven': bool(not args.legacy and verified['ciphertext_coverage']
-                                          and receipt['sequence'] > manifest.get('online', {}).get('fence', {}).get('sequence', 0))}
+                                          and (real_later_delete or synthetic is not None))}
     finally:
         for signum in handlers:
             signal.signal(signum, signal.SIG_IGN)
@@ -766,6 +780,7 @@ def main(argv=None):
         child.add_argument('--' + name, type=Path, required=True)
     for name in ('app-image', 'db-image', 'qdrant-image', 'site'):
         child.add_argument('--' + name, required=True)
+    child.add_argument('--synthetic-tombstone', action='store_true', help='prove later-delete replay using a scratch-only incremental fixture when the real journal is empty')
     child.add_argument('--legacy', action='store_true', help='plaintext legacy diagnostic ONLY; never counts as current recovery proof')
     child.add_argument('--encrypted-scratch', action='store_true', help='operator attests encrypted/no-swap scratch when not tmpfs')
     child.add_argument('--min-free-mb', type=int, default=2048)

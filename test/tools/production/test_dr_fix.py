@@ -318,7 +318,9 @@ def drill_args(tmp_path, manifests, journal):
                            app_image='app:reviewed', db_image='mariadb:reviewed', qdrant_image='qdrant:reviewed')
 
 
-def test_drill_config_has_only_scratch_resources_and_no_serving_egress(drill_args, monkeypatch):
+@pytest.mark.parametrize('synthetic', [False, True])
+def test_drill_config_has_only_scratch_resources_and_no_serving_egress(drill_args, monkeypatch, synthetic):
+    drill_args.synthetic_tombstone = synthetic
     work = drill_args.scratch / 'work'
     work.mkdir()
     monkeypatch.setattr(os, 'chown', lambda *_: None)
@@ -330,7 +332,8 @@ def test_drill_config_has_only_scratch_resources_and_no_serving_egress(drill_arg
         assert service['pull_policy'] == 'never' and service['restart'] == 'no'
         assert service['mem_limit'] == service['memswap_limit'] == '768m'
         for mount in service.get('volumes', []):
-            assert Path(mount['source']).is_relative_to(work) or mount['source'] == str(dr_backup.TOOLS / 'reencrypt.py')
+            assert Path(mount['source']).is_relative_to(work) or mount['source'] in {str(dr_backup.TOOLS / 'reencrypt.py'), str(dr_backup.ROOT / 'infrastructure/production/dr.py')}
+    assert (config['services']['mediated-writer']['environment'].get('RAG_DR_SYNTHETIC_ISOLATED') == '1') is synthetic
     assert (work / 'state/tombstones.jsonl').read_bytes() == drill_args.journal.read_bytes()
 
 
@@ -371,3 +374,146 @@ def test_one_command_drill_orders_stages_and_destroys_on_every_failure(drill_arg
         assert stages == ['migrate', 'apply', 'verify', 'replay']
     assert not list(drill_args.scratch.iterdir())
     assert any(isinstance(c, list) and 'down' in c and '--volumes' in c for c in calls)
+
+
+@pytest.mark.parametrize('defect', [None, 'no-replay', 'chunk', 'vault', 'vector', 'unrelated-sql', 'unrelated-vector'])
+def test_synthetic_incremental_restore_replays_real_deletion_and_checks_preservation(sessions, tmp_path, monkeypatch, defect):
+    from qdrant_client.models import PointStruct
+
+    from scr.exchange.library import LibraryPush
+    from scr.stores.library.mediated_writer import MediatedWriter
+    from scr.stores.library.sql_v2 import SQLDerivativePurger, SQLWriterLedger
+    from test.scr.stores.library.v2_support import SCHEMA, index
+
+    with sessions.kw['bind'].begin() as connection:
+        connection.execute(text('PRAGMA foreign_keys=ON'))
+    boundary, client = index()
+    writer = MediatedWriter(boundary=boundary, ledger=SQLWriterLedger(sessions), derivatives=SQLDerivativePurger(sessions))
+    library = LibraryPush(sessions, None)
+    # Existing content is independent of the synthetic fixture.
+    with sessions.begin() as session:
+        session.add(WriterSlotRow(token='unrelated', site='other.invalid', scope_json={}, generation=1, state='completed', created_at=datetime.now(timezone.utc)))
+    client.upsert(collection_name=SCHEMA.collection('private'), points=[PointStruct(id=1, vector=[1.0]*1024, payload={'tenant': 'other.invalid'})])
+    original = reconcile
+    calls = []
+    def replay(**kwargs):
+        calls.append(kwargs['journal'].read_bytes())
+        if len(calls) != 2:
+            return original(**kwargs)
+        with sessions() as session:
+            chunk = session.scalar(select(EncryptedChunkRow))
+            saved_chunk = {c.name: getattr(chunk, c.name) for c in chunk.__table__.columns}
+        if defect == 'no-replay':
+            return {'sequence': 1}
+        receipt = original(**kwargs)
+        if defect == 'chunk':
+            with sessions.begin() as session:
+                session.add(EncryptedChunkRow(**saved_chunk))
+        elif defect == 'vault':
+            with sessions.begin() as session:
+                session.scalar(select(Result)).ciphertext = b'not-purged'
+        elif defect == 'vector':
+            record = json.loads(calls[-1])
+            from contracts.assistant_v2.models import PrivateTuple
+            from scr.stores.library.tuple_schema import chunk_id
+            resource = PrivateTuple(site=record['site'], owner_pseudonym='synthetic-owner', resource_id='synthetic-resource', resource_version=1)
+            client.upsert(collection_name=SCHEMA.collection('private'), points=[PointStruct(id=chunk_id(resource, 0), vector=[1.0]*1024, payload={'tenant': record['site']})])
+        elif defect == 'unrelated-sql':
+            with sessions.begin() as session:
+                session.get(WriterSlotRow, 'unrelated').generation += 1
+        elif defect == 'unrelated-vector':
+            client.upsert(collection_name=SCHEMA.collection('private'), points=[PointStruct(id=1, vector=[0.0]*1024, payload={'tenant': 'other.invalid'})])
+        return receipt
+    monkeypatch.setattr('scr.integrations.library_writer.reconcile', replay)
+    try:
+        arguments = dict(sessions=sessions, client=client, schema=SCHEMA, library=library, writer=writer, directory=tmp_path)
+        if defect:
+            with pytest.raises(dr.Refused, match='synthetic_tombstone_'):
+                dr.synthetic_tombstone_proof(**arguments)
+        else:
+            assert dr.synthetic_tombstone_proof(**arguments) == {
+                'proven': True, 'sequence': 1, 'sql_verified': True, 'vault_projection_verified': True,
+                'qdrant_verified': True, 'unrelated_unchanged': True}
+        assert len(calls) == 2 and calls[0] == calls[1]
+        assert (tmp_path / 'synthetic-incremental.json').stat().st_mode & 0o077 == 0
+    finally:
+        client.close()
+
+
+def test_synthetic_entry_refuses_outside_isolated_drill(monkeypatch):
+    monkeypatch.delenv('RAG_DR_SYNTHETIC_ISOLATED', raising=False)
+    with pytest.raises(dr.Refused, match='synthetic_requires_isolated_drill'):
+        dr.run_synthetic_tombstone()
+
+
+@pytest.mark.parametrize(('sequence', 'fence', 'enabled', 'coverage', 'legacy', 'proof'), [
+    (0, 0, True, True, False, 'synthetic'),
+    (0, 0, False, True, False, None),
+    (2, 1, True, True, False, 'real-journal'),
+    (1, 1, True, True, False, None),
+    (0, 0, True, False, False, 'synthetic'),
+    (0, 0, True, True, True, 'synthetic'),
+])
+def test_drill_later_delete_verdict_prefers_real_journal(drill_args, monkeypatch, sequence, fence, enabled, coverage, legacy, proof):
+    calls = []
+    drill_args.synthetic_tombstone, drill_args.legacy = enabled, legacy
+    original_journal = drill_args.journal.read_bytes()
+    monkeypatch.setattr(os, 'chown', lambda *_: None)
+    monkeypatch.setattr(dr, 'unseal', lambda source, target, key: target.mkdir())
+    monkeypatch.setattr(dr_backup, 'validate_contents', lambda *_: {'online': {'fence': {'sequence': fence}}})
+    monkeypatch.setattr(dr_backup, 'check_current_journal', lambda *_: None)
+    monkeypatch.setattr(dr_backup, 'load_contents', lambda *_: None)
+    monkeypatch.setattr(dr_backup, 'helper', lambda *_args, **_kwargs: b'')
+    def capture(command, **_kwargs):
+        calls.append(command)
+        if 'DR_IMAGE_PREFLIGHT_OK' in command[-1]:
+            return b'DR_IMAGE_PREFLIGHT_OK'
+        if 'scr.integrations.library_writer' in command:
+            return json.dumps({'sequence': sequence}).encode()
+        if '/run/reencrypt.py' in command:
+            return json.dumps({'ciphertext_coverage': coverage}).encode()
+        if 'run_synthetic_tombstone' in command[-1]:
+            return json.dumps(dict.fromkeys(('proven', 'sql_verified', 'vault_projection_verified', 'qdrant_verified', 'unrelated_unchanged'), True)).encode()
+        return b''
+    monkeypatch.setattr(dr, 'captured', capture)
+    monkeypatch.setattr(dr, 'approve', lambda *_: None)
+    monkeypatch.setattr(runtime_guard, 'check', lambda *_: None)
+    report = dr_backup.drill(drill_args)
+    assert report['later_delete_proof'] == proof
+    assert report['recovery_proven'] is bool(coverage and not legacy and proof)
+    assert any('run_synthetic_tombstone' in command[-1] for command in calls) is (proof == 'synthetic')
+    assert drill_args.journal.read_bytes() == original_journal
+    assert not list(drill_args.scratch.iterdir())
+
+
+@pytest.mark.parametrize('failure', ['command', 'invalid-proof', 'journal-changed'])
+def test_synthetic_drill_failure_destroys_scratch(drill_args, monkeypatch, failure):
+    drill_args.synthetic_tombstone = True
+    calls = []
+    monkeypatch.setattr(os, 'chown', lambda *_: None)
+    monkeypatch.setattr(dr_backup, 'validate_contents', lambda *_: {})
+    monkeypatch.setattr(dr_backup, 'load_contents', lambda *_: None)
+    monkeypatch.setattr(dr_backup, 'helper', lambda *_args, **_kwargs: b'')
+    def capture(command, **_kwargs):
+        calls.append(command)
+        if 'DR_IMAGE_PREFLIGHT_OK' in command[-1]:
+            return b'DR_IMAGE_PREFLIGHT_OK'
+        if 'scr.integrations.library_writer' in command:
+            return b'{"sequence": 0}'
+        if '/run/reencrypt.py' in command:
+            return b'{"ciphertext_coverage": true}'
+        if 'run_synthetic_tombstone' in command[-1]:
+            if failure == 'command':
+                raise dr.Refused('synthetic-failed')
+            if failure == 'journal-changed':
+                drill_args.journal.write_text('changed')
+                return json.dumps(dict.fromkeys(('proven', 'sql_verified', 'vault_projection_verified', 'qdrant_verified', 'unrelated_unchanged'), True)).encode()
+            return b'{"proven": true}'
+        return b''
+    monkeypatch.setattr(dr, 'captured', capture)
+    monkeypatch.setattr(dr, 'approve', lambda *_: None)
+    monkeypatch.setattr(runtime_guard, 'check', lambda *_: None)
+    with pytest.raises(dr.Refused):
+        dr_backup.drill(drill_args)
+    assert any('down' in command and '--volumes' in command for command in calls)
+    assert not list(drill_args.scratch.iterdir())

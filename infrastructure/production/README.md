@@ -448,7 +448,7 @@ cd /srv/rag/src-tools/RAG-SYSTEM-MVP-UNI
   --qdrant-image qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498 \
   --site motc.albasarcamp.org --pins /private/pins.json --retrieval-pins /private/retrieval.json \
   --text-keyring /private/text-recovery.keyring --parts-keyring /private/parts-recovery.keyring \
-  --result-keyring /private/result-recovery.keyring
+  --result-keyring /private/result-recovery.keyring --synthetic-tombstone
 ```
 
 Before allocating scratch or starting datastores, the command probes the selected
@@ -490,12 +490,40 @@ attestation functions: the reviewed DR-capable image remains required.
 
 For DRD1 diagnosis only, `--legacy` accepts a checksum-validated plaintext legacy
 set **inside this isolated drill**. Normal restore still refuses plaintext. A
-legacy run or zero-ciphertext/empty-journal run always reports `recovery_proven:
-false`. Global recovery requires an authenticated current set with real encrypted
-rows plus a later nonempty tombstone replay/deletion readback, and independently
-verified native/off-host recovery. No run authorizes erasing old decrypt keys.
-For online archives, recovery proof also requires the external journal sequence
-to be **newer** than the captured fence. Schema migration is distinct from AES
+legacy run or zero-ciphertext run always reports `recovery_proven: false`.
+Global recovery requires an authenticated current set with real encrypted rows,
+later-delete replay/deletion readback, and independently verified native/off-host
+recovery. No run authorizes erasing old decrypt keys. For online archives, real
+journal proof requires a sequence **newer** than the captured fence.
+
+`--synthetic-tombstone` supplies the later-delete proof only when the real journal
+is empty. It runs after normal migration, real replay and scratch readiness
+verification, using only the generated isolated Compose credentials. Inside
+scratch it inserts a random synthetic tenant/resource, encrypted chunk and text
+registry row, job/dependency and encrypted result with a vault reference. The
+result is the **RAG vault projection**; the native Frappe Answer Vault is outside
+this drill and is never contacted or modified. The fixture uses ephemeral random
+cryptographic material and fixed synthetic text, with no production keys or PII.
+
+The tool saves a private `synthetic-incremental.json` delta in scratch, creates a
+separate scratch revocation journal, and runs the existing writer reconciliation.
+It restores the saved pre-revocation SQL rows and vector point, verifies that the
+content is present again, then replays the preserved journal with the same real
+reconciliation code. Independent readback requires the encrypted chunk/text rows
+to be absent, the result ciphertext to be empty/refused, the catalog to be purged,
+and the exact tuple's Qdrant count to be zero. Full row and vector/payload digests
+check that unrelated SQL and Qdrant content has not changed. The fixture, delta,
+journal and all scratch resources are destroyed even on failure.
+
+JSON reports `later_delete_proof: "synthetic"` and the individual
+`synthetic_tombstone` checks when that proof succeeds. A newer real journal takes
+precedence (`later_delete_proof: "real-journal"`); any nonempty real journal skips
+the synthetic test, and one no newer than the backup fence still leaves recovery
+unproven. Without the flag, an empty journal still leaves recovery unproven.
+Synthetic coverage never substitutes for the original backup's real ciphertext
+coverage, current encrypted archive, or independent native/off-host acceptance.
+The external journal, production readiness and production datastores stay intact.
+Schema migration is distinct from AES
 v2 migration. Lost in-flight chat jobs become terminal `failed` with incremented
 lease fences on the isolated restored database; result outboxes/receipts and TTLs
 are preserved, and no ambiguous model call is automatically redispatched.
