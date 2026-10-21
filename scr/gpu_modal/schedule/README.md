@@ -146,3 +146,12 @@ See the [capacity contract](../../../infrastructure/modal/README.md) for explici
 min0 approvals, FP8 GPU allocation candidates and snapshot policy fields.
 Pinned floor contracts declare target/max concurrency and must match the
 manifest; the landed baseline0 controller retains its wake/drain checks.
+
+## Request-triggered wake integration
+
+The [bridge](../../../bridge/README.md) and
+[gateway](../gateway/README.md) document default-off authenticated wake and
+bounded cold dispatch. Wake runs only on student intent or an active accepted
+job; the scheduler must never poll readiness to maintain min0. The signed
+native cold budget is independent of this schedule contract and the 600s
+scaledown window. Snapshot opt-in/clean capture belongs to #33, not to wake.

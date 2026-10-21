@@ -87,7 +87,7 @@ def main() -> None:
                   "scope": {"contract": "course-question-v1", "course_id": "course-a", "policy_version": "policy-1",
                             "checked_at_ms": NOW, "catalog_complete": True}}
     records.append(("control_request", {**control.model_dump(mode="json"), "events": [{**event, "job": course_job}]}))
-    for phase, sequence in (("searching", 12), ("generating", 13)):
+    for phase, sequence in (("searching", 12), ("warming", 13), ("generating", 14)):
         records.append(("control_response", {**response.model_dump(mode="json"), "events": [
             {"type": "status", "event_id": "status-" + phase, "binding": binding.model_dump(mode="json"),
              "status": phase, "sequence": sequence}]}))

@@ -9,7 +9,7 @@
     if (!window.frappe || !frappe.session?.user || frappe.session.user === "Guest") return;
     const owner = frappe.session.user;
     const warning = "إجابة عامة غير مستندة إلى مواد الجامعة";
-    const labels = {received: "تم استلام السؤال", searching: "جارٍ البحث في المصادر", generating: "جارٍ التوليد",
+    const labels = {warming: "جارٍ تجهيز الخدمة", received: "تم استلام السؤال", searching: "جارٍ البحث في المصادر", generating: "جارٍ التوليد",
       deferred: "المساعد غير متاح مؤقتًا", ready: "الإجابة جاهزة", refused: "تعذّرت الإجابة"};
     const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
     const opaque = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -70,6 +70,19 @@
       finally { open.disabled = false; }
     });
     document.body.append(open, displayLabel, status);
+    let wakeTimer = null, lastWake = 0;
+    document.addEventListener("input", (event) => {
+      if (!sameSession() || !channel || route() !== channel || !event.isTrusted ||
+          !event.target.matches?.('textarea, [contenteditable="true"], input[type="text"]')) return;
+      if (wakeTimer !== null || Date.now() - lastWake < 600000) return;
+      wakeTimer = setTimeout(() => {
+        wakeTimer = null;
+        if (!sameSession() || !channel || route() !== channel || Date.now() - lastWake < 600000) return;
+        lastWake = Date.now();
+        // Intent only: never read value, textContent, key, or clipboard.
+        void rpc("lms_entry.open_assistant").catch(() => {});
+      }, 400);
+    });
     const closeViewers = () => {
       for (const dialog of document.querySelectorAll('dialog[data-assistant-viewer="true"]')) dialog.close();
     };
@@ -95,7 +108,7 @@
       if (value.source_revision < revision) return;
       const key = cardKey(value), previous = latest.get(key);
       if (previous && (value.sequence <= previous.sequence || ["ready", "refused"].includes(previous.status))) return;
-      if (previous?.status === "generating" && ["received", "searching"].includes(value.status)) return;
+      if (previous?.status === "generating" && ["received", "searching", "warming"].includes(value.status)) return;
       if (previous?.status === "searching" && value.status === "received") return;
       revisions.set(value.source_id, value.source_revision);
       latest.set(key, value);

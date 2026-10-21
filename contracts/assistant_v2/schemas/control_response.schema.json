@@ -609,6 +609,7 @@
             "expired",
             "generated",
             "searching",
+            "warming",
             "generating"
           ],
           "title": "Status",

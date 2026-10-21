@@ -77,3 +77,48 @@ observed execution ID. Modal's rewritten `X-Request-ID` is retained separately
 as `modal_http_request_id`; it cannot authorize or replace either join key.
 Rebuild gateway and app/dispatcher images and redeploy the exported Bridge via
 Press. This change does not prove live acceptance or completion of Press hooks.
+
+## Opt-in purpose-isolated wake
+
+`GATEWAY_WAKE_ENABLED=false` is the default. When enabled, POST `/v1/wake`
+accepts exactly `{}` with the closed `assistant-wake-v1` HMAC headers; it never
+accepts bearer or generation credentials. Set `GATEWAY_WAKE_KEYRING_FILE` to
+a private regular JSON keyring (`active_key_id`, base64 `keys`, 32 bytes/key).
+Use independently generated wake keys, provisioned only to the bridge, runner,
+and gateway; do not reuse any other purpose key. `GATEWAY_SERVICE_AUTH_SITE`
+is the approved native site. Signed production startup must have verified
+its durable replay Redis; loss of that store refuses wake. Nonces last 120s;
+timestamps tolerate 60s skew. Redis atomically bounds all replicas to 60 new
+intents/site/minute and one upstream probe per five seconds. A repeated nonce
+is idempotent. No upstream URL or student identifier is accepted in the body.
+
+The gateway performs one GET against its validated MedMo readiness URL with
+Modal proxy authentication, timeout 5s/connect 2s. It honors closed-hours and
+paid evaluation allocation gates. HTTP 200 means ready, 503 means warming;
+other upstream responses/transport failures refuse capacity. The route returns
+200/202/429 status-only metadata with no-store. Wake never obtains or consumes
+a generation permit. In wake mode public `/readyz` is shallow and explicit
+`?probe=upstream` is refused, closing an unauthenticated paid-probe bypass.
+
+The runner uses `ASSISTANT_WAKE_KEYRING_FILE` and separately opts in through
+`ASSISTANT_COLD_DISPATCH_ENABLED=true`. A signed native
+`JobEnvelope.cold_start_budget_ms` (default 0, maximum 600000) is the approval
+manifest for extra waiting. The original job binding, deadline and cold wait
+ceiling survive recovery. SQL fencing remains authoritative; expired waits or
+unavailable capacity produce a closed refusal. Readiness is checked before
+native generation authorization. Generation POST 503/timeouts remain ambiguous
+and are never retried as cold starts. No provider/general-answer fallback exists.
+
+Metrics: `gateway_wake_total`, `gateway_wake_readiness_seconds`,
+`runner_cold_dispatch_total`, `runner_cold_readiness_seconds`; existing #33/#38
+readiness/lock/HTTP stage timings remain separate. Labels contain only closed
+outcomes, with no student IDs, prompts or answers.
+See [bridge configuration](../../../bridge/README.md) and
+[schedule policy](../schedule/README.md). This feature neither changes the
+600s scaledown nor enables memory snapshots; #33 owns clean snapshot approval.
+
+Activation dependency: `scr/exchange/service.py` must project durable
+`ack_json.cold_status == "warming"` and `cold_phase` into sequenced JobStatus
+responses for negotiated cold-budget jobs. That file belongs to the exchange
+work package and remains untouched here. Until its projection is reviewed,
+keep all cold/wake flags off; the native warming renderer alone is insufficient.

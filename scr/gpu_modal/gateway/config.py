@@ -164,6 +164,7 @@ class GatewaySettings:
     embedding_url: str = field(repr=False)
     reranker_url: str = field(repr=False)
     generation_mode: str = "strict"
+    wake_enabled: bool = False
     reranker_backend: str = 'local'
     embedding_backend: str = 'local'
     # The co-resident query service's ``/health`` proves only that its HTTP
@@ -273,6 +274,7 @@ class GatewaySettings:
             medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url),
             embedding_url=cloud['embedding_url'] if embedding_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
             reranker_url=cloud['reranker_url'] if reranker_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
+            wake_enabled=_strict_boolean("GATEWAY_WAKE_ENABLED", False),
             medmo_readiness_path=os.getenv("GATEWAY_MEDMO_READINESS_PATH", "/readyz").strip(),
             hybrid_embedding_url='' if embedding_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("HYBRID_BGE_SERVER_URL", "")).strip().rstrip("/"),
             request_timeout_seconds=_positive_float("GATEWAY_REQUEST_TIMEOUT_SECONDS", "660"),

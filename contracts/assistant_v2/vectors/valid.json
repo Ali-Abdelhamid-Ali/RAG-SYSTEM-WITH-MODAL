@@ -1220,6 +1220,41 @@
       "events": [
         {
           "type": "status",
+          "event_id": "status-warming",
+          "binding": {
+            "site": "university.invalid",
+            "owner_pseudonym": "p-test-a",
+            "channel_id": "dm-test-a",
+            "source_id": "msg-test-a",
+            "source_revision": 1,
+            "job_id": "job-test-a"
+          },
+          "status": "warming",
+          "sequence": 13
+        }
+      ],
+      "more": false
+    }
+  },
+  {
+    "schema": "control_response",
+    "value": {
+      "contract": "assistant-v2",
+      "site": "university.invalid",
+      "poll_nonce": "TEST-poll-nonce-0001",
+      "request_digest": "be2c6c871f8fb79c8c38bc2f7723ce13006d1d0d4d28ce0864ea8573cb69f9cb",
+      "cursor": "cursor-a",
+      "acks": [
+        {
+          "event_id": "submit-a",
+          "idempotency_key": "87bd203f5f5200903faaf2c8173cf2d7fadee4f51081cc373f5e9d790735f96c",
+          "outcome": "accepted",
+          "code": null
+        }
+      ],
+      "events": [
+        {
+          "type": "status",
           "event_id": "status-generating",
           "binding": {
             "site": "university.invalid",
@@ -1230,7 +1265,7 @@
             "job_id": "job-test-a"
           },
           "status": "generating",
-          "sequence": 13
+          "sequence": 14
         }
       ],
       "more": false

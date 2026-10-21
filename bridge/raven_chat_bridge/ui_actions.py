@@ -11,7 +11,7 @@ from . import config, events, policy, storage
 from . import library_selection as general
 from .v2_models import Binding, Deployment, PromptManifest, VersionPins
 
-STATES = ('received', 'searching', 'generating', 'deferred', 'ready', 'refused')
+STATES = ('received', 'searching', 'warming', 'generating', 'deferred', 'ready', 'refused')
 
 
 def identity(binding):
@@ -44,7 +44,7 @@ def publish(binding, owner, state, *, backend_sequence=None, vault_id=None, answ
             observed = int(previous.get('cursor') or 0)
             if backend_sequence < observed or (backend_sequence == observed and previous['outcome'] != 'deferred'):
                 return
-        if previous['outcome'] == 'generating' and state in ('received', 'searching'):
+        if previous['outcome'] == 'generating' and state in ('received', 'searching', 'warming'):
             return
         if previous['outcome'] == 'searching' and state == 'received':
             return
@@ -90,7 +90,7 @@ def publish(binding, owner, state, *, backend_sequence=None, vault_id=None, answ
             assistant_creation_metadata=metadata)
     # No text, labels, question or answer in the realtime event.
     cause = {'received': 'native-commit', 'searching': 'retrieval-start', 'generating': 'gateway-dispatch',
-        'ready': 'vault-commit', 'refused': 'native-refusal', 'deferred': 'upstream-unavailable'}[state]
+        'warming': 'upstream-warming', 'ready': 'vault-commit', 'refused': 'native-refusal', 'deferred': 'upstream-unavailable'}[state]
     if state == 'searching':
         sources = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'job_id': binding.job_id, 'event_type': 'submit'},
             fields=['payload_json'], limit_page_length=2)
