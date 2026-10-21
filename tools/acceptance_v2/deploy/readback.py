@@ -31,7 +31,7 @@ def evidence(scope):
     try:
         boundaries = [QdrantBoundary(client=client, schema=schema, writable=False) for schema in schemas]
         registered = {s.collection(kind, hybrid=hybrid) for s in schemas for kind in ('academic', 'private') for hybrid in (False, True)}
-        require({n for n in boundaries[0].collection_names() if n.startswith('assistant_')}.issubset(registered))
+        require({n for n in boundaries[0].list_collections() if n.startswith('assistant_')}.issubset(registered))
         writer = MediatedWriter(boundary=boundaries[0], ledger=SQLWriterLedger(sessions),
             derivatives=SQLDerivativePurger(sessions), purge_boundaries=tuple(boundaries))
         return writer.evidence(scope=scope)
