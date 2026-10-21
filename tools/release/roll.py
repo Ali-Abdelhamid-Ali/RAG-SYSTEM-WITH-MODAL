@@ -10,6 +10,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import re
 import stat
 import subprocess
@@ -56,7 +57,10 @@ with httpx.Client(verify=context, trust_env=False, follow_redirects=False,
         try:
             r = c.get(url, headers=headers)
             result[name + '_status'] = r.status_code
-            body = json.loads(r.content) if len(r.content) <= 65536 else {}
+            try:
+                body = json.loads(r.content) if len(r.content) <= 65536 else {}
+            except ValueError:
+                body = {}
             if name == 'direct':
                 result['direct_ready'] = body == {'status': 'ready'}
             else:
@@ -82,14 +86,17 @@ class Budgets:
     retry: float = 10
     successes: int = 3
     local: int = 180
+    strict: float = 10
 
     def __post_init__(self):
-        if any(not math.isfinite(v) or v <= 0 for v in (self.max_age, self.preflight, self.postroll, self.retry, self.local)) or type(self.successes) is not int or self.successes < 1 or type(self.local) is not int:
+        if any(not math.isfinite(v) or v <= 0 for v in (self.max_age, self.preflight, self.postroll, self.retry, self.local, self.strict)) or type(self.successes) is not int or self.successes < 1 or type(self.local) is not int:
             raise Refused('invalid_budgets')
 
 
 def classify(probe, pools, generation_pool):
     """Unknown, TLS, auth, pin and retrieval failures are never upstream-only."""
+    if probe.get('direct_status') in {401, 403} or probe.get('gateway_status') in {401, 403}:
+        return 'auth_failure'
     states = probe.get('pools', {})
     if (probe.get('verified') is not True or probe.get('pins_match') is not True
             or probe.get('generation') != 'enabled' or set(states) != set(pools)
@@ -129,7 +136,7 @@ def wait_probe(backend, budgets, *, before, allow_outage=False):
         else:
             streak = 0
         last_kind = kind
-        if not before and kind == 'gateway_failure':
+        if not before and kind in {'gateway_failure', 'auth_failure'}:
             return kind, probe, backend.clock()
         backend.sleep(min(budgets.retry, max(0, deadline - backend.clock())))
     kind = classify(last or {}, backend.pools, backend.generation_pool)
@@ -137,81 +144,98 @@ def wait_probe(backend, budgets, *, before, allow_outage=False):
     return kind if kind != 'ready' else 'upstream_unavailable', last or {}, None
 
 
-def roll(backend, budgets=None):
+def roll(backend, budgets=None, *, require_upstream_ready=False):
     """All preconditions precede mutation; exceptions after mutation restore."""
     budgets = budgets or Budgets()
     changed = []
     config_only = getattr(backend, 'config_only', False)
     outage_seen = False
+    allow_outage = not require_upstream_ready
+    baseline_kind = None
+    reason = 'gateway_local_failure'
     backend.record('PREFLIGHT', changed)
     try:
         backend.preflight()
         # Both bundles must be independently startable before touching live roles.
         backend.guard_dry_runs()
         backend.local_check()
-        kind, baseline, observed = wait_probe(backend, budgets, before=True, allow_outage=config_only)
-        if observed is None or kind not in ({'ready', 'upstream_unavailable'} if config_only else {'ready'}):
+        kind, baseline, observed = wait_probe(backend, budgets, before=True, allow_outage=allow_outage)
+        if observed is None or kind not in ({'ready', 'upstream_unavailable'} if allow_outage else {'ready'}):
             backend.record('REFUSED', changed, reason=kind)
             return 78
+        baseline_kind = kind
         outage_seen = kind == 'upstream_unavailable'
-        if config_only:
-            backend.strict_check()
-        backend.record('CONFIG_PREFLIGHT' if config_only else 'UPSTREAM_READY', changed,
-                       fresh_upstream_gate=kind, upstream_identity_sha256=baseline['identity'],
+        backend.strict_check(kind, budgets.strict)
+        backend.record('CONFIG_PREFLIGHT' if config_only else 'BASELINE_CAPTURED', changed,
+                       baseline_upstream_class=baseline_kind, fresh_upstream_gate=kind, upstream_identity_sha256=baseline['identity'],
                        upstream_observed_monotonic=observed)
         for role in backend.roles:
             backend.verify_bundles()
             if backend.clock() - observed >= budgets.max_age:
-                kind, fresh, observed = wait_probe(backend, budgets, before=True, allow_outage=config_only)
+                kind, fresh, observed = wait_probe(backend, budgets, before=True, allow_outage=allow_outage)
                 if observed is None or fresh.get('identity') != baseline.get('identity'):
                     if changed:
                         # Settle only with current, complete shared-failure evidence.
-                        return settle_upstream(backend, changed, fresh, baseline)
+                        return settle_upstream(backend, changed, fresh, baseline, budgets)
                     backend.record('REFUSED', changed, reason='upstream_unavailable')
                     return 78
                 outage_seen |= kind == 'upstream_unavailable'
+                backend.strict_check(kind, budgets.strict)
                 backend.verify_bundles()  # Fresh probe may outlive the run window.
-            backend.record('ROLLING', [*changed, role])
+            backend.record('ROLLING', [*changed, role], baseline_upstream_class=baseline_kind)
             changed.append(role)  # up can mutate before returning an error
             backend.recreate(role, budgets.local)
             backend.local_check()
-            kind, post, post_observed = wait_probe(backend, budgets, before=False, allow_outage=config_only)
+            kind, post, post_observed = wait_probe(backend, budgets, before=False, allow_outage=allow_outage)
             if post.get('identity') != baseline.get('identity'):
                 raise Refused('upstream_identity_changed')
             if kind == 'upstream_unavailable':
-                if not config_only or post_observed is None:
-                    return settle_upstream(backend, changed, post, baseline)
+                if not allow_outage or post_observed is None:
+                    return settle_upstream(backend, changed, post, baseline, budgets)
                 outage_seen = True
-                backend.strict_check()
+                backend.strict_check(kind, budgets.strict)
             elif kind != 'ready':
+                reason = kind
                 raise Refused('gateway_local_failure')
-        if config_only:
-            backend.strict_check()
-            backend.record('DEPLOYED', changed, mode='config-only',
-                           fresh_upstream_gate='upstream_unavailable' if outage_seen else 'ready',
-                           local_verified=True, strict_verified=True)
-        else:
-            backend.record('DEPLOYED', changed)
+        backend.strict_check(kind, budgets.strict)
+        backend.record('DEPLOYED', changed, mode='config-only' if config_only else 'image-roll',
+                       baseline_upstream_class=baseline_kind,
+                       fresh_upstream_gate='upstream_unavailable' if outage_seen else 'ready',
+                       local_verified=True, strict_verified=True)
+        if outage_seen:
+            alert_upstream(backend, changed, baseline_kind, config_only)
         return 0
     except BaseException:  # noqa: BLE001 -- restore even on operator interrupt; never log exception text
         if changed:
-            backend.record('ROLLBACK_REQUIRED', changed, reason='gateway_local_failure')
+            backend.record('ROLLBACK_REQUIRED', changed, reason=reason, baseline_upstream_class=baseline_kind)
             try:
                 backend.rollback(budgets.local)
             except BaseException:  # noqa: BLE001 -- watchdog must retain ROLLBACK_REQUIRED
                 return 1
-            backend.record('ROLLED_BACK', changed, reason='gateway_local_failure')
+            backend.record('ROLLED_BACK', changed, reason=reason, baseline_upstream_class=baseline_kind)
         else:
             backend.record('REFUSED', changed, reason='precondition_failed')
         return 1
 
 
-def settle_upstream(backend, changed, probe, baseline):
+def alert_upstream(backend, changed, baseline_kind, config_only):
+    try:
+        backend.alert()
+    except BaseException:  # noqa: BLE001 -- completed deployment survives alert failure/interrupt
+        try:
+            backend.record('DEPLOYED', changed, mode='config-only' if config_only else 'image-roll',
+                           baseline_upstream_class=baseline_kind, fresh_upstream_gate='upstream_unavailable',
+                           local_verified=True, strict_verified=True, alert_failed=True)
+        except BaseException:  # noqa: BLE001 -- prior fsynced DEPLOYED remains authoritative
+            pass
+
+
+def settle_upstream(backend, changed, probe, baseline, budgets):
     if (classify(probe, backend.pools, backend.generation_pool) != 'upstream_unavailable'
             or probe.get('identity') != baseline.get('identity')):
         raise Refused('incomplete_upstream_evidence')
     backend.local_check()
-    backend.strict_check()
+    backend.strict_check('upstream_unavailable', budgets.strict)
     backend.record('BLOCKED_UPSTREAM_UNAVAILABLE', changed, reason='upstream_unavailable',
                    local_verified=True, shared_failure_confirmed=True, strict_verified=True)
     # Alert failure must not convert a durably settled upstream outage to rollback.
@@ -226,9 +250,9 @@ def settle_upstream(backend, changed, probe, baseline):
     return 78
 
 
-def command(argv, *, timeout=180, data=None):
+def command(argv, *, timeout=180, data=None, env=None):
     try:
-        result = subprocess.run(argv, input=data, text=True, capture_output=True, timeout=timeout, check=True)
+        result = subprocess.run(argv, input=data, text=True, capture_output=True, timeout=timeout, check=True, env=env)
     except (OSError, subprocess.SubprocessError):
         raise Refused('command_failed') from None
     return result.stdout
@@ -438,8 +462,13 @@ class ComposeBackend:
     def local_check(self):
         command(self.plan['local_check'])
 
-    def strict_check(self):
-        command(self.plan['strict_check'])
+    def strict_check(self, upstream_class, timeout):
+        # The expired-permit adapter must exercise local refusal, never wait
+        # for a GPU. Classification is context, never permission to skip proof.
+        command(self.plan['strict_check'], timeout=timeout, env={
+            **os.environ, 'RAG_ROLL_UPSTREAM_CLASS': upstream_class,
+            'RAG_ROLL_PROBE_TIMEOUT_SECONDS': str(timeout),
+        })
 
     def alert(self):
         command(self.plan['alert'])
@@ -486,6 +515,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('seal', 'roll', 'recover'))
     parser.add_argument('--plan', type=Path, required=True)
+    parser.add_argument('--require-upstream-ready', action='store_true',
+                        help='require fresh ready upstream before mutation (e.g. canary enablement)')
+    parser.add_argument('--strict-probe-timeout', type=float,
+                        help='expired-permit/local refusal adapter deadline in seconds (default: 10)')
     args = parser.parse_args(argv)
     try:
         plan = json.loads(args.plan.read_text())
@@ -497,7 +530,10 @@ def main(argv=None):
                                      for name in ('baseline', 'candidate')}
             dr.atomic_json(args.plan, plan)
             return 0
-        budgets = Budgets(**plan.get('budgets', {}))
+        budget_values = dict(plan.get('budgets', {}))
+        if args.strict_probe_timeout is not None:
+            budget_values['strict'] = args.strict_probe_timeout
+        budgets = Budgets(**budget_values)
         state = Path(plan['state'])
         if state.exists() and args.action == 'roll':
             raise Refused('state_exists_use_new_roll_id')
@@ -507,12 +543,15 @@ def main(argv=None):
             # An isolated, private directory; resolved env may contain secrets.
             with tempfile.TemporaryDirectory(prefix='rag-roll-', dir=plan['scratch_root']) as temporary:
                 backend = ComposeBackend(plan, state, Path(temporary), recovery=args.action == 'recover')
-                result = roll(backend, budgets) if args.action == 'roll' else recover(backend, budgets)
+                result = roll(backend, budgets, require_upstream_ready=args.require_upstream_ready) if args.action == 'roll' else recover(backend, budgets)
                 state_value = json.loads(state.read_text())
                 report = {'status': 'BLOCKED' if result == 78 else state_value['status'],
                           'reason': state_value.get('reason'), 'mutated': state_value.get('mutated', False)}
-                if state_value.get('mode') == 'config-only':
-                    report.update(mode='config-only', fresh_upstream_gate=state_value['fresh_upstream_gate'])
+                if 'fresh_upstream_gate' in state_value:
+                    report.update(mode=state_value.get('mode', 'image-roll'),
+                                  fresh_upstream_gate=state_value['fresh_upstream_gate'])
+                if 'baseline_upstream_class' in state_value:
+                    report['baseline_upstream_class'] = state_value['baseline_upstream_class']
                 print(json.dumps(report))
                 return result
     except (OSError, ValueError, KeyError, TypeError):
