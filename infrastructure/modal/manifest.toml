@@ -3,9 +3,9 @@ app_name = "university-assistant-generation-prod"
 server_class = "Server"
 model_id = "medmo-8b-fp8"
 legacy_model_id = "medmo_8b_fp8"
-# Owner-approved migration budget: one L4 only; stop the app between tests.
-# PR #37 requires this versioned capacity approval for max_containers = 1.
-# min1 is temporary during active tests; snapshot switches remain false.
+# Owner restored max4 for the deployed wire contract during linkage.
+# Budget is controlled by concurrency1, the canary scope and bounded warm windows.
+# Stop the app between windows; snapshot switches remain false.
 # Optional ordered allocation candidates: gpu_fallback = ["L4", "L40S"].
 # Only L4/L40S are allowed; T4/A10G are refused. No generation retry/race.
 # Snapshots additionally require enable_memory_snapshot = true,
@@ -17,7 +17,7 @@ memory_snapshot = false
 cold_start_policy = "min0-snapshot-wake"
 cold_start_approval_version = "2026-10-21-owner-migration-max1"
 min_containers = 1
-max_containers = 1
+max_containers = 4
 buffer_containers = 0
 target_concurrency = 1
 max_concurrency = 1
