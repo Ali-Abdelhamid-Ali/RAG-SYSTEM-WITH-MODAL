@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 from cryptography.exceptions import InvalidTag
@@ -21,6 +22,7 @@ from contracts.assistant_v2.rules import result_aad, validate_result_digests
 from infrastructure.production import dr, runtime_guard
 from scr.DB.models.assistant_v2 import Base, Result
 from scr.DB.models.library_v2 import DerivativeText, EncryptedChunkRow, WriterSlotRow
+from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob
 from scr.exchange.results import result_wire
 from scr.integrations.library_writer import reconcile
@@ -212,6 +214,35 @@ def test_empty_current_schema_has_no_ciphertext_recovery_coverage(sessions):
     assert not report['ciphertext_coverage']
 
 
+def test_online_recovery_fails_lost_chat_attempts_without_redispatch_or_expiry_extension(sessions):
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    identities = {}
+    with sessions.begin() as session:
+        for index, state in enumerate(('pending', 'generating', 'waiting', 'generated', 'delivered', 'uncertain')):
+            identity = identities[state] = uuid4()
+            session.add(RagChatJob(id=identity, job_key=str(index) * 64, kind='answer',
+                                   owner_user_id='synthetic@example.invalid', site='test.invalid', channel_id='thread',
+                                   question_message_id='question-' + str(index), state=state, lease_fence=4,
+                                   expires_at=now + timedelta(hours=1), accepted_at=now))
+    report = reencrypt.recover_online_jobs(sessions)
+    assert report['failed_jobs'] == 3 and report['redispatched'] == 0
+    with sessions() as session:
+        for state, identity in identities.items():
+            row = session.get(RagChatJob, identity)
+            lost = state in {'generating', 'waiting', 'uncertain'}
+            assert row.state == ('failed' if lost else state)
+            assert row.lease_fence == (5 if lost else 4)
+            assert row.expires_at == now + timedelta(hours=1)
+            assert row.accepted_at == now
+    # Idempotent recovery cannot advance fences again or grant permission to an
+    # unknown vector writer, even when all chat attempts have been resolved.
+    assert reencrypt.recover_online_jobs(sessions)['failed_jobs'] == 0
+    with sessions.begin() as session:
+        session.add(WriterSlotRow(token='unknown-send', site='test.invalid', scope_json={}, generation=1, state='unknown', created_at=now))
+    with pytest.raises(dr.Refused, match='producers_not_drained'):
+        reencrypt.migrate(sessions, text_keys=None, parts_keys=None, result_keys=None, verify_only=True)
+
+
 def test_rotation_cli_requires_external_fence_before_even_connecting(journal, tmp_path, monkeypatch, capsys):
     private(journal / 'readers-ready.json', dr.journal_state(journal))
     def forbidden():
@@ -255,18 +286,21 @@ def test_result_rotation_reconstructs_full_binding_preserves_aad_and_recomputes_
 @pytest.mark.parametrize('failure', ['backup', 'verify', None])
 def test_scheduled_backup_prunes_even_when_backup_or_authentication_fails(monkeypatch, failure):
     calls = []
-    def run(name, *args, **_kwargs):
-        calls.append((name, *args))
-        if failure == 'backup' and args == () or failure == 'verify' and args[:1] == ('--verify-only',):
+    def run(name):
+        calls.append(name)
+        if failure == name:
             raise dr.Refused('failure')
-        return b'/backups/20261021T030000Z\n'
-    monkeypatch.setattr(dr_backup, 'script', run)
+        return Path('/backups/20261021T030000Z')
+    monkeypatch.setattr(dr_backup, 'online_backup', lambda: run('backup'))
+    monkeypatch.setattr(dr_backup, 'verify_backup', lambda *_: run('verify'))
+    monkeypatch.setattr(dr_backup, 'prune_backups', lambda: run('prune'))
     if failure:
         with pytest.raises(dr.Refused):
             dr_backup.scheduled()
     else:
         assert dr_backup.scheduled()['status'] == 'BACKUP_AUTHENTICATED_AND_VERIFIED'
-    assert calls[-1] == ('backup.sh', '--prune-only')
+    assert calls[-1] == 'prune'
+    assert calls[:-1] == (['backup'] if failure == 'backup' else ['backup', 'verify'])
 
 
 @pytest.fixture

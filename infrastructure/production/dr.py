@@ -18,6 +18,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,6 +30,59 @@ READINESS_FORMAT = 'RAG-READY/3'
 
 class Refused(ValueError):
     """Only fixed, content-free operator instructions may cross the CLI boundary."""
+
+
+class CommandFailed(Refused):
+    def __init__(self, *, configuration=False):
+        self.configuration = configuration
+        super().__init__('helper_configuration_failed: check reviewed helper and private response directory' if configuration
+                         else 'maintenance_command_failed: inspect private operator evidence; readers stay fenced')
+
+
+@contextmanager
+def coordination_lock(root: Path):
+    """Use the same kernel lock as backup.sh; deployments must also hold it."""
+    import fcntl  # noqa: PLC0415 -- Linux operators; no application import
+
+    if root.is_symlink() or not root.is_dir():
+        raise Refused('backup_root_unsafe: supply an existing private backup directory')
+    descriptor = os.open(root / '.backup.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise Refused('backup_lock_unsafe: require a regular lock file')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused('backup_deployment_lock_busy: retry after the current operation; never break the lock') from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def atomic_json(path: Path, value):
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix='.dr-')
+    try:
+        with os.fdopen(descriptor, 'w') as stream:
+            json.dump(value, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        sync_directory(path.parent)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def sync_directory(path: Path):
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def digest_file(path: Path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def compose_command():
@@ -46,12 +100,17 @@ def compose_command():
     return [*command, '-f', str(config)]
 
 
-def captured(command, *, input=None, timeout=300, env=None):
-    result = subprocess.run(command, input=input, capture_output=True, timeout=timeout, check=False, env=env)
+def captured(command, *, input=None, timeout=300, env=None, output=None):
+    if output is not None:
+        with Path(output).open('xb') as stream:
+            result = subprocess.run(command, input=input, stdout=stream, stderr=subprocess.PIPE, timeout=timeout, check=False, env=env)
+    else:
+        result = subprocess.run(command, input=input, capture_output=True, timeout=timeout, check=False, env=env)
     if result.returncode:
         # Provider output can contain DSNs, SQL binds, or restored content.
-        raise Refused('maintenance_command_failed: inspect private operator evidence; readers stay fenced')
-    return result.stdout
+        configuration = any(marker in result.stderr for marker in (b'unbound variable', b'syntax error', b'command not found', b'Permission denied'))
+        raise CommandFailed(configuration=configuration)
+    return result.stdout or b''
 
 
 def schema_check(connection):
@@ -175,8 +234,9 @@ def seal(source: Path, target: Path, key_path: Path):
                     tar.add(child, arcname=child.name, recursive=True)
         encrypted = target / 'payload.enc'
         crypt(archive, encrypted, key_path)
-        (target / 'envelope.json').write_text(json.dumps({'format': FORMAT.decode().strip(), 'mac': mac_file(encrypted, key)}, sort_keys=True) + '\n')
-        (target / 'envelope.json').chmod(0o600)
+        with encrypted.open('rb') as stream:
+            os.fsync(stream.fileno())
+        atomic_json(target / 'envelope.json', {'format': FORMAT.decode().strip(), 'mac': mac_file(encrypted, key)})
     finally:
         archive.unlink(missing_ok=True)
 

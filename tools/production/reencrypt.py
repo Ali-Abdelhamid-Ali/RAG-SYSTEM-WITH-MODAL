@@ -23,10 +23,32 @@ from infrastructure.production.dr import Refused, drained_check, journal_state, 
 from scr.DB.database import create_session_factory
 from scr.DB.models.assistant_v2 import Result
 from scr.DB.models.library_v2 import DerivativeText, EncryptedChunkRow
+from scr.DB.models.rag_chat_job import RagChatJob
 from scr.DB.models.rag_library import RagLibraryJob
 from scr.exchange.results import result_wire
 from scr.shared.secret_keys import load_keys
 from scr.stores.library.encrypted_text import EncryptedChunk
+
+
+def recover_online_jobs(sessions):
+    """Fence lost in-flight chat attempts on an isolated restored SQL store.
+
+    Never retry an ambiguous GPU dispatch. Preserve IDs, outboxes, receipts,
+    ciphertext and original expiry. Unknown index writers still refuse later
+    drained_check/approval; this operation cannot certify a vector writer.
+    """
+    with sessions.kw['bind'].connect() as connection:
+        schema_check(connection)
+    count = 0
+    with sessions.begin() as session:
+        for row in session.scalars(select(RagChatJob).where(RagChatJob.state.in_(
+                ['running', 'claimed', 'retrieving', 'generating', 'processing', 'waiting', 'uncertain'])).with_for_update()):
+            row.state = 'failed'
+            row.failure_kind = 'restore_inflight_fenced'
+            row.lease_fence += 1
+            row.lease_expires_at = None
+            count += 1
+    return {'status': 'RESTORED_INFLIGHT_FENCED', 'failed_jobs': count, 'redispatched': 0}
 
 
 def migrate(sessions, *, text_keys, parts_keys, result_keys, apply=False, verify_only=False):
@@ -116,6 +138,7 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--apply', action='store_true')
     mode.add_argument('--verify-only', action='store_true', help='authenticate every retained row under its active key')
+    mode.add_argument('--recover-online-jobs', action='store_true', help='fenced restore ONLY: fail lost in-flight chat attempts, never redispatch')
     parser.add_argument('--text-keyring', type=Path, required=True)
     parser.add_argument('--parts-keyring', type=Path, required=True)
     parser.add_argument('--result-keyring', type=Path)
@@ -128,7 +151,7 @@ def main(argv=None):
         if marker.exists() or marker.is_symlink():
             raise Refused('readers_not_fenced: stop all application readers/writers and run dr.py fence before rotation')
         sessions = create_session_factory()
-        report = migrate(sessions, text_keys=load_keys(args.text_keyring), parts_keys=load_keys(args.parts_keyring),
+        report = recover_online_jobs(sessions) if args.recover_online_jobs else migrate(sessions, text_keys=load_keys(args.text_keyring), parts_keys=load_keys(args.parts_keyring),
                          result_keys=load_keys(args.result_keyring) if args.result_keyring else None,
                          apply=args.apply, verify_only=args.verify_only)
         print(json.dumps(report, sort_keys=True))
