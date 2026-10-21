@@ -179,7 +179,31 @@
         "is_bot_message": 1,
         "bot": "service-bot",
         "creation": "2026-10-19T00:00:00Z",
-        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}"
+        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}",
+        "assistant_creation_metadata": {
+          "schema_version": 1,
+          "policy_version": "1",
+          "pins": {
+            "model_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "tokenizer_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "image_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "template_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "policy_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "embedding_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reranker_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "model_id": "medmo-8b-fp8",
+            "template_version": "assistant-a0-v1",
+            "policy_version": "1"
+          },
+          "flags": {
+            "assistant_generation_enabled": true,
+            "assistant_general_answer_enabled": false
+          },
+          "answer_mode": "grounded",
+          "card_id": "message-a",
+          "channel_id": "dm-a",
+          "text_digest": "71bcac9ecdfe47c03a7cc0d8531b3819d14d4d1a1912dff7607241d5d7e17969"
+        }
       },
       {
         "name": "message-b",
@@ -187,7 +211,31 @@
         "is_bot_message": 1,
         "bot": "service-bot",
         "creation": "2026-10-19T00:00:00Z",
-        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}"
+        "text": "{\"type\": \"assistant_answer_reference\", \"answer_id\": \"a71c1d10-0000-4000-8000-000000000001\", \"job_id\": \"b71c1d10-0000-4000-8000-000000000001\", \"status\": \"ready\"}",
+        "assistant_creation_metadata": {
+          "schema_version": 1,
+          "policy_version": "1",
+          "pins": {
+            "model_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "tokenizer_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "image_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "template_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "policy_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "embedding_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "reranker_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "model_id": "medmo-8b-fp8",
+            "template_version": "assistant-a0-v1",
+            "policy_version": "1"
+          },
+          "flags": {
+            "assistant_generation_enabled": true,
+            "assistant_general_answer_enabled": false
+          },
+          "answer_mode": "grounded",
+          "card_id": "message-b",
+          "channel_id": "dm-b",
+          "text_digest": "71bcac9ecdfe47c03a7cc0d8531b3819d14d4d1a1912dff7607241d5d7e17969"
+        }
       },
       {
         "name": "source-a",

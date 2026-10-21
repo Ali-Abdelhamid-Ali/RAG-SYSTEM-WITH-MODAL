@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -251,16 +252,24 @@ def test_system_manager_operator_never_needs_generic_student_message_access(api,
     assert verify_pair(api, clients) == []
 
 
-@pytest.mark.parametrize('generation_enabled,allowed', [(False, True), (True, False)])
-def test_generation_off_accepts_only_fixed_unavailable_card(api, generation_enabled, allowed):
+def record_refusal(row):
+    row['text'] = 'المساعد غير متاح حاليًا'
+    row['content'] = row['text']
+    metadata = row['assistant_creation_metadata']
+    metadata['answer_mode'] = 'refusal'
+    metadata['flags']['assistant_generation_enabled'] = False
+    metadata['text_digest'] = hashlib.sha256(row['text'].encode()).hexdigest()
+
+
+@pytest.mark.parametrize('generation_enabled', [False, True])
+def test_historical_refusal_uses_creation_flags_even_when_generation_now_enabled(api, generation_enabled):
     samples = read_json(FIXTURES / 'samples.json')
     for row in api.documents['Raven Message']:
         if row.get('is_bot_message'):
-            row['text'] = 'المساعد غير متاح حاليًا'
-            row['content'] = row['text']  # Raven's native duplicate fixed content.
+            record_refusal(row)
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
         generation_enabled=generation_enabled)
-    assert (failures == []) == allowed
+    assert failures == []
 
 
 def test_explicit_card_id_uses_owner_get_when_filtered_bot_list_is_empty(api, monkeypatch):
@@ -273,14 +282,16 @@ def test_explicit_card_id_uses_owner_get_when_filtered_bot_list_is_empty(api, mo
 
 
 @pytest.mark.parametrize('generation_enabled', [False, True])
-def test_explicit_denied_student_silence_only_allowed_with_generation_off(api, generation_enabled):
+def test_explicit_denied_student_silence_is_pending_under_either_current_flag(api, generation_enabled):
     samples = read_json(FIXTURES / 'samples.json')
     samples['students'][1].pop('bot_message')
     samples['students'][1]['expect_bot_message'] = False
     api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    pending = []
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
-        generation_enabled=generation_enabled)
-    assert ('student_2_bot_message_missing' in failures) is generation_enabled
+        generation_enabled=generation_enabled, pending=pending)
+    assert failures == []
+    assert pending == ['student_2_bot_message_not_yet_observed']
 
 
 def test_default_still_requires_a_bot_card_when_generation_is_off(api):
@@ -290,6 +301,106 @@ def test_default_still_requires_a_bot_card_when_generation_is_off(api):
     failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'],
         generation_enabled=False)
     assert 'student_2_bot_message_missing' in failures
+
+
+@pytest.mark.parametrize('expectation', [None, False, True])
+def test_missing_card_is_pending_and_only_explicit_requirement_fails(api, expectation):
+    samples = read_json(FIXTURES / 'samples.json')
+    sample = samples['students'][1]
+    sample.pop('bot_message')
+    sample.pop('expect_bot_message')
+    if expectation is not None:
+        sample['expect_bot_message'] = expectation
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    pending = []
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0],
+                               samples['student_roles'], pending=pending)
+    assert pending == ['student_2_bot_message_not_yet_observed']
+    assert failures == (['student_2_bot_message_missing'] if expectation is True else [])
+
+
+def test_student_who_has_not_asked_is_pending_with_empty_history(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    sample = samples['students'][1]
+    for key in ('message', 'bot_message', 'expect_bot_message'):
+        sample.pop(key)
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['channel_id'] != 'dm-b']
+    pending = []
+    assert verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0],
+                           samples['student_roles'], pending=pending) == []
+    assert pending == ['student_2_bot_message_not_yet_observed']
+
+
+@pytest.mark.parametrize('generation_enabled', [False, True])
+def test_missing_creation_metadata_fails_with_reason_even_for_fixed_refusal(api, generation_enabled):
+    row = api.documents['Raven Message'][0]
+    record_refusal(row)
+    del row['assistant_creation_metadata']
+    samples = read_json(FIXTURES / 'samples.json')
+    failures = verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0],
+                               samples['student_roles'], generation_enabled=generation_enabled)
+    assert 'student_1_card_creation_metadata_missing' in failures
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
+
+
+@pytest.mark.parametrize('field,value', [
+    ('schema_version', True), ('policy_version', 'different'), ('pins', {}),
+    ('flags', {'assistant_generation_enabled': 0, 'assistant_general_answer_enabled': False}),
+    ('card_id', 'message-b'), ('channel_id', 'dm-b'), ('text_digest', '0' * 64),
+    ('answer_mode', 'unknown'),
+])
+def test_tampered_creation_metadata_fails_closed(api, field, value):
+    api.documents['Raven Message'][0]['assistant_creation_metadata'][field] = value
+    assert 'student_1_card_creation_metadata_invalid' in verify_pair(api)
+
+
+def test_creation_snapshot_cannot_authorize_wrong_answer_mode(api):
+    row = api.documents['Raven Message'][0]
+    record_refusal(row)
+    row['assistant_creation_metadata']['flags']['assistant_generation_enabled'] = True
+    assert 'student_1_plaintext_or_invalid_reference_card' in verify_pair(api)
+
+
+def test_historical_grounded_card_is_valid_when_generation_now_disabled(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    assert verify_students(api, students(api), samples['students'], api.documents['Raven Bot'][0],
+                           samples['student_roles'], generation_enabled=False) == []
+
+
+def test_json_native_creation_metadata_is_supported(api):
+    row = api.documents['Raven Message'][0]
+    row['assistant_creation_metadata'] = json.dumps(row['assistant_creation_metadata'])
+    assert verify_pair(api) == []
+
+
+@pytest.mark.parametrize('value', ['{', '[]', 'null', [], 3])
+def test_malformed_creation_metadata_is_reasoned_failure(api, value):
+    api.documents['Raven Message'][0]['assistant_creation_metadata'] = value
+    assert 'student_1_card_creation_metadata_invalid' in verify_pair(api)
+
+
+def test_samples_cannot_supply_creation_metadata(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][0]['assistant_creation_metadata'] = api.documents['Raven Message'][0].pop('assistant_creation_metadata')
+    assert 'student_1_card_creation_metadata_missing' in verify_students(
+        api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'])
+
+
+def test_observed_card_cannot_skip_source_positive_control(api):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][0].pop('message')
+    assert 'student_1_source_message_sample_required' in verify_students(
+        api, students(api), samples['students'], api.documents['Raven Bot'][0], samples['student_roles'])
+
+
+def test_tampered_card_text_fails_digest_and_plaintext_checks(api):
+    row = api.documents['Raven Message'][0]
+    card = json.loads(row['text'])
+    card['answer_id'] = 'a71c1d10-0000-4000-8000-000000000002'
+    row['text'] = json.dumps(card)
+    failures = verify_pair(api)
+    assert 'student_1_card_creation_metadata_invalid' in failures
+    assert 'student_1_plaintext_or_invalid_reference_card' in failures
 
 
 @pytest.mark.parametrize('field,value', [('content', 'SYNTHETIC PRIVATE ANSWER'), ('file', '/private/files/private.txt'),
@@ -392,6 +503,25 @@ def test_apply_requires_yes_before_credentials_or_network(capsys):
 def test_verify_never_accepts_fixture_as_live_evidence(capsys):
     assert main("verify", ["--fixture", str(FIXTURES / "a0.json"), "--samples", str(FIXTURES / "samples.json")]) == 2
     assert "verify_requires_live_student_credentials" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('required', [False, True])
+def test_verify_cli_reports_pending_separately_and_required_card_failure(api, monkeypatch, tmp_path, capsys, required):
+    samples = read_json(FIXTURES / 'samples.json')
+    samples['students'][1].pop('bot_message')
+    samples['students'][1]['expect_bot_message'] = required
+    api.documents['Raven Message'] = [row for row in api.documents['Raven Message'] if row['name'] != 'message-b']
+    clients = iter([api, *students(api)])
+    monkeypatch.setattr('tools.raven_linkage.cli.Client', lambda *_: next(clients))
+    monkeypatch.setattr('tools.raven_linkage.cli.load_token', lambda *_: 'synthetic:token')
+    path = tmp_path / 'samples.json'
+    path.write_text(json.dumps(samples))
+    assert main('verify', ['--site', 'https://example.invalid', '--samples', str(path)]) == int(required)
+    result = json.loads(capsys.readouterr().out)
+    assert result == {'verified': not required,
+                      'failures': ['student_2_bot_message_missing'] if required else [],
+                      'pending': ['student_2_bot_message_not_yet_observed']}
+    assert api.writes == []
 
 
 def test_input_errors_are_redacted(tmp_path, capsys):
