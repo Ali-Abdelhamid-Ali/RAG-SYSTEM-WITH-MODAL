@@ -11,7 +11,7 @@ from . import commissioning as acceptance
 from . import config, lms_policy, policy, service_auth, storage
 from . import library_selection as general
 from . import ui_actions as status
-from .v2_models import EncryptedResult, Receipt, ReceiptEvent
+from .v2_models import GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION, GROUNDED_TEMPLATE_DIGEST, GROUNDED_TEMPLATE_VERSION, EncryptedResult, Receipt, ReceiptEvent
 from .v2_rules import canonical_json, idempotency_key, result_aad, sha256, validate_result_digests
 
 
@@ -32,7 +32,17 @@ def _pins(manifest):
             or any(not isinstance(item, dict) or set(item) != {'pins', 'deployment'} for item in historical)):
         policy.deny()
     actual = {'pins': manifest.pins.model_dump(mode='json'), 'deployment': manifest.deployment.model_dump(mode='json')}
-    if actual not in [expected, *historical]:
+    approved = [expected, *historical]
+    if manifest.answer_mode == 'general':
+        # A general-v1 permit changes only the template pair. All remaining
+        # deployment/model/policy/retrieval pins must match an approved snapshot.
+        for snapshot in [expected, *historical]:
+            base = snapshot.get('pins')
+            if (isinstance(base, dict) and base.get('template_version') == GROUNDED_TEMPLATE_VERSION
+                    and base.get('template_digest') == GROUNDED_TEMPLATE_DIGEST):
+                approved.append({**snapshot, 'pins': {**base, 'template_version': GENERAL_TEMPLATE_VERSION,
+                    'template_digest': GENERAL_TEMPLATE_DIGEST}})
+    if actual not in approved:
         policy.deny()
 
 

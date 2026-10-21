@@ -30,21 +30,23 @@ both delivery and every view. Generation checkpoints carry the complete
 manifest for native digest/mode/course validation; legacy checkpoints omit it.
 No error path retries through a different provider or changes answer mode.
 
-General requires `assistant-a0-general-v1` and its exact template digest
-(`GENERAL_TEMPLATE_DIGEST`). This template supports grounded and general
-payloads. Gateway verifies the exact question-only general prompt, not only a
-self-reported prompt hash. Runner retains the original `assistant-a0-v1` template
-for deployments that have not enabled general. Cloud class/deployment/model
-approval and purpose-specific permit checks apply unchanged to both modes.
+Both templates are frozen in `models.py` and `vectors/template_pins.json`.
+Grounded uses `assistant-a0-v1` / `GROUNDED_TEMPLATE_DIGEST`; a negotiated,
+authorized general decision uses `assistant-a0-general-v1` /
+`GENERAL_TEMPLATE_DIGEST`. Runner selects the pair before computing the manifest
+hash and requesting its generation permit. The deployment manifest, runner's
+base pin file and native `assistant_manifest_pins` keep the grounded pair.
+Gateway verifies the exact question-only general prompt and both pins; Vault
+allows that same template-only variant of an approved grounded snapshot. All
+model/policy/retrieval/deployment pins must still match. Server execution evidence
+retains the grounded deployment template, independently of the per-answer pin.
+No deployment-wide template switch is needed for alternating answer modes.
 
-Deploy contracts/backend/gateway together; old jobs stay legacy. Install the
-updated bridge through the next Press release before enabling general. Update
-runner, gateway deployment template digest and `assistant_manifest_pins`
-consistently; retain explicitly approved prior pin/deployment snapshots in
+Deploy contracts/backend/gateway together and the exported Bridge through Press.
+Retain explicitly approved prior pin/deployment snapshots in
 `assistant_manifest_legacy_pins` (default empty, maximum 16) for existing Vault
 reads. This list does not authorize a current generation permit. Canary both
-branches before setting the general flag. No deployment or live acceptance is
-claimed by these offline tests.
+branches before enabling general. Offline tests do not establish live acceptance.
 
 The existing `library_selection.py` module owns course/question authorization;
 `ui_actions.py` owns the native status ledger/projection. Retired RPC names remain

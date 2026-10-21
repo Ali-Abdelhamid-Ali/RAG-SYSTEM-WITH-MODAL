@@ -31,6 +31,14 @@ be bound to the approved canary at commissioning. The source implements the
 collection, joins, restoration and validation; it does not guess host service
 names, restart production, change firewall rules or invoke a provider here.
 
+The join keys are our body `request_id` and observed `execution_id`. Modal may
+rewrite `X-Request-ID`: the collector retains its value as `modal_http_request_id`,
+while `http_request_id` remains the gateway's own ID. Different platform HTTP
+IDs are valid; foreign body request/execution IDs are refused. The signed
+collector record still binds account/server/image/regions/deployment and the
+independent network observation. The harness checks execution identity against
+both gateway provenance and the sealed result.
+
 The execution ID is a unique **server execution receipt**, not an invented
 Modal FunctionCall ID. The parent relays a closed, size-bounded metadata record
 from a dedicated descriptor; engine stdout/stderr stay suppressed. The gateway

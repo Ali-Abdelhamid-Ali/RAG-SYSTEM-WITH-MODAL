@@ -312,7 +312,9 @@ class GatewaySettings:
             readyz_cache_seconds=_positive_float("GATEWAY_READYZ_CACHE_SECONDS", "10"),
             readyz_probe_timeout_seconds=_positive_float("GATEWAY_READYZ_PROBE_TIMEOUT_SECONDS", "5"),
         )
-        if not settings.api_keys and not (mode == 'disabled' and settings.service_auth_mode == 'signed'):
+        # RFC 9421 authenticates every signed request with a purpose-bound key
+        # and durable replay protection. The development bearer key is unused.
+        if not settings.api_keys and settings.service_auth_mode != 'signed':
             raise ValueError("GATEWAY_API_KEY or GATEWAY_API_KEYS is required")
         if not settings.max_request_bytes <= settings.max_chat_image_request_bytes <= MAX_CHAT_IMAGE_REQUEST_BYTES:
             raise ValueError("GATEWAY_MAX_CHAT_IMAGE_REQUEST_BYTES must be within the bounded chat image envelope")

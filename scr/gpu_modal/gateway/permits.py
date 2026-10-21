@@ -17,7 +17,17 @@ from typing import Protocol
 from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
-from scr.gpu_modal.gateway.assistant_v2 import GENERAL_TEMPLATE, GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION, EncryptedResult, GenerationProvenance, InferenceRequest, StagePermit
+from scr.gpu_modal.gateway.assistant_v2 import (
+    GENERAL_TEMPLATE,
+    GENERAL_TEMPLATE_DIGEST,
+    GENERAL_TEMPLATE_VERSION,
+    GROUNDED_TEMPLATE_DIGEST,
+    GROUNDED_TEMPLATE_VERSION,
+    EncryptedResult,
+    GenerationProvenance,
+    InferenceRequest,
+    StagePermit,
+)
 from scr.gpu_modal.manifest import load_manifest
 
 
@@ -47,12 +57,16 @@ def validate_envelope(request: Request, body: dict) -> dict:
                     or not isinstance(data['question'], str)
                     or hashlib.sha256(data['question'].encode()).hexdigest() != question.digest):
                 raise ValueError
+        elif envelope.manifest.pins.template_version != GROUNDED_TEMPLATE_VERSION:
+            raise ValueError
         policy = load_manifest()
         # Disabled mode still checks the typed permit, complete dependency
         # digest, prompt digest and tenant binding. It grants no dispatch and
         # cannot require approvals that the operator has explicitly withheld.
         if request.app.state.settings.generation_mode == 'strict':
             policy.require_ready()
+            if envelope.manifest.answer_mode == 'general' and policy.template_digest != GROUNDED_TEMPLATE_DIGEST:
+                raise ValueError
             deployment = envelope.manifest.deployment
             pins = envelope.manifest.pins
             if (deployment.workspace_id, deployment.app_id, deployment.deployment_id,
@@ -67,7 +81,7 @@ def validate_envelope(request: Request, body: dict) -> dict:
                 raise ValueError
             if (pins.model_id, pins.model_digest, pins.tokenizer_digest, pins.policy_version, pins.policy_digest,
                     pins.image_digest, pins.template_digest) != (policy.model_id, policy.content_manifest_sha256,
-                    policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.runtime_image_digest, policy.template_digest):
+                    policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.runtime_image_digest, GENERAL_TEMPLATE_DIGEST if envelope.manifest.answer_mode == 'general' else policy.template_digest):
                 raise ValueError
         site = request.app.state.settings.service_auth_site
         if site and envelope.manifest.binding.site != site:

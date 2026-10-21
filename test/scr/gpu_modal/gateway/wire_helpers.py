@@ -35,7 +35,7 @@ def inference_body(legacy=None, *, prompt='q', stream=False):
     binding = dict(site='university.invalid', owner_pseudonym='owner-1', channel_id='channel-1',
                    source_id='source-1', source_revision=1, job_id='job-1')
     pins = dict(model_digest=policy.content_manifest_sha256, tokenizer_digest=policy.tokenizer_sha256,
-                image_digest=policy.runtime_image_digest, template_version='template-1', template_digest=policy.template_digest,
+                image_digest=policy.runtime_image_digest, template_version='assistant-a0-v1', template_digest=policy.template_digest,
                 policy_version=policy.policy_version, policy_digest=policy.policy_digest,
                 embedding_digest='d'*64, reranker_digest='e'*64)
     deployment = dict(workspace_id=policy.workspace, app_id=policy.app_name, deployment_id=policy.deployment_id,

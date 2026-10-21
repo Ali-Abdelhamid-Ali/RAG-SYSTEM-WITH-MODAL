@@ -80,3 +80,22 @@ def test_general_reason_and_mode_are_authenticated_by_hash_and_aad():
 def test_backend_cannot_claim_ready_or_send_unsequenced_new_phases(status):
     with pytest.raises(ValidationError):
         JobStatus(event_id='event', binding=general_manifest()['binding'], status=status)
+
+
+def test_template_pin_vectors_match_runner_gateway_and_bridge():
+    from contracts.assistant_v2 import models
+    from scr.gpu_modal.gateway import assistant_v2 as gateway
+    from scr.runner.prompt import TEMPLATE_DIGEST, TEMPLATE_VERSION, assemble
+    vectors = json.loads((Path(__file__).resolve().parents[3] / 'contracts/assistant_v2/vectors/template_pins.json').read_text())
+    for vector in vectors:
+        mode, version, expected = (vector[k] for k in ('answer_mode', 'template_version', 'template_digest'))
+        prefix = 'GENERAL' if mode == 'general' else 'GROUNDED'
+        assert version == getattr(models, prefix + '_TEMPLATE_VERSION')
+        assert expected == getattr(models, prefix + '_TEMPLATE_DIGEST')
+        if mode == 'general':
+            assert (version, expected) == (gateway.GENERAL_TEMPLATE_VERSION, gateway.GENERAL_TEMPLATE_DIGEST)
+        else:
+            assert (version, expected) == (TEMPLATE_VERSION, TEMPLATE_DIGEST)
+            assert (version, expected) == (gateway.GROUNDED_TEMPLATE_VERSION, gateway.GROUNDED_TEMPLATE_DIGEST)
+        prompt = assemble('TEST question', {}, [], answer_mode=mode, template_version=version)
+        assert prompt.startswith(getattr(models, prefix + '_TEMPLATE'))

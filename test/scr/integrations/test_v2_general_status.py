@@ -49,6 +49,7 @@ async def general_world(world, *, empty_course=False, search_error=None, result_
         def generate(self, invocation):
             calls.append('gateway')
             assert invocation.manifest.answer_mode == 'general'
+            assert (invocation.manifest.pins.template_version, invocation.manifest.pins.template_digest) == (GENERAL_TEMPLATE_VERSION, GENERAL_TEMPLATE_DIGEST)
             assert len(invocation.manifest.dependencies) == 1
             assert '"sources"' not in invocation.prompt and '"history"' not in invocation.prompt
             if gateway_error: raise gateway_error
@@ -58,7 +59,7 @@ async def general_world(world, *, empty_course=False, search_error=None, result_
             assert any(e.status == 'generating' for e in statuses)
             return world.sealer.seal(result_id=invocation.request_id, manifest=invocation.manifest,
                                      plaintext=b'TEST general answer', now_ms=now_ms())
-    configured = pins().model_copy(update={'template_version': GENERAL_TEMPLATE_VERSION, 'template_digest': GENERAL_TEMPLATE_DIGEST})
+    configured = pins()
     dispatcher = Dispatcher(world.sessions, retrieval=Retrieval(), text_store=Text(), gateway=Gateway(), pins=configured, deployment=deployment())
     world.exchange_direct(request([event_for(job)]))
     task = asyncio.create_task(dispatcher.run_once())

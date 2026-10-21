@@ -1,0 +1,12 @@
+[
+  {
+    "answer_mode": "grounded",
+    "template_version": "assistant-a0-v1",
+    "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103"
+  },
+  {
+    "answer_mode": "general",
+    "template_version": "assistant-a0-general-v1",
+    "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4"
+  }
+]

@@ -1375,7 +1375,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             {
                 "status": "ready" if ready else "not_ready",
                 "verified": probe,
-                "generation": app.state.settings.generation_mode,
+                "generation": "enabled" if app.state.settings.generation_mode == "strict" else "disabled",
                 "pools": {
                     label: {"upstream": state, "circuit": app.state.breakers[label].state}
                     for label, state in states.items()
