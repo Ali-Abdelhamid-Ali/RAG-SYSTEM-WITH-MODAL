@@ -28,6 +28,15 @@ def local_job(binding):
     return row
 
 
+def cold_budget():
+    if not config.enabled('assistant_cold_dispatch_enabled'):
+        return 0
+    value = frappe.conf.get('assistant_cold_start_budget_ms', 0)
+    if type(value) is not int or not 0 < value <= 600_000:
+        raise frappe.ValidationError('Assistant cold budget is invalid')
+    return value
+
+
 def submit(row):
     with policy.gate() as version:
         binding = binding_for(row)
@@ -45,7 +54,7 @@ def submit(row):
             policy_version=version, checked_at_ms=storage.now_ms(), course_id=policy.opaque('course', course), catalog_complete=True)
         job = JobEnvelope(binding=binding, question=question, question_digest=row['payload_digest'],
             course_id=policy.opaque('course', course), scope=scope_snapshot, deadline_ms=storage.now_ms() + 120_000,
-            general_answer_policy='general-v1' if general_enabled else None, status_protocol='question-card-v1')
+            general_answer_policy='general-v1' if general_enabled else None, status_protocol='question-card-v1', cold_start_budget_ms=cold_budget())
         # Persist only metadata needed to replay byte-identical submissions.
         # Question text stays exclusively in its original native Raven source.
         saved = json.loads(row['payload_json'])
@@ -192,7 +201,7 @@ def _check_fence(stream, leader):
 
 def _status_event(event, job):
     state = {'accepted': 'received', 'claimed': 'received', 'searching': 'searching',
-             'generating': 'generating', 'generated': 'generating', 'deferred': 'deferred',
+             'warming': 'warming', 'generating': 'generating', 'generated': 'generating', 'deferred': 'deferred',
              'failed': 'refused', 'expired': 'refused', 'cancelled': 'refused'}.get(event.status)
     if state:
         try:
@@ -289,6 +298,7 @@ def pump(slot=0):
     storage.begin_fresh()
     acceptance.refresh_views()
     acceptance.process_tick()
+    wake_pump()
     start = time.monotonic()
     leader = secrets.token_hex(16)
     # Includes accepted jobs, so a lost receipt/result is polled after restart.
@@ -338,3 +348,37 @@ def tick():
     if config.files_enabled():
         frappe.enqueue('raven_chat_bridge.files.pump', queue=config.queue(files=True), timeout=120,
                        job_id='assistant-files:' + config.site(), deduplicate=True)
+
+
+def wake_pump():
+    if not config.dispatch_enabled() or not config.enabled('assistant_wake_enabled'):
+        return
+    config.queue()
+    rows = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'wake-intent',
+        'state': ['in', ['pending', 'claimed']]}, fields=['name'], limit_page_length=60)
+    if not rows:
+        return
+    # Serialize all wake workers on the durable global rate row. Commit the
+    # claim BEFORE HTTPS; crashed claims expire instead of replaying GPU work.
+    storage.row(storage.OUTBOX, storage.identity('wake-global', config.site()), lock=True)
+    claimed = []
+    for item in rows:
+        row = storage.row(storage.OUTBOX, item['name'], lock=True)
+        payload = json.loads(row['payload_json'])
+        if payload['expires_ms'] <= storage.now_ms():
+            storage.update(storage.OUTBOX, row['name'], {'state': 'expired', 'last_code': 'deadline_exceeded'})
+            continue
+        if row['state'] != 'pending':
+            continue
+        storage.update(storage.OUTBOX, row['name'], {'state': 'claimed', 'attempt_count': 1})
+        claimed.append((row['name'], payload['nonce']))
+    frappe.db.commit()
+    if not claimed:
+        return
+    try:
+        outcome = transport.wake_ping(claimed[0][1])
+    except Exception:  # noqa: BLE001 -- fixed audit code; never exception/body logging
+        outcome = 'unavailable'
+    for name, _ in claimed:
+        storage.update(storage.OUTBOX, name, {'state': 'done', 'last_code': outcome})
+    frappe.db.commit()

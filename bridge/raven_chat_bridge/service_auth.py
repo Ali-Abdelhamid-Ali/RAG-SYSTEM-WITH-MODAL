@@ -3,8 +3,12 @@
 Response nonces use the native SQL inbox. No bridge replay Redis is used.
 """
 import asyncio
+import base64
+import hashlib
+import hmac
 import importlib
 import json
+import re
 from functools import lru_cache
 from urllib.parse import urlsplit
 
@@ -107,3 +111,33 @@ def verify_response(*, method, url, body, headers, site, owner, channel):
             raise BridgeServiceAuthError('Assistant response denied')
     except Exception:  # noqa: BLE001 - public refusal contains no claims or exception text
         raise BridgeServiceAuthError('Assistant response denied') from None
+
+
+WAKE_PATH = '/v1/wake'
+WAKE_PURPOSE = 'assistant-wake-v1'
+
+
+def wake_signature(key, site, timestamp, nonce):
+    if (len(key) != 32 or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,255}', site)
+            or not re.fullmatch(r'[0-9]{10}', str(timestamp))
+            or not re.fullmatch(r'[a-f0-9]{32}', nonce)):
+        raise ValueError('wake_auth_invalid')
+    data = '\n'.join((WAKE_PURPOSE, 'POST', WAKE_PATH, site, str(timestamp), nonce, hashlib.sha256(b'{}').hexdigest()))
+    return hmac.new(key, data.encode('ascii'), hashlib.sha256).hexdigest()
+
+
+def wake_key_from_ring(ring, key_id=None):
+    key_id = ring['active_key_id'] if key_id is None else key_id
+    if not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', key_id):
+        raise ValueError('wake_key_invalid')
+    key = base64.b64decode(ring['keys'][key_id], validate=True)
+    if len(key) != 32:
+        raise ValueError('wake_key_invalid')
+    return key_id, key
+
+
+def wake_headers(ring, site, timestamp, nonce):
+    key_id, key = wake_key_from_ring(ring)
+    return {'X-Wake-Purpose': WAKE_PURPOSE, 'X-Wake-Site': site, 'X-Wake-Time': str(timestamp),
+            'X-Wake-Nonce': nonce, 'X-Wake-Key': key_id,
+            'X-Wake-Signature': wake_signature(key, site, timestamp, nonce), 'Content-Type': 'application/json'}

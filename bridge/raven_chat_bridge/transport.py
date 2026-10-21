@@ -1,6 +1,8 @@
 """Only worker-initiated bounded HTTPS. No fallback, redirect or body logging."""
 import secrets
+from urllib.parse import urlsplit
 
+import frappe
 import requests
 
 from . import config, service_auth, storage
@@ -77,3 +79,21 @@ def put_part(part, content):
     if response.site != config.site() or response.request_digest != sha256(content) or response.poll_nonce != nonce or response.receipt.part != part:
         raise ValueError('response_mismatch')
     return response.receipt
+
+
+def wake_ping(nonce):
+    url = frappe.conf.get('assistant_wake_gateway_url', '')
+    parsed = urlsplit(url)
+    if (parsed.scheme != 'https' or parsed.netloc != frappe.conf.get('assistant_wake_gateway_authority')
+            or parsed.username or parsed.password or parsed.path != '/v1/wake' or parsed.query or parsed.fragment):
+        raise ValueError('wake_endpoint_invalid')
+    headers = service_auth.wake_headers(config.keyring('assistant_wake_keyring_file'), config.site(),
+                                storage.now_ms() // 1000, nonce)
+    storage.release_connection()
+    try:
+        with requests.post(url, data=b'{}', headers=headers, timeout=(2, 5), verify=bridge_tls_verify(),
+                           allow_redirects=False, stream=True) as response:
+            # The status is enough. Never read or log upstream content.
+            return {200: 'ready', 202: 'warming', 429: 'capacity_unavailable'}.get(response.status_code, 'unavailable')
+    finally:
+        storage.begin_fresh()

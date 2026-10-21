@@ -124,12 +124,21 @@ class ExchangeService:
                             Permit.job_id == job.wire_job_id, Permit.job_fence == job.lease_fence,
                             Permit.stage == "scope", Permit.consumed_at.is_not(None)))
                         status = "generating" if job.generation_started_at else "searching" if consumed else "accepted"
+                    cold = modern and (job.envelope_json or {}).get('cold_start_budget_ms', 0) > 0
+                    if cold and not job.generation_started_at and (job.ack_json or {}).get('cold_status') == 'warming' and job.state in {'processing', 'waiting'}:
+                        status = 'warming'
                     if modern:
                         # Durable claim fence plus phase: duplicates are stable,
                         # a recovered attempt always supersedes the prior one.
                         phase = {"accepted": 1, "searching": 2, "generating": 3}.get(status, 4)
                         sequence = job.lease_fence * 10 + phase
-                    event = JobStatus(event_id=stable_id("status", job.wire_job_id, job.lease_fence, status),
+                        if cold:
+                            phase = {'accepted': 1, 'warming': 2, 'searching': 3, 'generating': 4}.get(status, 5)
+                            # Each persisted cold transition advances the subphase;
+                            # the claim fence dominates all phases of a retry.
+                            sequence = job.lease_fence * 1_000_000 + (job.ack_json or {}).get('cold_phase', 0) * 10 + phase
+                    event = JobStatus(event_id=(stable_id("cold-status", job.wire_job_id, sequence, status) if cold
+                        else stable_id("status", job.wire_job_id, job.lease_fence, status)),
                         binding=self._binding(job), status=status, sequence=sequence,
                         code=ErrorCode(job.failure_kind) if job.failure_kind else None)
                     candidate = response.model_copy(update={"events": [*events, event]})

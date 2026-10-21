@@ -1,5 +1,7 @@
 """Session-only provisioning: one university service bot, a private DM per student."""
 
+import json
+import secrets
 from contextlib import contextmanager
 from urllib.parse import quote
 
@@ -399,3 +401,43 @@ def before_uninstall():
     if any(config.enabled(k) for k in ('assistant_generation_enabled', 'assistant_view_enabled', 'assistant_library_push_enabled')):
         raise frappe.ValidationError('Disable assistant before uninstall')
     # Vault/tombstones are retained; teardown is an explicit retention operation.
+
+
+def wake_intent(owner, channel):
+    if not config.dispatch_enabled() or not config.enabled('assistant_wake_enabled'):
+        return
+    config.allowed_principal(owner)
+    events.require_channel(owner, channel)
+    # An existing stable row serializes limits across web/control processes,
+    # including fresh_reads mode (which doesn't take policy shared locks).
+    lock = storage.row(storage.POLICY, policy.policy_name(), lock=True)
+    if not lock:
+        policy.deny()
+    now = storage.now_ms()
+    name = storage.identity('wake-student', config.site(), owner)
+    global_name = storage.identity('wake-global', config.site())
+    previous = storage.row(storage.OUTBOX, name, lock=True)
+    global_row = storage.row(storage.OUTBOX, global_name, lock=True)
+    history = json.loads(previous['payload_json'])['times'] if previous else []
+    recent = [t for t in history if now - t < 3_600_000]
+    global_times = json.loads(global_row['payload_json'])['times'] if global_row else []
+    global_times = [t for t in global_times if now - t < 60_000]
+    if (recent and now - recent[-1] < 600_000) or len(recent) >= 6 or len(global_times) >= 60:
+        return
+    for identifier, times, kind in ((global_name, [*global_times, now], 'wake-rate'),
+                                     (name, [*recent, now], 'wake-intent')):
+        payload = dict(times=times)
+        if kind == 'wake-intent':
+            payload.update(nonce=secrets.token_hex(16), expires_ms=now + 180_000)
+        values = dict(site=config.site(), event_id=identifier, purpose='wake', event_type=kind,
+            idempotency_key=identifier, payload_digest=storage.identity(payload),
+            payload_json=json.dumps(payload, separators=(',', ':')), state='pending',
+            attempt_count=0, next_attempt_at=storage.utc(now), fence=0)
+        if storage.row(storage.OUTBOX, identifier):
+            storage.update(storage.OUTBOX, identifier, values)
+        else:
+            storage.insert(storage.OUTBOX, identifier, **values)
+    # Explicit session action, never a document hook. Commit first; ai_chat is
+    # the only network owner. Dedup keeps the backlog at one immediate worker.
+    frappe.enqueue('raven_chat_bridge.control.wake_pump', queue=config.queue(), timeout=15,
+        enqueue_after_commit=True, job_id='assistant-wake:' + config.site(), deduplicate=True)

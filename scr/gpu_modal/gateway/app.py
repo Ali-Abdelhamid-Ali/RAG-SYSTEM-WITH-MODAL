@@ -79,6 +79,7 @@ from .config import (
 )
 from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_envelope
 from .retrieval_policy import validate_cloud_request
+from .wake import route as wake_route
 
 LOGGER = logging.getLogger("modal_gateway")
 MEDMO_MODEL = "medmo-8b-fp8"
@@ -1317,6 +1318,10 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
 
     app.add_middleware(_GatewayRequestContextMiddleware)
 
+    app.state.wake_upstream_headers = _upstream_headers
+    app.state.wake_allocate = lambda request: _evaluation_allocation(request, MEDMO_MODEL, charge=COLD_START_CHARGE)
+    app.add_api_route("/v1/wake", wake_route, methods=["POST"], include_in_schema=False)
+
     async def require_api_key(request: Request) -> None:
         if request.app.state.settings.service_auth_mode == "signed":
             from .service_auth import verify_gateway_request  # noqa: PLC0415 -- signed runtime only
@@ -1379,13 +1384,17 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         """
 
         requested = request.query_params.getlist(READYZ_PROBE_PARAMETER)
+        if app.state.settings.wake_enabled and requested:
+            # In min0 wake mode all paid readiness traffic must pass the
+            # purpose-specific signed route, never a public health URL.
+            raise _error(410, "Use authenticated wake readiness", "invalid_request_error")
         if requested not in ([], [READYZ_PROBE_UPSTREAM]):
             raise _error(400, "probe must be exactly 'upstream'", "invalid_request_error")
         if closed_hours():
             return JSONResponse(ClosedHoursRefusal(request_id=request.state.request_id).model_dump(mode='json'),
                                 status_code=503, headers={'Cache-Control': 'no-store'})
         health: _UpstreamReadiness = app.state.upstream_health
-        probe = health.probes(requested=bool(requested))
+        probe = False if app.state.settings.wake_enabled else health.probes(requested=bool(requested))
         states = await health.report(app, request.state.request_id, probe=probe)
         ready = all(state in {"ready", "unverified"} for state in states.values())
         return JSONResponse(

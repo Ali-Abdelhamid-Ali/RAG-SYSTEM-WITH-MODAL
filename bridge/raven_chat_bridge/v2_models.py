@@ -296,6 +296,7 @@ class JobEnvelope(WireModel):
     profile: Literal["a0"] = "a0"
     general_answer_policy: DecisionPolicy | None = None
     status_protocol: Literal["question-card-v1"] | None = None
+    cold_start_budget_ms: Annotated[int, Field(strict=True, ge=0, le=600_000)] = 0
 
     @model_serializer(mode="wrap")
     def preserve_legacy_job(self, handler):
@@ -303,10 +304,14 @@ class JobEnvelope(WireModel):
         for key in ("general_answer_policy", "status_protocol"):
             if getattr(self, key) is None:
                 value.pop(key, None)
+        if self.cold_start_budget_ms == 0:
+            value.pop("cold_start_budget_ms", None)
         return value
 
     @model_validator(mode="after")
     def bound_scope(self) -> Self:
+        if self.cold_start_budget_ms and self.status_protocol != 'question-card-v1':
+            raise ValueError("invalid_contract")
         if self.question_digest != hashlib.sha256(self.question.encode("utf-8")).hexdigest():
             raise ValueError("dependency_mismatch")
         if isinstance(self.scope, CourseQuestionScope):
@@ -585,13 +590,13 @@ class JobStatus(WireModel):
     type: Literal["status"] = "status"
     event_id: Opaque
     binding: Binding
-    status: Literal["accepted", "claimed", "deferred", "failed", "cancelled", "expired", "generated", "searching", "generating"]
+    status: Literal["accepted", "claimed", "deferred", "failed", "cancelled", "expired", "generated", "searching", "warming", "generating"]
     code: ErrorCode | None = None
     sequence: Revision | None = None
 
     @model_validator(mode="after")
     def sequenced_phase(self) -> Self:
-        if self.status in {"searching", "generating"} and self.sequence is None:
+        if self.status in {"searching", "warming", "generating"} and self.sequence is None:
             raise ValueError("invalid_contract")
         return self
 

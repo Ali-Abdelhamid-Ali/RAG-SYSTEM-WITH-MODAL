@@ -517,6 +517,13 @@
           ],
           "default": null,
           "title": "Status Protocol"
+        },
+        "cold_start_budget_ms": {
+          "default": 0,
+          "maximum": 600000,
+          "minimum": 0,
+          "title": "Cold Start Budget Ms",
+          "type": "integer"
         }
       },
       "required": [
