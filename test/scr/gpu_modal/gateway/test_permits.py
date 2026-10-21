@@ -186,7 +186,7 @@ def test_gateway_observations_are_bound_into_sealed_metadata_without_inventing_p
     with TestClient(create_app(_gateway_settings(), transport=_transport(requests), permit_consumer=MemoryPermitConsumer(),
                               result_sealer=SyntheticResultSealer())) as client:
         response = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
-        readiness = client.get('/readyz').json()
+        readiness = client.get('/readyz', headers=_auth_headers()).json()
     assert response.status_code == 200
     provenance = response.json()['provenance']
     assert response.json()['result_id'] == body['request_id']
@@ -209,7 +209,7 @@ def test_unsigned_legacy_canary_environment_switch_is_absent_and_cannot_inject_f
         assert refused.status_code == 200 and sum(r.method == 'POST' for r in requests) == 1
         assert 'x-rag-dispatch-state' not in refused.headers
         assert 'x-rag-fallback' not in refused.headers
-        assert all(pool['circuit'] == 'closed' for pool in client.get('/readyz').json()['pools'].values())
+        assert all(pool['circuit'] == 'closed' for pool in client.get('/readyz', headers=_auth_headers()).json()['pools'].values())
         assert body['permit']['permit_id'] in consumer.used and not hasattr(app.state, 'canary_refuse_request_id')
         assert client.post('/v1/chat/completions', headers=_auth_headers(), json=unrelated).status_code == 200
     assert sum(r.method == 'POST' for r in requests) == 2
@@ -280,3 +280,41 @@ def test_wire_capacity_cannot_override_local_approval_even_with_rehashed_permit(
         result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
     assert result.status_code == 403
     assert requests == [] and consumer.used == set()
+
+
+@pytest.mark.parametrize('timing', ['expired', 'future'])
+def test_invalid_time_refuses_under_100ms_without_readiness_or_consumption(timing, monkeypatch):
+    import time
+
+    body = inference_body()
+    now = body['permit']['issued_at_ms']
+    body['permit'].update(issued_at_ms=now - 2000 if timing == 'expired' else now + 2000,
+                          start_before_ms=now - 1000 if timing == 'expired' else now + 3000)
+    requests, consumer = [], MemoryPermitConsumer()
+    app = create_app(_gateway_settings(), transport=_transport(requests),
+                     permit_consumer=consumer, result_sealer=SyntheticResultSealer())
+    async def unavailable(request):
+        pytest.fail('invalid permit reached readiness')
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.medmo_readiness, 'ensure_ready', unavailable)
+        started = time.perf_counter()
+        result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
+        elapsed = time.perf_counter() - started
+    assert result.status_code == 410 and elapsed < 0.1
+    assert consumer.used == set() and requests == []
+
+
+def test_unavailable_readiness_keeps_valid_permit_unconsumed(monkeypatch):
+    from fastapi import HTTPException
+
+    requests, consumer, readiness = [], MemoryPermitConsumer(), []
+    app = create_app(_gateway_settings(), transport=_transport(requests),
+                     permit_consumer=consumer, result_sealer=SyntheticResultSealer())
+    async def unavailable(request):
+        readiness.append(True)
+        raise HTTPException(503, 'Generation unavailable')
+    with TestClient(app) as client:
+        monkeypatch.setattr(app.state.medmo_readiness, 'ensure_ready', unavailable)
+        result = client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body())
+    assert result.status_code == 503 and readiness == [True]
+    assert consumer.used == set() and requests == []

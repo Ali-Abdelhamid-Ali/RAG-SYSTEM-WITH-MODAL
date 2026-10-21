@@ -410,7 +410,7 @@ def test_writable_runtime_bind_always_refused_even_with_declaration(tmp_path, mo
         fingerprint(config)
 
 
-@pytest.mark.parametrize('change', ['undeclared', 'expired', 'future', 'long_window', 'owner', 'mode', 'uid', 'driver_opts', 'target', 'role', 'subpath'])
+@pytest.mark.parametrize('change', ['undeclared', 'future', 'long_window', 'owner', 'mode', 'uid', 'driver_opts', 'target', 'role', 'subpath'])
 def test_acceptance_volume_exceptions_are_narrow(tmp_path, monkeypatch, change):
     monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
     config = acceptance_bundle(tmp_path)
@@ -464,8 +464,7 @@ def test_expired_run_window_does_not_prevent_independent_recovery(tmp_path, monk
     Path(backend.plan['baseline']).write_text(json.dumps(config))
     backend.plan['bundle_sha256']['baseline'] = fingerprint(config)
     monkeypatch.setattr('tools.release.roll.time.time', lambda: 3000)
-    with pytest.raises(Refused, match='acceptance_window_invalid'):
-        fingerprint(config)
+    assert fingerprint(config) == backend.plan['bundle_sha256']['baseline']
     recovered = ComposeBackend(backend.plan, backend.state, tmp_path, recovery=True)
     assert recovered.fingerprints['baseline'] == backend.plan['bundle_sha256']['baseline']
 
@@ -742,3 +741,59 @@ def test_failed_alert_journal_update_cannot_rollback_deployed_outage():
     assert roll(backend, BUDGETS) == 0
     assert backend.records[-1]['status'] == 'DEPLOYED'
     assert 'rollback' not in backend.events
+
+
+def configured_actions(config, tmp_path, actions):
+    directory = tmp_path / 'actions'
+    directory.mkdir()
+    for index, action in enumerate(actions):
+        (directory / f'{index}.json').write_text(json.dumps({'action': action, 'signature': 'synthetic'}))
+    settings = tmp_path / 'acceptance.json'
+    settings.write_text(json.dumps({'actions_directory': '/run/acceptance/actions'}))
+    service = config['services']['gateway']
+    service['environment'] = {'ASSISTANT_GATEWAY_ACCEPTANCE_FILE': '/run/acceptance/config.json'}
+    service['volumes'].extend([
+        {'type': 'bind', 'source': str(settings), 'target': '/run/acceptance/config.json', 'read_only': True},
+        {'type': 'bind', 'source': str(directory), 'target': '/run/acceptance/actions', 'read_only': True}])
+
+
+@pytest.mark.parametrize('configured', [False, True])
+def test_seal_expired_disarmed_preserves_declaration_and_volumes(tmp_path, monkeypatch, caplog, configured):
+    from tools.release.roll import main
+
+    config = acceptance_bundle(tmp_path)
+    if configured:
+        configured_actions(config, tmp_path, [])
+    before = copy.deepcopy(config)
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 3000)
+    plan = tmp_path / 'plan.json'
+    paths = {}
+    for name in ('baseline', 'candidate'):
+        path = tmp_path / (name + '.json')
+        path.write_text(json.dumps(config))
+        paths[name] = str(path)
+    plan.write_text(json.dumps(paths))
+    assert main(['seal', '--plan', str(plan)]) == 0
+    assert set(json.loads(plan.read_text())['bundle_sha256']) == {'baseline', 'candidate'}
+    assert config == before
+    assert all(json.loads(Path(path).read_text()) == before for path in paths.values())
+    assert 'acceptance_window_expired_disarmed' in caplog.text
+
+
+@pytest.mark.parametrize('clock,run_id,reason', [
+    (3000, 'a' * 32, 'acceptance_window_invalid'),
+    (1500, 'b' * 32, 'acceptance_window_mismatch')])
+def test_armed_expired_or_foreign_window_refuses_seal(tmp_path, monkeypatch, clock, run_id, reason):
+    config = acceptance_bundle(tmp_path)
+    configured_actions(config, tmp_path, [{'run_id': run_id}])
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: clock)
+    with pytest.raises(Refused, match=reason):
+        fingerprint(config)
+
+
+def test_unreadable_action_configuration_cannot_claim_disarmed(tmp_path, monkeypatch):
+    config = acceptance_bundle(tmp_path)
+    config['services']['gateway']['environment'] = {'ASSISTANT_GATEWAY_ACCEPTANCE_FILE': '/unmapped.json'}
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 3000)
+    with pytest.raises(Refused, match='unverified_acceptance_actions'):
+        fingerprint(config)

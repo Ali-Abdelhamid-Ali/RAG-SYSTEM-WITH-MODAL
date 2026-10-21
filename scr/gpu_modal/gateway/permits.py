@@ -97,7 +97,8 @@ def validate_envelope(request: Request, body: dict) -> dict:
             'max_tokens': envelope.max_output_tokens, 'request_id': envelope.request_id, 'stream': False}
 
 
-async def consume_at_dispatch(request: Request) -> None:
+def validate_before_readiness(request: Request) -> None:
+    """Non-consuming local admission; dispatch rechecks time and SQL authority."""
     envelope: InferenceRequest | None = getattr(request.state, 'generation_envelope', None)
     if envelope is None:
         raise HTTPException(403, 'Generation permit is required')
@@ -105,14 +106,19 @@ async def consume_at_dispatch(request: Request) -> None:
     permit = envelope.permit
     if not permit.issued_at_ms <= now < min(permit.start_before_ms, envelope.deadline_ms):
         raise HTTPException(410, 'Generation permit expired or not yet valid')
+
+
+async def consume_at_dispatch(request: Request) -> None:
+    validate_before_readiness(request)
+    envelope = request.state.generation_envelope
     if request.app.state.result_sealer is None:
         raise HTTPException(503, 'Encrypted result sealer unavailable')
     consumer = request.app.state.permit_consumer
     if consumer is None:
         raise HTTPException(503, 'Durable generation permit consumer unavailable')
     try:
-        consumed = consumer.consume(permit, binding=envelope.manifest.binding, stage='generation',
-                                    dependency_hash=envelope.dependency_hash, now_ms=now)
+        consumed = consumer.consume(envelope.permit, binding=envelope.manifest.binding, stage='generation',
+                                    dependency_hash=envelope.dependency_hash, now_ms=int(time.time() * 1000))
         if inspect.isawaitable(consumed):
             await consumed
     except Exception:  # noqa: BLE001 - untrusted adapter errors must never reveal request/SQL content

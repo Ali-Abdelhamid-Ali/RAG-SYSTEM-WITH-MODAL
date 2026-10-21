@@ -9,6 +9,7 @@ import argparse
 import copy
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -258,12 +259,57 @@ def command(argv, *, timeout=180, data=None, env=None):
     return result.stdout
 
 
+def acceptance_actions(config):
+    """Read installed actions without modifying controller state or replay ledgers."""
+    service = config['services']['gateway']
+    environment = service.get('environment', {})
+    if not isinstance(environment, dict):
+        raise Refused('invalid_acceptance_environment')
+    configuration = environment.get('ASSISTANT_GATEWAY_ACCEPTANCE_FILE')
+    if not configuration:
+        return []  # Unset is the gateway's documented inert mode.
+
+    def host_path(target):
+        matches = []
+        for mount in service.get('volumes', []):
+            root = Path(mount['target'])
+            if Path(target).is_relative_to(root) and mount['type'] == 'bind' and mount.get('read_only'):
+                source = Path(mount['source']) / Path(target).relative_to(root)
+                if not source.is_absolute() or any(p.is_symlink() for p in (source, *source.parents)):
+                    raise Refused('unsafe_acceptance_action_path')
+                matches.append(source)
+        if len(matches) != 1:
+            raise Refused('unverified_acceptance_actions')
+        return matches[0]
+
+    try:
+        settings = json.loads(host_path(configuration).read_bytes())
+        directory = host_path(settings['actions_directory'])
+        if not directory.is_dir():
+            raise Refused('unverified_acceptance_actions')
+        paths = list(directory.iterdir())
+        if len(paths) > 10000:
+            raise Refused('unverified_acceptance_actions')
+        actions = []
+        for path in paths:
+            if path.is_symlink() or not path.is_file() or path.suffix != '.json' or path.stat().st_size > 16384:
+                raise Refused('unverified_acceptance_actions')
+            action = json.loads(path.read_bytes())['action']
+            if not isinstance(action, dict) or not re.fullmatch('[0-9a-f]{32}', action.get('run_id', '')):
+                raise Refused('unverified_acceptance_actions')
+            actions.append(action)
+        return actions
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused('unverified_acceptance_actions') from None
+
+
 def acceptance_state(config, *, enforce_window=True):
     """Only run-scoped local named volumes; declarations never exempt a bind."""
     declarations = config.get(ACCEPTANCE_STATE, {})
     if not isinstance(declarations, dict):
         raise Refused('invalid_acceptance_state')
     windows = set()
+    actions = acceptance_actions(config) if enforce_window else []
     for kind, item in declarations.items():
         if (kind not in {'state', 'journal'} or not isinstance(item, dict)
                 or set(item) != {'volume', 'owner', 'uid', 'gid', 'mode', 'run_id', 'starts_at', 'expires_at'}
@@ -274,9 +320,14 @@ def acceptance_state(config, *, enforce_window=True):
         if any(type(value) is not int and (not isinstance(value, str) or not re.fullmatch('[1-9][0-9]{0,11}', value)) for value in times):
             raise Refused('acceptance_window_invalid')
         start, end = map(int, times)
-        if (not 0 < end - start <= 14400
-                or (enforce_window and not start <= time.time() < end)):
+        if not 0 < end - start <= 14400 or (enforce_window and time.time() < start):
             raise Refused('acceptance_window_invalid')
+        if enforce_window and time.time() >= end:
+            if actions:
+                raise Refused('acceptance_window_invalid')
+            logging.getLogger(__name__).warning('acceptance_window_expired_disarmed volumes=preserved active_window=none')
+        if any(action.get('run_id') != item['run_id'] for action in actions):
+            raise Refused('acceptance_window_mismatch')
         windows.add((item['run_id'], start, end))
         volume = config.get('volumes', {}).get(item['volume'], {})
         if (set(volume) != {'name', 'external'} or volume.get('external') is not True
@@ -288,6 +339,8 @@ def acceptance_state(config, *, enforce_window=True):
                 or mount.get('target') != '/var/lib/acceptance/' + kind
                 or mount.get('volume', {}).get('subpath') for role, mount in matches)):
             raise Refused('invalid_acceptance_mount')
+    if actions and not windows:
+        raise Refused('acceptance_window_mismatch')
     if len(windows) > 1:
         raise Refused('acceptance_window_mismatch')
     return declarations

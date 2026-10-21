@@ -77,7 +77,7 @@ from .config import (
     PoolPlan,
     plan_admission,
 )
-from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_envelope
+from .permits import consume_at_dispatch, parse_inference_json, seal_result, validate_before_readiness, validate_envelope
 from .retrieval_policy import validate_cloud_request
 from .wake import route as wake_route
 
@@ -1558,6 +1558,7 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
             return JSONResponse(refusal.model_dump(mode='json'), status_code=503,
                                 headers={'Cache-Control': 'no-store', 'X-RAG-Dispatch-State': 'not-dispatched',
                                          'X-RAG-Refusal-Reason': 'generation_disabled'})
+        validate_before_readiness(request)
         if closed_hours():
             refusal = ClosedHoursRefusal(request_id=request.state.generation_envelope.request_id)
             return JSONResponse(refusal.model_dump(mode='json'), status_code=503,

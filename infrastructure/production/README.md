@@ -886,3 +886,26 @@ An expired run window refuses new forward rolls; recovery can still restore
 that baseline and never deletes or rewinds acceptance state. Window expiry does
 not stop services: signed actions enforce runtime expiry, and the operator must
 disarm controllers and archive the journal under the retention policy.
+
+
+Expired acceptance declarations during backend rolls:
+`seal` and subsequent bundle checks preserve the declared external state/journal
+volumes, run ID, timestamps and consumed-action ledger. Once the window expires,
+an inert gateway (unset `ASSISTANT_GATEWAY_ACCEPTANCE_FILE`) or a configured
+controller with an empty actions directory is treated as having no active window;
+the tool logs `acceptance_window_expired_disarmed`. This grants no approval and
+creates no new acceptance window. Installed actions under an expired window, or
+a foreign run, still refuse sealing. The configuration and actions directory must
+resolve through read-only binds; missing, ambiguous, linked or unreadable action
+storage fails closed. Host controller/sampler units must remain quiesced under
+the existing operator preflight checks; the roll tool does not stop or disarm them.
+
+The gateway validates the typed envelope and checks permit time/deadline locally
+before admission and MedMo readiness. Invalid time returns 410 without upstream
+I/O. A valid permit waits for readiness without being consumed; dispatch rechecks
+expiry and performs the existing atomic SQL single-use consumption immediately
+before sending. Generation POSTs retain the no-retry/uncertain-result contract.
+Durable replay/fence checks currently remain at that SQL consumption boundary:
+pre-readiness durable replay refusal needs a non-consuming validation method on
+`PermitService` and its `GatewayPermitAdapter` (backend WP ownership).
+A gateway image rebuild is required to deploy this ordering change.
