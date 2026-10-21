@@ -109,3 +109,12 @@ def test_unknown_capacity_wait_is_not_zero():
     evidence = WakeMeasurement(wake_id='wake-1', requested_at=100, ready_at=175).evidence()
     assert evidence['time_to_ready_seconds'] == 75
     assert evidence['capacity_wait_seconds'] is None
+
+
+@pytest.mark.parametrize('changes', [dict(target_concurrency=2), dict(max_concurrency=2),
+    dict(target_concurrency=4, max_concurrency=2, approval_version='review-1'),
+    dict(target_concurrency=True), dict(max_concurrency='1'), dict(max_concurrency=1.0),
+    dict(target_concurrency=3), dict(max_concurrency=0)])
+def test_schedule_concurrency_requires_ordered_integer_values_and_approval(changes):
+    with pytest.raises(ValueError):
+        ServiceHours(**changes)

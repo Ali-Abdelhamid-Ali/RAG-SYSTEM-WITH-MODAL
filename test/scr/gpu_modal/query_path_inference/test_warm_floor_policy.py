@@ -1,4 +1,4 @@
-"""Production min0 is retired; an explicit non-serving profile is required."""
+"""Production defaults stay warm; cold starts require explicit versioned approval."""
 import pytest
 
 from scr.gpu_modal.manifest import load_manifest
@@ -36,3 +36,46 @@ def test_concurrency_changes_require_manifest_review(approved_manifest, count):
     approved_manifest.write_text(text)
     options = server_options(QueryPathSettings.from_env({}))
     assert options['target_concurrency'] == options['max_concurrency'] == count
+
+
+def approve_on_demand(path, extra=''):
+    text = path.read_text().replace('min_containers = 1', 'min_containers = 0').replace('max_containers = 4', 'max_containers = 1')
+    path.write_text(text + '\ncold_start_policy = "min0-snapshot-wake"\ncold_start_approval_version = "cost-1"\n' + extra)
+
+
+def test_approved_min0_passes_readers_without_legacy_override(approved_manifest):
+    approve_on_demand(approved_manifest, 'gpu_fallback = ["L4"]\n')
+    settings = QueryPathSettings.from_env({})
+    options = server_options(settings)
+    assert (options['min_containers'], options['max_containers']) == (0, 1)
+    assert options['gpu'] == 'L4'
+    assert options['enable_memory_snapshot'] is False
+
+
+def test_snapshot_contract_requires_explicit_runtime_activation(approved_manifest):
+    approve_on_demand(approved_manifest, 'enable_memory_snapshot = true\nenable_gpu_snapshot = true\nsnapshot_policy_version = "clean-1"\n')
+    assert load_manifest().plan()['memory_snapshots'] is True
+    with pytest.raises(ValueError, match='snapshot'):
+        server_options(QueryPathSettings.from_env({}))
+
+
+def test_unapproved_production_min0_manifest_is_refused(approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace('min_containers = 1', 'min_containers = 0'))
+    with pytest.raises(ValueError, match='explicitly approved'):
+        QueryPathSettings.from_env({})
+
+
+def test_fallback_cannot_misreport_actual_gpu_as_primary(approved_manifest):
+    approve_on_demand(approved_manifest, 'gpu_fallback = ["L4", "L40S"]\n')
+    assert load_manifest().plan()['gpu_fallback'] == ['L4', 'L40S']
+    with pytest.raises(ValueError, match='actual-GPU execution receipts'):
+        server_options(QueryPathSettings.from_env({}))
+
+
+def test_approved_snapshot_policy_can_activate_landed_lifecycle(approved_manifest):
+    approve_on_demand(approved_manifest, 'enable_memory_snapshot = true\nenable_gpu_snapshot = true\nsnapshot_policy_version = "clean-1"\n')
+    approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false', 'memory_snapshot = true'))
+    options = server_options(QueryPathSettings.from_env({}))
+    assert options['enable_memory_snapshot'] is True
+    assert options['experimental_options'] == {'enable_gpu_snapshot': True}
+    assert options['min_containers'] == 0

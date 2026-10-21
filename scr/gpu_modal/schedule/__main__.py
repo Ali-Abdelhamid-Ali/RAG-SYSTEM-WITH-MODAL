@@ -32,13 +32,14 @@ def main(argv: list[str] | None = None) -> int:
         hours = load_hours(Path(manifest.schedule_contract_file), manifest.schedule_contract_sha256)
         if hours.enabled != manifest.schedule_enabled:
             raise ValueError('schedule enabled state differs from deployment manifest')
+        ModalCapacity.validate_contract(manifest, hours)
         capacity = None
         if args.apply:
             if not all((args.workspace, args.environment, args.proxy_token_file, args.drain_evidence)):
                 raise ValueError('--apply requires workspace/environment/proxy-token-file/drain-evidence')
             capacity = ModalCapacity(manifest, workspace=args.workspace, environment=args.environment,
                                      proxy_token_file=args.proxy_token_file, drain_file=args.drain_evidence,
-                                     drain_grace_seconds=hours.drain_grace_seconds)
+                                     drain_grace_seconds=hours.drain_grace_seconds, hours=hours)
         wake = None
         if args.wake_evidence:
             if args.wake_evidence.stat().st_size > 4096:

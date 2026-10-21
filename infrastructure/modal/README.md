@@ -80,7 +80,7 @@ SDK runtime dependencies are added by Modal; the three pins identify reviewed
 build inputs, while the recorded Modal image ID identifies the realized image.
 
 Deployment incurs continuous warm-L4 billing; preparation estimates do not bound
-the serving bill. `non-serving-test` alone permits min0 and refuses inference.
+the serving bill. `non-serving-test` permits min0 and refuses inference; production min0 requires the explicit cold-start policy below.
 Legacy production scale-to-zero/co-load diagnostic/requantization paths remain
 refused. Never enable canary generation before matching pins, readiness,
 synthetic and signed gateway checks; offline tests do not establish live GPU,
@@ -292,3 +292,31 @@ SDK-resolved URL unchanged, then redeploys against that exact pin. Gateway URL
 configuration must match it exactly; rebuild the gateway image for this rule.
 The shared validator is also in the generation build context: rerun
 `prepare2 pin-image` and review its updated build pins before deploying that image.
+
+
+Capacity contracts retain today's min1/max4/buffer0, L4 and concurrency1 defaults.
+Serving min0 or max1/max2 requires `cold_start_policy = "min0-snapshot-wake"`,
+`cold_start_approval_version` and the existing `approval_version`, all explicitly
+approved. `scaledown_window` accepts integer seconds in 2..1200; the owner target
+is 600. The optional `gpu_fallback = ["L4", "L40S"]` is an ordered allocation
+list, beginning with the primary L4; T4/A10G, unknown GPUs and duplicates are
+refused. The intended allocation happens before dispatch and never retries generation.
+Deployment currently refuses L40S allocation until actual-GPU execution receipts
+and the shared Deployment schemas can represent it; it must not report L4 for
+an L40S execution. An empty list preserves the single-L4 SDK argument.
+
+Clean snapshot approval is represented by `enable_memory_snapshot = true`,
+`enable_gpu_snapshot = true` and a nonempty `snapshot_policy_version` under the
+approved cold-start policy. These fields describe the reviewed target in offline
+plans. The landed WP-GPU-SNAPSHOT lifecycle is activated separately with
+`memory_snapshot = true`; deployment refuses the new snapshot policy until that
+flag is explicitly set. Existing snapshot commissioning remains supported.
+No snapshot is enabled by this change.
+
+Service-hours contracts declare `target_concurrency` and `max_concurrency`
+(default 1/1; allowed 1, 2, 4 with target <= maximum). A change requires the
+contract's approval version and must match the manifest. Runtime batching is
+unchanged. The baseline0 controller from WP-SCHEDULE-R2 supports the new cold-start
+policy and retains its scaledown600, wake evidence and all-worker drain checks. Non-serving-test still refuses inference. Shared Deployment wire
+schemas must be updated together by their owners before serving new resource
+values; readiness/pin comparisons continue to fail closed on schema mismatch.

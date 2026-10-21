@@ -3,6 +3,15 @@ app_name = "university-assistant-generation-prod"
 server_class = "Server"
 model_id = "medmo-8b-fp8"
 legacy_model_id = "medmo_8b_fp8"
+# Current approved warm baseline. Future min0/max1-or-2 needs BOTH:
+# cold_start_policy = "min0-snapshot-wake"
+# cold_start_approval_version = "<explicit cost/wake approval>"
+# plus a nonempty approval_version. Defaults remain min1/max4/buffer0.
+# Optional ordered allocation candidates: gpu_fallback = ["L4", "L40S"].
+# Only L4/L40S are allowed; T4/A10G are refused. No generation retry/race.
+# Snapshots additionally require enable_memory_snapshot = true,
+# enable_gpu_snapshot = true and snapshot_policy_version = "<clean capture approval>".
+# The landed snapshot lifecycle additionally needs explicit memory_snapshot = true.
 gpu = "L4"
 # Opt-in GPU snapshot experiment; requires a reviewed clean capture/restore run.
 memory_snapshot = false
@@ -11,6 +20,7 @@ max_containers = 4
 buffer_containers = 0
 target_concurrency = 1
 max_concurrency = 1
+# Valid scaledown_window range: 2..1200 seconds (inclusive); owner target 600.
 scaledown_window = 600
 startup_timeout = 900
 request_timeout = 660
