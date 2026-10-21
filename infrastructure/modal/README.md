@@ -301,9 +301,15 @@ approved. `scaledown_window` accepts integer seconds in 2..1200; the owner targe
 is 600. The optional `gpu_fallback = ["L4", "L40S"]` is an ordered allocation
 list, beginning with the primary L4; T4/A10G, unknown GPUs and duplicates are
 refused. The intended allocation happens before dispatch and never retries generation.
-Deployment currently refuses L40S allocation until actual-GPU execution receipts
-and the shared Deployment schemas can represent it; it must not report L4 for
-an L40S execution. An empty list preserves the single-L4 SDK argument.
+Deployment passes the approved ordered list to Modal's Server `gpu` argument.
+An empty list preserves the single-L4 SDK argument. The deployment/receipt `gpu`
+field remains the configured primary L4; it is not proof of the allocated device.
+Collect actual GPU identity from independent Modal container metadata for cost
+and acceptance evidence; allocation support alone does not prove an L40S run.
+The owner-approved fallback reduces capacity waits at a higher rate: L40S is
+$1.9512/GPU-hour base, or $3.4146 with the us-east 1.75x multiplier, before
+CPU/RAM ([pricing](https://modal.com/pricing),
+[region pricing](https://modal.com/docs/guide/region-selection)).
 
 Clean snapshot approval is represented by `enable_memory_snapshot = true`,
 `enable_gpu_snapshot = true` and a nonempty `snapshot_policy_version` under the

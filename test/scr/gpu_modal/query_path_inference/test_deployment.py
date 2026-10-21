@@ -76,13 +76,17 @@ def test_unset_residency_and_account_refuse_registration(approved_manifest, key)
 
 @pytest.mark.parametrize('snapshot', [False, True])
 @pytest.mark.parametrize('pull_secret', ['', 'generation-registry'])
-def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch, approved_manifest, pull_secret, snapshot):
+@pytest.mark.parametrize('gpu_fallback', [[], ['L4', 'L40S']])
+def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch, approved_manifest, pull_secret, snapshot, gpu_fallback):
     import inspect
     import sys
     from types import SimpleNamespace
 
     import modal
     approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false', f'memory_snapshot = {str(snapshot).lower()}'))
+    if gpu_fallback:
+        approved_manifest.write_text(approved_manifest.read_text() + '\ncold_start_policy = "min0-snapshot-wake"\n'
+            'cold_start_approval_version = "fallback-1"\ngpu_fallback = ["L4", "L40S"]\n')
     allowed = set(inspect.signature(modal.App.server).parameters)
     options = module.server_options(QueryPathSettings.from_env({}))
     assert set(options) <= allowed
@@ -120,6 +124,7 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
     assert recorded['pull_options'] == ({'secret': ('secret', pull_secret)} if pull_secret else {})
     assert recorded['app'] == load_manifest().app_name
     server = recorded['server']
+    assert server['gpu'] == (gpu_fallback or 'L4')
     assert server['name'] == 'Server'
     assert server['include_source'] is False
     assert server['volumes'] == {'/weights/medmo': 'medmo-model'}
