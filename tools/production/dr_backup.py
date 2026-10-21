@@ -16,6 +16,7 @@ import re
 import secrets
 import shutil
 import signal
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -594,9 +595,49 @@ def _restore_backup(backup):
         dr.approve(state, receipt)
 
 
+def image_preflight(image):
+    """Execute the migration environment/imports without DB, secrets or network.
+
+    `alembic heads` only reads revision scripts; it never imports env.py. Use
+    an empty current-head SQL interval to exercise that real environment while
+    avoiding historical DDL and all datastore connections. The host needs only
+    stdlib; application dependencies belong to the reviewed image.
+    """
+    probe = """
+import contextlib
+import io
+import os
+import runpy
+from alembic import command
+from alembic.config import Config
+os.environ['DATABASE_CONNECTION_MODE'] = 'direct'
+os.environ['DATABASE_URL'] = 'mysql+pymysql://preflight:unused@unreachable.invalid/preflight'
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    runpy.run_path('/run/reencrypt.py', run_name='dr_import_preflight')
+    import scr.integrations.library_writer
+    command.upgrade(Config('/app/alembic.ini'), '""" + dr.SCHEMA_REVISION + ':' + dr.SCHEMA_REVISION + """', sql=True)
+print('DR_IMAGE_PREFLIGHT_OK')
+"""
+    try:
+        output = dr.captured(['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
+                              '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
+                              '--log-driver', 'none', '--memory', '768m', '--memory-swap', '768m',
+                              '--cpus', '0.5', '--pids-limit', '128', '--workdir', '/app',
+                              '--env', 'PYTHONPATH=/app', '--env', 'PYTHONDONTWRITEBYTECODE=1',
+                              '--volume', str(TOOLS / 'reencrypt.py') + ':/run/reencrypt.py:ro',
+                              '--entrypoint', 'python', image, '-c', probe])
+        if output.strip() != b'DR_IMAGE_PREFLIGHT_OK':
+            raise dr.Refused('image_preflight_invalid')
+    except (dr.Refused, OSError, subprocess.TimeoutExpired):
+        raise dr.Refused('dr_image_preflight_failed: keep fenced; use a rebuilt reviewed DR-capable app image '
+                         'with /app/scr/DB/config.py (case-sensitive), /app/alembic/env.py and recovery dependencies; '
+                         'host PYTHONPATH or host pip installs cannot repair the image') from None
+
+
 def drill(args):
     if not dr.NAME.fullmatch(args.backup.name) or args.journal.resolve().is_relative_to(args.backup.resolve()):
         raise dr.Refused('backup_or_journal_path_invalid: journal must be current and outside the rollback set')
+    image_preflight(args.app_image)
     scratch_check(args.scratch, encrypted=args.encrypted_scratch, min_free_mb=args.min_free_mb)
     project = 'rag-dr-' + secrets.token_hex(8)
     work = Path(tempfile.mkdtemp(prefix=project + '-', dir=args.scratch))
