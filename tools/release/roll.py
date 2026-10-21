@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -22,6 +23,7 @@ from infrastructure.production import dr
 
 ROLES = ('dispatcher', 'gateway', 'api', 'mediated-writer', 'library-worker')
 SAFE_TERMINAL = {'DEPLOYED', 'REFUSED', 'ROLLED_BACK'}
+ACCEPTANCE_STATE = 'x-acceptance-controller-state'
 
 # Runs inside the existing gateway: credentials never leave its runtime. Only
 # bounded, selected metadata is emitted; HTTP exceptions/bodies are not logged.
@@ -103,11 +105,12 @@ def classify(probe, pools, generation_pool):
     return 'gateway_failure'
 
 
-def wait_probe(backend, budgets, *, before):
+def wait_probe(backend, budgets, *, before, allow_outage=False):
     """One monotonic deadline covers subprocesses and sleeps, including retries."""
     deadline = backend.clock() + (budgets.preflight if before else budgets.postroll)
     streak = 0
     last = None
+    last_kind = None
     while (remaining := deadline - backend.clock()) > 0:
         probe = backend.probe(timeout=remaining)
         if backend.clock() > deadline:
@@ -117,12 +120,15 @@ def wait_probe(backend, budgets, *, before):
         if last is not None and probe.get('identity') != last.get('identity'):
             streak = 0
         last = probe
-        if kind == 'ready':
+        if kind == 'ready' or (allow_outage and kind == 'upstream_unavailable'):
+            if last_kind != kind:
+                streak = 0
             streak += 1
             if streak >= budgets.successes:
                 return kind, probe, backend.clock()
         else:
             streak = 0
+        last_kind = kind
         if not before and kind == 'gateway_failure':
             return kind, probe, backend.clock()
         backend.sleep(min(budgets.retry, max(0, deadline - backend.clock())))
@@ -135,40 +141,57 @@ def roll(backend, budgets=None):
     """All preconditions precede mutation; exceptions after mutation restore."""
     budgets = budgets or Budgets()
     changed = []
+    config_only = getattr(backend, 'config_only', False)
+    outage_seen = False
     backend.record('PREFLIGHT', changed)
     try:
         backend.preflight()
         # Both bundles must be independently startable before touching live roles.
         backend.guard_dry_runs()
         backend.local_check()
-        kind, baseline, observed = wait_probe(backend, budgets, before=True)
-        if kind != 'ready' or observed is None:
-            backend.record('REFUSED', changed, reason='upstream_unavailable')
+        kind, baseline, observed = wait_probe(backend, budgets, before=True, allow_outage=config_only)
+        if observed is None or kind not in ({'ready', 'upstream_unavailable'} if config_only else {'ready'}):
+            backend.record('REFUSED', changed, reason=kind)
             return 78
-        backend.record('UPSTREAM_READY', changed, upstream_identity_sha256=baseline['identity'],
+        outage_seen = kind == 'upstream_unavailable'
+        if config_only:
+            backend.strict_check()
+        backend.record('CONFIG_PREFLIGHT' if config_only else 'UPSTREAM_READY', changed,
+                       fresh_upstream_gate=kind, upstream_identity_sha256=baseline['identity'],
                        upstream_observed_monotonic=observed)
         for role in backend.roles:
             backend.verify_bundles()
             if backend.clock() - observed >= budgets.max_age:
-                kind, fresh, observed = wait_probe(backend, budgets, before=True)
-                if kind != 'ready' or observed is None or fresh.get('identity') != baseline.get('identity'):
+                kind, fresh, observed = wait_probe(backend, budgets, before=True, allow_outage=config_only)
+                if observed is None or fresh.get('identity') != baseline.get('identity'):
                     if changed:
                         # Settle only with current, complete shared-failure evidence.
                         return settle_upstream(backend, changed, fresh, baseline)
                     backend.record('REFUSED', changed, reason='upstream_unavailable')
                     return 78
+                outage_seen |= kind == 'upstream_unavailable'
+                backend.verify_bundles()  # Fresh probe may outlive the run window.
             backend.record('ROLLING', [*changed, role])
             changed.append(role)  # up can mutate before returning an error
             backend.recreate(role, budgets.local)
             backend.local_check()
-            kind, post, _ = wait_probe(backend, budgets, before=False)
+            kind, post, post_observed = wait_probe(backend, budgets, before=False, allow_outage=config_only)
             if post.get('identity') != baseline.get('identity'):
                 raise Refused('upstream_identity_changed')
             if kind == 'upstream_unavailable':
-                return settle_upstream(backend, changed, post, baseline)
-            if kind != 'ready':
+                if not config_only or post_observed is None:
+                    return settle_upstream(backend, changed, post, baseline)
+                outage_seen = True
+                backend.strict_check()
+            elif kind != 'ready':
                 raise Refused('gateway_local_failure')
-        backend.record('DEPLOYED', changed)
+        if config_only:
+            backend.strict_check()
+            backend.record('DEPLOYED', changed, mode='config-only',
+                           fresh_upstream_gate='upstream_unavailable' if outage_seen else 'ready',
+                           local_verified=True, strict_verified=True)
+        else:
+            backend.record('DEPLOYED', changed)
         return 0
     except BaseException:  # noqa: BLE001 -- restore even on operator interrupt; never log exception text
         if changed:
@@ -211,12 +234,75 @@ def command(argv, *, timeout=180, data=None):
     return result.stdout
 
 
-def fingerprint(config):
+def acceptance_state(config, *, enforce_window=True):
+    """Only run-scoped local named volumes; declarations never exempt a bind."""
+    declarations = config.get(ACCEPTANCE_STATE, {})
+    if not isinstance(declarations, dict):
+        raise Refused('invalid_acceptance_state')
+    windows = set()
+    for kind, item in declarations.items():
+        if (kind not in {'state', 'journal'} or not isinstance(item, dict)
+                or set(item) != {'volume', 'owner', 'uid', 'gid', 'mode', 'run_id', 'starts_at', 'expires_at'}
+                or item['owner'] != 'acceptance-controller' or item['uid'] != 10001 or item['gid'] != 10001
+                or item['mode'] != '0700' or not re.fullmatch('[0-9a-f]{32}', item['run_id'])):
+            raise Refused('invalid_acceptance_state')
+        times = (item['starts_at'], item['expires_at'])
+        if any(type(value) is not int and (not isinstance(value, str) or not re.fullmatch('[1-9][0-9]{0,11}', value)) for value in times):
+            raise Refused('acceptance_window_invalid')
+        start, end = map(int, times)
+        if (not 0 < end - start <= 14400
+                or (enforce_window and not start <= time.time() < end)):
+            raise Refused('acceptance_window_invalid')
+        windows.add((item['run_id'], start, end))
+        volume = config.get('volumes', {}).get(item['volume'], {})
+        if (set(volume) != {'name', 'external'} or volume.get('external') is not True
+                or volume.get('name') != f"rag-acceptance-{item['run_id']}-{kind}"):
+            raise Refused('invalid_acceptance_volume')
+        matches = [(role, mount) for role, service in config['services'].items()
+                   for mount in service.get('volumes', []) if mount.get('source') == item['volume']]
+        if (not matches or any(role != 'gateway' or mount.get('type') != 'volume'
+                or mount.get('target') != '/var/lib/acceptance/' + kind
+                or mount.get('volume', {}).get('subpath') for role, mount in matches)):
+            raise Refused('invalid_acceptance_mount')
+    if len(windows) > 1:
+        raise Refused('acceptance_window_mismatch')
+    return declarations
+
+
+def config_reload_only(baseline, candidate, roles):
+    """Only selected roles' environment and read-only config-file sources vary."""
+    before, after = copy.deepcopy(baseline), copy.deepcopy(candidate)
+    for role in roles:
+        left, right = before['services'][role], after['services'][role]
+        left.pop('environment', None)
+        right.pop('environment', None)
+        if len(left.get('volumes', [])) != len(right.get('volumes', [])):
+            raise Refused('config_only_bundle_change')
+        for old, new in zip(left.get('volumes', []), right.get('volumes', []), strict=True):
+            if old.get('source') == new.get('source'):
+                continue
+            for mount in (old, new):
+                if mount.get('type') != 'bind' or mount.get('read_only') is not True or not Path(mount['source']).is_file():
+                    raise Refused('config_reload_requires_files')
+                mount['source'] = '<reviewed-config-file>'
+    if before != after:
+        raise Refused('config_only_bundle_change')
+
+
+def fingerprint(config, *, enforce_window=True):
+    declarations = acceptance_state(config, enforce_window=enforce_window)
     digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode())
     for role, service in config['services'].items():
         if role not in ROLES:
             continue  # Model/data integrity belongs to the pinned local-check adapter.
         for mount in service.get('volumes', []):
+            if mount['type'] == 'volume' and not mount.get('read_only'):
+                volume = config.get('volumes', {}).get(mount.get('source'), {})
+                acceptance = (mount.get('target', '').startswith('/var/lib/acceptance/')
+                              or mount.get('source', '').startswith('acceptance-')
+                              or volume.get('name', '').startswith('rag-acceptance-'))
+                if acceptance and mount.get('source') not in {item['volume'] for item in declarations.values()}:
+                    raise Refused('undeclared_acceptance_volume')
             if mount['type'] != 'bind':
                 continue
             source = Path(mount['source'])
@@ -245,6 +331,10 @@ class ComposeBackend:
     def __init__(self, plan, state, scratch, *, recovery=False):
         self.plan, self.state, self.scratch = plan, state, scratch
         self.roles = plan['roles']
+        if plan.get('mode', 'image-roll') not in {'image-roll', 'config-only'}:
+            raise Refused('invalid_roll_mode')
+        self.config_only = plan.get('mode') == 'config-only'
+        self.recovery = recovery
         self.pools, self.generation_pool = plan['pools'], plan['generation_pool']
         if (not self.roles or len(set(self.roles)) != len(self.roles) or set(self.roles) - set(ROLES)
                 or self.generation_pool not in self.pools or not self.pools
@@ -268,7 +358,9 @@ class ComposeBackend:
             self.configs[name] = config
         if not recovery and self.configs['baseline']['name'] != self.configs['candidate']['name']:
             raise Refused('compose_project_changed')
-        self.fingerprints = {name: fingerprint(config) for name, config in self.configs.items()}
+        if self.config_only and not recovery:
+            config_reload_only(self.configs['baseline'], self.configs['candidate'], self.roles)
+        self.fingerprints = {name: fingerprint(config, enforce_window=not recovery) for name, config in self.configs.items()}
         if any(plan['bundle_sha256'].get(name) != value for name, value in self.fingerprints.items()):
             raise Refused('unsealed_or_changed_bundle')
         self.paths = {}
@@ -290,6 +382,24 @@ class ComposeBackend:
         for name, config in self.configs.items():
             if fingerprint(config) != self.fingerprints[name]:
                 raise Refused('runtime_bundle_changed')
+        self.check_acceptance_volumes()
+
+    def check_acceptance_volumes(self, *, enforce_window=True, baseline_only=False):
+        """Check actual Docker storage, not merely claimed Compose metadata."""
+        for config in (self.configs['baseline'],) if baseline_only else self.configs.values():
+            for item in acceptance_state(config, enforce_window=enforce_window and not self.recovery).values():
+                name = config['volumes'][item['volume']]['name']
+                volume = json.loads(command(['docker', 'volume', 'inspect', name]))[0]
+                if (volume.get('Name') != name or volume.get('Driver') != 'local'
+                        or volume.get('Options') or volume.get('Scope') != 'local'
+                        or volume.get('Labels', {}).get('org.makka.owner') != item['owner']):
+                    raise Refused('unsafe_acceptance_volume')
+                source = Path(volume['Mountpoint'])
+                if not source.is_absolute() or any(p.is_symlink() for p in (source, *source.parents)):
+                    raise Refused('unsafe_acceptance_volume_path')
+                info = source.stat()
+                if not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (10001, 10001, 0o700):
+                    raise Refused('unsafe_acceptance_volume_permissions')
 
     def preflight(self):
         command(self.plan['watchdog_check'])
@@ -348,8 +458,9 @@ class ComposeBackend:
     def rollback(self, timeout):
         # Rollback must remain possible if candidate files changed. Validate the
         # independent baseline, never require candidate files in this path.
-        if fingerprint(self.configs['baseline']) != self.fingerprints['baseline']:
+        if fingerprint(self.configs['baseline'], enforce_window=False) != self.fingerprints['baseline']:
             raise Refused('rollback_bundle_changed')
+        self.check_acceptance_volumes(enforce_window=False, baseline_only=True)
         for role in self.roles:
             self.dc('baseline', 'up', '-d', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', str(timeout), role, timeout=timeout + 10)
         self.local_check()
@@ -379,6 +490,9 @@ def main(argv=None):
     try:
         plan = json.loads(args.plan.read_text())
         if args.action == 'seal':
+            if plan.get('mode') == 'config-only':
+                config_reload_only(json.loads(Path(plan['baseline']).read_text()),
+                                   json.loads(Path(plan['candidate']).read_text()), plan['roles'])
             plan['bundle_sha256'] = {name: fingerprint(json.loads(Path(plan[name]).read_text()))
                                      for name in ('baseline', 'candidate')}
             dr.atomic_json(args.plan, plan)
@@ -395,8 +509,11 @@ def main(argv=None):
                 backend = ComposeBackend(plan, state, Path(temporary), recovery=args.action == 'recover')
                 result = roll(backend, budgets) if args.action == 'roll' else recover(backend, budgets)
                 state_value = json.loads(state.read_text())
-                print(json.dumps({'status': 'BLOCKED' if result == 78 else state_value['status'],
-                                  'reason': state_value.get('reason'), 'mutated': state_value.get('mutated', False)}))
+                report = {'status': 'BLOCKED' if result == 78 else state_value['status'],
+                          'reason': state_value.get('reason'), 'mutated': state_value.get('mutated', False)}
+                if state_value.get('mode') == 'config-only':
+                    report.update(mode='config-only', fresh_upstream_gate=state_value['fresh_upstream_gate'])
+                print(json.dumps(report))
                 return result
     except (OSError, ValueError, KeyError, TypeError):
         print(json.dumps({'status': 'BLOCKED', 'reason': 'roll_precondition_failed'}))

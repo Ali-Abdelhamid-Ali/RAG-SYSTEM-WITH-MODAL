@@ -1,0 +1,10 @@
+# Render with the real docker volume inspect Mountpoint values on db-server.
+# Install as acceptance-controller@.service.d/state.conf for the approved run.
+# Never give the controller Docker socket access. Existing ExecStart/config and
+# approval enforcement remain in the reviewed controller unit.
+[Service]
+User=10001
+Group=10001
+BindPaths=@STATE_MOUNTPOINT@:/var/lib/acceptance/state
+BindPaths=@JOURNAL_MOUNTPOINT@:/var/lib/acceptance/journal
+ReadWritePaths=/var/lib/acceptance/state /var/lib/acceptance/journal

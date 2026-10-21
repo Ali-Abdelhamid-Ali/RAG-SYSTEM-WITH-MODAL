@@ -321,3 +321,39 @@ Run `tools/acceptance_v2/run.py --dry-run` and the full local gates before handi
 the release to the commissioning operator. Linux sensor privileges, real SDK
 account identity, Press program names, retained realtime coverage and serving
 readiness still require live commissioning; the offline tests cannot prove them.
+
+## Run-scoped controller storage
+
+Use `acceptance-state.compose.yml` as the production gateway overlay instead of
+writable host binds. Its `x-acceptance-controller-state` declaration is part of
+each resolved/sealed bundle: owner `acceptance-controller`, UID/GID10001,
+mode0700, a 32-hex run ID, UTC epoch-second start/expiry (integers or decimal strings from Compose
+interpolation), and a maximum four-hour window.
+No wildcard path exception exists. Every other writable runtime bind remains
+refused, as does an undeclared acceptance state/journal volume on a production role.
+Existing non-acceptance named data volumes retain their current policy.
+
+Provision the **external**, local Docker volumes before sealing. The roll tool
+checks actual driver/options/owner label and host mountpoint UID/GID/mode; a
+local volume configured with bind/NFS driver options is refused. Ledger/journal
+contents are mutable and are deliberately outside the content fingerprint;
+volume identity, target, ownership declaration and window remain sealed.
+The guard dry-runs still mount these volumes read-only. Forward rolls recheck
+the window and actual volume metadata before each recreation. Recovery may use
+an expired window to restore the sealed baseline; it still validates storage
+identity and permissions. Expiry prevents new rolls; it does not delete state,
+stop a running gateway or replace the signed action's own expiry enforcement.
+
+Use `acceptance-controller-state.conf.in` to render a systemd drop-in with the
+actual `docker volume inspect` mountpoints. Only a host operator reads Docker
+metadata. The controller runs as UID/GID10001 and sees those directories at
+`/var/lib/acceptance/state` and `/var/lib/acceptance/journal`. Set the gateway and
+fault controller configurations to those same paths. Keep the network observer
+in its **separate operator project**: replace its journal host bind with the
+same external journal named volume at `/operator/gateway`, read-only; give it
+no writable access to the gateway state. Its own operator state stays separate.
+The gateway action directory and public key/config remain read-only binds;
+private approval/observer keys never enter the production gateway.
+
+The exact db-server quiesce/copy/recreate/rollback sequence is in
+[`infrastructure/production/README.md`](../../../infrastructure/production/README.md#acceptance-controller-volume-migration-on-db-server).
