@@ -237,9 +237,12 @@ class Harness:
             "reference_card_format": "assistant-reference-v1"}
         def linkage(body):
             status = body["message"]
+            mode = status.get("authorization_mode")
+            coverage = status.get("flags", {}).get("assistant_policy_lock_coverage")
             return (all(type(status.get(k)) is type(v) and status[k] == v for k, v in expected.items())
                 and status.get("service_bot_names") == [status.get("service_bot")] and bool(status.get("service_bot"))
-                and all(status.get("flags", {}).get(k) is True for k in ("assistant_generation_enabled", "assistant_general_answer_enabled", "assistant_view_enabled", "assistant_library_push_enabled", "assistant_policy_lock_coverage")))
+                and ((mode == "fresh_reads" and coverage is False) or (mode == "policy_locks" and coverage is True))
+                and all(status.get("flags", {}).get(k) is True for k in ("assistant_generation_enabled", "assistant_general_answer_enabled", "assistant_view_enabled", "assistant_library_push_enabled")))
 
         def settings(body):
             data = body["data"]
@@ -348,11 +351,14 @@ class Harness:
         self.context["gateway_request_id"] = gateway["request_id"]
         modal = self.call("modal_execution", poll=True)
         self.require("modal_execution", modal.get("request_id") == gateway["request_id"] and bool(modal.get("execution_id"))
+            and modal.get("execution_id") == gateway.get("execution_id")
             and modal.get("http_request_id") == gateway["http_request_id"]
             and modal.get("deployment") == self.context["deployment"] and modal.get("account_verified") is True
             and modal.get("run_id") == self.context["run_id"] and modal.get("started_at_ms", 0) >= self.started_ms
             and modal.get("completed_at_ms", 0) >= modal["started_at_ms"] and modal.get("network_destination_verified") is True)
-        self.ids("modal", {"execution_id": modal["execution_id"], **modal["deployment"]})
+        self.ids("modal", {"execution_id": modal["execution_id"], "http_request_id": modal["http_request_id"],
+            **({"modal_http_request_id": modal["modal_http_request_id"]} if modal.get("modal_http_request_id") else {}),
+            **modal["deployment"]})
         native_seal = native.get('sealed_result') or {}
         native_aad_bound = (result.get('digests_verified') is True and result.get('provenance_in_aad') is True
             and all(is_digest(result.get(key)) and result[key] == native_seal.get(key) for key in ('aad_digest', 'ciphertext_digest'))

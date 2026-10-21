@@ -35,8 +35,10 @@ def collect_modal(*, server, workspace, approved_server_id, approved_url, approv
             continue
         if not isinstance(record, dict) or set(record) != RECEIPT_KEYS or record['schema'] != 'university-generation-execution-v1':
             continue
-        if (record['request_id'], record['http_request_id'], record['execution_id']) != (
-                gateway['request_id'], gateway['http_request_id'], gateway['execution_id']):
+        # Modal owns X-Request-ID and may rewrite it. Our body request ID and
+        # the execution receipt ID bind the independent platform observation.
+        if (record['request_id'], record['execution_id']) != (
+                gateway['request_id'], gateway['execution_id']):
             continue
         require(record['deployment'] == deployment and started_at_ms <= record['started_at_ms'] <= record['completed_at_ms'] <= finished_at_ms)
         require(record['completed_at_ms'] <= int(entry.timestamp.timestamp() * 1000) <= finished_at_ms)
@@ -44,5 +46,5 @@ def collect_modal(*, server, workspace, approved_server_id, approved_url, approv
     require(len(matches) == 1)
     record = matches[0]
     platform = {'run_id': run_id, 'workspace': workspace, **{key: record[key] for key in
-        ('request_id', 'execution_id', 'deployment', 'started_at_ms', 'completed_at_ms')}}
+        ('request_id', 'http_request_id', 'execution_id', 'deployment', 'started_at_ms', 'completed_at_ms')}}
     return modal_execution(run_id=run_id, gateway=gateway, platform=platform, network=network)

@@ -24,7 +24,10 @@ returning `retrieval` and `text_store`. Missing adapters/configuration exit with
 code 2; there is no successful empty process or legacy fallback.
 `raven_job_dispatcher.run(dispatcher, stop=...)` also supports explicit composition.
 
-The runner requires the exact `prompt.TEMPLATE_VERSION/TEMPLATE_DIGEST`.
+The runner validates the configured base template pair, then selects the exact
+grounded or general pair per answer before freezing the manifest and permit.
+Production keeps `prompt.TEMPLATE_VERSION/TEMPLATE_DIGEST` in the base pin file;
+negotiated `general-v1` uses the independent frozen `GENERAL_TEMPLATE_*` pair.
 Model/tokenizer/image/embedding/reranker/policy-digest and approved deployment
 pins remain explicit operator inputs. Per-job `policy_version` comes from the
 bridge's `scope.policy_version` for stage hashes, checkpoint rows and prompt

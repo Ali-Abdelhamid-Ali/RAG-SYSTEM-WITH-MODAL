@@ -32,7 +32,7 @@ FORBIDDEN = {'question', 'answer', 'prompt', 'text', 'content', 'ciphertext', 'c
 # A closed key vocabulary prevents a new nested field becoming a content tunnel.
 KEYS = set('''run_id binding site job_id owner_pseudonym channel_id source_id source_revision sequence status card_id answer_id answer_mode
 state resource kind resource_id resource_version course_id lesson_id placement_id semester_id version_id pdf_sha256 readback_verified
-request_id http_request_id execution_id deployment started_at_ms completed_at_ms account_verified network_destination_verified
+request_id http_request_id modal_http_request_id execution_id deployment started_at_ms completed_at_ms account_verified network_destination_verified
 app_name deployment_id workspace model_id content_manifest_sha256 tokenizer_sha256 image_digest template_digest policy_version policy_digest
 compute_region routing_region gpu min_containers max_containers buffer_containers target_concurrency max_concurrency
 stage decision held_before_release held_before_view checkpoint_id issued_at_ms enrolled revoked_at_ms decided_at_ms next_release

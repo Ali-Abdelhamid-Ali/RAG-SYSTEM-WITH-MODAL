@@ -16,7 +16,7 @@
         "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
         "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
         "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-        "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+        "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
         "policy_version": "1",
         "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         "compute_region": "fixture-region",
@@ -497,7 +497,8 @@
             "assistant_library_push_enabled": true,
             "assistant_policy_lock_coverage": true,
             "assistant_general_answer_enabled": true
-          }
+          },
+          "authorization_mode": "policy_locks"
         }
       }
     },
@@ -538,7 +539,7 @@
           "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
           "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
           "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-          "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+          "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
           "policy_version": "1",
           "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "compute_region": "fixture-region",
@@ -973,7 +974,8 @@
           "processor": "university-modal",
           "manifest_digest": "${grounded_manifest_digest}",
           "source_id": "${source_a}",
-          "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+          "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "execution_id": "fc-0000000000000001"
         },
         "result": {
           "site": "${site}",
@@ -992,7 +994,7 @@
             "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
             "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
             "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+            "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
             "policy_version": "1",
             "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "compute_region": "fixture-region",
@@ -1057,8 +1059,8 @@
             "model_digest": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
             "tokenizer_digest": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
             "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "template_version": "assistant-a0-general-v1",
-            "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+            "template_version": "assistant-a0-v1",
+            "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
             "policy_version": "1",
             "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "embedding_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1258,7 +1260,7 @@
           "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
           "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
           "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-          "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+          "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
           "policy_version": "1",
           "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "compute_region": "fixture-region",
@@ -1463,7 +1465,8 @@
           "processor": "university-modal",
           "manifest_digest": "${general_manifest_digest}",
           "source_id": "${source_a}",
-          "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeef"
+          "http_request_id": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeef",
+          "execution_id": "fc-0000000000000002"
         },
         "result": {
           "site": "${site}",
@@ -1482,7 +1485,7 @@
             "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
             "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
             "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-            "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+            "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
             "policy_version": "1",
             "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
             "compute_region": "fixture-region",
@@ -1738,7 +1741,7 @@
           "content_manifest_sha256": "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf32150a447942b31",
           "tokenizer_sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
           "image_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-          "template_digest": "31207db5c0f640fee374d9b57b0108386b481a181fe5d29cfeec3b403ec717a4",
+          "template_digest": "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103",
           "policy_version": "1",
           "policy_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
           "compute_region": "fixture-region",

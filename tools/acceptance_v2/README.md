@@ -30,8 +30,11 @@ plan upgrade does not migrate answers.
 1. Probe native linkage, Raven OpenAI settings OFF, API/retrieval/gateway
    readiness, evidence capabilities and both student identities. Require one
    service bot, queues `ai_chat`/`assistant_files`, generation/general/view/library
-   and policy coverage flags enabled, facade/token streaming/shared cache/tracing
-   OFF. Require all 12 evidence hooks and `schema_version=2`; shallow readiness
+   flags enabled, facade/token streaming/shared cache/tracing OFF.
+   Require explicit `authorization_mode=fresh_reads` with policy coverage false,
+   or `policy_locks` with coverage true. Both modes require the actual fresh
+   scope/text-rerank/generation checkpoints (general skips text/rerank), native
+   delivery gate, successful authorized Vault view and all revocation barriers. Require all 12 evidence hooks and `schema_version=2`; shallow readiness
    or a missing collector is insufficient.
 2. Read the approved existing two Website Users/Students/course/chapter/lesson;
    create A's temporary enrollment and private canary PDF via native resource

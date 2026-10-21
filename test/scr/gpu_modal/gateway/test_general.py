@@ -1,15 +1,16 @@
 """Independent gateway enforces question-only general input and sealed output."""
 import hashlib
 import json
-from dataclasses import replace
+import os
+import re
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from scr.gpu_modal.gateway import permits
 from scr.gpu_modal.gateway.app import create_app
-from scr.gpu_modal.gateway.assistant_v2 import GENERAL_TEMPLATE, GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION
+from scr.gpu_modal.gateway.assistant_v2 import GENERAL_TEMPLATE, GENERAL_TEMPLATE_DIGEST, GENERAL_TEMPLATE_VERSION, GROUNDED_TEMPLATE_DIGEST
 from test.scr.gpu_modal.gateway.test_app import _auth_headers, _gateway_settings
 from test.scr.gpu_modal.gateway.wire_helpers import MemoryPermitConsumer, SyntheticResultSealer, inference_body
 
@@ -48,8 +49,13 @@ class GeneralSealer(SyntheticResultSealer):
 
 
 def exercise(monkeypatch, body, answer='TEST synthetic general answer'):
-    policy = permits.load_manifest()
-    monkeypatch.setattr(permits, 'load_manifest', lambda: replace(policy, template_digest=GENERAL_TEMPLATE_DIGEST))
+    # Keep the production deployment on the grounded base pin. General is a
+    # separate, fixed permit/manifest variant, never a deployment-wide switch.
+    source = Path(os.environ['ASSISTANT_MODAL_MANIFEST'])
+    policy = source.with_name('general-policy.toml')
+    policy.write_text(re.sub(r'^template_digest = .*$', 'template_digest = "' + GROUNDED_TEMPLATE_DIGEST + '"',
+                             source.read_text(), flags=re.M))
+    monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(policy))
     calls = []
     def upstream(request):
         calls.append(request)

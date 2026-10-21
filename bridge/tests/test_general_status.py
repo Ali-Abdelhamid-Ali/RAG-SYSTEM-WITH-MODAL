@@ -241,3 +241,26 @@ def test_owner_local_label_and_reconnect_metadata_use_existing_session_endpoint(
     with pytest.raises(PermissionError): actions.library_tree('dm-a')
     site.f.session.user = 'Guest'
     with pytest.raises(PermissionError): actions.library_tree('dm-a')
+
+
+@pytest.mark.parametrize('mutation', [None, 'template_version', 'template_digest', 'model_digest', 'policy_digest', 'image_digest', 'deployment'])
+def test_grounded_production_pins_allow_only_the_exact_general_template_variant(site, tmp_path, mutation):
+    vault, _, result, job = general_result(site, tmp_path, no_resources=True)
+    models = importlib.import_module('raven_chat_bridge.v2_models')
+    base = site.f.conf['assistant_manifest_pins']
+    site.f.conf['assistant_manifest_pins'] = {**base, 'pins': {**base['pins'],
+        'template_version': models.GROUNDED_TEMPLATE_VERSION, 'template_digest': models.GROUNDED_TEMPLATE_DIGEST}}
+    if mutation:
+        value = result.manifest.model_dump(mode='json')
+        if mutation == 'deployment':
+            value['deployment']['deployment_id'] = 'foreign'
+        else:
+            value['pins'][mutation] = 'foreign' if mutation == 'template_version' else '0' * 64
+        with pytest.raises(PermissionError):
+            vault._pins(models.PromptManifest.model_validate(value))
+        return
+    vault._pins(result.manifest)
+    vault.store_result(result, job)
+    stored = next(iter(site.rows[site.storage.VAULT].values()))
+    site.f.db.commit()
+    assert vault.view_answer(stored['vault_id']).get_json()['message']['answer_mode'] == 'general'

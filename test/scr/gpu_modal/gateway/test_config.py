@@ -39,6 +39,12 @@ def test_gateway_keyring_is_bounded_ascii_unique_and_not_rendered(monkeypatch: p
     assert "modal-proxy-token" not in repr(settings)
 
 
+def test_development_still_requires_a_bearer_key(monkeypatch):
+    _gateway_environment(monkeypatch, GATEWAY_API_KEY="", GATEWAY_API_KEYS="", GATEWAY_SERVICE_AUTH_MODE="development")
+    with pytest.raises(ValueError, match="GATEWAY_API_KEY or GATEWAY_API_KEYS is required"):
+        GatewaySettings.from_env()
+
+
 @pytest.mark.parametrize(
     "keyring",
     ["short", ",".join(chr(65 + index) * 32 for index in range(5)), ",".join(["a" * 32, "a" * 32])],

@@ -401,3 +401,52 @@ def test_native_aad_evidence_requires_same_ciphertext_before_real_vault_view(sce
         assert failed(report, 'sealed_result')
     else:
         assert report['status'] == 'PASS'
+
+
+@pytest.mark.parametrize('mode,coverage,passed', [('fresh_reads', False, True), ('policy_locks', True, True),
+    ('policy_locks', False, False), ('fresh_reads', True, False), ('unknown', True, False), (None, True, False)])
+def test_authorization_mode_is_explicit_and_coverage_is_mode_specific(scenario, tmp_path, mode, coverage, passed):
+    status = record(scenario, 'commissioning.linkage_status')['body']['message']
+    status['authorization_mode'] = mode
+    status['flags']['assistant_policy_lock_coverage'] = coverage
+    report, transport, _ = execute(scenario, tmp_path)
+    assert (report['status'] == 'PASS') is passed
+    if not passed:
+        assert failed(report, 'linkage')
+        assert all(r['method'] == 'GET' for r in transport.attempts)
+
+
+@pytest.mark.parametrize('mode', ['grounded', 'general'])
+@pytest.mark.parametrize('stage', ['scope', 'generation', 'delivery', 'view'])
+def test_fresh_reads_requires_each_live_release_checkpoint(scenario, tmp_path, mode, stage):
+    status = record(scenario, 'commissioning.linkage_status')['body']['message']
+    status['authorization_mode'] = 'fresh_reads'
+    status['flags']['assistant_policy_lock_coverage'] = False
+    if stage in {'scope', 'generation'}:
+        chain = record(scenario, '/chain', mode=mode)['body']
+        chain['checkpoints'] = [p for p in chain['checkpoints'] if p['stage'] != stage]
+        expected = 'fresh_checkpoints' if mode == 'grounded' else 'general.fresh_checkpoints'
+    elif stage == 'delivery':
+        native = record(scenario, 'commissioning.acceptance_chain', mode=mode)['body']
+        native['receipt']['current_gate'] = 'deny'
+        expected = 'receipt_card' if mode == 'grounded' else 'general.receipt_card'
+    else:
+        view = next(r for r in scenario['records'] if r.get('flow', 'grounded') == mode
+            and r['request'] == scenario['plan']['operations']['view_a'])
+        view['status'] = 403
+        expected = 'student_a_view' if mode == 'grounded' else 'general.student_a_view'
+    report, _, _ = execute(scenario, tmp_path)
+    assert report['status'] == 'FAIL'
+    assert any(row['assertion'] == expected and row['status'] == 'FAIL'
+        for row in report['assertions'] + report['details'])
+
+
+@pytest.mark.parametrize('mode', ['grounded', 'general'])
+def test_acceptance_retains_modal_rewritten_http_id(scenario, tmp_path, mode):
+    modal = record(scenario, '/modal_execution', mode=mode)['body']
+    modal['modal_http_request_id'] = '7be1fe3d-a95a-4900-ade0-0d7fa065028f'
+    report, _, _ = execute(scenario, tmp_path)
+    assert report['status'] == 'PASS'
+    key = 'modal' if mode == 'grounded' else 'general_modal'
+    assert report['identifiers'][key]['modal_http_request_id'] == modal['modal_http_request_id']
+    assert report['identifiers'][key]['http_request_id'] != modal['modal_http_request_id']

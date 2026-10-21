@@ -12,7 +12,7 @@ import re
 from sqlalchemy import select
 from sqlalchemy.orm import load_only
 
-from contracts.assistant_v2.models import Binding, ErrorCode, PromptDependency, PromptManifest
+from contracts.assistant_v2.models import GROUNDED_TEMPLATE_DIGEST, Binding, ErrorCode, PromptDependency, PromptManifest
 from contracts.assistant_v2.rules import ContractRefusal, idempotency_key, validate_result_digests
 from scr.DB.clock import db_now
 from scr.DB.crud.jobs import millis
@@ -151,4 +151,7 @@ def deployment_evidence(manifest):
         'content_manifest_sha256': pins['model_digest'], 'tokenizer_sha256': pins['tokenizer_digest'],
         **{key: deployment[key] for key in ('deployment_id', 'compute_region', 'routing_region', 'gpu',
             'min_containers', 'max_containers', 'buffer_containers', 'target_concurrency', 'max_concurrency')},
-        **{key: pins[key] for key in ('model_id', 'image_digest', 'template_digest', 'policy_version', 'policy_digest')}}
+        **{key: pins[key] for key in ('model_id', 'image_digest', 'policy_version', 'policy_digest')},
+        # Server deployment pins describe the grounded base template; the
+        # question-only general template is pinned separately in the manifest.
+        'template_digest': GROUNDED_TEMPLATE_DIGEST if manifest.answer_mode == 'general' else pins['template_digest']}

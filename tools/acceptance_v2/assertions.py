@@ -76,12 +76,15 @@ def manifest_evidence(chain, native, context, mode):
         return False
     for field, value in {"model_id": pins.model_id, "content_manifest_sha256": pins.model_digest,
             "tokenizer_sha256": pins.tokenizer_digest, "image_digest": pins.image_digest,
-            "template_digest": pins.template_digest, "policy_version": pins.policy_version,
+            "policy_version": pins.policy_version,
             "policy_digest": pins.policy_digest, "workspace": deployment.workspace_id,
             "app_name": deployment.app_id, "deployment_id": deployment.deployment_id,
             "compute_region": deployment.compute_region, "routing_region": deployment.routing_region}.items():
         if value != expected[field]:
             return False
+    expected_template = GENERAL_TEMPLATE_DIGEST if mode == "general" else expected["template_digest"]
+    if pins.template_digest != expected_template:
+        return False
     if mode == "general":
         seal = native["sealed_result"]
         return (len(manifest.dependencies) == 1 and manifest.decision_policy_version == "general-v1"

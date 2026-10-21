@@ -113,11 +113,13 @@ class Dispatcher:
             if not candidates:
                 if envelope.general_answer_policy is None:
                     raise ContractRefusal(ErrorCode.DEPENDENCY_MISMATCH)
-                if pins.template_version != GENERAL_TEMPLATE_VERSION:
-                    raise ContractRefusal(ErrorCode.DEPLOYMENT_MISMATCH)
                 if not course_only:
                     require_index_ready(self.sessions, scope)
                 mode, reason = "general", "course_no_resources" if course_only else "search_no_evidence"
+            # The native no-evidence decision selects the exact template before
+            # freezing the manifest/hash and requesting the generation permit.
+            pins = pins.model_copy(update={"template_version": GENERAL_TEMPLATE_VERSION if mode == "general" else TEMPLATE_VERSION,
+                "template_digest": GENERAL_TEMPLATE_DIGEST if mode == "general" else TEMPLATE_DIGEST})
             dependencies = [question, *sorted(candidates, key=lambda d: d.dependency_id)]
             manifest = PromptManifest(contract="assistant-v2", binding=b, dependencies=dependencies,
                 pins=pins, deployment=self.deployment, assembled_prompt_digest=envelope.question_digest,

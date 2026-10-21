@@ -42,6 +42,7 @@ def modal_execution(*, run_id, gateway, platform, network):
     require(network['deployment_id'] == platform['deployment']['deployment_id'] and network['destination_allowed'] is True)
     require(platform['completed_at_ms'] >= platform['started_at_ms'] and platform['run_id'] == run_id == network['run_id'])
     return {'run_id': run_id, 'request_id': gateway['request_id'], 'http_request_id': gateway['http_request_id'],
+        'modal_http_request_id': platform.get('http_request_id'),
         'execution_id': platform['execution_id'], 'deployment': platform['deployment'],
         'started_at_ms': platform['started_at_ms'], 'completed_at_ms': platform['completed_at_ms'],
         'account_verified': True, 'network_destination_verified': True}

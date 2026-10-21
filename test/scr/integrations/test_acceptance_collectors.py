@@ -290,3 +290,30 @@ def test_each_observer_can_read_other_authorities_without_their_private_keys(tmp
     modal_writer = CollectorStore.for_operator(root, {'modal': seeds['modal']}, public_keys=network_writer.keys, release_commit='a' * 40)
     assert modal_writer.read('network', principal, selectors)['destination_allowed'] is True
     with pytest.raises(ContractRefusal): save(modal_writer, principal, 'network', selectors, {**selectors, 'destination_allowed': False})
+
+
+@pytest.mark.parametrize('rewritten', [False, True])
+def test_platform_request_id_is_additional_evidence_not_the_join_key(rewritten):
+    from datetime import UTC, datetime
+
+    from scr.exchange.platform_audit import collect_modal
+    deployment = {'workspace': 'university', 'compute_region': 'eu-west', 'routing_region': 'eu-west', 'deployment_id': 'prod'}
+    gateway = {'request_id': 'inference', 'http_request_id': 'gateway-http', 'execution_id': 'exec-a', 'deployment': deployment}
+    record = {'schema': 'university-generation-execution-v1', 'request_id': 'inference',
+        'http_request_id': 'modal-http' if rewritten else 'gateway-http', 'execution_id': 'exec-a',
+        'started_at_ms': 1000, 'completed_at_ms': 2000, 'deployment': deployment}
+    entry = SimpleNamespace(message=json.dumps(record), object_id='fu-approved', context_ids=['ta-real'], timestamp=datetime.fromtimestamp(3, UTC))
+    info = SimpleNamespace(server_url='https://approved.modal.run', unauthenticated=False,
+        image_info=SimpleNamespace(image_name=None, image_id='im-approved'), routing_region='eu-west', compute_regions=['eu-west'])
+    server = SimpleNamespace(object_id='fu-approved', info=lambda **kw: info, logs=SimpleNamespace(fetch=lambda **kw: iter([entry])))
+    args = dict(server=server, workspace='university', approved_server_id='fu-approved', approved_url=info.server_url,
+        approved_image_ref='', approved_image_id='im-approved', deployment=deployment, run_id=RUN, gateway=gateway,
+        network={'run_id': RUN, 'request_id': 'inference', 'deployment_id': 'prod', 'destination_allowed': True}, started_at_ms=0, finished_at_ms=4000)
+    result = collect_modal(**args)
+    assert result['http_request_id'] == 'gateway-http'
+    assert result['modal_http_request_id'] == record['http_request_id']
+    for field in ('request_id', 'execution_id'):
+        changed = {**record, field: 'foreign'}
+        entry.message = json.dumps(changed)
+        with pytest.raises(ContractRefusal):
+            collect_modal(**args)
