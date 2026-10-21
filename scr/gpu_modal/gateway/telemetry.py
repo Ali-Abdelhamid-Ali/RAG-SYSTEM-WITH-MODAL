@@ -88,6 +88,22 @@ INTER_TOKEN = Histogram(
     buckets=(0.005, 0.01, 0.02, 0.035, 0.05, 0.075, 0.1, 0.15, 0.25, 0.5, 1, 2, 5),
 )
 
+# Cost evidence is process-local and label-free. A probe may find an already
+# warm container: these counters must never be presented as actual GPU wakes.
+WAKE_CYCLES = Counter("gateway_generation_wake_cycles_total", "Uncached singleflight generation preflight cycles, not container starts")
+EXPLICIT_PROBES = Counter("gateway_explicit_readiness_probes_total", "Upstream health GETs issued by readiness, not container starts")
+WAKE_FAILURES = Counter("gateway_generation_wake_failures_total", "Preflight cycles ending without readiness")
+READINESS_SECONDS = Histogram(
+    "gateway_generation_time_to_ready_seconds", "Uncached leader preflight to ready, including capacity wait; warm and cold",
+    buckets=(.1, 1, 5, 15, 30, 60, 120, 180, 300, 600, 900, 1200),
+)
+COLD_READY_SECONDS = Histogram(
+    "gateway_generation_cold_time_to_ready_seconds", "Leader preflight to ready after an observed upstream 503; not proof of a container start",
+    buckets=(1, 5, 15, 30, 60, 120, 180, 300, 600, 900, 1200),
+)
+SEALED_ANSWERS = Counter("gateway_sealed_answers_total", "Successfully sealed generation responses; delivery/view not implied")
+
+
 _TENANT_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 

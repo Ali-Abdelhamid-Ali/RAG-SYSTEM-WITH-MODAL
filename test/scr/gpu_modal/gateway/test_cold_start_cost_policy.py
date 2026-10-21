@@ -509,3 +509,64 @@ def test_an_unknown_charge_refuses_rather_than_reserving_something_unnamed(
 
     assert refusal.value.status_code == 503
     assert _committed(allocation) == []
+
+
+@pytest.mark.parametrize("cold,status", [(False, 200), (True, 200), (True, 502)])
+def test_cost_metrics_count_one_leader_cycle_and_never_export_payloads(tmp_path, monkeypatch, caplog, capsys, cold, status):
+    from prometheus_client import REGISTRY
+
+    from scr.gpu_modal.gateway import telemetry
+
+    _allocation(tmp_path, monkeypatch, limits={"answer": 50})
+    counters = (telemetry.WAKE_CYCLES, telemetry.COLD_READY_SECONDS, telemetry.READINESS_SECONDS, telemetry.SEALED_ANSWERS)
+    names = ("gateway_generation_wake_cycles_total", "gateway_generation_cold_time_to_ready_seconds_count",
+             "gateway_generation_time_to_ready_seconds_count", "gateway_sealed_answers_total")
+    before = [REGISTRY.get_sample_value(name) or 0 for name in names]
+    responses = ([httpx.Response(503)] if cold else []) + [httpx.Response(200)] + [httpx.Response(status,
+        json={"choices": [{"message": {"content": "private-answer-sentinel"}}]})]
+    transport = _Transport(responses)
+    with TestClient(create_app_with_permits(_settings(), transport=transport)) as client:
+        client.post("/v1/chat/completions", headers=_headers(), json=inference_body(
+            legacy={"messages": [{"role": "user", "content": "private-question-sentinel"}]}))
+    after = [REGISTRY.get_sample_value(name) or 0 for name in names]
+    assert [a-b for a, b in zip(after, before, strict=True)] == [1, int(cold), 1, int(status == 200)]
+    captured = capsys.readouterr()
+    for output in (captured.out, captured.err, caplog.text):
+        assert "private-answer-sentinel" not in output
+        assert "private-question-sentinel" not in output
+    for metric in counters:
+        for family in metric.collect():
+            for sample in family.samples:
+                assert set(sample.labels) <= {"le"}
+                assert "private-" not in str(sample)
+
+
+def test_failed_preflight_records_cost_failure_without_answer_or_latency_success(tmp_path, monkeypatch):
+    from prometheus_client import REGISTRY
+
+    _allocation(tmp_path, monkeypatch, limits={"answer": 50})
+    names = ("gateway_generation_wake_cycles_total", "gateway_generation_wake_failures_total",
+             "gateway_generation_time_to_ready_seconds_count", "gateway_sealed_answers_total")
+    before = [REGISTRY.get_sample_value(name) or 0 for name in names]
+    transport = _Transport([httpx.Response(503)])
+    with TestClient(create_app_with_permits(_settings(cold_start_retry_max_attempts=1), transport=transport)) as client:
+        response = client.post("/v1/chat/completions", headers=_headers(), json=inference_body())
+    assert response.status_code == 503
+    after = [REGISTRY.get_sample_value(name) or 0 for name in names]
+    assert [a-b for a, b in zip(after, before, strict=True)] == [1, 1, 0, 0]
+    assert len(transport.requests) == 1
+
+
+def test_cached_readiness_does_not_count_another_wake_cycle(tmp_path, monkeypatch):
+    from prometheus_client import REGISTRY
+
+    _allocation(tmp_path, monkeypatch, limits={"answer": 50})
+    name = "gateway_generation_wake_cycles_total"
+    before = REGISTRY.get_sample_value(name) or 0
+    answer = {"choices": [{"message": {"content": "synthetic answer"}}]}
+    transport = _Transport([httpx.Response(200), httpx.Response(200, json=answer), httpx.Response(200, json=answer)])
+    with TestClient(create_app_with_permits(_settings(medmo_readiness_ttl_seconds=30), transport=transport)) as client:
+        for _ in range(2):
+            assert client.post("/v1/chat/completions", headers=_headers(), json=inference_body()).status_code == 200
+    assert (REGISTRY.get_sample_value(name) or 0) - before == 1
+    assert [method for method, _path in transport.requests] == ["GET", "POST", "POST"]
