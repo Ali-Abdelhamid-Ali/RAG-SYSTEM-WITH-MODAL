@@ -82,7 +82,7 @@ def test_downloads_and_the_gpu_fallback_are_separate_apps(monkeypatch) -> None:
     assert installs[0] == tuple(module.core.DOWNLOAD_PACKAGES)
     # CPU adoption imports the snapshot lifecycle through deployment; it must
     # work without the serving/GPU image supplying this runtime dependency.
-    assert {"httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pillow>=10,<13"} <= set(installs[0])
+    assert {"httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pillow>=12.3.0,<13"} <= set(installs[0])
     assert set(module.core.QUANTIZE_PACKAGES) <= set(installs[1])
     assert [(args, kwargs) for label, args, kwargs in log if label == "modal.App"] == [
         ((module.ACCOUNT.PREPARE2_APP,), {"include_source": False})] * 2

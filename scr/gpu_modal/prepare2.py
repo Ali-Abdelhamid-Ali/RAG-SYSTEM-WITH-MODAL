@@ -113,7 +113,7 @@ RAM_USD_PER_GIB_SECOND = 0.00000222
 
 # Verification imports deployment -> snapshot_runtime -> generation_http.
 # Keep that import graph available on CPU without installing the GPU engine.
-DOWNLOAD_PACKAGES = ("huggingface-hub>=0.27", "pydantic>=2,<3", "httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pillow>=10,<13")
+DOWNLOAD_PACKAGES = ("huggingface-hub>=0.27", "pydantic>=2,<3", "httpx>=0.28,<1", "fastapi>=0.115,<1", "uvicorn>=0.30,<1", "pillow>=12.3.0,<13")
 QUANTIZE_PACKAGES = ("torch", "torchvision", "transformers", "llmcompressor", "accelerate", "pillow")
 RECORDED_TOOLS = (
     "huggingface-hub", "pydantic", "torch", "transformers", "llmcompressor", "compressed-tensors", "accelerate",
