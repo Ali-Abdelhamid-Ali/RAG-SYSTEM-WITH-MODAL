@@ -226,7 +226,7 @@ def main(argv: list[str]) -> int:
                     try:
                         config = json.load(sys.stdin)
                         report = gate.check_binding(config, rest[rest.index("--artifact") + 1])
-                    except Exception:
+                    except Exception:  # noqa: BLE001 -- fixture gate models a content-free refusal
                         return 2
                     print(json.dumps(report))
                     return 0
@@ -306,6 +306,15 @@ def dr_main(argv: list[str]) -> int:
             state['running'] = list(set(state['running']) | set(rest[1:]))
         save()
     elif rest[0] == 'run':
+        if 'infrastructure.production.dr' in rest and 'attest' in rest:
+            if state.get('incompatible_schema'):
+                return 1
+            journal = Path(os.environ['RAG_DR_STATE_DIR']) / 'tombstones.jsonl'
+            raw = journal.read_bytes()
+            emit(json.dumps({'format': 'RAG-READY/3', 'schema_revision': '20261022_assistant_v2',
+                             'journal_sha256': hashlib.sha256(raw).hexdigest(), 'sequence': len(raw.splitlines()),
+                             'pins': {'ASSISTANT_PIN_MANIFEST_FILE': '1' * 64, 'ASSISTANT_RETRIEVAL_MANIFEST_FILE': '2' * 64}}))
+            return 0
         if os.environ.get('FAKE_DOCKER_DR_FAIL') == 'replay':
             return 1
         journal = Path(os.environ['RAG_DR_STATE_DIR']) / 'tombstones.jsonl'
