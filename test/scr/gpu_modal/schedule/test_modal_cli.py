@@ -106,9 +106,12 @@ def test_cli_offline_plan_and_fail_closed_configuration(approved_manifest, tmp_p
 def test_concurrency_comes_from_manifest(monkeypatch, tmp_path, target, maximum):
     _, settings = fake_sdk(monkeypatch)
     settings.target_concurrency = target
+    from scr.gpu_modal.schedule.contract import ServiceHours
+
     policy = replace(load_manifest(), target_concurrency=target, max_concurrency=maximum)
+    approved_hours = ServiceHours(target_concurrency=target, max_concurrency=maximum, approval_version='capacity-1')
     capacity = ModalCapacity(policy, workspace='university', environment='production',
-        proxy_token_file=tmp_path / 'proxy', drain_file=tmp_path / 'drain', drain_grace_seconds=2)
+        proxy_token_file=tmp_path / 'proxy', drain_file=tmp_path / 'drain', drain_grace_seconds=2, hours=approved_hours)
     assert capacity.minimum() == 1
     settings.target_concurrency = 3
     with pytest.raises(ValueError, match='autoscaler'):
@@ -122,3 +125,25 @@ def test_scaledown_drift_refused_even_when_floor_already_zero(monkeypatch, tmp_p
     settings.scaledown_window = 1200
     with pytest.raises(ValueError, match='autoscaler'):
         capacity.minimum()
+
+
+def test_schedule_mismatched_concurrency_refused_before_sdk(monkeypatch, tmp_path):
+    calls, _ = fake_sdk(monkeypatch)
+    with pytest.raises(ValueError, match='concurrency'):
+        ModalCapacity(replace(load_manifest(), target_concurrency=2, max_concurrency=2),
+                      workspace='university', environment='production', proxy_token_file=tmp_path / 'proxy',
+                      drain_file=tmp_path / 'drain', drain_grace_seconds=2)
+    assert calls == []
+
+
+def test_baseline0_controller_accepts_approved_on_demand_capacity(monkeypatch, tmp_path):
+    calls, settings = fake_sdk(monkeypatch)
+    policy = replace(load_manifest(), min_containers=0, max_containers=1,
+                     cold_start_policy='min0-snapshot-wake', cold_start_approval_version='cost-1')
+    capacity = ModalCapacity(policy, workspace='university', environment='production',
+                             proxy_token_file=tmp_path / 'proxy', drain_file=tmp_path / 'drain', drain_grace_seconds=2)
+    settings.min_containers = 0
+    settings.max_containers = 1
+    assert capacity.minimum() == 0
+    capacity.scale(0)
+    assert calls[-1] == {'min_containers': 0, 'scaledown_window': 600}

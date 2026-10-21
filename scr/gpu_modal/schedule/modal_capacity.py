@@ -7,16 +7,19 @@ import httpx
 
 from scr.gpu_modal.manifest import DeploymentManifest
 
+from .contract import ServiceHours
 from .state import drain_evidence
 
 
 class ModalCapacity:
     def __init__(self, manifest: DeploymentManifest, *, workspace: str, environment: str,
-                 proxy_token_file: Path, drain_file: Path, drain_grace_seconds: int) -> None:
+                 proxy_token_file: Path, drain_file: Path, drain_grace_seconds: int,
+                 hours: ServiceHours | None = None) -> None:
         manifest.require_ready(workspace=workspace)
         if (manifest.profile != 'production' or not environment
                 or manifest.scaledown_window != 600):
             raise ValueError('schedule requires production Server, explicit environment and scaledown600')
+        self.validate_contract(manifest, hours or ServiceHours())
         import modal  # noqa: PLC0415 -- SDK is absent from the gateway image
 
         active_workspace = modal.Workspace.from_context()
@@ -29,6 +32,11 @@ class ModalCapacity:
         self.proxy_token_file = proxy_token_file
         self.drain_file = drain_file
         self.drain_grace_seconds = drain_grace_seconds
+
+    @staticmethod
+    def validate_contract(manifest: DeploymentManifest, hours: ServiceHours) -> None:
+        if (manifest.target_concurrency, manifest.max_concurrency) != (hours.target_concurrency, hours.max_concurrency):
+            raise ValueError('schedule concurrency differs from approved deployment')
 
     def minimum(self) -> int:
         settings = self.server.autoscaler.settings()

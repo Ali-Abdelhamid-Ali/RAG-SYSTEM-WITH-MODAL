@@ -941,3 +941,18 @@ def test_plan_refuses_stale_or_extra_image_evidence_without_echo(monkeypatch, is
         code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
         assert code == module.EXIT_OK and json.loads(output)['image_evidence'] is None
         assert 'synthetic private canary' not in output
+
+
+@pytest.mark.parametrize('extra,ready', [('', True),
+    ('gpu_fallback = ["L4", "L40S"]\n', False),
+    ('enable_memory_snapshot = true\nenable_gpu_snapshot = true\nsnapshot_policy_version = "clean-1"\n', False)])
+def test_cold_start_plan_preserves_contract_and_reports_runtime_gates(
+        monkeypatch, isolated_modules, tmp_path, approved_manifest, extra, ready):
+    text = approved_manifest.read_text().replace('min_containers = 1', 'min_containers = 0').replace('max_containers = 4', 'max_containers = 1')
+    approved_manifest.write_text(text + '\ncold_start_policy = "min0-snapshot-wake"\ncold_start_approval_version = "cost-1"\n' + extra)
+    module, _ = _load(monkeypatch)
+    code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+    plan = json.loads(output)
+    assert (code == 0) is ready
+    assert (plan['deployment']['min_containers'], plan['deployment']['max_containers']) == (0, 1)
+    assert (plan['readiness'] == 'ready') is ready

@@ -140,3 +140,9 @@ local tests. A standalone controller rollout and a gateway image rebuild/redeplo
 required: gateway readers must understand the added `last_wake` state field.
 Deploy the compatible reader before publishing the new state. No Press bridge
 or API app image deployment is required for this schedule-only diff.
+
+
+See the [capacity contract](../../../infrastructure/modal/README.md) for explicit
+min0 approvals, FP8 GPU allocation candidates and snapshot policy fields.
+Pinned floor contracts declare target/max concurrency and must match the
+manifest; the landed baseline0 controller retains its wake/drain checks.

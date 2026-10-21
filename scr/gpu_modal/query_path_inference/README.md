@@ -157,3 +157,9 @@ with independently retained platform metadata and approved synthetic runs;
 compare baseline/capture/restore separately, including capacity wait. Live
 capture/restore, ≥20 restores per approved GPU, canary privacy, peak capacity,
 first-token, RSS/VRAM, and cost acceptance remain deployment work.
+
+See the [capacity contract](../../../infrastructure/modal/README.md) for explicit min0 approvals, FP8 GPU
+allocation candidates, snapshot policy fields and schedule concurrency. Current
+production defaults are preserved. The approved snapshot policy additionally
+requires explicit `memory_snapshot = true` to activate the landed lifecycle;
+L40S allocation remains blocked pending actual-GPU execution evidence.

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
@@ -69,12 +69,25 @@ class ServiceHours(Contract):
     canary_wake: WakeMeasurement | None = None
     lease_seconds: int = Field(default=30, strict=True, ge=1, le=60)
     drain_grace_seconds: int = Field(default=2, strict=True, ge=2, le=3600)
+    target_concurrency: Literal[1, 2, 4] = 1
+    max_concurrency: Literal[1, 2, 4] = 1
     operations_owner: str = ''
     budget_owner: str = ''
     approval_version: str = ''
 
+    @field_validator('target_concurrency', 'max_concurrency', mode='before')
+    @classmethod
+    def integer_concurrency(cls, value: object) -> object:
+        if type(value) is not int:
+            raise ValueError('schedule concurrency must be an integer')
+        return value
+
     @model_validator(mode='after')
     def approved(self) -> Self:
+        if self.target_concurrency > self.max_concurrency:
+            raise ValueError('schedule requires target concurrency <= maximum')
+        if (self.target_concurrency, self.max_concurrency) != (1, 1) and not self.approval_version.strip():
+            raise ValueError('changed schedule concurrency requires explicit approval')
         try:
             ZoneInfo(self.timezone)
         except (ZoneInfoNotFoundError, ValueError):

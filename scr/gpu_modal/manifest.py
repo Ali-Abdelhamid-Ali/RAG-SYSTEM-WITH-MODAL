@@ -6,11 +6,13 @@ import json
 import os
 import re
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 DEFAULT_MANIFEST = Path(__file__).resolve().parents[2] / 'infrastructure/modal/manifest.toml'
 CONTENT_MANIFEST = Path(__file__).with_name('query_path_inference') / 'medmo_content_manifest.json'
+FP8_GPUS = frozenset({'L4', 'L40S'})
+
 PUBLIC_REGISTRIES = frozenset({'docker.io', 'public.ecr.aws', 'nvcr.io'})
 
 
@@ -77,13 +79,21 @@ class DeploymentManifest:
     schedule_contract_sha256: str = ''
     memory_snapshot: bool = False
 
+    cold_start_policy: str = 'warm-floor'
+    cold_start_approval_version: str = ''
+    gpu_fallback: list[str] = field(default_factory=list)
+    enable_memory_snapshot: bool = False
+    enable_gpu_snapshot: bool = False
+    snapshot_policy_version: str = ''
+
     def validate(self) -> None:
         integer_fields = ('min_containers', 'max_containers', 'buffer_containers', 'target_concurrency',
                           'max_concurrency', 'scaledown_window', 'startup_timeout', 'request_timeout', 'request_bytes')
         if any(type(getattr(self, name)) is not int for name in integer_fields):
             raise ValueError('deployment limits must be integers')
         if any(not isinstance(value, str) for name, value in vars(self).items()
-               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes', 'schedule_enabled', 'memory_snapshot'}):
+               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes', 'schedule_enabled',
+                               'memory_snapshot', 'gpu_fallback', 'enable_memory_snapshot', 'enable_gpu_snapshot'}):
             raise ValueError('deployment identities and digests must be strings')
         if type(self.memory_snapshot) is not bool:
             raise ValueError('memory_snapshot must be a boolean')
@@ -110,9 +120,35 @@ class DeploymentManifest:
             'university-assistant-generation-prod', 'Server', 'medmo-8b-fp8', 'medmo_8b_fp8', 'L4'
         ):
             raise ValueError('unapproved generation deployment identity')
-        expected_min = 0 if self.profile == 'non-serving-test' else 1
-        if self.profile not in {'production', 'non-serving-test'} or (self.min_containers, self.max_containers, self.buffer_containers) != (expected_min, 4, 0):
-            raise ValueError('production requires min1/max4/buffer0; min0 requires non-serving-test profile')
+        if self.cold_start_policy not in {'warm-floor', 'min0-snapshot-wake'}:
+            raise ValueError('unknown cold_start_policy')
+        on_demand = self.cold_start_policy == 'min0-snapshot-wake'
+        if on_demand and not all(v.strip() for v in (self.approval_version, self.cold_start_approval_version)):
+            raise ValueError('cold-start policy requires explicit approval versions')
+        if not on_demand and self.cold_start_approval_version:
+            raise ValueError('cold-start approval requires min0-snapshot-wake policy')
+        if self.profile not in {'production', 'non-serving-test'}:
+            raise ValueError('profile must be production or non-serving-test')
+        allowed_min = (0,) if self.profile == 'non-serving-test' else ((0, 1) if on_demand else (1,))
+        allowed_max = (1, 2, 4) if on_demand else (4,)
+        if (self.min_containers not in allowed_min or self.max_containers not in allowed_max
+                or self.min_containers > self.max_containers or self.buffer_containers != 0):
+            raise ValueError('production requires min1/max4/buffer0 unless cold-start policy is explicitly approved')
+        if (not isinstance(self.gpu_fallback, list)
+                or any(not isinstance(gpu, str) or gpu not in FP8_GPUS for gpu in self.gpu_fallback)
+                or len(set(self.gpu_fallback)) != len(self.gpu_fallback)
+                or (self.gpu_fallback and self.gpu_fallback[0] != self.gpu)):
+            raise ValueError('gpu_fallback must be a unique ordered FP8 GPU list starting with L4; T4/A10G refused')
+        if self.gpu_fallback and not on_demand:
+            raise ValueError('GPU fallback requires approved cold-start policy')
+        if type(self.enable_memory_snapshot) is not bool or type(self.enable_gpu_snapshot) is not bool:
+            raise ValueError('snapshot switches must be booleans')
+        if self.enable_memory_snapshot != self.enable_gpu_snapshot:
+            raise ValueError('GPU and memory snapshots must be approved together')
+        if self.enable_memory_snapshot and (not on_demand or not self.snapshot_policy_version.strip()):
+            raise ValueError('snapshots require approved cold-start and clean snapshot policy versions')
+        if self.snapshot_policy_version and not self.enable_memory_snapshot:
+            raise ValueError('snapshot policy requires enabled snapshot switches')
         if self.target_concurrency not in (1, 2, 4) or self.max_concurrency not in (1, 2, 4) or self.target_concurrency > self.max_concurrency:
             raise ValueError('generation concurrency must be 1, 2 or 4; target <= maximum')
         if not 1 <= self.request_bytes <= 256 * 1024 or not 2 <= self.scaledown_window <= 1200:
@@ -183,7 +219,8 @@ class DeploymentManifest:
 
     def plan(self) -> dict[str, object]:
         return {**asdict(self), 'transport': 'Server', 'unauthenticated': False,
-                'persistent_prompt_cache': False, 'prompt_logging': False, 'memory_snapshots': self.memory_snapshot,
+                'persistent_prompt_cache': False, 'prompt_logging': False,
+                'memory_snapshots': self.memory_snapshot or self.enable_memory_snapshot,
                 'volumes': {'/weights/medmo': 'medmo-model'},
                 'routes': ['/v1/chat/completions'], 'compute_region': self.compute_region,
                 'routing_region': self.routing_region}

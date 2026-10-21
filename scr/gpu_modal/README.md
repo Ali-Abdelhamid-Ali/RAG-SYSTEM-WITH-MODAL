@@ -91,3 +91,10 @@ SDK-resolved URL unchanged, then redeploys against that exact pin. Gateway URL
 configuration must match it exactly; rebuild the gateway image for this rule.
 The shared validator is also in the generation build context: rerun
 `prepare2 pin-image` and review its updated build pins before deploying that image.
+
+
+See the [capacity contract](../../infrastructure/modal/README.md) for explicit min0 approvals, FP8 GPU
+allocation candidates, snapshot policy fields and schedule concurrency. Current
+production defaults are preserved. The approved snapshot policy additionally
+requires explicit `memory_snapshot = true` to activate the landed lifecycle;
+L40S allocation remains blocked pending actual-GPU execution evidence.

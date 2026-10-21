@@ -1,8 +1,8 @@
 """Offline manifest plan and university-account-only generation deployment.
 
 ``python -m scr.gpu_modal.prepare2 plan --json`` prints the reviewed parameters.
-Production is min1/max4/buffer0; only the named non-serving-test profile permits
-min0. BGE and reranker are local, never prepared or deployed by this command.
+Production defaults to min1/max4/buffer0; min0 serving requires a versioned
+cold-start approval. BGE and reranker are local, never prepared or deployed by this command.
 """
 
 from __future__ import annotations
@@ -1500,6 +1500,7 @@ def _main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, o
                 if manifest.image_source == 'modal_build':
                     stage_context(manifest, build_directory)
                 manifest.require_ready()
+                server_options(QueryPathSettings.from_env({}))
                 readiness = 'ready'
             except ValueError as error:
                 readiness = str(error)
@@ -1678,7 +1679,7 @@ def _main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, o
     meaning = {0: "nothing stray reported", 1: "WARNING: see the report above"}.get(
         check, "COULD NOT LOOK -- this is not an all-clear; a container may be billing")
     _say(out, f"  exit {check}: {meaning}")
-    _say(out, "  Production reserves its approved warm L4; preparation was ephemeral.")
+    _say(out, "  Serving capacity follows the approved manifest; preparation was ephemeral.")
     if status == EXIT_OK:
         _say(out, "")
         _say(out, f"Done. Start the project: {START_COMMAND}")
