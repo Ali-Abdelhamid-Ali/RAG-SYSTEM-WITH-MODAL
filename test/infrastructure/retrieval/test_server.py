@@ -243,6 +243,8 @@ def test_wp4_client_and_wp6_server_agree_on_auth_pins_priority_and_vectors():
 
 def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path, monkeypatch):
     """Drive the actual gateway over an offline transport into retrieval ASGI."""
+    import re
+
     import httpx
 
     from scr.gpu_modal.gateway.app import create_app as gateway_app
@@ -250,6 +252,8 @@ def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path
 
     # Supply the same explicit synthetic approval used by scoped gateway tests.
     text = Path('infrastructure/modal/manifest.toml').read_text().replace('image_source = "modal_build"', 'image_source = "registry"')
+    for field in ('dockerfile_sha256', 'requirements_sha256', 'build_context_sha256'):
+        text = re.sub(r'^' + field + r'\s*=.*$', field + ' = ""', text, flags=re.M)
     values = {'compute_region': 'eu-west', 'routing_region': 'eu-west', 'workspace': 'university',
               'modal_url': 'https://university--generation.modal.run', 'approved_data_classes': '["academic"]',
               'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',
@@ -257,8 +261,9 @@ def test_real_gateway_relays_all_three_json_contracts_without_reshaping(tmp_path
               'image_ref': 'registry.invalid/university/generation@sha256:' + 'b' * 64,
               'image_pull_secret': 'synthetic-pull-secret'}
     for field, value in values.items():
-        text = text.replace(f'{field} = []' if field == 'approved_data_classes' else f'{field} = ""',
-                            f'{field} = {value}' if field == 'approved_data_classes' else f'{field} = "{value}"')
+        replacement = f'{field} = {value}' if field == 'approved_data_classes' else f'{field} = "{value}"'
+        text, count = re.subn(r'^' + re.escape(field) + r'\s*=.*$', replacement, text, flags=re.M)
+        assert count == 1, field
     target = tmp_path / 'manifest.toml'
     target.write_text(text)
     monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(target))

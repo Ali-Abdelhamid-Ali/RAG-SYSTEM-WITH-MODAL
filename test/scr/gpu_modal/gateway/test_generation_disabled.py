@@ -67,8 +67,15 @@ def test_disabled_refusal_is_typed_metered_no_dispatch_and_does_not_consume_perm
     assert 'tampered-private-canary' not in caplog.text
 
 
-def test_strict_remains_default_and_requires_modal_token_and_approvals(monkeypatch):
+def test_strict_remains_default_and_requires_modal_token_and_approvals(monkeypatch, tmp_path):
+    import re
+
     configure(monkeypatch, 'strict')
+    # Withdraw approvals in the fixture even when the operator policy is filled.
+    policy = tmp_path / 'unapproved.toml'
+    policy.write_text(re.sub(r'^(compute_region|routing_region)\s*=.*$', r'\1 = ""',
+                             DEFAULT_MANIFEST.read_text(), flags=re.M))
+    monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(policy))
     monkeypatch.delenv('GATEWAY_GENERATION_MODE')
     with pytest.raises(ValueError, match='TOKEN'):
         GatewaySettings.from_env()
