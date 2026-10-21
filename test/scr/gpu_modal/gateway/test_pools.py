@@ -212,3 +212,12 @@ def test_pool_overrides_must_name_a_pool_the_urls_actually_form() -> None:
 def test_plans_that_could_starve_batch_or_exceed_the_budget_are_refused(overrides: dict, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         plan_admission(_phase_one(**overrides))
+
+
+def test_direct_origin_identity_keeps_workspace_and_routing_region_separate():
+    origin = 'https://university--university-assistant-generation-prod-server.eu-west.modal.direct'
+    assert upstream_identity(origin) == ('https', origin.removeprefix('https://'), 443, '')
+    for other in (origin.replace('university--', 'other--'), origin.replace('.eu-west.', '.us-east.'), QUERY_L4):
+        assert upstream_identity(origin) != upstream_identity(other)
+    pools = plan_admission(_phase_one(medmo_url=origin, embedding_url=origin, reranker_url=origin, hybrid_embedding_url=origin))
+    assert len(pools.pools) == 1

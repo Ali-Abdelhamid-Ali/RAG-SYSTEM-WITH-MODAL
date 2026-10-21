@@ -14,6 +14,27 @@ CONTENT_MANIFEST = Path(__file__).with_name('query_path_inference') / 'medmo_con
 PUBLIC_REGISTRIES = frozenset({'docker.io', 'public.ecr.aws', 'nvcr.io'})
 
 
+def validate_modal_url(value: str, *, workspace: str, routing_region: str,
+                       app_name: str = '', server_class: str = '') -> None:
+    """Accept canonical workspace origins without normalizing SDK metadata.
+
+    Server direct origins bind the approved routing region. For the reviewed
+    Server deployments the label is app-name + lowercased Server name (observed
+    with SDK 1.6.2); legacy modal.run labels remain SDK-resolved, not guessed.
+    Retrieval callers without a Server identity still bind workspace and region.
+    Compute placement is separately approved; it need not equal routing.
+    """
+    label = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    if not isinstance(value, str) or not re.fullmatch(label, workspace) or not re.fullmatch(label, routing_region):
+        raise ValueError('Modal URL must belong to the approved university workspace and routing region')
+    match = re.fullmatch(r'https://' + re.escape(workspace) + r'--(' + label + r')'
+                         + r'(?:\.modal\.run|\.(' + label + r')\.modal\.direct)', value)
+    if (not match or len(workspace + '--' + match[1]) > 63
+            or (match[2] is not None and (match[2] != routing_region
+                or (app_name and server_class and match[1] != app_name + '-' + server_class.lower())))):
+        raise ValueError('Modal URL must belong to the approved university workspace and routing region')
+
+
 @dataclass(frozen=True)
 class DeploymentManifest:
     app_name: str
@@ -109,10 +130,8 @@ class DeploymentManifest:
         self.validate_modal_url(self.modal_url)
 
     def validate_modal_url(self, value: str) -> None:
-        # A single DNS label owned by this workspace; no credentials, ports,
-        # URL normalization, paths, lookalike suffixes or guessed endpoints.
-        if not re.fullmatch(r'https://' + re.escape(self.workspace) + r'--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.modal\.run', value):
-            raise ValueError('Modal URL must belong to the approved university workspace')
+        validate_modal_url(value, workspace=self.workspace, routing_region=self.routing_region,
+                           app_name=self.app_name, server_class=self.server_class)
 
     def require_deployable(self, *, workspace: str | None = None) -> None:
         """Deployment-only approval: an unresolved URL cannot authorize serving."""

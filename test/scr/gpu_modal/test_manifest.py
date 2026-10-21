@@ -30,3 +30,45 @@ def test_invalid_secret_name_is_refused(secret):
 def test_secret_does_not_relax_digest_pinning(image):
     with pytest.raises(ValueError, match='content pinned'):
         replace(load_manifest(), image_ref=image, image_pull_secret='generation-registry').require_ready()
+
+
+@pytest.mark.parametrize('workspace,region', [('university', 'eu-west'), ('bdcenter-ai', 'us-east')])
+def test_sdk_server_direct_origin_is_bound_to_reviewed_identity(workspace, region):
+    policy = replace(load_manifest(), workspace=workspace, routing_region=region, compute_region=region)
+    url = f'https://{workspace}--{policy.app_name}-server.{region}.modal.direct'
+    replace(policy, modal_url=url).require_ready()
+    policy.validate_modal_url(f'https://{workspace}--legacy-label.modal.run')
+
+
+@pytest.mark.parametrize('tail', [
+    'generation.eu-west.modal.direct',  # wrong Server label
+    'university-assistant-generation-prod-server.us-east.modal.direct',
+    'university-assistant-generation-prod-server.modal.direct',
+    'university-assistant-generation-prod-server.eu-west.extra.modal.direct',
+    'university-assistant-generation-prod-server.eu-west.modal.direct.evil',
+    'university-assistant-generation-prod-server.eu-west.modal.run',
+    'university-assistant-generation-prod-server.EU-WEST.modal.direct',
+    'university-assistant-generation-prod-Server.eu-west.modal.direct',
+    'a.b.modal.run', '-a.modal.run', 'a-.modal.run', 'a_.modal.run',
+])
+def test_noncanonical_modal_hosts_refused(tail):
+    with pytest.raises(ValueError, match='Modal URL'):
+        load_manifest().validate_modal_url('https://university--' + tail)
+
+
+@pytest.mark.parametrize('form', ['generation.modal.run', 'university-assistant-generation-prod-server.eu-west.modal.direct'])
+@pytest.mark.parametrize('damage', ['workspace', 'http', 'port', 'empty-port', 'userinfo', 'path', 'query', 'fragment',
+                                  'empty-query', 'empty-fragment', 'newline', 'space', 'trailing-dot'])
+def test_both_modal_forms_refuse_ambiguous_or_unapproved_urls(form, damage):
+    url = 'https://university--' + form
+    if damage == 'workspace':
+        url = url.replace('university--', 'other--')
+    elif damage == 'http':
+        url = url.replace('https:', 'http:')
+    elif damage == 'userinfo':
+        url = url.replace('https://', 'https://user:password@')
+    else:
+        url += {'port': ':443', 'empty-port': ':', 'path': '/', 'query': '?x=1', 'fragment': '#x',
+                'empty-query': '?', 'empty-fragment': '#', 'newline': '\n', 'space': ' ', 'trailing-dot': '.'}[damage]
+    with pytest.raises(ValueError, match='Modal URL'):
+        load_manifest().validate_modal_url(url)

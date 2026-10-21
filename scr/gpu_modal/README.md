@@ -76,3 +76,18 @@ The [`generation` release build role](../../tools/release/README.md) remains
 available for optional local verification/OCI export and registry deployments;
 `tools/release/build_images.py` is not required for the native deployment path.
 See the [deployment guide](../../infrastructure/modal/README.md) for details.
+
+Modal endpoint origins accept both `https://<workspace>--<label>.modal.run` and
+`https://<workspace>--<label>.<routing_region>.modal.direct`. Both bind the approved
+workspace; direct Server origins also bind the manifest routing region and, when
+known, `<app_name>-<lowercased Server name>` (SDK 1.6.2 production example:
+`bdcenter-ai--university-assistant-generation-prod-server.us-east.modal.direct`).
+Retrieval cloud approvals without a Server name bind workspace and routing region;
+the retrieval deployment manifest additionally checks its own app/Server label.
+Compute and routing placement retain their separate manifest approvals. Only
+canonical HTTPS origins are accepted: no ports, credentials, paths (including `/`),
+queries or fragments. `prepare2 run --bootstrap --yes` validates and pins the
+SDK-resolved URL unchanged, then redeploys against that exact pin. Gateway URL
+configuration must match it exactly; rebuild the gateway image for this rule.
+The shared validator is also in the generation build context: rerun
+`prepare2 pin-image` and review its updated build pins before deploying that image.

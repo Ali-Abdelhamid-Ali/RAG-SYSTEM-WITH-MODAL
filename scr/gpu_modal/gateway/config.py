@@ -270,7 +270,7 @@ class GatewaySettings:
             api_key=legacy_key or (keys[0] if keys else ""),
             api_keys=keys,
             modal_proxy_token=_proxy_token() if mode == 'strict' else '',
-            medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url).strip().rstrip("/"),
+            medmo_url=os.getenv("MEDMO_SERVER_URL", manifest.modal_url),
             embedding_url=cloud['embedding_url'] if embedding_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("BGE_SERVER_URL", "")).strip().rstrip("/"),
             reranker_url=cloud['reranker_url'] if reranker_backend == 'modal' else os.getenv("LOCAL_RETRIEVAL_URL", os.getenv("RERANKER_SERVER_URL", "")).strip().rstrip("/"),
             medmo_readiness_path=os.getenv("GATEWAY_MEDMO_READINESS_PATH", "/readyz").strip(),

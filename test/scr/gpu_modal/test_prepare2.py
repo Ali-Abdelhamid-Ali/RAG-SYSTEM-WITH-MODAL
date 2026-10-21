@@ -564,12 +564,13 @@ def test_private_registry_pull_secret_gate(monkeypatch, isolated_modules, tmp_pa
     assert 'REGISTRY_PASSWORD' not in output and TOKEN_SECRET not in output
 
 
-def test_bootstrap_pins_only_sdk_metadata_then_redeploys_strictly(monkeypatch, isolated_modules, tmp_path, approved_manifest):
+@pytest.mark.parametrize('url', ['https://university--actual-server-42.modal.run',
+    'https://university--university-assistant-generation-prod-server.eu-west.modal.direct'])
+def test_bootstrap_pins_only_sdk_metadata_then_redeploys_strictly(monkeypatch, isolated_modules, tmp_path, approved_manifest, url):
     approved_manifest.write_text(approved_manifest.read_text().replace(
         'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))
     before = approved_manifest.read_text()
     module, _ = _load(monkeypatch)
-    url = 'https://university--actual-server-42.modal.run'
     ops = FakeOps(urls={('university-assistant-generation-prod', 'Server'): url})
     deployments = []
     def deploy(serving, environment):
@@ -626,7 +627,12 @@ def test_bootstrap_does_not_relax_other_approvals(monkeypatch, isolated_modules,
     'https://university--a.modal.run/', 'https://university--a.modal.run.evil', 'https://university--a.b.modal.run',
     'https://university--a.modal.run?x=1', 'https://university--a.modal.run#fragment',
     'https://user:secret@university--a.modal.run', 'https://university--a_.modal.run',
-    'https://university--a.modal.run\n', 'https://university--.modal.run'])
+    'https://university--a.modal.run\n', 'https://university--.modal.run',
+    'https://other--university-assistant-generation-prod-server.eu-west.modal.direct',
+    'https://university--university-assistant-generation-prod-server.us-east.modal.direct',
+    'https://university--wrong-server.eu-west.modal.direct',
+    'https://university--university-assistant-generation-prod-server.eu-west.modal.direct:443',
+    'https://university--university-assistant-generation-prod-server.eu-west.modal.direct/'])
 def test_bootstrap_bad_metadata_cannot_modify_approval_or_runtime_files(monkeypatch, isolated_modules, tmp_path, approved_manifest, url):
     approved_manifest.write_text(approved_manifest.read_text().replace(
         'modal_url = "https://university--generation.modal.run"', 'modal_url = ""'))

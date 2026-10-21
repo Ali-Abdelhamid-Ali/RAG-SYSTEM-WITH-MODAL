@@ -283,3 +283,15 @@ def test_all_retrieval_routes_can_use_one_configured_local_service(monkeypatch):
     monkeypatch.setenv('LOCAL_RETRIEVAL_URL', 'http://retrieval:8080')
     settings = GatewaySettings.from_env()
     assert settings.embedding_url == settings.reranker_url == settings.hybrid_embedding_url == 'http://retrieval:8080'
+
+
+@pytest.mark.parametrize('suffix', ['', '/', ':443', '?', '#', '\n'])
+def test_direct_generation_url_requires_exact_unmodified_manifest_pin(monkeypatch, approved_manifest, suffix):
+    url = 'https://university--university-assistant-generation-prod-server.eu-west.modal.direct'
+    approved_manifest.write_text(approved_manifest.read_text().replace('https://university--generation.modal.run', url))
+    _gateway_environment(monkeypatch, MEDMO_SERVER_URL=url + suffix)
+    if suffix:
+        with pytest.raises(ValueError, match='manifest Modal URL'):
+            GatewaySettings.from_env()
+    else:
+        assert GatewaySettings.from_env().medmo_url == url

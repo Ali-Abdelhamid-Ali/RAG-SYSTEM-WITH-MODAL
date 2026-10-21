@@ -7,9 +7,8 @@ import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from scr.gpu_modal.manifest import PUBLIC_REGISTRIES, load_manifest, load_retrieval_manifest
+from scr.gpu_modal.manifest import PUBLIC_REGISTRIES, load_manifest, load_retrieval_manifest, validate_modal_url
 
 ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MANIFEST = ROOT / 'infrastructure/modal/retrieval-manifest.toml'
@@ -100,11 +99,8 @@ class RetrievalManifest:
             raise ValueError('retrieval data class is not approved')
         if workspace is not None and workspace != self.workspace:
             raise ValueError('active Modal account is not the approved university workspace')
-        parsed = urlsplit(self.modal_url)
-        if (parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.startswith(self.workspace + '--')
-                or not parsed.hostname.endswith('.modal.run') or parsed.port is not None or parsed.username or parsed.password
-                or parsed.path or parsed.query or parsed.fragment):
-            raise ValueError('approved university reranker origin required')
+        validate_modal_url(self.modal_url, workspace=self.workspace, routing_region=self.routing_region,
+                           app_name=self.app_name, server_class=self.server_class)
         if not re.fullmatch('[A-Za-z0-9_.:-]+', self.deployment_id) or not re.fullmatch('[0-9a-f]{64}', self.image_digest):
             raise ValueError('retrieval deployment and image pins required')
         if not self.image_ref.endswith('@sha256:' + self.image_digest):
