@@ -48,6 +48,10 @@ class QdrantBoundary:
 
     def collection_names(self):
         self._write_only()
+        return self.list_collections()
+
+    def list_collections(self) -> set[str]:
+        """Read inventory names only; no payloads, vectors or authorization grants."""
         return {entry.name for entry in self.__transport.get_collections().collections}
 
     def close(self):
