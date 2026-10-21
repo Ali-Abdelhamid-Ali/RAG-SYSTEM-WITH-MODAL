@@ -109,3 +109,112 @@ Rollback uses a separate plan/digest/journal and the sequence AI-off → backup 
 schema compatibility → previous candidate → postflight. It never downgrades a
 schema, restores an old university DB, drops Vault/tombstones or uninstalls the
 app. If compatibility is unproven, stay AI-off and fix forward.
+
+## Code-only in-place updates (staging first)
+
+This policy targets the inspected Press 0.7.0 / Agent implementation described in
+`arch-review/deploy/press-inplace-update-eval.md` (external operations evidence).
+Revalidate its filename heuristics when upgrading Press/Agent. The installed
+Agent runs migration for **any changed `.json`, any `hooks.py`, or any path
+containing `patches`**; Frappe migration then runs hooks/patches and schema sync.
+Python dependency triggers include `pyproject.toml`, `setup.py`, `requirements.txt`;
+Node manifests/lockfiles trigger Node dependency setup. JS/template paths may
+trigger an asset build. In-place also commits a local Docker image and restarts
+all processes/workers; there is no built-in backup and no zero-downtime guarantee.
+
+The exporter retains canonical JSON provenance under the extensionless root
+file `SOURCE-REVISION`, outside package/patch/DocType paths. Its per-file hashes,
+modes, source commit, and tree digest remain verified. The metadata is never
+imported or executed. The initial transition from `SOURCE-REVISION.json` changes
+a JSON file and the packaging manifest: **regular deploy required**. Bootstrap
+and verify that release before attempting subsequent code-only updates. Do not
+exempt the old JSON trigger or remove provenance to obtain a green check.
+
+In a local checkout of the exported **press-app/a0** branch, pin full live and
+candidate app commit SHAs (not monorepo SHAs), then run:
+
+```bash
+python /path/to/monorepo/tools/press_rollout/code_only_check.py "$LIVE_APP_SHA" "$CANDIDATE_APP_SHA"
+# Alternatively add --repo /path/to/exported-app-checkout
+```
+
+The offline checker exits 0 only for additions/modifications of regular,
+non-executable `.py`, `.js`, `.html` files under `raven_chat_bridge/` or `tests/`,
+plus verified `SOURCE-REVISION` metadata. It verifies both frozen export inventories
+against Git blobs. It rejects dependencies, all hooks changes, patches, DocType
+controllers/schema, fixtures/configuration, build inputs, unknown paths,
+deletions/renames, links and mode changes. Review the actual code and focused
+tests for new imports/dependencies, install/migration side effects and behavior;
+a filename classifier cannot prove semantic safety. A green check is one gate,
+not deployment authorization. Other app pins must remain identical; no app
+addition/removal is eligible.
+
+1. Rehearse on an isolated representative staging bench/site group first, with
+   the same queues/configuration and `pre_model_sync` compatibility workaround.
+   Prefer a separate staging Team: the switch exposes every group in that Team.
+   A self-hosted Press administrator opens `/app/team/<team-id>` in Desk, enables
+   **Enable In Place Updates** (`enable_inplace_updates`), saves, then refreshes
+   the Release Group dashboard. There is no persisted group-level enable switch.
+   Require the visible eligible **Use in place update** checkbox; never bypass it
+   with a direct API call. Keep production disabled until staging acceptance.
+2. Select exactly one bench, one site group and **all** its sites. Require Active
+   bench/sites, `last_inplace_update_failed=0`, no concurrent deploy/migrate or
+   acceptance run, unchanged other app pins, pinned old/candidate App Releases
+   and previous working regular image. Production scope is MOTC only, currently
+   `motc.albasarcamp.org`; rediscover membership before each run. Drain bridge
+   dispatch; capture workers, health, settings/key hashes and a timezone-correct
+   Error Log baseline. Prove local compatibility patches survive Git reset/clean.
+3. Before updating, take **our own file-inclusive backup** via
+   `POST /api/method/press.api.site.backup`, body
+   `{"name":"<selected-site>","with_files":true}`. Wait for the new Site Backup
+   and Agent Job Success, `files_availability=Available`, `with_files=1`.
+   Independently verify database, config, public and private file artifacts.
+   Missing/unverified backup means stop. Keep credentials and artifacts private.
+4. Require the code-only gate green and content review, then select only the pinned
+   bridge release and all bench sites, **Use in place update**, **Update site in
+   place**. Observe Agent/recovery jobs and sample TLS root/ping/readiness through
+   stable recovery. Unexpected phases/failure fail acceptance; never retry in place.
+5. Verify exact live app SHA/provenance, packages, queues/workers, preserved
+   settings/key hashes and health. Run the candidate's WP9 strict verifier with
+   retained authorized samples and explicit fresh/historical reporting:
+   `verified=true`, `failures=[]`; pending fresh messages remain pending. From the
+   captured site-time Error Log baseline require zero new bridge errors and no
+   unexplained non-session errors; report total delta and Session Stopped
+   separately. Existing `motc_web_chat` errors are not success. Resume dispatch
+   only after acceptance passes.
+6. Rehearse rollback on staging: **regular deploy the previous pinned App Release**
+   with other app pins/workaround preserved, then repeat health, WP9 and Error Log
+   checks. Never Git-reset production or roll back with another in-place update.
+   Automatic recovery is only an attempt; retain the verified backup as the data
+   recovery fallback. A failed update requires a regular deploy to a new bench
+   before future in-place use. Promote only after Python, JS/build and rollback
+   staging trials, recording actual restart/commit gaps and preserved configuration.
+
+### Provenance transition and explicit policy flip
+
+All export, archive, package and manifest readers share the filename constants
+and selector in `tools/release/export_app_repo.py`. During the transition,
+`RAVEN_ALLOW_LEGACY_PROVENANCE=1` (the default) permits **exactly one** of legacy
+`SOURCE-REVISION.json` or new `SOURCE-REVISION`. Both together, neither, invalid
+policy values, links, changed file sets, hashes or modes remain refusals. The
+record schema and canonical digest calculation are unchanged. WP9's runtime
+signature, dependency and tamper checks are unchanged; its source artifact
+verification must use the same release readers and policy.
+
+After the first **regular deploy** of the new exporter output passes live SHA,
+provenance, WP9 and Error Log acceptance, record that deployment/App Release and
+set `RAVEN_ALLOW_LEGACY_PROVENANCE=0` in every operator/CI verification process
+(including archive/package verification and the code-only checker). This is an
+explicit operational policy flip, never inferred from an artifact or performed
+by this tool. Thereafter all readers reject the legacy filename. Keep the value
+set for future runs; examples:
+
+```bash
+export RAVEN_ALLOW_LEGACY_PROVENANCE=0
+python tools/release/export_app_repo.py --verify --out "$APP_EXPORT_OUT"
+```
+
+The in-place checker always rejects a changed legacy JSON file or its deletion,
+even during the transition. A regular rollback to a pinned legacy release may
+require a separately recorded, process-scoped `RAVEN_ALLOW_LEGACY_PROVENANCE=1`
+for verifying that historical artifact; restore `0` immediately afterward.

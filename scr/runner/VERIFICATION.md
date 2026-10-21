@@ -62,7 +62,7 @@ This section supersedes the WP3-only failures above. The worktree is intentional
 uncommitted. No dependency installs, downloads, live service calls or deployments
 were performed. `BRIDGE_SOURCE_PROVENANCE.json` remains a labelled historical
 import record; current packaging parity uses the generated physical export's
-`SOURCE-REVISION.json`, canonical-source comparisons and tamper refusal tests.
+`SOURCE-REVISION` (legacy `SOURCE-REVISION.json` during transition), canonical-source comparisons and tamper refusal tests.
 
 ## Changes by file
 
@@ -245,3 +245,11 @@ Offline definition of done:
   artifact supply remain operator gates, outside this offline implementation.
 
 The former live v1 six-cohort workflow was replaced by 48 in-process route refusals (six synthetic owners × eight legacy library/admin/status paths), including with its former opt-in enabled. It can no longer be silently skipped while targeting removed routes.
+
+Release artifact readers share the provenance selector from
+`tools/release/export_app_repo.py`. They accept exactly one legacy/new metadata
+file while `RAVEN_ALLOW_LEGACY_PROVENANCE=1` (default). After the first accepted
+regular deployment of the new export, persist `RAVEN_ALLOW_LEGACY_PROVENANCE=0`
+in verification processes to refuse legacy metadata. The flip is operational;
+it does not weaken WP9 signatures, file hash sets or tamper checks. The rollout
+README documents the deployment checkpoint and historical rollback exception.

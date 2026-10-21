@@ -9,7 +9,7 @@ import zipfile
 import pytest
 
 from tools.release.archive_app import archive_app
-from tools.release.export_app_repo import ROOT, SDK, SDK_SHA256, export_app, verify_export
+from tools.release.export_app_repo import LEGACY_POLICY_ENV, LEGACY_PROVENANCE, PROVENANCE, ROOT, SDK, SDK_SHA256, export_app, verify_export
 
 
 @pytest.fixture
@@ -88,10 +88,10 @@ def test_wheel_pin_tampering_and_old_sdk_are_refused_or_absent(app):
 
 
 def test_existing_output_is_not_overwritten(app):
-    before = (app / 'SOURCE-REVISION.json').read_bytes()
+    before = (app / PROVENANCE).read_bytes()
     with pytest.raises(ValueError, match='never overwritten'):
         export_app(ROOT, app)
-    assert (app / 'SOURCE-REVISION.json').read_bytes() == before
+    assert (app / PROVENANCE).read_bytes() == before
 
 
 def test_source_links_are_not_dereferenced(tmp_path):
@@ -130,5 +130,110 @@ def test_app_wheel_and_sdist_build_offline_without_backend(app, tmp_path):
         assert not any(n.startswith(('scr/', 'infrastructure/', 'tests/', 'vendor/', 'deploy/')) for n in names)
     with tarfile.open(next(output.glob('*.tar.gz'))) as tar:
         names = {m.name.split('/', 1)[1] for m in tar if '/' in m.name}
-        assert {'vendor/' + SDK, 'SOURCE-REVISION.json', 'SBOM.cdx.json', 'contracts/endpoint_contracts.json'} <= names
+        assert {'vendor/' + SDK, PROVENANCE, 'SBOM.cdx.json', 'contracts/endpoint_contracts.json'} <= names
         assert not any(n.startswith(('scr/', 'infrastructure/')) for n in names)
+
+
+def test_legacy_json_metadata_is_absent_and_ambiguous_forms_refused(app):
+    assert not (app / LEGACY_PROVENANCE).exists()
+    (app / LEGACY_PROVENANCE).write_text('{}')
+    with pytest.raises(ValueError, match='exactly one provenance'):
+        verify_export(app)
+
+
+def test_extensionless_provenance_tampering_is_refused(app):
+    import json
+
+    path = app / PROVENANCE
+    revision = json.loads(path.read_bytes())
+    revision['tree_sha256'] = '0' * 64
+    path.write_text(json.dumps(revision))
+    with pytest.raises(ValueError, match='digests/tree hash mismatch'):
+        verify_export(app)
+
+
+def test_python_only_reexport_changes_no_agent_migration_paths(tmp_path, snapshot_repo):
+    from tools.press_rollout.code_only_check import check, path_reason
+
+    first, second = tmp_path / 'first', tmp_path / 'second'
+    export_app(snapshot_repo, first)
+    path = snapshot_repo / 'bridge/raven_chat_bridge/code_only_probe.py'
+    path.write_text('VALUE = 1\n')
+    subprocess.run(['git', '-C', str(snapshot_repo), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(snapshot_repo), '-c', 'user.name=Fixture',
+                    '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+                    'commit', '-qm', 'code-only probe'], check=True)
+    export_app(snapshot_repo, second)
+    changed = {p.relative_to(second).as_posix() for p in second.rglob('*')
+               if p.is_file() and (not (first / p.relative_to(second)).exists()
+                   or p.read_bytes() != (first / p.relative_to(second)).read_bytes())}
+    assert changed == {'raven_chat_bridge/code_only_probe.py', PROVENANCE}
+    assert all(path_reason(name) is None for name in changed)
+
+    # Compare actual exported commits, including generated metadata, end to end.
+    exported_repo = tmp_path / 'exported-git'
+    exported_repo.mkdir()
+    subprocess.run(['git', 'init', '-q', str(exported_repo)], check=True)
+    commits = []
+    for source in (first, second):
+        shutil.copytree(source, exported_repo, dirs_exist_ok=True)
+        subprocess.run(['git', '-C', str(exported_repo), 'add', '.'], check=True)
+        subprocess.run(['git', '-C', str(exported_repo), '-c', 'user.name=Fixture',
+                        '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+                        'commit', '-qm', 'export snapshot'], check=True)
+        commits.append(subprocess.check_output(['git', '-C', str(exported_repo),
+                                               'rev-parse', 'HEAD'], text=True).strip())
+    assert check(exported_repo, *commits) == []
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_transition_readers_preserve_hashes_and_postdeploy_flip(app, tmp_path, monkeypatch, legacy):
+    from tools.release.archive_app import verify_archive
+
+    revision = verify_export(app)
+    if legacy:
+        (app / PROVENANCE).rename(app / LEGACY_PROVENANCE)
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
+    assert verify_export(app) == revision
+    archive = tmp_path / 'transition.tar'
+    archive_app(app, archive)
+    assert verify_archive(archive, revision)
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '0')
+    if legacy:
+        for verify in (lambda: verify_export(app), lambda: verify_archive(archive, revision)):
+            with pytest.raises(ValueError, match='legacy JSON provenance refused'):
+                verify()
+    else:
+        assert verify_export(app) == revision
+        assert verify_archive(archive, revision)
+    # The transition never weakens content integrity for either filename.
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '1')
+    (app / 'raven_chat_bridge/hooks.py').write_text('# tampered\n')
+    with pytest.raises(ValueError, match='digests/tree hash mismatch'):
+        verify_export(app)
+
+
+def test_invalid_transition_policy_fails_closed(app, monkeypatch):
+    monkeypatch.setenv(LEGACY_POLICY_ENV, 'yes')
+    with pytest.raises(ValueError, match='invalid legacy provenance policy'):
+        verify_export(app)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_package_reader_supports_both_transition_formats(app, tmp_path, monkeypatch, legacy):
+    import json
+
+    from tools.release.check_package import check_package
+    from tools.release.export_app_repo import canonical, digest, inventory
+
+    if legacy:
+        revision = verify_export(app)
+        manifest = app / 'MANIFEST.in'
+        manifest.write_text(manifest.read_text().replace(PROVENANCE, LEGACY_PROVENANCE))
+        (app / PROVENANCE).unlink()
+        entries = inventory(app)
+        revision.update(files=entries, tree_sha256=digest(canonical(entries)))
+        (app / LEGACY_PROVENANCE).write_bytes(canonical(revision))
+        assert json.loads((app / LEGACY_PROVENANCE).read_bytes()) == revision
+    monkeypatch.setenv(LEGACY_POLICY_ENV, '1' if legacy else '0')
+    check_package(app, tmp_path / 'built')
