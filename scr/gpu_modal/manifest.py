@@ -75,6 +75,7 @@ class DeploymentManifest:
     schedule_enabled: bool = False
     schedule_contract_file: str = ''
     schedule_contract_sha256: str = ''
+    memory_snapshot: bool = False
 
     def validate(self) -> None:
         integer_fields = ('min_containers', 'max_containers', 'buffer_containers', 'target_concurrency',
@@ -82,8 +83,10 @@ class DeploymentManifest:
         if any(type(getattr(self, name)) is not int for name in integer_fields):
             raise ValueError('deployment limits must be integers')
         if any(not isinstance(value, str) for name, value in vars(self).items()
-               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes', 'schedule_enabled'}):
+               if name not in {*integer_fields, 'verify_medmo_content', 'approved_data_classes', 'schedule_enabled', 'memory_snapshot'}):
             raise ValueError('deployment identities and digests must be strings')
+        if type(self.memory_snapshot) is not bool:
+            raise ValueError('memory_snapshot must be a boolean')
         if not isinstance(self.approved_data_classes, list) or any(not isinstance(c, str) for c in self.approved_data_classes):
             raise ValueError('approved cloud data classes must be a list of names')
         if self.image_source not in {'modal_build', 'registry'}:
@@ -180,7 +183,7 @@ class DeploymentManifest:
 
     def plan(self) -> dict[str, object]:
         return {**asdict(self), 'transport': 'Server', 'unauthenticated': False,
-                'persistent_prompt_cache': False, 'prompt_logging': False, 'memory_snapshots': False,
+                'persistent_prompt_cache': False, 'prompt_logging': False, 'memory_snapshots': self.memory_snapshot,
                 'volumes': {'/weights/medmo': 'medmo-model'},
                 'routes': ['/v1/chat/completions'], 'compute_region': self.compute_region,
                 'routing_region': self.routing_region}

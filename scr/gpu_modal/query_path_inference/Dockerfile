@@ -14,6 +14,7 @@ COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/config.py /app/s
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/deployment.py /app/scr/gpu_modal/query_path_inference/deployment.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/execution_evidence.py /app/scr/gpu_modal/query_path_inference/execution_evidence.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/generation_http.py /app/scr/gpu_modal/query_path_inference/generation_http.py
+COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/snapshot_runtime.py /app/scr/gpu_modal/query_path_inference/snapshot_runtime.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/http_server.py /app/scr/gpu_modal/query_path_inference/http_server.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/image_build.py /app/scr/gpu_modal/query_path_inference/image_build.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/medmo_content_manifest.json /app/scr/gpu_modal/query_path_inference/medmo_content_manifest.json

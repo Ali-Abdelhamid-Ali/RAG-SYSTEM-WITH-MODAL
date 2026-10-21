@@ -6,6 +6,21 @@ import pytest
 from scr.gpu_modal.manifest import load_manifest
 
 
+@pytest.mark.parametrize('value', [0, 1, 'true', 'false', None, []])
+def test_snapshot_requires_a_real_boolean(value):
+    with pytest.raises(ValueError, match='boolean'):
+        replace(load_manifest(), memory_snapshot=value).validate()
+
+
+def test_snapshot_defaults_off_and_appears_in_plan(approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false\n', ''))
+    assert load_manifest().memory_snapshot is False
+    assert load_manifest().plan()['memory_snapshots'] is False
+    approved_manifest.write_text(approved_manifest.read_text() + '\nmemory_snapshot = true\n')
+    assert load_manifest().plan()['memory_snapshot'] is True
+    assert load_manifest().plan()['memory_snapshots'] is True
+
+
 @pytest.mark.parametrize('registry', ['ghcr.io', 'registry.invalid', 'docker.io.evil.invalid', 'localhost:5000', 'docker.io:5000'])
 def test_non_public_registry_requires_pull_secret(registry):
     manifest = replace(load_manifest(), image_ref=f'{registry}/university/generation@sha256:' + 'b' * 64)

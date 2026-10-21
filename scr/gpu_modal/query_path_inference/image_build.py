@@ -22,7 +22,7 @@ COPY_FILES = frozenset({
         '__init__.py', 'bootstrap_http.py', 'config.py', 'deployment.py',
         'execution_evidence.py', 'generation_http.py', 'http_server.py', 'image_build.py',
         'medmo_content_manifest.json', 'modal_server.py', 'model_contract.json',
-        'providers.py', 'runtime.py', 'serving_metrics.py', 'startup_timeline.py',
+        'providers.py', 'runtime.py', 'serving_metrics.py', 'snapshot_runtime.py', 'startup_timeline.py',
         'vision_contract.py', 'vision_wire_diagnostic.py')),
 })
 PIN_FIELDS = ('dockerfile_sha256', 'requirements_sha256', 'build_context_sha256')

@@ -74,13 +74,15 @@ def test_unset_residency_and_account_refuse_registration(approved_manifest, key)
         module.build_app()
 
 
+@pytest.mark.parametrize('snapshot', [False, True])
 @pytest.mark.parametrize('pull_secret', ['', 'generation-registry'])
-def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch, approved_manifest, pull_secret):
+def test_modal_registration_uses_supported_server_parameters_without_network(monkeypatch, approved_manifest, pull_secret, snapshot):
     import inspect
     import sys
     from types import SimpleNamespace
 
     import modal
+    approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false', f'memory_snapshot = {str(snapshot).lower()}'))
     allowed = set(inspect.signature(modal.App.server).parameters)
     options = module.server_options(QueryPathSettings.from_env({}))
     assert set(options) <= allowed
@@ -105,13 +107,14 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
             recorded['server'] = kwargs
             def decorate(cls):
                 assert '<locals>' not in cls.__qualname__
+                assert cls.__name__ == ('SnapshotServer' if snapshot else 'Server')
                 return cls
             return decorate
     monkeypatch.setitem(sys.modules, 'modal', SimpleNamespace(
         App=App, Image=SimpleNamespace(from_registry=from_registry),
         Secret=SimpleNamespace(from_name=lambda name: ('secret', name)),
         Volume=SimpleNamespace(from_name=lambda name: name),
-        enter=lambda: lambda f: f, exit=lambda: lambda f: f))
+        enter=lambda **kwargs: lambda f: f, exit=lambda: lambda f: f))
     module.build_app()
     assert recorded['image_ref'] == load_manifest().image_ref
     assert recorded['pull_options'] == ({'secret': ('secret', pull_secret)} if pull_secret else {})
@@ -123,12 +126,16 @@ def test_modal_registration_uses_supported_server_parameters_without_network(mon
     assert server['compute_region'] == server['routing_region'] == 'eu-west'
     assert server['min_containers'] == server['target_concurrency'] == server['max_concurrency'] == 1
     assert server['max_containers'] == 4 and server['unauthenticated'] is False
+    assert server['enable_memory_snapshot'] is snapshot
+    assert server.get('experimental_options', {}) == ({'enable_gpu_snapshot': True} if snapshot else {})
 
 
-def test_real_sdk_registration_works_without_any_network():
+@pytest.mark.parametrize('snapshot', [False, True])
+def test_real_sdk_registration_works_without_any_network(approved_manifest, snapshot):
     import subprocess
     import sys
     from pathlib import Path
+    approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false', f'memory_snapshot = {str(snapshot).lower()}'))
 
     script = '''
 import socket
@@ -143,6 +150,7 @@ with patch.object(socket.socket, "connect", deny):
     root = Path(__file__).resolve().parents[4]
     result = subprocess.run([sys.executable, '-c', script], cwd=root, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
+    assert result.stdout == ''  # deployment planning cannot emit container runtime markers
 
 
 def test_fresh_container_import_retains_real_sdk_lifecycle():
@@ -156,9 +164,13 @@ from modal._partial_function import _find_partial_methods_for_user_cls, _Partial
 def deny(*args, **kwargs):
     raise AssertionError("container import tried to connect")
 with patch.object(socket.socket, "connect", deny):
-    from scr.gpu_modal.query_path_inference.modal_server import Server
+    from scr.gpu_modal.query_path_inference.modal_server import Server, SnapshotServer
+    assert not _find_partial_methods_for_user_cls(Server, _PartialFunctionFlags.ENTER_PRE_SNAPSHOT)
     assert set(_find_partial_methods_for_user_cls(Server, _PartialFunctionFlags.ENTER_POST_SNAPSHOT)) == {"start"}
     assert set(_find_partial_methods_for_user_cls(Server, _PartialFunctionFlags.EXIT)) == {"stop"}
+    assert set(_find_partial_methods_for_user_cls(SnapshotServer, _PartialFunctionFlags.ENTER_PRE_SNAPSHOT)) == {"prepare_snapshot"}
+    assert set(_find_partial_methods_for_user_cls(SnapshotServer, _PartialFunctionFlags.ENTER_POST_SNAPSHOT)) == {"start"}
+    assert set(_find_partial_methods_for_user_cls(SnapshotServer, _PartialFunctionFlags.EXIT)) == {"stop"}
 '''
     result = subprocess.run([sys.executable, '-c', script], text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr

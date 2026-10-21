@@ -4,6 +4,8 @@ server_class = "Server"
 model_id = "medmo-8b-fp8"
 legacy_model_id = "medmo_8b_fp8"
 gpu = "L4"
+# Opt-in GPU snapshot experiment; requires a reviewed clean capture/restore run.
+memory_snapshot = false
 min_containers = 1
 max_containers = 4
 buffer_containers = 0
@@ -27,9 +29,9 @@ policy_version = "1"
 policy_digest = "5b6a82a1c86773a6a7206a0ebd23549661d6463079180224a30cf94d784b0846"
 # Default: Modal builds the reviewed Dockerfile; no registry or pull Secret.
 image_source = "modal_build"
-dockerfile_sha256 = "e8b4054f9f56b3e369cd15662461ba83ec937aa3433923b3dd3fd1bc64f26806"
+dockerfile_sha256 = "9e8a8e1fea0a6568c01b6c04fda4fcd1c4fee92dc57126f5c9bc89ac2c9c297e"
 requirements_sha256 = "76084748b726d2848332930bbbc5952744451caef0a31624e88ed344f8b5dd20"
-build_context_sha256 = "899a9ef26493d527106b9cee88aa2021e020a27df9178a3b1ad5899d353b63b5"
+build_context_sha256 = "191c870cb6e934083b6f6da41ee7a124c1fbf007a9a3b02ba5844ae6f57c35f2"
 # Registry alternative: image_source="registry", clear build pins and fill these.
 image_digest = ""
 template_digest = "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103"

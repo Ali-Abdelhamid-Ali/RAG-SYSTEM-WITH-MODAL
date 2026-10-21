@@ -19,6 +19,7 @@ from scr.gpu_modal.query_path_inference import execution_evidence
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference.http_server import _read_json_body, _validate_chat_payload
 from scr.gpu_modal.query_path_inference.runtime import QueryRuntime, default_query_model_paths
+from scr.gpu_modal.query_path_inference.startup_timeline import mark
 from scr.gpu_modal.query_path_inference.vision_contract import prepare_vision_overlay
 from scr.gpu_modal.shared.model_files import verify_model_content
 from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
@@ -43,13 +44,45 @@ def generation_command(settings: QueryPathSettings, model: Path) -> list[str]:
     return command
 
 
-def create_app() -> FastAPI:
+class RestoredEngineProcess:
+    """Liveness only; the Modal parent owns and stops the restored process."""
+
+    def __init__(self, pid: int):
+        if pid <= 1:
+            raise ValueError('invalid restored engine process')
+        self.pid = pid
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return 1
+        return None
+
+
+def create_app(*, restored_process=None) -> FastAPI:
     manifest = load_manifest()
     manifest.require_ready()
     settings = QueryPathSettings.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if restored_process is not None:
+            if not manifest.memory_snapshot:
+                raise ValueError('restored engine requires the manifest snapshot opt-in')
+            # The parent verified weights and resumed the engine after restore.
+            # All HTTP clients and request/execution IDs are created anew here.
+            await asyncio.to_thread(wait_for_server, restored_process, 8000, manifest.startup_timeout, engine='generation')
+            async with httpx.AsyncClient(base_url='http://127.0.0.1:8000', timeout=manifest.request_timeout,
+                                        follow_redirects=False, trust_env=False) as client:
+                app.state.process = restored_process
+                app.state.client = client
+                app.state.settings = settings
+                yield
+            return
+        if manifest.memory_snapshot:
+            raise ValueError('snapshot transport requires a restored engine; refusing duplicate weights load')
+        mark('generation_init_begin')
         paths = default_query_model_paths()
         verify_model_content(paths.medmo_model, Path(__file__).with_name('medmo_content_manifest.json'),
                              expected_sha256=manifest.content_manifest_sha256,
@@ -62,6 +95,7 @@ def create_app() -> FastAPI:
                                        env=child_environment(directory), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 await asyncio.to_thread(wait_for_server, process, 8000, manifest.startup_timeout, engine='generation')
+                mark('generation_engine_ready')
                 async with httpx.AsyncClient(base_url='http://127.0.0.1:8000', timeout=manifest.request_timeout,
                                             follow_redirects=False, trust_env=False) as client:
                     app.state.process = process
@@ -116,7 +150,9 @@ def create_app() -> FastAPI:
 
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    uvicorn.run(create_app(), host='0.0.0.0', port=8080, workers=1, access_log=False, log_level='critical')
+    pid = os.environ.get('ASSISTANT_GENERATION_ENGINE_PID')
+    app = create_app(restored_process=RestoredEngineProcess(int(pid))) if pid is not None else create_app()
+    uvicorn.run(app, host='0.0.0.0', port=8080, workers=1, access_log=False, log_level='critical')
 
 
 if __name__ == '__main__':
