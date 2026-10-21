@@ -549,3 +549,130 @@ refresh an existing bind mount's inode), verify both ends within that window,
 then revoke old key IDs per the WP1/3/5 contract. The native vault's encryption
 key lifecycle/retained ciphertext recovery is managed separately on the native
 host; a signing-key expiry must never grant access or erase a retained vault key.
+
+## Guarded image rolls (mandatory)
+
+Use `python3 -m tools.release.roll` from a separate pinned tools checkout. The
+host-local `guard_rollout.py` used in redeploy11 is outside this repository;
+replace its unconditional upstream assertion/blanket rollback wrapper with this
+controller. Do not wrap exit 78 in another automatic rollback. Build/import
+images **before** invoking the controller. No image build, pull, native site
+change, migration, Modal start or billing change is performed by this command.
+
+The controller holds the same `$RAG_BACKUP_DIR/.backup.lock` as backup/DR for the
+whole roll. It requires independently recoverable baseline and candidate
+**resolved Compose JSON**, immutable image IDs/digests for every service, and
+read-only runtime bind mounts. Runtime code/guards must live in the image;
+`/app`, `/opt/rag`, `.py`/`.sh` host mounts and symlinked runtime sources are
+refused. Keep each bundle and its runtime inputs in a private release directory;
+never point it at a moving `current` checkout. A changed bind fingerprint refuses
+the next mutation. Neither sealing nor an old readiness file grants permission
+to roll.
+
+Before the first live recreate, the controller runs the image's actual
+`/opt/rag/runtime_guard.py` for **both bundles**, for each selected role
+(dispatcher before gateway), using its real environment, DR state and pins,
+UID/GID10001, a read-only root and read-only volumes, `network_mode=none`, and
+`python -c pass` as the guarded child. It never manufactures/migrates a marker.
+Any failed guard dry-run refuses the roll without touching live services.
+
+Immediately afterward, it probes from the existing gateway runtime with its
+existing proxy-token file and CA: authenticated GET of the manifest's exact
+Modal origin `/readyz`, and TLS GET of `https://gateway:8443/readyz?probe=upstream`.
+Redirects and ambient proxies are disabled. Three consecutive pairs must return
+200; Modal must return exactly `{"status":"ready"}`; gateway must report
+`verified=true`, `generation=enabled`, every expected pool ready, and deployment
+metadata equal to the approved runtime manifest projection (model/content,
+tokenizer, image, template, policy, region and deployment identity). The gate is
+captured in this process using monotonic time. It expires after 120 seconds and
+is repeated before the next service if stale. No historical record is reused.
+
+Plan `budgets` are configurable: `max_age=120` (the
+`UPSTREAM_PREFLIGHT_MAX_AGE_SECONDS` setting), `preflight=120`, `postroll=120`,
+`retry=10`, `successes=3`, `local=180`. Each probe phase has **one monotonic total
+deadline**, including request time and sleeps. Direct health uses a 3-second
+connect/10-second request timeout, additionally bounded by that total deadline.
+No student text or generation request is used.
+
+A pre-roll outage exits **78**, `status=BLOCKED`,
+`reason=upstream_unavailable`, `mutated=false`. No rollback is needed. After a
+recreate, container health and the signed local check must pass. A stable direct
+and gateway 200 with the same identity as baseline permits continuation. If
+**both** direct Modal and gateway persistently return 503, only the generation
+pool is `not_ready` or `circuit_open`, pins/identity still match, and local and strict refusal
+checks pass, the controller fsyncs `BLOCKED_UPSTREAM_UNAVAILABLE`, alerts and
+exits **78**. It stops the remaining roll, records the exact changed-role list,
+and preserves the healthy image. This is an **incomplete deployment**, never
+production acceptance. Gateway-local process/config/pin/TLS/auth/retrieval
+failure, direct200/gateway503, unknown evidence or changed identity restores the
+baseline bundle. A rollback failure leaves `ROLLBACK_REQUIRED` for recovery.
+Permit-level refusal remains mandatory; readiness never grants generation.
+
+Prepare a private plan, for example `/srv/rag/releases/roll-ID/plan.json`:
+
+```json
+{
+  "baseline": "/srv/rag/releases/roll-ID/baseline.json",
+  "candidate": "/srv/rag/releases/roll-ID/candidate.json",
+  "state": "/srv/rag/releases/roll-ID/state.json",
+  "backup_root": "/encrypted/backups",
+  "scratch_root": "/dev/shm",
+  "roles": ["dispatcher", "gateway", "api", "mediated-writer", "library-worker"],
+  "pools": ["medmo", "bge-m3", "bge-reranker-v2-m3"],
+  "generation_pool": "medmo",
+  "local_check": ["/srv/rag/releases/roll-ID/check-local"],
+  "strict_check": ["/srv/rag/releases/roll-ID/check-strict-refusals"],
+  "watchdog_check": ["/srv/rag/releases/roll-ID/check-watchdog-armed"],
+  "alert": ["/srv/rag/releases/roll-ID/alert-upstream-unavailable"],
+  "budgets": {"max_age": 120, "preflight": 120, "postroll": 120,
+              "retry": 10, "successes": 3, "local": 180}
+}
+```
+
+Use the **actual** pool labels from the approved gateway; the example is not
+pool discovery. These four executable adapters are **operator-supplied**, not
+shipped scripts. They must be pinned with the release and return nonzero on
+missing evidence; a no-op is not a valid adapter. `local_check` verifies running
+processes, exact intended image/config/pins, TLS/egress, purpose-key availability
+and signed self-checks without requiring Modal availability. It must accept the
+expected mixed-role state during a staged roll and restored baseline after a
+rollback. `strict_check` proves unavailable generation remains refused/deferred
+at the permit boundary, without dispatching generation or enabling fallback.
+`watchdog_check` proves an independent host supervisor will invoke `recover`
+with this exact sealed plan after controller exit/loss; it must not depend on
+the controller's terminal session. `alert` delivers a metadata-only operator
+alert. Adapter output and exception strings are suppressed. Alert failure is
+recorded as `alert_failed=true` and does not roll back a settled upstream outage.
+Never supply secret values in argv or log prompt/chunk/PII data in adapters.
+
+Exact ops sequence, after reviewed image builds/imports and backup:
+
+```sh
+umask 077
+# The directories/configs below are immutable release paths, not current links.
+# Resolve the existing live bundle and the reviewed candidate separately.
+docker compose --env-file /srv/rag/releases/roll-ID/baseline.env \
+  -f /srv/rag/releases/roll-ID/baseline.compose.yml config --format json \
+  > /srv/rag/releases/roll-ID/baseline.json
+docker compose --env-file /srv/rag/releases/roll-ID/candidate.env \
+  -f /srv/rag/releases/roll-ID/candidate.compose.yml config --format json \
+  > /srv/rag/releases/roll-ID/candidate.json
+# Ensure every resolved image is its reviewed local sha256 ID or repo@sha256.
+# Install/review the four adapters and independent watchdog before proceeding.
+python3 -m tools.release.roll seal --plan /srv/rag/releases/roll-ID/plan.json
+python3 -m tools.release.roll roll --plan /srv/rag/releases/roll-ID/plan.json
+# Independent supervisor, on controller completion/loss (same shared lock):
+python3 -m tools.release.roll recover --plan /srv/rag/releases/roll-ID/plan.json
+```
+
+`seal` only records runtime bundle fingerprints; review the sealed plan before
+arming the watchdog. Keep JSON/env/plan files 0600 under a 0700 directory because
+resolved environment values may contain secrets. Scratch is private and removed
+on completion. Use a new roll ID/state path for each attempt. A watchdog cannot
+acquire the lock while the controller is active; retry later without breaking
+it. Missing/corrupt/nonterminal state restores baseline. Only completed states
+or explicit `BLOCKED_UPSTREAM_UNAVAILABLE` with all three verified evidence flags
+disarm restoration. Recovery validates the sealed baseline independently of the
+candidate, which may be damaged. Leave strict settings and permit enforcement
+unchanged while the owner resolves upstream capacity/budget; no automatic
+provider/region/workspace switch or redeploy loop is allowed.

@@ -45,3 +45,10 @@ digest after publishing; never use a previous source tag for this new artifact.
 Pin that remote digest and the university Modal pull Secret in the policy, then
 follow the [bootstrap flow](../../infrastructure/modal/README.md). Rebuild the
 gateway with the same current loader before mounting the additive policy fields.
+
+Production image rolls use `python3 -m tools.release.roll {seal,roll,recover} --plan /absolute/private/plan.json`. The mandatory new/rollback image guard
+dry-runs, fresh upstream gate, failure classifications, watchdog adapter
+contract and exact ops sequence are in the
+[production README](../../infrastructure/production/README.md#guarded-image-rolls-mandatory).
+Exit 78 means blocked/incomplete; an upstream-only outage must not be wrapped
+in an unconditional image rollback.
