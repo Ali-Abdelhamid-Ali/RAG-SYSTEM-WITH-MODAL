@@ -54,12 +54,11 @@ def server_options(settings: QueryPathSettings, *, bootstrap: bool = False) -> d
         raise ValueError('unapproved generation concurrency, snapshot or diagnostic')
     if manifest.enable_memory_snapshot and not manifest.memory_snapshot:
         raise ValueError('approved snapshot policy requires explicit memory_snapshot runtime activation')
-    if any(gpu != manifest.gpu for gpu in manifest.gpu_fallback):
-        raise ValueError('GPU fallback requires actual-GPU execution receipts before deployment')
     # SDK 1.6.2 App.server supports both parameters. CPU-only snapshots cannot
     # capture SGLang's CUDA state; enable the GPU alpha together or neither.
     snapshot_options = {'experimental_options': {'enable_gpu_snapshot': True}} if manifest.memory_snapshot and not bootstrap else {}
-    return dict(gpu=manifest.gpu, port=HTTP_PORT, min_containers=manifest.min_containers,
+    return dict(gpu=list(manifest.gpu_fallback) if manifest.gpu_fallback else manifest.gpu,
+                port=HTTP_PORT, min_containers=manifest.min_containers,
                 max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
                 target_concurrency=manifest.target_concurrency, max_concurrency=manifest.max_concurrency,
                 scaledown_window=manifest.scaledown_window, startup_timeout=manifest.startup_timeout,

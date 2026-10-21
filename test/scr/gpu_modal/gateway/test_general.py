@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -49,6 +50,10 @@ class GeneralSealer(SyntheticResultSealer):
 
 
 def exercise(monkeypatch, body, answer='TEST synthetic general answer'):
+    # These tests exercise general-answer validation, not permit expiry. Keep
+    # the valid one-second permit from expiring during slow test-client startup.
+    monkeypatch.setattr('scr.gpu_modal.gateway.permits.time',
+                        SimpleNamespace(time=lambda: body['permit']['issued_at_ms'] / 1000))
     # Keep the production deployment on the grounded base pin. General is a
     # separate, fixed permit/manifest variant, never a deployment-wide switch.
     source = Path(os.environ['ASSISTANT_MODAL_MANIFEST'])

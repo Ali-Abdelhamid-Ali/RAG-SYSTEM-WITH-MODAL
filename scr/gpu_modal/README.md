@@ -97,4 +97,6 @@ See the [capacity contract](../../infrastructure/modal/README.md) for explicit m
 allocation candidates, snapshot policy fields and schedule concurrency. Current
 production defaults are preserved. The approved snapshot policy additionally
 requires explicit `memory_snapshot = true` to activate the landed lifecycle;
-L40S allocation remains blocked pending actual-GPU execution evidence.
+approved GPU candidates are passed in order to Modal's Server. Independently
+record the allocated device for billing/acceptance; the configured primary GPU
+in deployment receipts does not establish the actual GPU used.

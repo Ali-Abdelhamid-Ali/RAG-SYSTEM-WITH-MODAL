@@ -48,7 +48,7 @@ def test_approved_min0_passes_readers_without_legacy_override(approved_manifest)
     settings = QueryPathSettings.from_env({})
     options = server_options(settings)
     assert (options['min_containers'], options['max_containers']) == (0, 1)
-    assert options['gpu'] == 'L4'
+    assert options['gpu'] == ['L4']
     assert options['enable_memory_snapshot'] is False
 
 
@@ -65,11 +65,26 @@ def test_unapproved_production_min0_manifest_is_refused(approved_manifest):
         QueryPathSettings.from_env({})
 
 
-def test_fallback_cannot_misreport_actual_gpu_as_primary(approved_manifest):
+def test_approved_fallback_passes_ordered_allocation_candidates_to_server(approved_manifest):
     approve_on_demand(approved_manifest, 'gpu_fallback = ["L4", "L40S"]\n')
     assert load_manifest().plan()['gpu_fallback'] == ['L4', 'L40S']
-    with pytest.raises(ValueError, match='actual-GPU execution receipts'):
-        server_options(QueryPathSettings.from_env({}))
+    options = server_options(QueryPathSettings.from_env({}))
+    assert options['gpu'] == ['L4', 'L40S']
+    assert options['compute_region'] == options['routing_region'] == 'eu-west'
+    assert options['target_concurrency'] == options['max_concurrency'] == 1
+    assert options['unauthenticated'] is False
+
+
+def test_empty_fallback_preserves_single_gpu_sdk_argument():
+    assert server_options(QueryPathSettings.from_env({}))['gpu'] == 'L4'
+
+
+def test_approved_fallback_preserves_warm_max4_linkage_policy(approved_manifest):
+    approved_manifest.write_text(approved_manifest.read_text() + '\ncold_start_policy = "min0-snapshot-wake"\n'
+        'cold_start_approval_version = "fallback-1"\ngpu_fallback = ["L4", "L40S"]\n')
+    options = server_options(QueryPathSettings.from_env({}))
+    assert options['gpu'] == ['L4', 'L40S']
+    assert (options['min_containers'], options['max_containers'], options['buffer_containers']) == (1, 4, 0)
 
 
 def test_approved_snapshot_policy_can_activate_landed_lifecycle(approved_manifest):

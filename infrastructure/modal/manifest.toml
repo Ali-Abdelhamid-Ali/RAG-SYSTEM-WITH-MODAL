@@ -6,12 +6,15 @@ legacy_model_id = "medmo_8b_fp8"
 # Owner restored max4 for the deployed wire contract during linkage.
 # Budget is controlled by concurrency1, the canary scope and bounded warm windows.
 # Stop the app between windows; snapshot switches remain false.
-# Optional ordered allocation candidates: gpu_fallback = ["L4", "L40S"].
+# Owner decision (2026-10-21), debate/COST-AND-CAPACITY-PLAN.md:
+# fallback allowed to reduce capacity waits; cost impact noted.
+# L40S: $1.9512/GPU-hour base, $3.4146 in us-east (1.75x), before CPU/RAM.
 # Only L4/L40S are allowed; T4/A10G are refused. No generation retry/race.
 # Snapshots additionally require enable_memory_snapshot = true,
 # enable_gpu_snapshot = true and snapshot_policy_version = "<clean capture approval>".
 # The landed snapshot lifecycle additionally needs explicit memory_snapshot = true.
 gpu = "L4"
+gpu_fallback = ["L4", "L40S"]
 # Opt-in GPU snapshot experiment; requires a reviewed clean capture/restore run.
 memory_snapshot = false
 cold_start_policy = "min0-snapshot-wake"
@@ -34,7 +37,7 @@ routing_region = "us-east"
 workspace = "bdccoworking"
 modal_url = "https://bdccoworking--university-assistant-generation-prod-server.us-east.modal.direct"
 approved_data_classes = ["academic", "student_question", "retrieved_chunk"]
-approval_version = "2026-10-20-owner"
+approval_version = "2026-10-21-owner-gpu-fallback"
 deployment_id = "university-medmo-bdccoworking-20261021-01"
 policy_version = "1"
 policy_digest = "5b6a82a1c86773a6a7206a0ebd23549661d6463079180224a30cf94d784b0846"
@@ -42,7 +45,7 @@ policy_digest = "5b6a82a1c86773a6a7206a0ebd23549661d6463079180224a30cf94d784b084
 image_source = "modal_build"
 dockerfile_sha256 = "9e8a8e1fea0a6568c01b6c04fda4fcd1c4fee92dc57126f5c9bc89ac2c9c297e"
 requirements_sha256 = "76084748b726d2848332930bbbc5952744451caef0a31624e88ed344f8b5dd20"
-build_context_sha256 = "bc9460aedb9cbc7015fc1ee7d5cf96caefa65f272c04689a80726e9d6903e6dd"
+build_context_sha256 = "5bfa27efb8dd6f5b19cae068fd2182c8b7111330db64f6e40fd55182f428aac3"
 # Registry alternative: image_source="registry", clear build pins and fill these.
 image_digest = ""
 template_digest = "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103"
