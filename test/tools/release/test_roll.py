@@ -366,3 +366,277 @@ def test_interrupt_during_alert_cannot_rollback_settled_upstream_outage():
     assert roll(backend, BUDGETS) == 78
     assert backend.records[-1]['status'] == 'BLOCKED_UPSTREAM_UNAVAILABLE'
     assert 'rollback' not in backend.events
+
+
+def acceptance_bundle(tmp_path):
+    config = bundle(tmp_path)
+    config['x-acceptance-controller-state'] = {}
+    config['volumes'] = {}
+    for kind in ('state', 'journal'):
+        source = 'acceptance-' + kind
+        config['x-acceptance-controller-state'][kind] = {
+            'volume': source, 'owner': 'acceptance-controller', 'uid': 10001, 'gid': 10001,
+            'mode': '0700', 'run_id': 'a' * 32, 'starts_at': 1000, 'expires_at': 2000}
+        config['volumes'][source] = {'external': True, 'name': 'rag-acceptance-' + 'a' * 32 + '-' + kind}
+        config['services']['gateway']['volumes'].append({
+            'type': 'volume', 'source': source, 'target': '/var/lib/acceptance/' + kind,
+            'volume': {'nocopy': True}})
+    return config
+
+
+def test_declared_acceptance_named_volumes_accepted_and_declaration_pinned(tmp_path, monkeypatch):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    sealed = fingerprint(config)
+    for item in config['x-acceptance-controller-state'].values():
+        item['expires_at'] += 1
+    assert fingerprint(config) != sealed
+
+
+@pytest.mark.parametrize('declared', [False, True])
+def test_writable_runtime_bind_always_refused_even_with_declaration(tmp_path, monkeypatch, declared):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path) if declared else bundle(tmp_path)
+    config['services']['gateway']['volumes'].append({
+        'type': 'bind', 'source': str(tmp_path), 'target': '/var/lib/acceptance/state', 'read_only': False})
+    with pytest.raises(Refused, match='writable_runtime_bind'):
+        fingerprint(config)
+
+
+@pytest.mark.parametrize('change', ['undeclared', 'expired', 'future', 'long_window', 'owner', 'mode', 'uid', 'driver_opts', 'target', 'role', 'subpath'])
+def test_acceptance_volume_exceptions_are_narrow(tmp_path, monkeypatch, change):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    item = config['x-acceptance-controller-state']['state']
+    mount = config['services']['gateway']['volumes'][1]
+    if change == 'undeclared': del config['x-acceptance-controller-state']['state']
+    elif change == 'expired': item['expires_at'] = 1500
+    elif change == 'future': item['starts_at'] = 1501
+    elif change == 'long_window': item['expires_at'] = 20000
+    elif change == 'owner': item['owner'] = 'other'
+    elif change == 'mode': item['mode'] = '0777'
+    elif change == 'uid': item['uid'] = 0
+    elif change == 'driver_opts': config['volumes'][item['volume']]['driver_opts'] = {'device': '/', 'o': 'bind'}
+    elif change == 'target': mount['target'] = '/opt/rag'
+    elif change == 'role': config['services']['dispatcher']['volumes'].append(mount)
+    elif change == 'subpath': mount['volume']['subpath'] = 'nested'
+    with pytest.raises(Refused):
+        fingerprint(config)
+
+
+def test_volume_inspection_checks_actual_storage_and_permissions(tmp_path, monkeypatch):
+    import stat
+    from types import SimpleNamespace
+
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    backend = backend_for(tmp_path)
+    backend.configs = {'baseline': config}
+    metadata = {'Driver': 'local', 'Options': None, 'Scope': 'local', 'Mountpoint': '/private-volume',
+                'Labels': {'org.makka.owner': 'acceptance-controller'}}
+    monkeypatch.setattr('tools.release.roll.command', lambda argv: json.dumps([{**metadata, 'Name': argv[-1]}]))
+    monkeypatch.setattr(Path, 'is_symlink', lambda self: False)
+    permissions = SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=10001, st_gid=10001)
+    monkeypatch.setattr(Path, 'stat', lambda self: permissions)
+    backend.check_acceptance_volumes()
+    for field, bad in [('Driver', 'nfs'), ('Options', {'device': '/', 'o': 'bind'}), ('Labels', {})]:
+        original = metadata[field]
+        metadata[field] = bad
+        with pytest.raises(Refused, match='unsafe_acceptance_volume'):
+            backend.check_acceptance_volumes()
+        metadata[field] = original
+    permissions.st_mode = stat.S_IFDIR | 0o755
+    with pytest.raises(Refused, match='unsafe_acceptance_volume_permissions'):
+        backend.check_acceptance_volumes()
+
+
+def test_expired_run_window_does_not_prevent_independent_recovery(tmp_path, monkeypatch):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    backend = backend_for(tmp_path)
+    Path(backend.plan['baseline']).write_text(json.dumps(config))
+    backend.plan['bundle_sha256']['baseline'] = fingerprint(config)
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 3000)
+    with pytest.raises(Refused, match='acceptance_window_invalid'):
+        fingerprint(config)
+    recovered = ComposeBackend(backend.plan, backend.state, tmp_path, recovery=True)
+    assert recovered.fingerprints['baseline'] == backend.plan['bundle_sha256']['baseline']
+
+
+def test_config_only_reload_completes_all_roles_with_verified_503():
+    backend = Fake([probe(503, 503)])
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 0
+    assert backend.records[-1]['status'] == 'DEPLOYED'
+    assert backend.records[-1]['fresh_upstream_gate'] == 'upstream_unavailable'
+    assert backend.records[-1]['strict_verified'] is True
+    assert [e for e in backend.events if e.startswith('up:')] == ['up:dispatcher', 'up:gateway']
+    assert backend.events.index('guards') < backend.events.index('up:dispatcher')
+    assert backend.events.index('strict') < backend.events.index('up:dispatcher')
+    assert 'rollback' not in backend.events
+
+
+@pytest.mark.parametrize('bad', [probe(200, 503), probe(503, 503, pins_match=False), {},
+    probe(503, 503, pools={'generation': 'not_ready', 'retrieval': 'not_ready'})])
+def test_config_only_never_bypasses_unknown_local_or_retrieval_failures(bad):
+    backend = Fake([bad])
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 78
+    assert backend.records[-1]['reason'] == 'gateway_failure'
+    assert not any(e.startswith('up:') for e in backend.events)
+
+
+@pytest.mark.parametrize('failure', ['guards', 'strict', 'local'])
+def test_config_reload_requires_guards_and_local_strict_checks(failure):
+    backend = Fake([probe(503, 503)], failure=failure)
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 1
+    assert not any(e.startswith('up:') for e in backend.events)
+
+
+def test_config_reload_local_failure_after_mutation_restores_baseline():
+    backend = Fake([probe(503, 503)] * 3 + [probe(200, 503)])
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 1
+    assert backend.records[-1]['status'] == 'ROLLED_BACK'
+    assert 'up:gateway' not in backend.events
+
+
+def config_backend(tmp_path, change):
+    backend = backend_for(tmp_path)
+    candidate = copy.deepcopy(backend.configs['baseline'])
+    change(candidate)
+    path = tmp_path / 'candidate.json'
+    path.write_text(json.dumps(candidate))
+    backend.plan['candidate'] = str(path)
+    backend.plan['mode'] = 'config-only'
+    backend.plan['bundle_sha256']['candidate'] = fingerprint(candidate)
+    return ComposeBackend(backend.plan, backend.state, tmp_path)
+
+
+def test_config_reload_accepts_keyring_source_and_environment_change(tmp_path):
+    keyring = tmp_path / 'new.keyring'
+    keyring.write_text('synthetic-config')
+
+    def change(config):
+        config['services']['gateway']['volumes'][0]['source'] = str(keyring)
+        config['services']['gateway']['environment'] = {'EXAMPLE_KEY_ID': 'v2'}
+
+    assert config_backend(tmp_path, change).config_only
+
+
+@pytest.mark.parametrize('field,value', [('image', 'sha256:' + '2' * 64), ('command', ['different']),
+    ('entrypoint', ['different']), ('user', '0'), ('networks', {'other': None})])
+def test_config_reload_refuses_image_and_non_config_changes(tmp_path, field, value):
+    with pytest.raises(Refused, match='config_only_bundle_change'):
+        config_backend(tmp_path, lambda config: config['services']['gateway'].update({field: value}))
+
+
+def test_config_reload_refuses_changes_to_unselected_services(tmp_path):
+    backend = backend_for(tmp_path)
+    candidate = copy.deepcopy(backend.configs['baseline'])
+    candidate['services']['gateway']['environment'] = {'OTHER': 'value'}
+    from tools.release.roll import config_reload_only
+    with pytest.raises(Refused, match='config_only_bundle_change'):
+        config_reload_only(backend.configs['baseline'], candidate, ['dispatcher'])
+
+
+def test_config_reload_preserves_existing_readonly_directory_mounts(tmp_path):
+    from tools.release.roll import config_reload_only
+    before = bundle(tmp_path)
+    before['services']['gateway']['volumes'].append({
+        'type': 'bind', 'source': str(tmp_path), 'target': '/run/rag-dr', 'read_only': True})
+    after = copy.deepcopy(before)
+    after['services']['gateway']['environment'] = {'CONFIG_KEY_ID': 'v2'}
+    config_reload_only(before, after, ['gateway'])
+
+
+def test_existing_non_acceptance_named_data_volumes_remain_supported(tmp_path):
+    config = bundle(tmp_path)
+    config['services']['library-worker'] = {'volumes': [
+        {'type': 'volume', 'source': 'rag-library-originals', 'target': '/var/lib/raven-library/originals'}]}
+    assert fingerprint(config)
+
+
+def test_compose_interpolated_epoch_strings_are_supported(tmp_path, monkeypatch):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    for item in config['x-acceptance-controller-state'].values():
+        item['starts_at'] = '1000'
+        item['expires_at'] = '2000'
+    assert fingerprint(config)
+
+
+def test_config_reload_requires_consecutive_outage_observations():
+    backend = Fake([probe(503, 503), probe(), probe(503, 503)])
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 78
+    assert not any(e.startswith('up:') for e in backend.events)
+
+
+def test_config_reload_rechecks_expired_preflight_before_mutation():
+    backend = Fake([probe(503, 503)] * 3 + [probe(503, 503, pins_match=False)])
+    backend.config_only = True
+    original = backend.verify_bundles
+
+    def stale():
+        original()
+        backend.now += 121
+
+    backend.verify_bundles = stale
+    assert roll(backend, BUDGETS) == 78
+    assert not any(e.startswith('up:') for e in backend.events)
+
+
+def test_config_reload_rejects_upstream_identity_change_after_recreate():
+    backend = Fake([probe(503, 503)] * 3 + [probe(503, 503, identity='b' * 64)])
+    backend.config_only = True
+    assert roll(backend, BUDGETS) == 1
+    assert backend.records[-1]['status'] == 'ROLLED_BACK'
+
+
+def test_storage_overlay_matches_the_guard_contract(tmp_path, monkeypatch):
+    import re
+
+    import yaml
+
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    overlay = Path('tools/acceptance_v2/deploy/acceptance-state.compose.yml').read_text()
+    env = {'ACCEPTANCE_RUN_ID': 'a' * 32, 'ACCEPTANCE_STARTS_AT': '1000', 'ACCEPTANCE_EXPIRES_AT': '2000'}
+    overlay = re.sub(r'\$\{([A-Z_]+):\?[^}]+\}', lambda match: env[match[1]], overlay)
+    config = yaml.safe_load(overlay)
+    config['name'] = 'rag-assistant'
+    assert fingerprint(config)
+    assert all(m['volume']['nocopy'] for m in config['services']['gateway']['volumes'])
+
+
+def test_acceptance_state_and_journal_must_share_the_same_run_window(tmp_path, monkeypatch):
+    monkeypatch.setattr('tools.release.roll.time.time', lambda: 1500)
+    config = acceptance_bundle(tmp_path)
+    config['x-acceptance-controller-state']['state']['expires_at'] += 1
+    with pytest.raises(Refused, match='acceptance_window_mismatch'):
+        fingerprint(config)
+
+
+def test_config_reload_cli_reports_upstream_unavailable_without_failure(tmp_path, monkeypatch, capsys):
+    from tools.release.roll import main
+
+    backend = Fake([probe(503, 503)])
+    backend.config_only = True
+    state = tmp_path / 'state.json'
+    record = backend.record
+
+    def durable_record(status, changed, **metadata):
+        record(status, changed, **metadata)
+        state.write_text(json.dumps({**backend.records[-1], 'mutated': bool(changed)}))
+
+    backend.record = durable_record
+    monkeypatch.setattr('tools.release.roll.ComposeBackend', lambda *args, **kwargs: backend)
+    plan = tmp_path / 'plan.json'
+    plan.write_text(json.dumps({'state': str(state), 'backup_root': str(tmp_path),
+        'scratch_root': str(tmp_path), 'mode': 'config-only',
+        'budgets': {'preflight': 3, 'postroll': 3, 'retry': 1, 'successes': 3}}))
+    assert main(['roll', '--plan', str(plan)]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        'status': 'DEPLOYED', 'reason': None, 'mutated': True,
+        'mode': 'config-only', 'fresh_upstream_gate': 'upstream_unavailable'}

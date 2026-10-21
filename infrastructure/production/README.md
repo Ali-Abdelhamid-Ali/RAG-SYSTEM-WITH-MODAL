@@ -751,3 +751,120 @@ always destroys its containers/volumes. Without these explicit images it skips;
 that skip must not be reported as image/migration success. The separate guarded
 MariaDB test in `test_dr_schema.py` executes the exact certificate SQL against
 the repository's actual migrations; SQLite model tests also run by default.
+
+## Config-only reload with unavailable upstream
+
+Set `"mode": "config-only"` in the private roll plan and use the normal `seal`,
+`roll`, and independent `recover` commands. The default remains `image-roll`.
+A config-only reload permits only the selected roles' environment values and
+sources of **read-only regular config-file binds** to differ. All images in
+both bundles, service membership, commands/entrypoints, mount targets/options,
+networks, volume declarations and unselected services must match. Keep the
+original config/key files at separate immutable baseline paths for rollback.
+Changes to a readonly directory source need an ordinary roll. Do not point both
+bundles at a file that was overwritten in place.
+
+Both bundles' packaged guard dry-runs remain mandatory. Local checks and strict
+permit-refusal checks must pass before mutation. The fresh upstream gate must
+produce three consecutive `ready` or three consecutive verified
+`upstream_unavailable` observations with stable identity. Only the existing
+paired direct503/gateway503 classification qualifies: generation unavailable,
+retrieval ready, verified pins/deployment and unchanged upstream identity.
+Timeouts, TLS/auth failures, missing evidence, direct200/gateway503 and retrieval
+failures do not qualify. A partial/late streak cannot authorize mutation.
+Fresh checks repeat after each recreation and whenever the pre-roll gate ages.
+Local/pin/identity failures restore baseline through the same core rollback.
+
+A completed config-only reload exits0 and records `DEPLOYED`,
+`mode=config-only`, `fresh_upstream_gate=upstream_unavailable` if any gate saw
+that condition, and local/strict verification flags. This reports a completed
+configuration change with generation still unavailable; it is **not fresh
+production inference acceptance**. Ordinary image rolls retain their exit78
+outage refusal/settlement behavior. Config-only mode does not start Modal,
+change billing/capacity, skip the watchdog, or install a native keyring.
+
+## Acceptance controller volume migration on db-server
+
+This is a coordinated operator operation on **db-server**, not a command to run
+on the development host. Do not migrate while acceptance/fault/network journal
+writers are active. This storage migration changes mounts and therefore needs
+an **ordinary roll** during a ready upstream window; it cannot be combined with
+a key-only config reload. For the existing legacy baseline that cannot seal,
+first perform the separately reviewed, backed-up controller storage recreation
+below, then capture that migrated live baseline for future guarded rolls. The
+roll tool deliberately offers no bypass for the legacy writable binds.
+
+1. Inventory the exact live gateway/controller/observer units and mount targets.
+   Disable new acceptance actions; stop the run's controller/sampler/observer
+   units and quiesce gateway writes in a maintenance window. Keep the same
+   approved run/action ledger; do not reset consumed IDs. Make a private
+   metadata-preserving backup of
+   `/srv/rag/.tools/ac4-605d4a81/controllers/{state,journal}` (including hidden
+   ledger/lock files), current gateway config, Compose and unit overrides.
+   Keep it outside the release rollback tree; do not print journal contents.
+2. Choose a currently approved 32-hex `ACCEPTANCE_RUN_ID` with
+   `ACCEPTANCE_STARTS_AT`/`ACCEPTANCE_EXPIRES_AT` UTC epoch seconds (<=4h).
+   Reusing an expired run requires fresh approval and preservation of the old
+   replay ledger, never extension of old signed actions. As the host operator:
+
+   ```sh
+   umask 077
+   for kind in state journal; do
+     volume="rag-acceptance-${ACCEPTANCE_RUN_ID}-${kind}"
+     docker volume create --driver local \
+       --label org.makka.owner=acceptance-controller "$volume"
+     mountpoint=$(docker volume inspect --format '{{.Mountpoint}}' "$volume")
+     # Verify Driver=local, Scope=local, no Options, no symlinks, and an EMPTY
+     # destination before copying. Abort if the volume already contains data.
+     test -z "$(ls -A "$mountpoint")" || exit 1
+     cp -a "/srv/rag/.tools/ac4-605d4a81/controllers/$kind/." "$mountpoint/"
+     chown -R 10001:10001 "$mountpoint"
+     find "$mountpoint" -type d -exec chmod 0700 {} +
+     find "$mountpoint" -type f -exec chmod 0600 {} +
+     # Independently compare file names/content hashes against the frozen source
+     # without logging contents, and reject links/nonregular ledger entries.
+   done
+   ```
+
+3. Remove **both** old writable binds from every production override, including
+   their old absolute container targets. Add the reviewed
+   `tools/acceptance_v2/deploy/acceptance-state.compose.yml` overlay. The new
+   targets are `/var/lib/acceptance/state` and `/var/lib/acceptance/journal`.
+   Update the gateway acceptance config and fault controller config to these
+   paths, keeping actions/config/public key read-only. Render
+   `acceptance-controller-state.conf.in` with the real inspected mountpoints;
+   install it as a systemd drop-in and `systemctl daemon-reload`. Ensure the
+   host controller UID/GID10001 retains its narrowly delegated operator rights.
+   Render the **separate operator project's** observer journal mount as the
+   external journal named volume at `/operator/gateway`, read-only. No Docker
+   socket or native private key enters gateway/observers.
+4. Resolve and inspect Compose JSON: no legacy writable binds remain, both
+   external volumes and the complete `x-acceptance-controller-state` declaration
+   survive resolution. Independently inspect volume driver/options/owner label,
+   UID/GID10001 and0700. Run the pinned image guard dry-run read-only, local and
+   strict checks, then recreate only the gateway/affected operator containers
+   with their **unchanged immutable images** under the approved maintenance
+   procedure. Never copy runtime Python/guard code into the container.
+5. Inspect actual container `Mounts` (Type=volume; correct names/targets), verify
+   identical consumed-action ledger and journal hash/count at cutover, gateway
+   health, signed refusal of a replayed/expired action, and an authorized
+   metadata-only journal append visible to the independent read-only observer.
+   Resume only currently approved controllers. Preserve old directories and
+   private backups for rollback; do not erase state at run expiry.
+6. Capture the migrated live config as the baseline, plus the key/config-only
+   candidate with the **same** volume declarations and unchanged images. Set
+   plan `mode=config-only`, seal, arm the independent watchdog and roll. The
+   actual local Docker metadata is rechecked before every forward recreation;
+   mutable ledger bytes never enter bundle fingerprints.
+
+If cutover fails, quiesce writers again and preserve the **newest** volume ledger
+and journal before reverting mounts/config/units. Copy those current files back
+to the old private directories (or keep the new volumes mounted); never restore
+an older consumed-action ledger or replay a fault. Recreate the previous gateway
+with unchanged image, verify local/strict checks, and restore the operator
+mount configuration. Do not run two journal writers against different copies.
+After migration, core rollback/recover use the sealed named-volume baseline.
+An expired run window refuses new forward rolls; recovery can still restore
+that baseline and never deletes or rewinds acceptance state. Window expiry does
+not stop services: signed actions enforce runtime expiry, and the operator must
+disarm controllers and archive the journal under the retention policy.
