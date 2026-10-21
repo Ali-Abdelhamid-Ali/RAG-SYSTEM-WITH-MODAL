@@ -15,7 +15,9 @@ import re
 import stat
 import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
@@ -45,7 +47,8 @@ error_log finished_at_ms error_count_before error_count_after error_groups metho
 producers_drained vector_count text_count vault_count duplicate edit restart event_id replayed_event_id submissions_observed job_count
 receipt_count card_count upstream_dispatches vault_id previous_binding previous_release stale_events_applied instance_before instance_after
 sequence_before sequence_after cursor_before cursor_after durable_snapshot destination_allowed evidence_sha256 doctype name resources job_ids intent_id intent_sha256 owner_approval_sha256
-created_at_ms expires_at_ms deleted_at_ms observed_at_ms native_absent native_cleanup_at_ms writer_cleanup_at_ms'''.split())
+created_at_ms expires_at_ms deleted_at_ms observed_at_ms native_absent native_cleanup_at_ms writer_cleanup_at_ms
+site_timezone started_at_utc finished_at_utc'''.split())
 MAX_BYTES = 98304
 COUNTS = set('''source_revision resource_version sequence released_bytes_after_revoke general_fallback_requests fallback_requests
 records forbidden_matches backend_to_frappe_connections error_count_before error_count_after n vector_count text_count vault_count
@@ -60,13 +63,51 @@ def refused():
     raise ContractRefusal(ErrorCode.UNAVAILABLE)
 
 
+def native_window(value):
+    """Validate the native timezone projection without widening other strings."""
+    fields = {'site_timezone', 'started_at_utc', 'finished_at_utc'}
+    if not fields.intersection(value):
+        return
+    if not (fields | {'started_at_ms', 'finished_at_ms'}).issubset(value):
+        refused()
+    zone = value['site_timezone']
+    if (not isinstance(zone, str) or len(zone) > 255
+            or re.fullmatch(r'[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*', zone) is None):
+        refused()
+    try:
+        ZoneInfo(zone)
+    except (ValueError, ZoneInfoNotFoundError):
+        refused()
+    stamps = []
+    for key in ('started', 'finished'):
+        raw = value[key + '_at_utc']
+        if (not isinstance(raw, str) or len(raw) > 32 or re.fullmatch(
+                r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)', raw) is None):
+            refused()
+        try:
+            stamp = datetime.fromisoformat(raw)
+        except ValueError:
+            refused()
+        epoch = value[key + '_at_ms']
+        delta = stamp - datetime(1970, 1, 1, tzinfo=UTC)
+        if (type(epoch) is not int or epoch < 0
+                or epoch != (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000):
+            refused()
+        stamps.append(stamp)
+    if stamps[1] < stamps[0]:
+        refused()
+
+
 def metadata(value, depth=0):
     if depth > 20:
         refused()
     if isinstance(value, dict):
         if not set(value).issubset(KEYS) or FORBIDDEN.intersection(value):
             refused()
+        native_window(value)
         for key, item in value.items():
+            if key in {'site_timezone', 'started_at_utc', 'finished_at_utc'}:
+                continue  # Validated together above, including their exact types.
             if item is not None and (key in COUNTS or key.endswith('_at_ms')) and (type(item) is not int or item < 0):
                 refused()
             if key in FLAGS and type(item) is not bool:

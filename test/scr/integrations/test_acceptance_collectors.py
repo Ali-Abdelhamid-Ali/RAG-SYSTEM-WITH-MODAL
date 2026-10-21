@@ -23,6 +23,90 @@ BINDING = {'site': 'university.test', 'owner_pseudonym': 'owner-a', 'channel_id'
 
 
 @pytest.fixture
+def native_error_window():
+    # Exact phase-11 commissioning.error_window shape; synthetic counts only.
+    return {'run_id': RUN, 'started_at_ms': 1792592918201, 'finished_at_ms': 1792593000000,
+        'site_timezone': 'Africa/Khartoum', 'started_at_utc': '2026-10-21T14:28:38.201000+00:00',
+        'finished_at_utc': '2026-10-21T14:30:00+00:00',
+        'error_count_before': 741, 'error_count_after': 741, 'error_groups': []}
+
+
+@pytest.mark.parametrize('kind', ['error_log', 'hygiene'])
+@pytest.mark.parametrize('zone', ['Africa/Khartoum', 'UTC', 'Etc/GMT+5'])
+def test_exact_native_window_survives_signed_publication_and_api_read(
+        evidence_world, store, principal, monkeypatch, native_error_window, kind, zone):
+    monkeypatch.setattr(CollectorStore, 'configured', lambda: store)
+    native_error_window['site_timezone'] = zone
+    payload = native_error_window
+    if kind == 'hygiene':
+        samples = {name: ['safe-event'] for name in (
+            'api', 'bridge', 'gateway', 'retrieval', 'modal', 'metrics', 'raven-card', 'realtime', 'generic-read')}
+        payload = obs.hygiene(run_id=RUN, samples=samples, canaries=['nonce-a', 'nonce-b', 'identity-a', 'identity-b'],
+            connections=0, error_window=native_error_window)
+    save(store, principal, kind, {'run_id': RUN}, payload)
+    reply = get(evidence_world, path='/v2/acceptance/' + kind, query='run_id=' + RUN)
+    assert reply.status_code == 200 and reply.json() == payload and 'signature' in reply.headers
+
+
+@pytest.mark.parametrize('key,value', [
+    ('site_timezone', ''), ('site_timezone', 'Unknown/Site'), ('site_timezone', '../UTC'),
+    ('site_timezone', '/UTC'), ('site_timezone', 'Africa//Cairo'), ('site_timezone', 'Africa/Cairo\n'),
+    ('site_timezone', 'Africa/' + 'a' * 256), ('site_timezone', None), ('site_timezone', ['UTC']),
+    ('started_at_utc', None), ('started_at_utc', 1792592918201), ('started_at_utc', {}),
+    ('started_at_utc', '2026-10-21T14:28:38.201000'),
+    ('started_at_utc', '2026-10-21T14:28:38.201000-00:00'),
+    ('started_at_utc', '2026-10-21T16:28:38.201000+02:00'),
+    ('started_at_utc', '2026-10-21 14:28:38.201000+00:00'),
+    ('started_at_utc', '2026-10-21T14:28:38.2010000+00:00'),
+    ('started_at_utc', '2026-02-30T14:28:38Z'), ('started_at_utc', '2026-10-21T14:28:60Z'),
+    ('started_at_utc', '2026-10-21T24:28:38Z'), ('started_at_utc', '2026-10-21T14:28:38Z\n'),
+    ('finished_at_utc', '2026-10-21T14:30:00+01:00'),
+    ('finished_at_ms', 1792593000001), ('started_at_ms', True),
+    ('unknown_field', 'UTC'), ('error_groups', [{'method': 'other', 'unknown_field': 'UTC'}]),
+    ('source_id', '2026-10-21T14:30:00+00:00'), ('source_id', 'Etc/GMT+5'),
+])
+@pytest.mark.parametrize('nested', [False, True])
+def test_native_window_invalid_metadata_is_refused_without_widening_other_strings(
+        store, principal, native_error_window, key, value, nested):
+    native_error_window[key] = value
+    payload = {'error_log': native_error_window} if nested else native_error_window
+    with pytest.raises(ContractRefusal):
+        save(store, principal, 'hygiene' if nested else 'error_log', {'run_id': RUN}, payload)
+    assert not list(store.root.iterdir())
+
+
+@pytest.mark.parametrize('missing', ['site_timezone', 'started_at_utc', 'finished_at_utc', 'started_at_ms', 'finished_at_ms'])
+def test_partial_native_timezone_projection_is_refused(store, principal, native_error_window, missing):
+    del native_error_window[missing]
+    with pytest.raises(ContractRefusal):
+        save(store, principal, 'error_log', {'run_id': RUN}, native_error_window)
+
+
+def test_utc_z_equal_boundaries_and_reversed_window(store, principal, native_error_window):
+    native_error_window.update(started_at_utc='2026-10-21T14:30:00Z', started_at_ms=1792593000000)
+    save(store, principal, 'error_log', {'run_id': RUN}, native_error_window)
+    assert store.read('error_log', principal, {'run_id': RUN}) == native_error_window
+    # Keep both ISO/epoch pairs consistent, but reverse their ordering.
+    native_error_window.update(finished_at_utc='2026-10-21T14:28:38.201000Z', finished_at_ms=1792592918201)
+    with pytest.raises(ContractRefusal):
+        save(store, principal, 'error_log', {'run_id': RUN}, native_error_window)
+
+
+@pytest.mark.parametrize('nested', [False, True])
+def test_signed_native_window_is_revalidated_on_read(store, principal, monkeypatch, native_error_window, nested):
+    from scr.exchange import collector_store
+    native_error_window['started_at_utc'] = '2026-02-30T14:28:38Z'
+    payload = {'error_log': native_error_window} if nested else native_error_window
+    kind = 'hygiene' if nested else 'error_log'
+    # A trusted signature cannot make malformed producer metadata valid.
+    with monkeypatch.context() as producer:
+        producer.setattr(collector_store, 'metadata', lambda *_args: None)
+        save(store, principal, kind, {'run_id': RUN}, payload)
+    with pytest.raises(ContractRefusal):
+        store.read(kind, principal, {'run_id': RUN})
+
+
+@pytest.fixture
 def store(tmp_path):
     root = tmp_path / 'observations'
     root.mkdir(mode=0o700)
