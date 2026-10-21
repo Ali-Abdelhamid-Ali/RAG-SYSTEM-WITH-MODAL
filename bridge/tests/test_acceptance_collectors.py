@@ -223,3 +223,60 @@ def test_retention_erases_vault_before_mapping_without_active_configuration(site
     assert queried[1]['limit_page_length'] == 250
     assert deleted[2][1]['name'] == 'old-evidence'
     assert deleted[2][1]['site'] == 'university.invalid'
+
+
+def test_fresh_resource_binding_is_native_catalog_verified_immutable_and_retained_after_file_delete(site, tmp_path, monkeypatch):
+    _vault, _control, models, _rules, result, _job = sealed(site, tmp_path)
+    observer = arm(site)
+    site.f.session.user = 'operator'
+    selected = result.manifest.dependencies[-1].resource
+    digest = 'a' * 64
+    site.rows['File']['PDF']['creation'] = site.storage.utc(site.storage.now_ms())
+    monkeypatch.setattr(observer, 'canary', lambda _run_id: {'file_id': 'PDF', 'pdf_sha256': digest})
+    monkeypatch.setattr(observer.policy, 'resources', lambda *_args: [(selected, 'PDF', 'L1')])
+    catalog = models.CatalogVersion(catalog_id='fresh-catalog', catalog_version=selected.resource_version,
+        resource=selected, source_digest=digest, byte_length=100, page_count=1, upload_id='fresh-upload', part_count=1, generation=1)
+    event = models.CatalogEvent(event_id='fresh-event', idempotency_key='b' * 64, catalog=catalog)
+    site.storage.insert(site.storage.OUTBOX, 'fresh-catalog-row', site='university.invalid', event_type='catalog', payload_json=event.model_dump_json())
+    site.f.db.commit()
+    raw = selected.model_dump(mode='json')
+    installed = observer.bind_resource(RUN, 'PDF', digest, raw)
+    assert installed['resource'] == raw
+    site.f.conf['assistant_acceptance_runs'][RUN]['resource'] = {**raw, 'resource_id': 'old-bootstrap'}
+    assert observer.installed_resource(RUN) == raw
+    assert observer.bind_resource(RUN, 'PDF', digest, raw) == installed
+    with pytest.raises(PermissionError): observer.bind_resource(RUN, 'PDF', 'c' * 64, raw)
+    del site.rows['File']['PDF']
+    assert observer.installed_resource(RUN) == raw
+    assert observer.vault_cleanup(RUN)['resource'] == raw
+
+
+def test_fault_job_waits_before_permit_until_operator_releases_exact_binding(site, tmp_path):
+    _vault, _control, _models, _rules, result, _job = sealed(site, tmp_path)
+    observer = arm(site)
+    site.f.conf['assistant_acceptance_runs'][RUN]['fault_source_ordinal'] = 13
+    for ordinal in range(1, 13):
+        site.storage.insert(site.storage.INBOX, 'earlier-' + str(ordinal), site='university.invalid', record_kind='acceptance-source',
+            event_id='earlier-' + str(ordinal), cursor=RUN, stream_owner=result.binding.owner_pseudonym, fence=ordinal)
+    observer.bind(result.binding)
+    assert observer.hold(result.binding, 'generation', 'checkpoint-fault') is True
+    ordinary = result.binding.model_copy(update={'job_id': 'ordinary'})
+    assert observer.hold(ordinary, 'generation', 'checkpoint-ordinary') is False
+    with pytest.raises(PermissionError): observer.release_fault(RUN, result.binding.model_dump(mode='json'))
+    site.f.session.user = 'operator'
+    with pytest.raises(PermissionError): observer.release_fault(RUN, ordinary.model_dump(mode='json'))
+    observer.release_fault(RUN, result.binding.model_dump(mode='json'))
+    assert observer.hold(result.binding, 'generation', 'checkpoint-fault') is False
+
+
+def test_recording_job_handshake_is_distinct_from_fault_and_uses_actual_prompt_ordinals(site, tmp_path):
+    _vault, _control, _models, _rules, result, _job = sealed(site, tmp_path)
+    observer = arm(site)
+    configuration = site.f.conf['assistant_acceptance_runs'][RUN]
+    configuration.update(record_source_ordinals=[1], release_source_ordinals=list(range(4, 13)), fault_source_ordinal=13)
+    observer.bind(result.binding)
+    assert observer.hold(result.binding, 'generation', 'checkpoint-record') is True
+    site.f.session.user = 'operator'
+    with pytest.raises(PermissionError): observer.release_fault(RUN, result.binding.model_dump(mode='json'))
+    observer.release_recording(RUN, result.binding.model_dump(mode='json'))
+    assert observer.hold(result.binding, 'generation', 'checkpoint-record') is False

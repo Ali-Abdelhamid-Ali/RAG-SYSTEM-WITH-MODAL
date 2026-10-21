@@ -14,6 +14,7 @@ RECEIPT_KEYS = {'schema', 'request_id', 'http_request_id', 'execution_id', 'star
 
 def collect_modal(*, server, workspace, approved_server_id, approved_url, approved_image_ref, approved_image_id,
                   deployment, run_id, gateway, network, started_at_ms, finished_at_ms):
+    require(network.get('execution_id') == gateway['execution_id'] and bool(gateway['execution_id']))
     info = server.info(refresh=True)
     require(server.object_id == approved_server_id and workspace == deployment['workspace'])
     require(info.server_url == approved_url and info.unauthenticated is False

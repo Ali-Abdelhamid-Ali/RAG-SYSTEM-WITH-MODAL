@@ -199,20 +199,20 @@ def test_gateway_observations_are_bound_into_sealed_metadata_without_inventing_p
     assert body['prompt'] not in caplog.text and 'synthetic answer' not in caplog.text + response.text
 
 
-def test_one_exact_canary_refusal_consumes_permit_and_never_falls_back(monkeypatch, caplog):
+def test_unsigned_legacy_canary_environment_switch_is_absent_and_cannot_inject_faults(monkeypatch, caplog):
     body, unrelated = inference_body(prompt='EVIDENCE_PRIVATE_PROMPT_CANARY'), inference_body()
     monkeypatch.setenv('ASSISTANT_CANARY_REFUSE_REQUEST_ID', body['request_id'])
     requests, consumer = [], MemoryPermitConsumer()
     app = create_app(replace(_gateway_settings(), breaker_failure_threshold=1), transport=_transport(requests), permit_consumer=consumer, result_sealer=SyntheticResultSealer())
     with TestClient(app) as client:
         refused = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
-        assert refused.status_code == 503 and not any(r.method == 'POST' for r in requests)
-        assert refused.headers['x-rag-dispatch-state'] == 'not-dispatched'
+        assert refused.status_code == 200 and sum(r.method == 'POST' for r in requests) == 1
+        assert 'x-rag-dispatch-state' not in refused.headers
         assert 'x-rag-fallback' not in refused.headers
         assert all(pool['circuit'] == 'closed' for pool in client.get('/readyz').json()['pools'].values())
-        assert body['permit']['permit_id'] in consumer.used and app.state.canary_refuse_request_id is None
+        assert body['permit']['permit_id'] in consumer.used and not hasattr(app.state, 'canary_refuse_request_id')
         assert client.post('/v1/chat/completions', headers=_auth_headers(), json=unrelated).status_code == 200
-    assert sum(r.method == 'POST' for r in requests) == 1
+    assert sum(r.method == 'POST' for r in requests) == 2
     assert body['prompt'] not in caplog.text + refused.text
 
 

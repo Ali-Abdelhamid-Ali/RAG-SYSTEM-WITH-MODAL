@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from contracts.assistant_v2.models import Binding
 from scr.exchange import observations
 from scr.exchange.platform_audit import collect_modal
+from tools.acceptance_v2.deploy.adapters import DeploymentAdapters
 
 
 class OperatorRun:
@@ -20,6 +21,9 @@ class OperatorRun:
         self.run_id, self.store, self.principal = run_id, store, principal
         self.bindings = [Binding.model_validate(b).model_dump(mode='json') for b in approved_bindings]
         self.expires_at_ms = expires_at_ms
+
+    def deployment(self, configuration, action_file):
+        return DeploymentAdapters(self, configuration, action_file)
 
     def require_binding(self, binding):
         b = Binding.model_validate(binding).model_dump(mode='json')

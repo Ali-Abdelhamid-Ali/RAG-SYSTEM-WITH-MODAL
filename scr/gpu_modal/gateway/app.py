@@ -51,6 +51,7 @@ from scr.observability import (
 )
 
 from . import telemetry
+from .acceptance import CanaryUnreachable, GatewayAcceptance
 from .admission import (
     OPEN,
     AdmissionRefused,
@@ -144,8 +145,8 @@ class _AllocationRefused(HTTPException):
     """The paid-call guard refused.  Not an upstream failure: no breaker event."""
 
 
-class _CanaryDispatchRefused(HTTPException):
-    """Local one-request drill; must not trip a shared upstream breaker."""
+class _CanaryTransportFailed(HTTPException):
+    """One exact job entered the injected unreachable transport."""
 
 
 def _graceful_error(error: HTTPException) -> HTTPException:
@@ -188,7 +189,7 @@ def _upstream_failure(request: Request, permit: BreakerPermit, pool_label: str, 
     the fallback policy.
     """
 
-    if isinstance(error, (_AllocationRefused, _CanaryDispatchRefused)) or error.status_code < 500:
+    if isinstance(error, (_AllocationRefused, _CanaryTransportFailed)) or error.status_code < 500:
         return error
     permit.failure()
     return _fallback(request, pool_label, _failure_reason(error.status_code), error)
@@ -660,14 +661,12 @@ async def _post_with_cold_start_retry(
             )
             if service == MEDMO_MODEL:
                 await consume_at_dispatch(request)
-                # Operator-commissioned exact inference ID, never a browser tag
-                # or a global outage switch. The durable permit is already used.
-                target = request.app.state.canary_refuse_request_id
-                if target and request.state.generation_envelope.request_id == target:
-                    request.app.state.canary_refuse_request_id = None
-                    raise _CanaryDispatchRefused(503, 'Canary generation dispatch refused',
-                        headers={'X-RAG-Dispatch-State': 'not-dispatched'})
-            upstream = await request.app.state.http.send(built, stream=stream)
+            observer = getattr(request.app.state, 'acceptance_controller', None)
+            if service == MEDMO_MODEL and observer is not None:
+                upstream = await observer.send(request.app.state.http, built,
+                    envelope=request.state.generation_envelope, http_request_id=request.state.request_id, stream=stream)
+            else:
+                upstream = await request.app.state.http.send(built, stream=stream)
         except httpx.HTTPError as error:
             _gateway_stage(
                 "stage_failure", stage="upstream_headers" if stream else "upstream_response",
@@ -687,6 +686,8 @@ async def _post_with_cold_start_retry(
                 int((time.perf_counter() - upstream_started) * 1000),
             )
             UPSTREAM_REQUESTS.labels(service, "network_error").inc()
+            if isinstance(error, CanaryUnreachable):
+                raise _CanaryTransportFailed(502, 'Canary transport unreachable') from None
             raise _error(502, "Modal model service is unreachable") from None
         # Count every received response, including 503s followed by a retry.
         # Client-side timeouts can otherwise leave real upstream attempts invisible.
@@ -1205,7 +1206,8 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
         app.state.settings = active_settings
         app.state.permit_consumer = permit_consumer
         app.state.result_sealer = result_sealer
-        app.state.canary_refuse_request_id = os.getenv('ASSISTANT_CANARY_REFUSE_REQUEST_ID') or None
+        acceptance_file = os.getenv('ASSISTANT_GATEWAY_ACCEPTANCE_FILE')
+        app.state.acceptance_controller = GatewayAcceptance(acceptance_file) if acceptance_file else None
         budget_flag = os.getenv("RAVEN_EVALUATION_BUDGET_V2_ENABLED", "false").lower()
         if budget_flag not in {"true", "false"}:
             raise RuntimeError("invalid evaluation budget enable flag")

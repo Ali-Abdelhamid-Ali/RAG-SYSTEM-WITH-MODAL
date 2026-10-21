@@ -210,7 +210,7 @@ def test_platform_collector_reads_the_actual_pinned_server_log_context_and_rejec
     server = SimpleNamespace(object_id='fu-approved', info=lambda **kw: info, logs=SimpleNamespace(fetch=lambda **kw: iter([entry])))
     args = dict(server=server, workspace='university', approved_server_id='fu-approved', approved_url=info.server_url,
         approved_image_ref=info.image_info.image_name, approved_image_id='im-approved', deployment=deployment, run_id=RUN, gateway=gateway,
-        network={'run_id': RUN, 'request_id': 'inference', 'deployment_id': 'prod', 'destination_allowed': True}, started_at_ms=0, finished_at_ms=4000)
+        network={'run_id': RUN, 'request_id': 'inference', 'execution_id': 'exec-a', 'deployment_id': 'prod', 'destination_allowed': True}, started_at_ms=0, finished_at_ms=4000)
     assert collect_modal(**args)['execution_id'] == 'exec-a'
     entry.context_ids = []
     with pytest.raises(ContractRefusal): collect_modal(**args)
@@ -308,7 +308,7 @@ def test_platform_request_id_is_additional_evidence_not_the_join_key(rewritten):
     server = SimpleNamespace(object_id='fu-approved', info=lambda **kw: info, logs=SimpleNamespace(fetch=lambda **kw: iter([entry])))
     args = dict(server=server, workspace='university', approved_server_id='fu-approved', approved_url=info.server_url,
         approved_image_ref='', approved_image_id='im-approved', deployment=deployment, run_id=RUN, gateway=gateway,
-        network={'run_id': RUN, 'request_id': 'inference', 'deployment_id': 'prod', 'destination_allowed': True}, started_at_ms=0, finished_at_ms=4000)
+        network={'run_id': RUN, 'request_id': 'inference', 'execution_id': 'exec-a', 'deployment_id': 'prod', 'destination_allowed': True}, started_at_ms=0, finished_at_ms=4000)
     result = collect_modal(**args)
     assert result['http_request_id'] == 'gateway-http'
     assert result['modal_http_request_id'] == record['http_request_id']

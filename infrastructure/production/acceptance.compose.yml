@@ -1,0 +1,61 @@
+# Opt-in, operator only. No ports, no Docker socket, no deploy token on the API.
+# Network and Modal are different containers/authority keys; use a pinned image
+# built from the reviewed checkout with tools/acceptance_v2 included.
+services:
+  acceptance-network:
+    profiles: [acceptance]
+    image: ${ACCEPTANCE_OPERATOR_IMAGE:?set reviewed digest-pinned operator image}
+    pull_policy: never
+    restart: "no"
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: none
+    entrypoint: [python, -m, tools.acceptance_v2.deploy.runtime]
+    command: [--config, /operator/private/config.json, --action, /operator/private/action.json, --operation, network, --input, /operator/private/input.json]
+    volumes:
+      - ${ACCEPTANCE_NETWORK_PRIVATE:?private 0600 files}:/operator/private:ro
+      - ${ACCEPTANCE_GATEWAY_JOURNAL:?gateway owned journal}:/operator/gateway:ro
+      - ${ACCEPTANCE_OBSERVATIONS:?private observations}:/operator/observations:rw
+      - ${ACCEPTANCE_STATE:?private state}:/operator/state:rw
+    tmpfs: [/tmp:rw,noexec,nosuid,size=16m,mode=0700]
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.25
+    pids_limit: 32
+  acceptance-modal:
+    profiles: [acceptance]
+    image: ${ACCEPTANCE_OPERATOR_IMAGE:?set reviewed digest-pinned operator image}
+    pull_policy: never
+    restart: "no"
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    entrypoint: [python, -m, tools.acceptance_v2.deploy.runtime]
+    command: [--config, /operator/private/config.json, --action, /operator/private/action.json, --operation, modal, --input, /operator/private/input.json]
+    volumes:
+      - ${ACCEPTANCE_MODAL_PRIVATE:?private 0600 files}:/operator/private:ro
+      - ${ACCEPTANCE_OBSERVATIONS:?private observations}:/operator/observations:rw
+      - ${ACCEPTANCE_STATE:?private state}:/operator/state:rw
+    networks: [egress]
+    tmpfs: [/tmp:rw,noexec,nosuid,size=16m,mode=0700]
+    ulimits:
+      core: 0
+    logging:
+      driver: json-file
+      options: {max-size: 1m, max-file: "2"}
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.25
+    pids_limit: 32
+networks:
+  egress:
+    external: true
+    name: ${ACCEPTANCE_EGRESS_NETWORK:?approved operator network}
