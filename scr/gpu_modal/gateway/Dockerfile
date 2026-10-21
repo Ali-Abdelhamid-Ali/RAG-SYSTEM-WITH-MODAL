@@ -25,5 +25,7 @@ COPY --chown=appuser:appuser scr/library_errors.py /app/scr/library_errors.py
 COPY --chown=appuser:appuser scr/gpu_modal/manifest.py /app/scr/gpu_modal/manifest.py
 COPY --chown=appuser:appuser scr/gpu_modal/query_path_inference/medmo_content_manifest.json /app/scr/gpu_modal/query_path_inference/medmo_content_manifest.json
 COPY --chown=appuser:appuser infrastructure/modal/manifest.toml /app/infrastructure/modal/manifest.toml
+# Keep the startup guard bound to this image, just like the application image.
+COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
 USER 10001
 CMD ["uvicorn", "scr.runner.gateway_app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-proxy-headers"]

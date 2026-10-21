@@ -20,6 +20,8 @@ RUN sed -i s,http://deb.debian.org,https://deb.debian.org,g /etc/apt/sources.lis
 COPY --chown=appuser:appuser scr /app/scr
 COPY --chown=appuser:appuser contracts /app/contracts
 COPY --chown=appuser:appuser infrastructure/production /app/infrastructure/production
+# Startup policy is release code: never replace it with a host checkout mount.
+COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
 COPY --chown=appuser:appuser alembic /app/alembic
 COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
 # Library worker startup checks remain available to the production role.
