@@ -234,6 +234,37 @@ def test_plan_is_offline_and_prints_exact_manifest(monkeypatch, isolated_modules
     assert plan['command'][-1].endswith('deployment::app')
 
 
+@pytest.mark.parametrize('snapshot', [False, True])
+def test_plan_reports_snapshot_opt_in_offline(monkeypatch, isolated_modules, tmp_path, approved_manifest, snapshot):
+    approved_manifest.write_text(approved_manifest.read_text().replace('memory_snapshot = false', f'memory_snapshot = {str(snapshot).lower()}'))
+    module, _ = _load(monkeypatch)
+    code, output = _run(module, monkeypatch, tmp_path, ['plan', '--json'], _forbidden(module))
+    assert code == module.EXIT_OK
+    assert json.loads(output)['deployment']['memory_snapshot'] is snapshot
+
+
+def test_measure_coldstart_records_external_observations_without_modal(monkeypatch, isolated_modules, tmp_path):
+    from scr.gpu_modal import prepare2_coldstart as coldstart
+
+    module, _ = _load(monkeypatch)
+    manifest = module.load_manifest()
+    observation = {'schema': coldstart.SCHEMA, 'deployment_id': manifest.deployment_id,
+        'runtime_image_digest': manifest.runtime_image_digest, 'memory_snapshot': False,
+        'snapshot_observation': 'disabled', 'events_ms': dict(zip(coldstart.EVENTS,
+            (1000, 101000, 105000, 125000, 127000, None, None), strict=True))}
+    timeline, evidence = tmp_path / 'timeline.json', tmp_path / 'evidence.json'
+    timeline.write_text(json.dumps(observation))
+    code, output = _run(module, monkeypatch, tmp_path, ['measure-coldstart', '--timeline-file', str(timeline),
+        '--output', str(evidence)], _forbidden(module))
+    assert code == module.EXIT_OK and evidence.exists()
+    assert json.loads(output)['seconds']['capacity_wait'] == 100
+    assert json.loads(output)['complete'] is False
+    before = evidence.read_bytes()
+    code, _ = _run(module, monkeypatch, tmp_path, ['measure-coldstart', '--timeline-file', str(timeline),
+        '--output', str(evidence)], _forbidden(module))
+    assert code == module.EXIT_REFUSED and evidence.read_bytes() == before
+
+
 def test_run_uses_approved_workspace_and_generation_only(monkeypatch, isolated_modules, tmp_path):
     module, _ = _load(monkeypatch)
     ops = FakeOps()

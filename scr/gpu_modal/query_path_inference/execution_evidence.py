@@ -1,4 +1,4 @@
-"""Closed execution receipts through a dedicated pipe, never engine stdout.
+"""Closed execution receipts and startup markers through a dedicated pipe.
 
 The Modal parent relays these metadata-only records to platform logs. A receipt
 ID identifies this server execution; it is not a fabricated Modal FunctionCall
@@ -7,9 +7,12 @@ ID. Independent account/container/network collection remains required.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from uuid import uuid4
+
+from scr.gpu_modal.query_path_inference.startup_timeline import PHASES
 
 DEPLOYMENT_KEYS = ('app_name', 'deployment_id', 'workspace', 'model_id', 'content_manifest_sha256',
     'tokenizer_sha256', 'image_digest', 'template_digest', 'policy_version', 'policy_digest', 'compute_region',
@@ -55,6 +58,10 @@ def relay(fd, expected, sink=print):
                 continue
             try:
                 value = json.loads(raw)
+                if (set(value) == {'coldstart_phase', 'unix'} and value['coldstart_phase'] in PHASES
+                        and type(value['unix']) in (int, float) and math.isfinite(value['unix']) and value['unix'] >= 0):
+                    sink(json.dumps(value, sort_keys=True, separators=(',', ':')), flush=True)
+                    continue
                 valid = (set(value) == KEYS and value['schema'] == 'university-generation-execution-v1'
                     and value['deployment'] == {key: (expected.runtime_image_digest if key == 'image_digest' else getattr(expected, key)) for key in DEPLOYMENT_KEYS}
                     and all(IDENTIFIER.fullmatch(value[key]) for key in ('request_id', 'http_request_id'))
@@ -63,5 +70,5 @@ def relay(fd, expected, sink=print):
                     and 0 <= value['started_at_ms'] <= value['completed_at_ms'])
                 if valid:
                     sink(json.dumps(value, sort_keys=True, separators=(',', ':')), flush=True)
-            except (ValueError, TypeError, KeyError):
+            except (ValueError, TypeError, KeyError, OverflowError):
                 continue

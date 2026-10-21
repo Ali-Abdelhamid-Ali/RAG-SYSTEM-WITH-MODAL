@@ -63,13 +63,15 @@ def test_every_declared_phase_is_emitted_and_every_emitted_marker_is_declared() 
     assert flat, "the scan found no marker; it went vacuous"
     assert len(flat) == len(set(flat)), "a phase is emitted from two places"
     assert set(flat) == set(startup_timeline.PHASES)
-    # Only the serving process reports phases; the Modal packaging is untouched.
-    assert set(emitted) == {"http_server.py", "runtime.py"}
+    # Generation/capture/restore now report their own fixed-name phases too.
+    assert set(emitted) == {"http_server.py", "runtime.py", "generation_http.py", "snapshot_runtime.py", "deployment.py"}
 
 
-def test_the_modal_packaging_does_not_import_the_timeline() -> None:
-    source = (PACKAGE / "deployment.py").read_text(encoding="utf-8")
-    assert "startup_timeline" not in source and "mark(" not in source
+def test_planning_does_not_emit_runtime_markers(monkeypatch) -> None:
+    from scr.gpu_modal.query_path_inference import deployment
+
+    monkeypatch.setattr(deployment, 'mark', lambda *a: pytest.fail('planning cannot emit a container runtime event'))
+    assert deployment.server_options(QueryPathSettings.from_env({}))['enable_memory_snapshot'] is False
 
 
 def test_the_timeline_imports_only_the_standard_library() -> None:
@@ -80,7 +82,7 @@ def test_the_timeline_imports_only_the_standard_library() -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom))
         for alias in node.names
     }
-    assert modules == {"__future__", "json", "time", "collections.abc"}
+    assert modules == {"__future__", "json", "os", "time", "collections.abc"}
 
 
 class _Process:

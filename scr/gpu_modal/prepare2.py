@@ -28,6 +28,7 @@ from typing import Any, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
 from scr.gpu_modal.manifest import DEFAULT_MANIFEST, DeploymentManifest, load_manifest
+from scr.gpu_modal.prepare2_coldstart import record as record_coldstart
 from scr.gpu_modal.query_path_inference.deployment import server_options
 from scr.gpu_modal.query_path_inference.image_build import (
     CONTEXT_ENV,
@@ -1376,6 +1377,9 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m scr.gpu_modal.prepare2", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("pin-image", help="print and write reviewed Modal build input pins; offline")
+    coldstart = commands.add_parser('measure-coldstart', help='record external metadata-only startup observations; offline, no Modal calls')
+    coldstart.add_argument('--timeline-file', type=Path, required=True)
+    coldstart.add_argument('--output', type=Path, required=True, help='new evidence file outside the repository')
     plan = commands.add_parser("plan", help="print what a run would do; contacts nothing")
     plan.add_argument("--json", action="store_true")
     plan.add_argument("--endpoints-file", type=Path, help="external runtime URL file whose image evidence to report")
@@ -1449,6 +1453,17 @@ def _main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, o
     out = out or sys.stdout
     environ = dict(os.environ if environ is None else environ)
     args = _parser().parse_args(argv)
+    if args.command == 'measure-coldstart':
+        try:
+            manifest = load_manifest()
+            manifest.require_ready()
+            evidence = record_coldstart(args.timeline_file, args.output, manifest, repository=REPOSITORY_ROOT)
+        except (OSError, ValueError):
+            _say(out, 'REFUSED: invalid cold-start metadata or evidence destination (external files required)')
+            return EXIT_REFUSED
+        _say(out, json.dumps({'memory_snapshot': manifest.memory_snapshot,
+            'complete': evidence['complete'], 'seconds': evidence['seconds']}, sort_keys=True))
+        return EXIT_OK
     if args.command == 'pin-image':
         try:
             path = Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', DEFAULT_MANIFEST))

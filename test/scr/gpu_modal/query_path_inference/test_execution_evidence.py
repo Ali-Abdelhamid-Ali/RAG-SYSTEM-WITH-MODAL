@@ -4,6 +4,7 @@ import os
 
 from scr.gpu_modal.manifest import load_manifest
 from scr.gpu_modal.query_path_inference import execution_evidence as module
+from scr.gpu_modal.query_path_inference import startup_timeline
 
 
 def receipt():
@@ -33,6 +34,24 @@ def test_missing_or_failed_audit_pipe_does_not_fabricate_an_execution_receipt(mo
     assert not module.emit(receipt())
     monkeypatch.setenv('ASSISTANT_EXECUTION_AUDIT_FD', '999999')
     assert not module.emit(receipt())
+
+
+def test_startup_phase_pipe_relay_refuses_unknown_fields_names_and_invalid_times(monkeypatch, capsys):
+    read_fd, write_fd = os.pipe()
+    monkeypatch.setenv('ASSISTANT_EXECUTION_AUDIT_FD', str(write_fd))
+    startup_timeline.mark('generation_engine_ready', clock=lambda: 123.0)
+    invalid = [
+        {'coldstart_phase': 'synthetic-private-canary', 'unix': 123},
+        {'coldstart_phase': 'generation_engine_ready', 'unix': 123, 'prompt': 'synthetic-private-canary'},
+        *({'coldstart_phase': 'generation_engine_ready', 'unix': value} for value in (True, -1, float('nan'), float('inf'), 'private')),
+    ]
+    for value in invalid:
+        os.write(write_fd, json.dumps(value).encode() + b'\n')
+    os.close(write_fd)
+    observed = []
+    module.relay(read_fd, load_manifest(), sink=lambda text, **kw: observed.append(json.loads(text)))
+    assert observed == [{'coldstart_phase': 'generation_engine_ready', 'unix': 123.0}]
+    assert capsys.readouterr() == ('', '')
 
 
 def test_native_execution_metadata_uses_build_identity_not_empty_registry_digest():

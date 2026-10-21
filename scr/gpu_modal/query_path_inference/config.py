@@ -123,8 +123,8 @@ class QueryPathSettings(BaseModel):
     body_read_timeout_seconds: float = Field(5.0, gt=0, le=60, allow_inf_nan=False, description="Bounded request body read deadline before model dispatch.")
     startup_timeout_seconds: int = Field(900, ge=1, description="Maximum model/process startup time in seconds.")
     enable_memory_snapshot: bool = Field(
-        False,
-        description="CPU snapshot experiment gate; disabled until L4 measurement confirms behavior.",
+        _DEPLOYMENT.memory_snapshot,
+        description="GPU snapshot experiment; must match the explicit manifest opt-in.",
     )
     schedules_enabled: bool = Field(
         False,
@@ -360,6 +360,7 @@ class QueryPathSettings(BaseModel):
                         scaledown_window_seconds=manifest.scaledown_window,
                         startup_timeout_seconds=manifest.startup_timeout,
                         request_timeout_seconds=manifest.request_timeout,
+                        enable_memory_snapshot=manifest.memory_snapshot,
                         verify_medmo_content=manifest.verify_medmo_content,
                         medmo_content_manifest_sha256=manifest.content_manifest_sha256)
         return cls.model_validate({**defaults, **values})

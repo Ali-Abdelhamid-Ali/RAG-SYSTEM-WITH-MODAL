@@ -154,7 +154,9 @@ dedicated signed inference key and durable replay store (WP3/WP6 wiring).
 
 Requests are capped at 256 KiB including the authorization envelope. Generation
 runs offline with temporary processor/cache directories, disabled radix reuse,
-no request logging, discarded child stdout/stderr, and no memory snapshots.
+no request logging and discarded child stdout/stderr. Memory snapshots default
+off; the [opt-in clean initialization experiment](../../scr/gpu_modal/query_path_inference/README.md#opt-in-gpu-memory-snapshots-wp-gpu-snapshot-code-only)
+does not capture student traffic or gateway credentials.
 Prompts, chunks, generated text, trace context, and credentials are absent from
 logs/metrics. Neither retrieval nor generation writes student content to a model
 Volume. Gateway ciphertext/result retention belongs to WP3/WP6's 30-day policy.

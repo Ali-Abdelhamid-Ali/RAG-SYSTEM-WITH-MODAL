@@ -17,6 +17,8 @@ from scr.gpu_modal.manifest import load_manifest
 from scr.gpu_modal.query_path_inference import execution_evidence
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
 from scr.gpu_modal.query_path_inference.image_build import CONTEXT_ENV, DOCKERFILE_ENV, verify_context
+from scr.gpu_modal.query_path_inference.snapshot_runtime import SnapshotEngine
+from scr.gpu_modal.query_path_inference.startup_timeline import mark
 from scr.gpu_modal.shared.model_files import verify_model_content
 from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
 
@@ -47,17 +49,21 @@ def server_options(settings: QueryPathSettings, *, bootstrap: bool = False) -> d
         raise ValueError('model digest must match deployment manifest')
     if (settings.startup_timeout_seconds, settings.request_timeout_seconds) != (manifest.startup_timeout, manifest.request_timeout):
         raise ValueError('startup and request timeouts must match deployment manifest')
-    if settings.sglang_max_running_requests != manifest.max_concurrency or settings.enable_memory_snapshot or settings.vision_wire_diagnostic_request_id:
+    if (settings.sglang_max_running_requests != manifest.max_concurrency
+            or settings.enable_memory_snapshot != manifest.memory_snapshot or settings.vision_wire_diagnostic_request_id):
         raise ValueError('unapproved generation concurrency, snapshot or diagnostic')
+    # SDK 1.6.2 App.server supports both parameters. CPU-only snapshots cannot
+    # capture SGLang's CUDA state; enable the GPU alpha together or neither.
+    snapshot_options = {'experimental_options': {'enable_gpu_snapshot': True}} if manifest.memory_snapshot and not bootstrap else {}
     return dict(gpu=manifest.gpu, port=HTTP_PORT, min_containers=manifest.min_containers,
                 max_containers=manifest.max_containers, buffer_containers=manifest.buffer_containers,
                 target_concurrency=manifest.target_concurrency, max_concurrency=manifest.max_concurrency,
                 scaledown_window=manifest.scaledown_window, startup_timeout=manifest.startup_timeout,
                 compute_region=manifest.compute_region, routing_region=manifest.routing_region,
-                unauthenticated=False, enable_memory_snapshot=False,
+                unauthenticated=False, enable_memory_snapshot=manifest.memory_snapshot and not bootstrap,
                 env={**settings_environment(settings), 'ASSISTANT_MODAL_PROFILE': manifest.profile,
                      **({'ASSISTANT_MODAL_BOOTSTRAP': '1'} if bootstrap else {})},
-                cpu=(0.125, 4), memory=(128, 32768))
+                cpu=(0.125, 4), memory=(128, 32768), **snapshot_options)
 
 
 def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
@@ -65,6 +71,18 @@ def diagnostic_options(_settings: QueryPathSettings) -> dict[str, object]:
 
 
 class Server:
+    def prepare_snapshot(self) -> None:
+        manifest = load_manifest()
+        if not manifest.memory_snapshot or os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1':
+            return
+        manifest.require_ready()
+        if hasattr(self, 'process') or hasattr(self, 'snapshot_engine'):
+            raise ValueError('snapshot initialization requires a fresh container')
+        # No transport, audit pipe/thread, token loader or runtime endpoint file
+        # exists yet. Only the loopback model engine enters the clean snapshot.
+        self.snapshot_engine = SnapshotEngine(manifest, QueryPathSettings.from_env())
+        self.snapshot_engine.prepare()
+
     def start(self) -> None:
         manifest = load_manifest()
         if not manifest.modal_url and os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1':
@@ -74,27 +92,40 @@ class Server:
                 ['python', '-m', 'scr.gpu_modal.query_path_inference.bootstrap_http'],
                 start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             return
-        manifest.require_ready()
-        deadline = time.monotonic() + manifest.startup_timeout
-        verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
-                             expected_sha256=manifest.content_manifest_sha256, deadline=deadline)
-        read_fd, write_fd = os.pipe()
         try:
-            self.process = subprocess.Popen(
-                ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
-                env={**os.environ, 'ASSISTANT_EXECUTION_AUDIT_FD': str(write_fd)}, pass_fds=(write_fd,),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            manifest.require_ready()
+            deadline = time.monotonic() + manifest.startup_timeout
+            snapshot_engine = getattr(self, 'snapshot_engine', None)
+            if manifest.memory_snapshot:
+                mark('snapshot_restore_begin')
+                if snapshot_engine is None:
+                    raise ValueError('snapshot engine was not prepared; refusing a second model launch')
+                snapshot_engine.resume(manifest, deadline=deadline)
+            verify_model_content(MODEL_PATH, Path(__file__).with_name('medmo_content_manifest.json'),
+                                 expected_sha256=manifest.content_manifest_sha256, deadline=deadline)
+            read_fd, write_fd = os.pipe()
+            try:
+                self.process = subprocess.Popen(
+                    ['python', '-m', 'scr.gpu_modal.query_path_inference.generation_http'], start_new_session=True,
+                    env={**os.environ, 'ASSISTANT_EXECUTION_AUDIT_FD': str(write_fd),
+                         **({'ASSISTANT_GENERATION_ENGINE_PID': str(snapshot_engine.process.pid)} if snapshot_engine else {})},
+                    pass_fds=(write_fd,),
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except BaseException:
+                os.close(read_fd)
+                raise
+            finally:
+                os.close(write_fd)
+            self.audit_thread = threading.Thread(target=execution_evidence.relay, args=(read_fd, manifest), daemon=True)
+            self.audit_thread.start()
+            try:
+                wait_for_server(self.process, HTTP_PORT, max(0, deadline - time.monotonic()), engine='generation')
+                mark('generation_transport_ready')
+            except BaseException:
+                stop_server_process(self.process)
+                raise
         except BaseException:
-            os.close(read_fd)
-            raise
-        finally:
-            os.close(write_fd)
-        self.audit_thread = threading.Thread(target=execution_evidence.relay, args=(read_fd, manifest), daemon=True)
-        self.audit_thread.start()
-        try:
-            wait_for_server(self.process, HTTP_PORT, max(0, deadline - time.monotonic()), engine='generation')
-        except BaseException:
-            stop_server_process(self.process)
+            Server.stop(self)
             raise
 
     def stop(self) -> None:
@@ -102,6 +133,9 @@ class Server:
         thread = getattr(self, 'audit_thread', None)
         if thread:
             thread.join(timeout=1)
+        engine = getattr(self, 'snapshot_engine', None)
+        if engine:
+            engine.close()
 
 
 def build_app():
@@ -133,7 +167,8 @@ def build_app():
     # Modal imports this class afresh in the container. Its lifecycle decorators
     # live in the image too; source inclusion and serialization stay disabled.
     application.server(name='Server', image=image, include_source=False,
-        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(modal_server.Server)
+        volumes={'/weights/medmo': modal.Volume.from_name('medmo-model')}, **options)(
+            modal_server.SnapshotServer if options['enable_memory_snapshot'] else modal_server.Server)
     return application
 
 

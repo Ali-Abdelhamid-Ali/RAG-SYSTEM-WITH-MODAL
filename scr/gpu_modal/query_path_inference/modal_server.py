@@ -14,3 +14,11 @@ class Server(GenerationServer):
     @modal.exit()
     def stop(self) -> None:
         super().stop()
+
+
+class SnapshotServer(Server):
+    # SDK 1.6.2 refuses a snap=True descriptor when snapshots are disabled.
+    # Keep separate importable classes so the ordinary path remains valid.
+    @modal.enter(snap=True)
+    def prepare_snapshot(self) -> None:
+        GenerationServer.prepare_snapshot(self)
