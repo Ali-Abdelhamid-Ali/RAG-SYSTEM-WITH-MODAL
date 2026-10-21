@@ -16,6 +16,7 @@ from pathlib import Path
 from scr.gpu_modal.manifest import load_manifest
 from scr.gpu_modal.query_path_inference import execution_evidence
 from scr.gpu_modal.query_path_inference.config import QueryPathSettings
+from scr.gpu_modal.query_path_inference.image_build import CONTEXT_ENV, DOCKERFILE_ENV, verify_context
 from scr.gpu_modal.shared.model_files import verify_model_content
 from scr.gpu_modal.shared.server_process import stop_server_process, wait_for_server
 
@@ -114,8 +115,18 @@ def build_app():
     options = server_options(QueryPathSettings.from_env(), bootstrap=os.environ.get('ASSISTANT_MODAL_BOOTSTRAP') == '1')
     # The approved image contains the reviewed code and content manifest. Only
     # deployment policy is mounted; serving source is never overlaid at deploy.
-    pull_options = {'secret': modal.Secret.from_name(manifest.image_pull_secret)} if manifest.image_pull_secret else {}
-    image = modal.Image.from_registry(manifest.image_ref, **pull_options).add_local_file(
+    if manifest.image_source == 'modal_build':
+        context_value, recipe_value = os.environ.get(CONTEXT_ENV), os.environ.get(DOCKERFILE_ENV)
+        if not context_value or not recipe_value:
+            raise ValueError('Modal builds require the isolated context staged by prepare2 run')
+        context, recipe = Path(context_value), Path(recipe_value)
+        verify_context(manifest, context, recipe)
+        # Explicit ignore disables SDK auto-discovery of checkout .dockerignore.
+        image = modal.Image.from_dockerfile(recipe, context_dir=context, ignore=[])
+    else:
+        pull_options = {'secret': modal.Secret.from_name(manifest.image_pull_secret)} if manifest.image_pull_secret else {}
+        image = modal.Image.from_registry(manifest.image_ref, **pull_options)
+    image = image.add_local_file(
         Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml')),
         '/app/infrastructure/modal/manifest.toml', copy=False)
     application = modal.App(manifest.app_name)

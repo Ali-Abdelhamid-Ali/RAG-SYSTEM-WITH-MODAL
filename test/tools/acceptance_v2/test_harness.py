@@ -4,15 +4,44 @@ from __future__ import annotations
 import copy
 import json
 import os
+from dataclasses import replace
 
 import pytest
 
+from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.query_path_inference.image_build import image_pins
 from tools.acceptance_v2.harness import CHECKS, Harness, Journal, canonical, digest, make_context, pdf_bytes
 from tools.acceptance_v2.policy import egress_dry_run
-from tools.acceptance_v2.run import FIXTURE, main, validate_plan
+from tools.acceptance_v2.run import FIXTURE, deployment_projection, main, validate_plan
 from tools.acceptance_v2.transport import Refused, Replay, Reply, expand
 
 MANIFEST = FIXTURE.with_name("manifest.toml")
+
+
+@pytest.fixture(params=['registry', 'modal_build'])
+def deployment_manifest(request):
+    manifest = load_manifest(MANIFEST)
+    if request.param == 'modal_build':
+        manifest = replace(manifest, image_source='modal_build', image_ref='', image_digest='',
+                           image_pull_secret='', **image_pins())
+    manifest.require_ready()
+    return manifest
+
+
+def test_deployment_projection_binds_the_runtime_image_for_both_modes(deployment_manifest, scenario):
+    manifest = deployment_manifest
+    projection = deployment_projection(manifest)
+    expected = dict(scenario['plan']['context']['deployment'])
+    expected['image_digest'] = manifest.runtime_image_digest
+    assert projection == expected
+    if manifest.image_source == 'registry':
+        assert projection['image_digest'] == manifest.image_digest
+    else:
+        assert manifest.image_digest == ''
+        assert len(projection['image_digest']) == 64
+        for field in image_pins():
+            changed = replace(manifest, **{field: 'e' * 64})
+            assert deployment_projection(changed)['image_digest'] != projection['image_digest']
 
 
 @pytest.fixture

@@ -47,6 +47,10 @@ class DeploymentManifest:
     template_digest: str
     profile: str = 'production'
     image_pull_secret: str = ''
+    image_source: str = 'modal_build'
+    dockerfile_sha256: str = ''
+    requirements_sha256: str = ''
+    build_context_sha256: str = ''
     schedule_enabled: bool = False
     schedule_contract_file: str = ''
     schedule_contract_sha256: str = ''
@@ -61,6 +65,16 @@ class DeploymentManifest:
             raise ValueError('deployment identities and digests must be strings')
         if not isinstance(self.approved_data_classes, list) or any(not isinstance(c, str) for c in self.approved_data_classes):
             raise ValueError('approved cloud data classes must be a list of names')
+        if self.image_source not in {'modal_build', 'registry'}:
+            raise ValueError('image_source must be modal_build or registry')
+        build_pins = (self.dockerfile_sha256, self.requirements_sha256, self.build_context_sha256)
+        if self.image_source == 'modal_build':
+            if self.image_ref or self.image_digest or self.image_pull_secret:
+                raise ValueError('modal_build requires empty image_ref, image_digest and image_pull_secret')
+            if any(pin and not re.fullmatch('[0-9a-f]{64}', pin) for pin in build_pins):
+                raise ValueError('invalid Modal build SHA256 pin')
+        elif any(build_pins):
+            raise ValueError('registry requires empty Modal build pins')
         if self.image_pull_secret and not re.fullmatch('[A-Za-z0-9_.-]{1,253}', self.image_pull_secret):
             raise ValueError('image_pull_secret must be a Modal Secret name')
         if type(self.schedule_enabled) is not bool or (self.schedule_enabled and not self.schedule_contract_file):
@@ -115,17 +129,35 @@ class DeploymentManifest:
             raise ValueError('approved cloud data classes must be explicitly set')
         if not self.approval_version or not self.deployment_id or not self.policy_version:
             raise ValueError('deployment and policy approval versions must be explicitly set')
-        if not all(re.fullmatch('[0-9a-f]{64}', d) for d in (self.policy_digest, self.image_digest, self.template_digest)):
-            raise ValueError('approved image, template and policy digests must be explicitly set')
-        if not self.image_ref.endswith('@sha256:' + self.image_digest):
-            raise ValueError('generation image must be content pinned')
-        # Docker references without an explicit registry resolve to Docker Hub.
-        first = self.image_ref.split('/', 1)[0]
-        host = first if '/' in self.image_ref and ('.' in first or ':' in first or first == 'localhost') else 'docker.io'
-        if host not in PUBLIC_REGISTRIES and not self.image_pull_secret:
-            raise ValueError('image_pull_secret is required for registries outside the public allowlist')
+        if not all(re.fullmatch('[0-9a-f]{64}', d) for d in (self.policy_digest, self.template_digest)):
+            raise ValueError('approved template and policy digests must be explicitly set')
+        if self.image_source == 'modal_build':
+            if not all(re.fullmatch('[0-9a-f]{64}', pin) for pin in (
+                    self.dockerfile_sha256, self.requirements_sha256, self.build_context_sha256)):
+                raise ValueError('dockerfile_sha256, requirements_sha256 and build_context_sha256 must be pinned')
+        else:
+            if not re.fullmatch('[0-9a-f]{64}', self.image_digest):
+                raise ValueError('approved image digest must be explicitly set')
+            if not self.image_ref.endswith('@sha256:' + self.image_digest):
+                raise ValueError('generation image must be content pinned')
+            # Docker references without an explicit registry resolve to Docker Hub.
+            first = self.image_ref.split('/', 1)[0]
+            host = first if '/' in self.image_ref and ('.' in first or ':' in first or first == 'localhost') else 'docker.io'
+            if host not in PUBLIC_REGISTRIES and not self.image_pull_secret:
+                raise ValueError('image_pull_secret is required for registries outside the public allowlist')
         if workspace is not None and workspace != self.workspace:
             raise ValueError('active Modal account is not the approved university workspace')
+
+    @property
+    def runtime_image_digest(self) -> str:
+        """Wire pin: registry digest or domain-separated identity of all build inputs.
+
+        A Modal image object ID is runtime evidence, never an OCI digest.
+        """
+        if self.image_source == 'registry':
+            return self.image_digest
+        pins = [self.dockerfile_sha256, self.requirements_sha256, self.build_context_sha256]
+        return hashlib.sha256(b'university-modal-build-v1\0' + json.dumps(pins, separators=(',', ':')).encode()).hexdigest()
 
     def plan(self) -> dict[str, object]:
         return {**asdict(self), 'transport': 'Server', 'unauthenticated': False,

@@ -214,3 +214,21 @@ def test_one_exact_canary_refusal_consumes_permit_and_never_falls_back(monkeypat
         assert client.post('/v1/chat/completions', headers=_auth_headers(), json=unrelated).status_code == 200
     assert sum(r.method == 'POST' for r in requests) == 1
     assert body['prompt'] not in caplog.text + refused.text
+
+
+@pytest.mark.parametrize('correct_pin', [True, False])
+def test_modal_build_wire_pin_is_required_for_dispatch(monkeypatch, correct_pin):
+    from scr.gpu_modal.manifest import load_manifest
+    from scr.gpu_modal.query_path_inference.image_build import image_pins
+
+    policy = replace(load_manifest(), image_source='modal_build', image_ref='', image_digest='', image_pull_secret='', **image_pins())
+    monkeypatch.setattr(permits, 'load_manifest', lambda: policy)
+    body = inference_body()
+    body['manifest']['pins']['image_digest'] = policy.runtime_image_digest if correct_pin else 'b' * 64
+    body['dependency_hash'] = hashlib.sha256(json.dumps(body['manifest'], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    body['permit']['dependency_hash'] = body['dependency_hash']
+    requests = []
+    with TestClient(create_app(_gateway_settings(), transport=_transport(requests), permit_consumer=MemoryPermitConsumer(), result_sealer=SyntheticResultSealer())) as client:
+        result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
+    assert result.status_code == (200 if correct_pin else 403)
+    assert sum(r.method == 'POST' for r in requests) == (1 if correct_pin else 0)

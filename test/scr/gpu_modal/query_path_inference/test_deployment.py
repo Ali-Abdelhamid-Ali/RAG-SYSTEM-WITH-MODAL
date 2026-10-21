@@ -172,9 +172,10 @@ def test_generation_dockerfile_contains_only_the_reviewed_serving_sources():
     assert text.startswith('FROM lmsysorg/sglang:v0.5.19-cu129@sha256:1173f6a57ac63209b1bfb054e6a7366896fd3df5539c809bbd6d332694e91d15\n')
     copies = [shlex.split(line)[1:] for line in text.splitlines() if line.startswith('COPY ')]
     sources = {source for copy in copies for source in copy[:-1] if not source.startswith('--')}
-    assert sources == {'scr/gpu_modal/query_path_inference/requirements-generation.txt',
-        'scr/gpu_modal/__init__.py', 'scr/gpu_modal/manifest.py', 'scr/gpu_modal/query_path_inference',
-        'scr/gpu_modal/shared/__init__.py', 'scr/gpu_modal/shared/model_files.py', 'scr/gpu_modal/shared/server_process.py'}
+    from scr.gpu_modal.query_path_inference.image_build import COPY_FILES
+    assert sources == COPY_FILES
+    assert all((root / source).is_file() for source in sources)
+    assert 'scr/gpu_modal/query_path_inference' not in sources
     assert 'pip install --no-cache-dir -r /tmp/requirements-generation.txt' in text
     assert 'USER 10001\n' in text and 'useradd --create-home --uid 10001 appuser' in text
     assert 'WORKDIR /app\n' in text and text.endswith('ENTRYPOINT []\n')

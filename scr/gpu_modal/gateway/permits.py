@@ -67,7 +67,7 @@ def validate_envelope(request: Request, body: dict) -> dict:
                 raise ValueError
             if (pins.model_id, pins.model_digest, pins.tokenizer_digest, pins.policy_version, pins.policy_digest,
                     pins.image_digest, pins.template_digest) != (policy.model_id, policy.content_manifest_sha256,
-                    policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.image_digest, policy.template_digest):
+                    policy.tokenizer_sha256, policy.policy_version, policy.policy_digest, policy.runtime_image_digest, policy.template_digest):
                 raise ValueError
         site = request.app.state.settings.service_auth_site
         if site and envelope.manifest.binding.site != site:

@@ -83,7 +83,7 @@ def validate_plan(plan):
 
 
 def deployment_projection(manifest):
-    return {key: getattr(manifest, key) for key in (
+    return {key: manifest.runtime_image_digest if key == "image_digest" else getattr(manifest, key) for key in (
         "app_name", "deployment_id", "workspace", "model_id", "content_manifest_sha256", "tokenizer_sha256",
         "image_digest", "template_digest", "policy_version", "policy_digest", "compute_region", "routing_region",
         "gpu", "min_containers", "max_containers", "buffer_containers", "target_concurrency", "max_concurrency")}

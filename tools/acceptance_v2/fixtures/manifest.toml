@@ -1,5 +1,6 @@
 # SYNTHETIC NON-DEPLOYABLE ACCEPTANCE FIXTURE. No production approval.
 # University deployment approval must fill all four empty fields before serving.
+image_source = "registry"
 app_name = "university-assistant-generation-prod"
 server_class = "Server"
 model_id = "medmo-8b-fp8"

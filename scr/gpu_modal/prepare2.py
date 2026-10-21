@@ -29,6 +29,13 @@ from urllib.parse import urlparse
 
 from scr.gpu_modal.manifest import DEFAULT_MANIFEST, DeploymentManifest, load_manifest
 from scr.gpu_modal.query_path_inference.deployment import server_options
+from scr.gpu_modal.query_path_inference.image_build import (
+    CONTEXT_ENV,
+    DOCKERFILE_ENV,
+    PIN_FIELDS,
+    image_pins,
+    stage_context,
+)
 
 from . import account_names as ACCOUNT
 from .bge_m3_hybrid_inference import model_provenance as hybrid_provenance
@@ -1212,6 +1219,7 @@ class Operations:
     create_proxy_token: Callable[[str], tuple[str, str]]
     verify_load: Callable[[Sequence[str], Mapping[str, str], int], int]
     runtime_check: Callable[[], int]
+    image_info: Callable[[str, str], dict[str, str]] | None = None
 
 
 def _real_identity() -> dict[str, Any]:
@@ -1308,6 +1316,14 @@ def _real_server_url(app_name: str, server_class: str) -> str | None:
     return modal.Server.from_name(app_name, server_class).get_url()
 
 
+def _real_image_info(app_name: str, server_class: str) -> dict[str, str]:
+    import modal  # noqa: PLC0415 - deployment-only SDK
+
+    server = modal.Server.from_name(app_name, server_class)
+    info = server.info(refresh=True)
+    return {'modal_image_id': info.image_info.image_id, 'modal_server_id': server.object_id}
+
+
 def _real_proxy_tokens() -> dict[str, bool]:
     import modal  # noqa: PLC0415 - deployment-only SDK
 
@@ -1338,7 +1354,7 @@ def _real_runtime_check() -> int:
 
 def real_operations() -> Operations:
     return Operations(_real_identity, _real_prepare, _real_deploy, _real_server_url, _real_proxy_tokens,
-                      _real_create_proxy_token, _real_verify_load, _real_runtime_check)
+                      _real_create_proxy_token, _real_verify_load, _real_runtime_check, _real_image_info)
 
 
 def ensure_proxy_token(ops: Operations, path: Path = PROXY_TOKEN_FILE) -> tuple[str, bool]:
@@ -1359,8 +1375,10 @@ def ensure_proxy_token(ops: Operations, path: Path = PROXY_TOKEN_FILE) -> tuple[
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m scr.gpu_modal.prepare2", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("pin-image", help="print and write reviewed Modal build input pins; offline")
     plan = commands.add_parser("plan", help="print what a run would do; contacts nothing")
     plan.add_argument("--json", action="store_true")
+    plan.add_argument("--endpoints-file", type=Path, help="external runtime URL file whose image evidence to report")
     run = commands.add_parser("run", help="prepare and deploy the approved generation manifest")
     run.add_argument("--yes", action="store_true", help="proceed on the active Modal account without asking")
     run.add_argument('--bootstrap', action='store_true', help='with --yes, deploy a non-serving endpoint and pin its SDK-resolved URL')
@@ -1381,17 +1399,91 @@ def _say(out: Any, text: str = "") -> None:
     print(text, file=out, flush=True)
 
 
-def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, out: Any = None,
+def read_image_evidence(endpoints_file: Path, manifest: DeploymentManifest) -> dict | None:
+    try:
+        value = json.loads(endpoints_file.with_suffix('.image.json').read_text())
+        fields = {'modal_image_id', 'modal_server_id', 'runtime_image_digest', 'image_source', 'deployment_id', 'modal_url', *PIN_FIELDS}
+        if set(value) != fields or value['image_source'] != manifest.image_source:
+            return None
+        if any(value[field] != getattr(manifest, field) for field in PIN_FIELDS):
+            return None
+        if not re.fullmatch(r'(?:sv|fu)-[A-Za-z0-9]+', value['modal_server_id']):
+            return None
+        if (value['runtime_image_digest'], value['deployment_id'], value['modal_url']) != (
+                manifest.runtime_image_digest, manifest.deployment_id, manifest.modal_url):
+            return None
+        if not re.fullmatch(r'im-[A-Za-z0-9]+', value['modal_image_id']):
+            return None
+        return value
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def record_image_evidence(ops: Operations, endpoints_file: Path, manifest: DeploymentManifest, out: Any) -> None:
+    metadata = ops.image_info(manifest.app_name, manifest.server_class)
+    if set(metadata) != {'modal_image_id', 'modal_server_id'} or not all(
+            isinstance(value, str) and re.fullmatch(pattern, value) for value, pattern in (
+                (metadata['modal_image_id'], r'im-[A-Za-z0-9]+'), (metadata['modal_server_id'], r'(?:sv|fu)-[A-Za-z0-9]+'))):
+        raise ValueError('Modal returned incomplete image/object metadata')
+    evidence = {**metadata, 'runtime_image_digest': manifest.runtime_image_digest,
+                'image_source': manifest.image_source, 'deployment_id': manifest.deployment_id,
+                'modal_url': manifest.modal_url, **{field: getattr(manifest, field) for field in PIN_FIELDS}}
+    _write_private_file(endpoints_file.with_suffix('.image.json'), json.dumps(evidence, indent=2, sort_keys=True) + '\n')
+    _say(out, 'Image evidence: ' + json.dumps(evidence, sort_keys=True))
+
+
+def main(argv: Sequence[str] | None = None, **kwargs) -> int:
+    # Lifetime covers both bootstrap deploys; cleanup also runs on failures.
+    with tempfile.TemporaryDirectory(prefix='prepare2-generation-') as scratch:
+        try:
+            return _main(argv, build_directory=Path(scratch), **kwargs)
+        except OSError:
+            _say(kwargs.get('out') or sys.stdout, 'REFUSED: build input or runtime file unavailable')
+            return EXIT_REFUSED
+
+
+def _main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, out: Any = None,
          environ: Mapping[str, str] | None = None, ask: Callable[[str], str] | None = None,
          interactive: bool | None = None, endpoints_file: Path = ENDPOINTS_FILE,
-         proxy_token_file: Path = PROXY_TOKEN_FILE) -> int:
+         proxy_token_file: Path = PROXY_TOKEN_FILE, build_directory: Path) -> int:
     out = out or sys.stdout
     environ = dict(os.environ if environ is None else environ)
     args = _parser().parse_args(argv)
+    if args.command == 'pin-image':
+        try:
+            path = Path(os.environ.get('ASSISTANT_MODAL_MANIFEST', DEFAULT_MANIFEST))
+            manifest = load_manifest(path)
+            if manifest.image_source != 'modal_build':
+                raise ValueError('pin-image requires image_source = "modal_build"')
+            before = path.read_text()
+            pins = image_pins()
+            after = before
+            for field, pin in pins.items():
+                after, count = re.subn(r'^' + field + r'\s*=\s*.*$', field + ' = ' + json.dumps(pin), after, flags=re.M)
+                if count == 0:
+                    after += f'\n{field} = "{pin}"\n'
+                elif count != 1:
+                    raise ValueError('pin-image requires a single assignment for each pin')
+            if path.read_text() != before or load_manifest(path) != manifest:
+                raise ValueError('manifest changed while pinning image')
+            _say(out, ''.join(difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                                                fromfile=str(path), tofile=str(path))))
+            _write_private_file(path, after)
+            path.chmod(0o644)
+            _say(out, 'Pinned build inputs; review and commit before plan/run.')
+            return EXIT_OK
+        except (OSError, ValueError) as error:
+            _say(out, f'REFUSED: {error}')
+            return EXIT_REFUSED
     if args.command == "plan":
         try:
+            endpoints_file = args.endpoints_file or endpoints_file
+            if endpoints_file.resolve().is_relative_to(REPOSITORY_ROOT.resolve()):
+                raise Refused("runtime endpoint and credential files must be outside the repository")
             manifest = load_manifest()
             try:
+                if manifest.image_source == 'modal_build':
+                    stage_context(manifest, build_directory)
                 manifest.require_ready()
                 readiness = 'ready'
             except ValueError as error:
@@ -1399,7 +1491,9 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
             plan = {'deployment': manifest.plan(), 'readiness': readiness,
                     'command': NAMES.live_app.deploy_command,
                     'artifacts': [spec.to_dict() for spec in build_artifacts()],
-                    'retrieval': 'local; never deployed by prepare2'}
+                    'retrieval': 'local; never deployed by prepare2',
+                    'runtime_image_digest': manifest.runtime_image_digest,
+                    'image_evidence': read_image_evidence(endpoints_file, manifest)}
         except (Refused, PlanError, ValueError) as error:
             # `build_artifacts` refuses an unpinned non-live app before a plan exists: one line, never a traceback.
             _say(out, f"REFUSED: {error}")
@@ -1439,7 +1533,18 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
                 raise Refused('bootstrap requires an empty modal_url; use normal run for a pinned deployment')
         else:
             manifest.require_ready()
-        _say(out, f"Image pull Secret: {manifest.image_pull_secret or '(none; public registry)'}")
+        _say(out, f'Image source: {manifest.image_source}')
+        if manifest.image_source == 'modal_build':
+            context, recipe = stage_context(manifest, build_directory)
+            environ[CONTEXT_ENV], environ[DOCKERFILE_ENV] = str(context), str(recipe)
+            for field in PIN_FIELDS:
+                _say(out, f'{field}: {getattr(manifest, field)}')
+            if ops is not None and ops.image_info is None:
+                raise Refused('Modal-native deployment requires SDK image metadata collection')
+        else:
+            environ.pop(CONTEXT_ENV, None)
+            environ.pop(DOCKERFILE_ENV, None)
+            _say(out, f"Image pull Secret: {manifest.image_pull_secret or '(none; public registry)'}")
         unknown = sorted(set(args.only) - {spec.key for spec in specs})
         if unknown:
             raise Refused(f"unknown artifact keys: {unknown}")
@@ -1530,6 +1635,8 @@ def main(argv: Sequence[str] | None = None, *, ops: Operations | None = None, ou
             # Re-read metadata after the pinned deployment, too.
             if args.bootstrap and ops.server_url(manifest.app_name, manifest.server_class) != url:
                 raise ValueError('resolved endpoint changed after the pinned deployment')
+            if ops.image_info is not None:
+                record_image_evidence(ops, endpoints_file, load_manifest(), out)
             _write_private_file(endpoints_file, render_endpoints_file(urls))
             for variable in sorted(urls):
                 _say(out, f"  {variable} -> {ACCOUNT.ENDPOINT_VARIABLES[variable]}")
