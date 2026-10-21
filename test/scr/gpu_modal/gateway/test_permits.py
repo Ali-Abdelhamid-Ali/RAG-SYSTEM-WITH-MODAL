@@ -232,3 +232,51 @@ def test_modal_build_wire_pin_is_required_for_dispatch(monkeypatch, correct_pin)
         result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
     assert result.status_code == (200 if correct_pin else 403)
     assert sum(r.method == 'POST' for r in requests) == (1 if correct_pin else 0)
+
+
+@pytest.mark.parametrize('minimum,maximum', [(0, 1), (1, 1), (0, 2), (1, 2), (0, 4), (1, 4)])
+def test_explicitly_approved_capacity_dispatches(minimum, maximum, monkeypatch):
+    from scr.gpu_modal.manifest import load_manifest
+    from test.scr.gpu_modal.gateway import wire_helpers
+
+    policy = replace(load_manifest(), min_containers=minimum, max_containers=maximum,
+                     cold_start_policy='min0-snapshot-wake', cold_start_approval_version='TEST-capacity-1')
+    policy.require_ready()
+    monkeypatch.setattr(permits, 'load_manifest', lambda: policy)
+    monkeypatch.setattr(wire_helpers, 'load_manifest', lambda: policy)
+    requests = []
+    with TestClient(create_app(_gateway_settings(), transport=_transport(requests),
+                              permit_consumer=MemoryPermitConsumer(), result_sealer=SyntheticResultSealer())) as client:
+        result = client.post('/v1/chat/completions', headers=_auth_headers(), json=inference_body())
+    assert result.status_code == 200
+    assert sum(r.method == 'POST' for r in requests) == 1
+    deployment = result.json()['manifest']['deployment']
+    assert (deployment['min_containers'], deployment['max_containers']) == (minimum, maximum)
+    assert deployment['cold_start_approval_version'] == policy.cold_start_approval_version
+
+
+@pytest.mark.parametrize('patch', [
+    {'max_containers': 2}, {'min_containers': 0},
+    {'cold_start_approval_version': 'TEST-other-approval'},
+    {'cold_start_policy': 'warm-floor', 'cold_start_approval_version': '', 'max_containers': 4},
+])
+def test_wire_capacity_cannot_override_local_approval_even_with_rehashed_permit(patch, monkeypatch):
+    from scr.gpu_modal.manifest import load_manifest
+    from test.scr.gpu_modal.gateway import wire_helpers
+
+    policy = replace(load_manifest(), min_containers=1, max_containers=1,
+                     cold_start_policy='min0-snapshot-wake', cold_start_approval_version='TEST-capacity-1')
+    monkeypatch.setattr(permits, 'load_manifest', lambda: policy)
+    monkeypatch.setattr(wire_helpers, 'load_manifest', lambda: policy)
+    body = inference_body()
+    body['manifest']['deployment'].update(patch)
+    body['dependency_hash'] = hashlib.sha256(json.dumps(body['manifest'], sort_keys=True,
+        ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    body['permit']['dependency_hash'] = body['dependency_hash']
+    requests = []
+    consumer = MemoryPermitConsumer()
+    with TestClient(create_app(_gateway_settings(), transport=_transport(requests),
+                              permit_consumer=consumer, result_sealer=SyntheticResultSealer())) as client:
+        result = client.post('/v1/chat/completions', headers=_auth_headers(), json=body)
+    assert result.status_code == 403
+    assert requests == [] and consumer.used == set()

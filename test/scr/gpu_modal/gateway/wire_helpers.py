@@ -40,7 +40,10 @@ def inference_body(legacy=None, *, prompt='q', stream=False):
                 embedding_digest='d'*64, reranker_digest='e'*64)
     deployment = dict(workspace_id=policy.workspace, app_id=policy.app_name, deployment_id=policy.deployment_id,
                       compute_region=policy.compute_region, routing_region=policy.routing_region,
-                      data_class='academic', approval_version=policy.approval_version)
+                      data_class='academic', approval_version=policy.approval_version,
+                      min_containers=policy.min_containers, max_containers=policy.max_containers,
+                      cold_start_policy=policy.cold_start_policy,
+                      cold_start_approval_version=policy.cold_start_approval_version)
     manifest = PromptManifest(contract='assistant-v2', assembled_prompt_digest=hashlib.sha256(prompt.encode()).hexdigest(), binding=binding, pins=pins, deployment=deployment, dependencies=[
         dict(dependency_id='q-1', kind='question', digest=hashlib.sha256(prompt.encode()).hexdigest(), version=1)])
     wire = manifest.model_dump(mode='json')

@@ -214,6 +214,40 @@
     },
     "Deployment": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "else": {
+            "properties": {
+              "cold_start_approval_version": {
+                "minLength": 1
+              }
+            },
+            "required": [
+              "cold_start_approval_version"
+            ]
+          },
+          "if": {
+            "properties": {
+              "cold_start_policy": {
+                "const": "warm-floor"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "min_containers": {
+                "const": 1
+              },
+              "max_containers": {
+                "const": 4
+              },
+              "cold_start_approval_version": {
+                "const": ""
+              }
+            }
+          }
+        }
+      ],
       "properties": {
         "processor": {
           "const": "university-modal",
@@ -282,15 +316,53 @@
           "title": "Gpu",
           "type": "string"
         },
+        "revision": {
+          "const": "assistant-v2-deployment-v1",
+          "default": "assistant-v2-deployment-v1",
+          "title": "Revision",
+          "type": "string"
+        },
+        "cold_start_policy": {
+          "default": "warm-floor",
+          "enum": [
+            "warm-floor",
+            "min0-snapshot-wake"
+          ],
+          "title": "Cold Start Policy",
+          "type": "string"
+        },
+        "cold_start_approval_version": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$",
+              "type": "string"
+            },
+            {
+              "const": "",
+              "type": "string"
+            }
+          ],
+          "default": "",
+          "title": "Cold Start Approval Version"
+        },
         "min_containers": {
-          "const": 1,
           "default": 1,
+          "enum": [
+            0,
+            1
+          ],
           "title": "Min Containers",
           "type": "integer"
         },
         "max_containers": {
-          "const": 4,
           "default": 4,
+          "enum": [
+            1,
+            2,
+            4
+          ],
           "title": "Max Containers",
           "type": "integer"
         },

@@ -70,8 +70,10 @@ def validate_envelope(request: Request, body: dict) -> dict:
             deployment = envelope.manifest.deployment
             pins = envelope.manifest.pins
             if (deployment.workspace_id, deployment.app_id, deployment.deployment_id,
-                    deployment.compute_region, deployment.routing_region, deployment.approval_version) != (
-                    policy.workspace, policy.app_name, policy.deployment_id, policy.compute_region, policy.routing_region, policy.approval_version):
+                    deployment.compute_region, deployment.routing_region, deployment.approval_version,
+                    deployment.cold_start_policy, deployment.cold_start_approval_version) != (
+                    policy.workspace, policy.app_name, policy.deployment_id, policy.compute_region, policy.routing_region, policy.approval_version,
+                    policy.cold_start_policy, policy.cold_start_approval_version):
                 raise ValueError
             if (deployment.min_containers, deployment.max_containers, deployment.buffer_containers,
                     deployment.target_concurrency, deployment.max_concurrency) != (policy.min_containers,

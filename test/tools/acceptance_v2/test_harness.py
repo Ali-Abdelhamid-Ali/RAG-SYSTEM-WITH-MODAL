@@ -33,6 +33,8 @@ def test_deployment_projection_binds_the_runtime_image_for_both_modes(deployment
     projection = deployment_projection(manifest)
     expected = dict(scenario['plan']['context']['deployment'])
     expected['image_digest'] = manifest.runtime_image_digest
+    expected.update({key: getattr(manifest, key) for key in (
+        'approval_version', 'cold_start_policy', 'cold_start_approval_version')})
     assert projection == expected
     if manifest.image_source == 'registry':
         assert projection['image_digest'] == manifest.image_digest

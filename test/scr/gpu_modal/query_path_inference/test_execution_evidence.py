@@ -1,6 +1,9 @@
 """Closed server receipts are correlated separately from engine stdout/content."""
 import json
 import os
+from dataclasses import replace
+
+import pytest
 
 from scr.gpu_modal.manifest import load_manifest
 from scr.gpu_modal.query_path_inference import execution_evidence as module
@@ -65,6 +68,37 @@ def test_native_execution_metadata_uses_build_identity_not_empty_registry_digest
     assert value['deployment']['image_digest'] == policy.runtime_image_digest
     read_fd, write_fd = os.pipe()
     os.write(write_fd, json.dumps(value).encode() + b'\n')
+    os.close(write_fd)
+    observed = []
+    module.relay(read_fd, policy, sink=lambda text, **kw: observed.append(json.loads(text)))
+    assert observed == [value]
+
+
+@pytest.mark.parametrize('minimum,maximum', [(0, 1), (1, 1), (0, 2), (1, 2), (0, 4), (1, 4)])
+def test_approved_capacity_receipt_matches_gateway_exchange_and_rejects_changed_approval(minimum, maximum, monkeypatch):
+    from contracts.assistant_v2.models import Deployment, PromptManifest
+    from scr.exchange.evidence import deployment_evidence
+    from scr.gpu_modal.gateway import app
+    from test.scr.gpu_modal.gateway.wire_helpers import inference_body
+
+    policy = replace(load_manifest(), min_containers=minimum, max_containers=maximum,
+                     cold_start_policy='min0-snapshot-wake', cold_start_approval_version='TEST-capacity-1')
+    policy.require_ready()
+    monkeypatch.setattr(app, 'load_manifest', lambda: policy)
+    manifest = PromptManifest.model_validate(inference_body()['manifest'])
+    deployment = manifest.deployment.model_dump(mode='json')
+    deployment.update(min_containers=minimum, max_containers=maximum,
+                      cold_start_policy=policy.cold_start_policy,
+                      cold_start_approval_version=policy.cold_start_approval_version)
+    manifest = manifest.model_copy(update={'deployment': Deployment.model_validate(deployment)})
+    value = module.execution_receipt(policy, request_id='a' * 32, http_request_id='b' * 32,
+                                     started_at_ms=1, completed_at_ms=2)
+    assert value['deployment'] == app._deployment_evidence()['deployment'] == deployment_evidence(manifest)
+    read_fd, write_fd = os.pipe()
+    os.write(write_fd, json.dumps(value).encode() + b'\n')
+    for field in ('approval_version', 'cold_start_policy', 'cold_start_approval_version'):
+        changed = {**value, 'deployment': {**value['deployment'], field: 'TEST-unapproved'}}
+        os.write(write_fd, json.dumps(changed).encode() + b'\n')
     os.close(write_fd)
     observed = []
     module.relay(read_fd, policy, sink=lambda text, **kw: observed.append(json.loads(text)))

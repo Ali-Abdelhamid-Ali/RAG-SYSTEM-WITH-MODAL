@@ -152,6 +152,13 @@ class VersionPins(WireModel):
 
 
 class Deployment(WireModel):
+    model_config = ConfigDict(json_schema_extra={"allOf": [{
+        "if": {"properties": {"cold_start_policy": {"const": "warm-floor"}}},
+        "then": {"properties": {"min_containers": {"const": 1}, "max_containers": {"const": 4},
+                                "cold_start_approval_version": {"const": ""}}},
+        "else": {"required": ["cold_start_approval_version"],
+                 "properties": {"cold_start_approval_version": {"minLength": 1}}},
+    }]})
     processor: Literal["university-modal"] = "university-modal"
     workspace_id: Opaque
     app_id: Opaque
@@ -162,11 +169,41 @@ class Deployment(WireModel):
     approval_version: Opaque
     runtime: Literal["server"] = "server"
     gpu: Literal["L4"] = "L4"
-    min_containers: Literal[1] = 1
-    max_containers: Literal[4] = 4
+    revision: Literal["assistant-v2-deployment-v1"] = "assistant-v2-deployment-v1"
+    cold_start_policy: Literal["warm-floor", "min0-snapshot-wake"] = "warm-floor"
+    cold_start_approval_version: Opaque | Literal[""] = ""
+    min_containers: Literal[0, 1] = 1
+    max_containers: Literal[1, 2, 4] = 4
     buffer_containers: Literal[0] = 0
     target_concurrency: Literal[1] = 1
     max_concurrency: Literal[1] = 1
+
+    @model_serializer(mode="wrap")
+    def preserve_warm_floor(self, handler):
+        value = handler(self)
+        if self.cold_start_policy == "warm-floor":
+            for key in ("revision", "cold_start_policy", "cold_start_approval_version"):
+                value.pop(key, None)
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def capacity_integers(cls, value):
+        if isinstance(value, dict) and any(
+            key in value and type(value[key]) is not int
+            for key in ("min_containers", "max_containers")
+        ):
+            raise ValueError("deployment_mismatch")
+        return value
+
+    @model_validator(mode="after")
+    def approved_capacity(self) -> Self:
+        if self.cold_start_policy == "warm-floor":
+            if self.min_containers != 1 or self.max_containers != 4 or self.cold_start_approval_version:
+                raise ValueError("deployment_mismatch")
+        elif not self.cold_start_approval_version:
+            raise ValueError("deployment_mismatch")
+        return self
 
 
 class PromptDependency(WireModel):
