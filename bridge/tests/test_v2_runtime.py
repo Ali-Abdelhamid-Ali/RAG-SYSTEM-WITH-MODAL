@@ -21,7 +21,7 @@ def question_outbox(site):
     return next(iter(site.rows[site.storage.OUTBOX].values()))
 
 
-def sealed(site, tmp_path):
+def sealed(site, tmp_path, *, capacity=None):
     control = importlib.import_module('raven_chat_bridge.control')
     models = importlib.import_module('raven_chat_bridge.v2_models')
     rules = importlib.import_module('raven_chat_bridge.v2_rules')
@@ -33,6 +33,9 @@ def sealed(site, tmp_path):
         'template_digest', 'policy_digest', 'embedding_digest', 'reranker_digest']}, template_version='1', policy_version='1')
     deployment = dict(workspace_id='university', app_id='medmo', deployment_id='medmo-prod', compute_region='approved',
         routing_region='approved', data_class='approved', approval_version='1')
+    if capacity is not None:
+        deployment.update(min_containers=capacity[0], max_containers=capacity[1],
+            cold_start_policy='min0-snapshot-wake', cold_start_approval_version='TEST-capacity-1')
     manifest = models.PromptManifest(contract='assistant-v2', binding=binding, dependencies=[
         models.PromptDependency(dependency_id='q-a', kind='question', digest=job['payload_digest'], version=binding.source_revision),
         models.PromptDependency(dependency_id='chunk-1', kind='chunk', digest='b' * 64, version=1, resource=resource)], pins=pins, deployment=deployment, assembled_prompt_digest='c' * 64)
@@ -343,3 +346,18 @@ def test_native_response_is_no_store_and_pinned_frappe_passes_it_through(site, t
     native.__dict__.update(frappe=site.f, execute_cmd=lambda cmd: response, Response=type(response))
     exec(compile(fixture.read_text(), str(fixture), 'exec'), native.__dict__)
     assert native.handle() is response
+
+
+@pytest.mark.parametrize('capacity', [(0, 1), (1, 1), (0, 2), (1, 2), (0, 4), (1, 4)])
+def test_approved_capacity_delivers_encrypted_vault_and_reference_card(site, tmp_path, capacity):
+    vault, _, _, rules, result, job = sealed(site, tmp_path, capacity=capacity)
+    site.f.db.commit()
+    vault.store_result(result, job)
+    stored = next(iter(site.rows[site.storage.VAULT].values()))
+    deployment = json.loads(stored['manifest_json'])['deployment']
+    assert (deployment['min_containers'], deployment['max_containers']) == capacity
+    assert deployment['cold_start_approval_version'] == 'TEST-capacity-1'
+    assert stored['dependency_hash'] == rules.dependency_hash(result.manifest)
+    card = json.loads(site.rows['Raven Message'][stored['card_id']]['text'])
+    assert card['status'] == 'ready'
+    assert 'ANSWER CANARY' not in json.dumps(site.rows, default=str)

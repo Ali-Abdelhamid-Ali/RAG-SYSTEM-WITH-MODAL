@@ -147,9 +147,12 @@ class EvidenceReader:
 
 def deployment_evidence(manifest):
     deployment, pins = manifest.deployment.model_dump(mode='json'), manifest.pins.model_dump(mode='json')
+    deployment.update({key: getattr(manifest.deployment, key) for key in (
+        'cold_start_policy', 'cold_start_approval_version')})
     return {'app_name': deployment['app_id'], 'workspace': deployment['workspace_id'],
         'content_manifest_sha256': pins['model_digest'], 'tokenizer_sha256': pins['tokenizer_digest'],
         **{key: deployment[key] for key in ('deployment_id', 'compute_region', 'routing_region', 'gpu',
+            'approval_version', 'cold_start_policy', 'cold_start_approval_version',
             'min_containers', 'max_containers', 'buffer_containers', 'target_concurrency', 'max_concurrency')},
         **{key: pins[key] for key in ('model_id', 'image_digest', 'policy_version', 'policy_digest')},
         # Server deployment pins describe the grounded base template; the

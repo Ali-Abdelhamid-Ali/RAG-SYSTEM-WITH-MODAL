@@ -16,7 +16,8 @@ from scr.gpu_modal.query_path_inference.startup_timeline import PHASES
 
 DEPLOYMENT_KEYS = ('app_name', 'deployment_id', 'workspace', 'model_id', 'content_manifest_sha256',
     'tokenizer_sha256', 'image_digest', 'template_digest', 'policy_version', 'policy_digest', 'compute_region',
-    'routing_region', 'gpu', 'min_containers', 'max_containers', 'buffer_containers', 'target_concurrency', 'max_concurrency')
+    'routing_region', 'gpu', 'approval_version', 'cold_start_policy', 'cold_start_approval_version',
+    'min_containers', 'max_containers', 'buffer_containers', 'target_concurrency', 'max_concurrency')
 KEYS = {'schema', 'request_id', 'http_request_id', 'execution_id', 'started_at_ms', 'completed_at_ms', 'deployment'}
 IDENTIFIER = re.compile(r'(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})')
 

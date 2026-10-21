@@ -96,6 +96,14 @@ def main() -> None:
          "binding": binding.model_dump(mode="json"), "stage": "generation", "dependency_hash": general_digest,
          "dependencies": general.model_dump(mode="json")["dependencies"], "manifest": general.model_dump(mode="json"),
          "requested_at_ms": NOW, "deadline_ms": NOW+30000}]}))
+    # Deployment revision: approved capacity is authenticated manifest metadata.
+    for minimum in (0, 1):
+        for maximum in (1, 2, 4):
+            capacity = {**manifest.model_dump(mode="json"), "deployment": {
+                **manifest.deployment.model_dump(mode="json"), "min_containers": minimum,
+                "max_containers": maximum, "cold_start_policy": "min0-snapshot-wake",
+                "cold_start_approval_version": "TEST-capacity-approval-1"}}
+            records.append(("prompt_manifest", PromptManifest.model_validate(capacity).model_dump(mode="json")))
     write("valid.json", [{"schema": name, "value": value} for name,value in records])
     write("semantics.json", {"permit_starts": [{"at_ms":NOW-1,"used":False,"code":"permit_not_yet_valid"},{"at_ms":NOW,"used":False,"code":None},{"at_ms":NOW+999,"used":False,"code":None},{"at_ms":NOW+1000,"used":False,"code":"permit_expired"},{"at_ms":NOW,"used":True,"code":"permit_used"}], "idempotency": {"key":idem,"digest":sha256(canonical_json(event)),"changed_digest":sha256(b"changed"),"outcomes":["accepted","duplicate","idempotency_conflict"]}, "tuple_filter":qdrant_filter(scope), "tuple_negative":{**academic,"semester_id":"semester-b"}, "vault_test_key_hex":TEST_VAULT_KEY.hex()})
     signatures=[]
@@ -109,7 +117,16 @@ def main() -> None:
         canonical=canonical_hmac(body=body,**args)
         signatures.append({"input":args,"body_b64":base64.b64encode(body).decode(),"canonical":canonical,"signature_b64":hmac_signature(canonical,TEST_HMAC_KEY)})
     write("hmac.json", {"test_key_hex":TEST_HMAC_KEY.hex(),"vectors":signatures})
-    write("negative.json", [
+    capacity_negative = []
+    for patch in ({"max_containers": 0}, {"max_containers": 3}, {"max_containers": 5},
+                  {"max_containers": 1}, {"max_containers": 2}, {"min_containers": 0},
+                  {"cold_start_policy": "min0-snapshot-wake"},
+                  {"cold_start_approval_version": "TEST-unbound-approval"},
+                  {"revision": "assistant-v2-deployment-v999"}):
+        capacity_negative.append({"schema": "prompt_manifest", "value": {
+            **manifest.model_dump(mode="json"), "deployment": {
+                **manifest.deployment.model_dump(mode="json"), **patch}}, "code": "invalid_contract"})
+    write("negative.json", capacity_negative + [
         {"schema":"client_submission","value":{"question":"Synthetic","course_id":"course-a","owner_pseudonym":"p-test-b"},"code":"client_owner_forbidden"},
         {"schema":"client_submission","value":{"question":"Synthetic","course_id":"course-a","owner_user_id":"TEST-other"},"code":"client_owner_forbidden"},
         {"schema":"tuple_filter","value":{"site":binding.site,"owner_pseudonym":binding.owner_pseudonym,"any_of":[]},"code":"invalid_contract"},

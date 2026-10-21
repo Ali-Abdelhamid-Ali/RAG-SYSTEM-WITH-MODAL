@@ -23,6 +23,24 @@ Every capability defaults off, including under `profile="extended"`; the legacy
 extended label refuses deferred inputs. Runtime transport/Vault adapters and
 Phase-2 acceptance are downstream work; this revision opens no feature/route.
 
+## Deployment capacity revision: assistant-v2-deployment-v1
+
+The `Deployment.revision` discriminator versions the capacity projection. Defaults
+remain warm-floor min1/max4, buffer0 and concurrency1. `max_containers` accepts
+1, 2 or 4 and `min_containers` accepts 0 or 1 only under the manifest's explicit
+`min0-snapshot-wake` policy and nonempty `cold_start_approval_version`.
+Warm-floor requires min1/max4 and an empty cold-start approval. The independent
+`approval_version` remains mandatory. Gateway compares the values and both
+approvals against the locally approved manifest; a wire assertion grants nothing.
+Unknown revisions, policies, noninteger capacities and unapproved combinations
+are refused. The opted-in projection includes revision/policy/approval in the complete
+dependency hash and therefore result AAD. Legacy warm-floor serialization stays
+byte-identical (omitting these three default fields); its min1/max4 values remain
+hashed. Capacity changes require new permits/results. Rebuild app/gateway plus
+the Press Bridge mirror together. The outer `assistant-v2` transport is unchanged.
+Reproduce Phase-2 vectors with
+`python -m contracts.assistant_v2.vectors.build_phase2_vectors` after base vectors.
+
 ## Control exchange
 
 1. Session-authenticated native entry creates/reuses the student's private DM

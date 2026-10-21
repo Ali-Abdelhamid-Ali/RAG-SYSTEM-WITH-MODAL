@@ -95,7 +95,8 @@ def _deployment_evidence():
         return {'deployment': None}
     fields = ('app_name', 'deployment_id', 'workspace', 'model_id', 'content_manifest_sha256',
               'tokenizer_sha256', 'image_digest', 'template_digest', 'policy_version', 'policy_digest',
-              'compute_region', 'routing_region', 'gpu', 'min_containers', 'max_containers',
+              'compute_region', 'routing_region', 'gpu', 'approval_version', 'cold_start_policy', 'cold_start_approval_version',
+              'min_containers', 'max_containers',
               'buffer_containers', 'target_concurrency', 'max_concurrency')
     return {'deployment': {key: (manifest.runtime_image_digest if key == 'image_digest' else getattr(manifest, key)) for key in fields}}
 HYBRID_EMBEDDING_MODEL = "bge-m3-hybrid-v1"
