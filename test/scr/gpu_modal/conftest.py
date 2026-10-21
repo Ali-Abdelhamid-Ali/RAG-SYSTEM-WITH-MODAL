@@ -16,8 +16,11 @@ def approved_manifest(tmp_path, monkeypatch):
               'approval_version': 'approval-1', 'deployment_id': 'release-1', 'policy_version': 'policy-1',
               'policy_digest': 'a' * 64, 'image_digest': 'b' * 64, 'template_digest': 'c' * 64, 'image_ref': 'docker.io/university/generation@sha256:'+'b'*64}
     for key, value in values.items():
-        text = text.replace(f'{key} = []' if key == 'approved_data_classes' else f'{key} = ""',
-                            f'{key} = {value}' if key == 'approved_data_classes' else f'{key} = "{value}"')
+        # Operator approvals may already be filled in the checked-out policy.
+        # Always isolate the fixture from those production values.
+        replacement = f'{key} = {value}' if key == 'approved_data_classes' else f'{key} = "{value}"'
+        text, count = re.subn(r'^' + re.escape(key) + r'\s*=.*$', replacement, text, flags=re.M)
+        assert count == 1, key
     target = tmp_path / 'manifest.toml'
     target.write_text(text)
     monkeypatch.setenv('ASSISTANT_MODAL_MANIFEST', str(target))
