@@ -170,6 +170,8 @@ def test_encrypted_online_drill_loads_migrates_rotates_replays_later_delete_and_
         actual_load(*params)
     monkeypatch.setattr(dr_backup, 'load_contents', load)
     def captured(command, **kwargs):
+        if command[:2] == ['docker', 'run']:
+            return b'DR_IMAGE_PREFLIGHT_OK'
         if command[:2] == ['docker', 'compose'] and ('up' in command or 'down' in command):
             calls.append('destroy' if 'down' in command else 'create')
             return b''

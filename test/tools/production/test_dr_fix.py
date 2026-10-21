@@ -350,6 +350,8 @@ def test_one_command_drill_orders_stages_and_destroys_on_every_failure(drill_arg
         stage = 'migrate' if 'alembic' in command else 'apply' if '--apply' in command else 'verify' if '--verify-only' in command else 'replay' if '--restore-reconcile' in command else ''
         if failure == stage:
             raise dr.Refused('stage-failed')
+        if 'DR_IMAGE_PREFLIGHT_OK' in command[-1]:
+            return b'DR_IMAGE_PREFLIGHT_OK'
         if 'scr.integrations.library_writer' in command:
             return json.dumps({'sequence': 0}).encode()
         if '/run/reencrypt.py' in command:

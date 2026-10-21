@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
@@ -22,6 +23,40 @@ def main():
     state = json.loads(path.read_text())
     with Path(os.environ['ONLINE_CALLS']).open('a') as stream:
         stream.write(json.dumps(args) + '\n')
+    if state.get('drill_checkout'):
+        checkout = Path(state['drill_checkout'])
+        sys.path.insert(0, str(checkout))
+        if args[0] == 'run' and '--network' in args and args[args.index('--network') + 1] == 'none':
+            # Execute the real image import/migration preflight in a fresh
+            # interpreter, mapping only container paths to the synthetic image.
+            probe = args[-1].replace('/app/', str(checkout) + '/').replace(
+                '/run/reencrypt.py', str(checkout / 'tools/production/reencrypt.py'))
+            env = {**os.environ, 'PYTHONPATH': str(checkout), 'PYTHONDONTWRITEBYTECODE': '1'}
+            return subprocess.run([sys.executable, '-c', probe], cwd=checkout, env=env, check=False).returncode
+        if args[:1] == ['compose']:
+            project = args[args.index('-p') + 1]
+            assert project.startswith('rag-dr-')
+            config = json.loads(Path(args[args.index('-f') + 1]).read_text())
+            assert config['name'] == project and config['networks']['isolated']['internal']
+            if 'run' in args:
+                from infrastructure.production import dr
+                service = config['services']['mediated-writer']
+                mounts = {m['target']: Path(m['source']) for m in service['volumes']}
+                if '--restore-reconcile' in args or 'attest' in args:
+                    proof = {**dr.journal_state(mounts['/run/rag-dr']), 'format': dr.READINESS_FORMAT,
+                             'schema_revision': dr.SCHEMA_REVISION,
+                             'reconciled': True, 'writers_drained': True, 'readback_verified': True,
+                             'pins': {key: hashlib.sha256((mounts['/run/config'] / name).read_bytes()).hexdigest()
+                                      for key, name in [('ASSISTANT_PIN_MANIFEST_FILE', 'pins.json'),
+                                                        ('ASSISTANT_RETRIEVAL_MANIFEST_FILE', 'retrieval.json')]}}
+                    print(json.dumps(proof))
+                else:
+                    print(json.dumps({'ciphertext_coverage': True, 'changed': 0 if '--verify-only' in args else 1}))
+                return 0
+            if any(word in args for word in ('up', 'down', 'ps')):
+                return 0
+        if args[:1] in (['ps'], ['network']):
+            return 0
     if any(word in args for word in ('stop', 'start', 'restart', 'recreate', 'up', 'down')):
         raise SystemExit('forbidden service lifecycle')
     if args[:2] == ['volume', 'inspect']:

@@ -426,7 +426,10 @@ Never infer key retirement from a zero-row report or a legacy diagnostic.
 ### One-command isolated drill
 
 Run as root on a maintenance host with the reviewed images already loaded,
-OpenSSL, Docker Compose, Python 3.12+, and sufficient encrypted/no-swap scratch.
+OpenSSL, Docker Compose, host `/usr/bin/python3` (Python 3.12+; stdlib only),
+and sufficient encrypted/no-swap scratch. Run from the separate reviewed tools
+checkout `/srv/rag/src-tools/RAG-SYSTEM-MVP-UNI`; no host application venv,
+application packages or custom `PYTHONPATH` is required.
 No image pull, build, production Compose file, production env, production volume,
 published port, application endpoint or routed network is used. The MariaDB UID
 is 999 for the reviewed image; scratch-only password files are owned accordingly.
@@ -436,7 +439,8 @@ reviewed capacity profile; this bounded drill refuses/fails rather than falling
 back to production storage. Inputs must be private files, including the manifests.
 
 ```sh
-python3 infrastructure/production/dr.py drill \
+cd /srv/rag/src-tools/RAG-SYSTEM-MVP-UNI
+/usr/bin/python3 infrastructure/production/dr.py drill \
   --backup /encrypted/backups/20261021T030000Z --backup-key /private/backup.key \
   --journal /replicated-current/tombstones.jsonl --scratch /private-tmpfs/dr \
   --app-image rag-assistant-app:reviewed-dr-fix \
@@ -446,6 +450,26 @@ python3 infrastructure/production/dr.py drill \
   --text-keyring /private/text-recovery.keyring --parts-keyring /private/parts-recovery.keyring \
   --result-keyring /private/result-recovery.keyring
 ```
+
+Before allocating scratch or starting datastores, the command probes the selected
+app image using its own `python`, working directory `/app`, and `PYTHONPATH=/app`.
+This network-disabled, read-only probe imports the mounted recovery tool and
+replay implementation and executes the real Alembic `env.py` via an empty
+current-head SQL interval. It does not open a database, apply DDL or stamp a
+revision. `alembic heads` alone does not exercise `env.py` and is insufficient.
+A missing import/dependency or incompatible migration environment refuses with
+`dr_image_preflight_failed`, before any restore. The actual `alembic upgrade head`
+still runs after isolated SQL restore; the probe does not certify live DDL.
+
+The DRH2 failure `ModuleNotFoundError: scr.DB.config` occurred in the scratch
+image's migration environment. Git tracks **`scr/DB/config.py`**, case-sensitive
+on Linux. Rebuild the reviewed DR-capable app image with that exact path,
+Alembic files and recovery dependencies, and rerun this command with its immutable
+image ID/digest. Updating host Python, installing host packages or changing host
+`PYTHONPATH` cannot fix a missing module inside the image. Never use a case alias,
+schema stamp or skipped migration as a workaround. The exact image construction
+fault remains to be confirmed by its release owner; a successful fake drill is
+not proof that the deployed image or a live restore works.
 
 The command authenticates/validates the recovery set, creates only a random
 `rag-dr-*` isolated project with fresh datastore credentials, restores and reads
