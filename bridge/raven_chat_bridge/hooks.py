@@ -24,8 +24,10 @@ doc_events = {
     },
     'Raven Bot': {'before_save': 'raven_chat_bridge.raven_message_guard.validate_bot'},
     'Raven Message': {
-        'before_insert': 'raven_chat_bridge.raven_message_guard.validate_message',
-        'before_save': 'raven_chat_bridge.raven_message_guard.validate_message',
+        'before_insert': ['raven_chat_bridge.raven_message_guard.validate_message',
+                          'raven_chat_bridge.ui_actions.validate_creation_metadata'],
+        'before_save': ['raven_chat_bridge.raven_message_guard.validate_message',
+                        'raven_chat_bridge.ui_actions.validate_creation_metadata'],
         'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
         'on_update': 'raven_chat_bridge.events.enqueue_edited_student_message',
     },
@@ -47,7 +49,8 @@ for _doctype in ('LMS Course', 'Course', 'Course Chapter', 'Course Lesson', 'Cha
         _events[_event] = _prior + ['raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice']
 
 scheduler_events = {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
-has_permission = {'Raven Channel': 'raven_chat_bridge.raven_message_guard.channel_permission'}
+has_permission = {'Raven Channel': 'raven_chat_bridge.raven_message_guard.channel_permission',
+                  'Raven Message': 'raven_chat_bridge.ui_actions.message_permission'}
 permission_query_conditions = {}
 for _doctype in ('Assistant Outbox', 'Assistant Inbox Receipt', 'Assistant Policy Lock', 'Assistant Answer Vault', 'Assistant Tombstone'):
     has_permission[_doctype] = 'raven_chat_bridge.doctype_guard.permission'

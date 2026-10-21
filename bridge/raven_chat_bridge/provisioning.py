@@ -365,13 +365,21 @@ def provision_lifecycle_schema():
     frappe.db.add_index(storage.OUTBOX, ['state', 'next_attempt_at'], 'assistant_due')
     frappe.db.add_index(storage.TOMBSTONE, ['state', 'occurred_at'], 'assistant_deletions')
     # Context needed to bind a question to one native course; never client owner.
-    spec = {'dt': 'Raven Channel', 'fieldname': 'assistant_course', 'label': 'Assistant Course',
-            'fieldtype': 'Link', 'options': 'LMS Course', 'read_only': 1, 'hidden': 1, 'no_copy': 1}
-    existing = frappe.db.get_value('Custom Field', {'dt': spec['dt'], 'fieldname': spec['fieldname']}, ['fieldtype', 'options', 'read_only'], as_dict=True)
-    if existing and any(existing.get(k) != spec[k] for k in ('fieldtype', 'options', 'read_only')):
-        raise frappe.ValidationError('Assistant field conflicts')
-    if not existing:
-        frappe.get_doc({'doctype': 'Custom Field', **spec}).insert(ignore_permissions=True)
+    specs = [
+        {'dt': 'Raven Channel', 'fieldname': 'assistant_course', 'label': 'Assistant Course',
+         'fieldtype': 'Link', 'options': 'LMS Course', 'read_only': 1, 'hidden': 1, 'no_copy': 1, 'permlevel': 0},
+        {'dt': 'Raven Message', 'fieldname': 'assistant_creation_metadata', 'label': 'Assistant Creation Metadata',
+         'fieldtype': 'Long Text', 'options': None, 'read_only': 1, 'hidden': 1, 'no_copy': 1, 'permlevel': 0},
+    ]
+    for spec in specs:
+        checked = ('fieldtype', 'options', 'read_only', 'hidden', 'no_copy', 'permlevel')
+        existing = frappe.db.get_value('Custom Field', {'dt': spec['dt'], 'fieldname': spec['fieldname']}, list(checked), as_dict=True)
+        if existing:
+            existing['options'] = existing.get('options') or None
+        if existing and any(existing.get(k) != spec[k] for k in checked):
+            raise frappe.ValidationError('Assistant field conflicts')
+        if not existing:
+            frappe.get_doc({'doctype': 'Custom Field', **spec}).insert(ignore_permissions=True)
     policy.provision_site_lock()
 
 

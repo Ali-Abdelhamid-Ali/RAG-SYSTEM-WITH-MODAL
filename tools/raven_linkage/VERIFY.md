@@ -35,14 +35,38 @@ accepted. Missing metadata fails with `student_N_card_creation_metadata_missing`
 malformed or mismatched metadata fails with `student_N_card_creation_metadata_invalid`.
 No historical flags or pins are inferred or backfilled from current configuration.
 
-Integration prerequisite: this checkout's native card producers do **not** yet
-persist/expose that creation snapshot on Raven Message. Those cards deliberately
-remain failures, including old fixed refusal cards. The native owner must supply
-an immutable, server-owned creation projection; adding a field to operator
-samples does not satisfy it. This WP changes only the operator tool, not Press.
-The digest detects text/projection mismatch; it is not a cryptographic signature
-or proof of approved deployment pins. Live Vault scope/hash/pin/signature/revocation
-checks are untouched; this verifier never grants historical access or decrypts answers.
+The bridge persists the native projection together with an immutable HMAC-signed
+snapshot in its private Inbox ledger. The signature binds the site, job/source
+binding, card/channel IDs, exact text digest, creation time, authorization mode,
+deployment and the complete projection. Each status transition appends a snapshot
+for that rendering; earlier snapshots are never rewritten. Ready snapshots use
+the validated Vault manifest pins, including the general template pair. Native
+document reads verify the signature and projection before existing Raven ACLs
+can allow access; this adds no operator DM membership or answer access. The
+nine-field projection contains no answer, prompt, question or private source text.
+Operators can read the same verified object through the existing System Manager
+`commissioning.acceptance_chain` response, without reading or joining student DMs.
+The verifier's digest check alone is not a signature verifier or deployment
+attestation. Live Vault scope/hash/pin/revocation checks remain independent.
+Generation switches stop new generation permits; an already-permitted result
+may still be delivered after a switch is turned off. Its card records the actual
+creation-time flags. Use fresh scenarios with the required flags on for acceptance;
+no historical flag is rewritten to make an in-flight card pass the verifier.
+
+Press redeploy and migrate are required. Mount a dedicated, read-only, mode-0600
+`assistant_card_metadata_keyring_file` containing `active_key_id` and `keys`
+(key ID to base64-encoded 32-byte key); retain historical verification keys for
+the lifetime of their cards. No transport, identity or Vault key is reused.
+The post-model-sync patch `raven_chat_bridge.ui_actions` restores projections
+only from full signed creation snapshots already in the Inbox/Vault binding.
+Unsigned result envelopes/manifests or commissioning records cannot prove missing
+historical flags, authorization mode or creation time, even if their digest is
+stored. No current configuration is used to invent that evidence. Such cards,
+including old fixed refusals, get `{"legacy_unprovenanced":true}` and still fail
+strict verification. Conflicting provenance or invalid signatures abort migration.
+The acceptance plan **must require fresh cards only**, excluding every legacy
+unprovenanced card; rerun the canary scenarios after redeploy/migrate. Adding
+metadata to operator samples never satisfies this prerequisite.
 
 Missing cards are reported in `pending` as `student_N_bot_message_not_yet_observed`.
 They fail as well only when the plan explicitly sets `expect_bot_message=true`.
