@@ -944,7 +944,7 @@ def test_plan_refuses_stale_or_extra_image_evidence_without_echo(monkeypatch, is
 
 
 @pytest.mark.parametrize('extra,ready', [('', True),
-    ('gpu_fallback = ["L4", "L40S"]\n', False),
+    ('gpu_fallback = ["L4", "L40S"]\n', True),
     ('enable_memory_snapshot = true\nenable_gpu_snapshot = true\nsnapshot_policy_version = "clean-1"\n', False)])
 def test_cold_start_plan_preserves_contract_and_reports_runtime_gates(
         monkeypatch, isolated_modules, tmp_path, approved_manifest, extra, ready):
