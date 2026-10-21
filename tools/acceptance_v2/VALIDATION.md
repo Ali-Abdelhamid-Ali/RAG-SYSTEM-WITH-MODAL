@@ -104,3 +104,60 @@ production acceptance is claimed by source implementation or synthetic fixtures.
   and the final operator handoff.
 - [ ] Press/Host3/Modal rollout, observer commissioning and live production run
   (operator deployment work; no source hook is deferred).
+
+## ACCEPT-PROMPTS — configurable questions
+
+Only `tools/acceptance_v2/**` and `test/tools/acceptance_v2/**` changed. No
+existing assertion or security test was removed. The runner now preserves
+approved custom prompt content, expands literal placeholders, and appends the
+nonce/label instruction needed to retain all existing positive answer checks.
+Every grounded/general/B-negative list entry executes; A's supplementary
+`negative_custom` uses its own source binding and numbered required detail.
+
+Executable plan keys are `questions.grounded`, `questions.general`,
+`questions.negative`, `questions.negative_custom`. Legacy `context` singular and
+plural question fields remain supported; unchanged private preparation metadata
+remains inert. See README's full operation/evidence example. Activating the
+custom refusal requires `operations.post_negative_custom` and
+`operations.negative_custom`, with A's owner/channel and the newly posted source.
+The final question digest binds the signed evidence to the wire question.
+
+The synthetic recordings cover default 26-core/30-detail compatibility, multiple
+questions in every list, literal custom B/A posts, all three closed refusal
+reasons, forbidden citations/general/plaintext, wrong source/revision/owner/site,
+wrong question digest, missing evidence, cleanup after failure, optional report
+schema requirements and CLI execution without credentials. They never establish
+production acceptance. The existing private plan was also validated read-only,
+without token access, network calls or native writes.
+
+Local commands (`PY` is the supplied shared Python 3.12 interpreter):
+
+```sh
+PY=python3.12
+"$PY" -m pytest test/tools/acceptance_v2 test/end_to_end -q
+"$PY" -m pytest -q
+"$PY" -m ruff check tools/acceptance_v2 test/tools/acceptance_v2 --output-format concise
+make lint-ratchet PY="$PY"
+git diff --check
+"$PY" tools/acceptance_v2/run.py --dry-run --output /tmp/acceptance-prompts-default-20261021-0450
+```
+
+Scoped tests: **439 passed**. Ruff: **zero findings**. Ratchet: **105/105**.
+Whitespace: **PASS**. Default CLI replay: **26 core + 30 detail PASS**;
+custom CLI replay: **26 core + 31 detail PASS**. Both are fixtures with
+`production_accepted=false`.
+
+Operational handoff: current `bridge/raven_chat_bridge/commissioning.py`
+`acceptance_chain(kind="negative")` and `scr/exchange/evidence.py` negative
+projections lack the additional custom proof. Their owners or the commissioned
+observer must expose the observed question digest, current A authorization,
+closed refusal reason, zero released bytes/general answer and no plaintext
+leak, alongside the existing bound native status sequence. Do not populate
+assumed proof values. Missing fields fail closed. No runtime code outside this
+WP was changed. Extra questions also require controller bindings/scheduling to
+follow actual sources rather than the preparation plan's old Modal-off ordinal.
+
+Final full-suite result: **5729 passed, 279 skipped, 3 xfailed, 1 xpassed,
+6 warnings, 4 subtests passed**, zero failures (258.39s). The skipped set
+includes 261 MariaDB tests without a disposable schema, plus existing optional
+local artifacts; no production database or model was contacted.

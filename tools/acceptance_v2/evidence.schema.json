@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:university:assistant:acceptance:evidence:2",
   "title": "Content-free university engine acceptance report v2",
-  "description": "26 compatible core checks plus required v2 detail checks. Fixture PASS never proves production acceptance. Runtime additionally verifies counts, bindings and digests.",
+  "description": "26 compatible core checks plus required v2 detail checks. Fixture PASS never proves production acceptance. Runtime additionally verifies counts, bindings and digests. Optional configured negative_custom scenarios add required numbered details; runtime verifies exact scenario counts.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -396,7 +396,27 @@
                   "lifecycle.duplicate",
                   "lifecycle.edit",
                   "lifecycle.restart",
-                  "error_log"
+                  "error_log",
+                  "negative_custom.1",
+                  "negative_custom.2",
+                  "negative_custom.3",
+                  "negative_custom.4",
+                  "negative_custom.5",
+                  "negative_custom.6",
+                  "negative_custom.7",
+                  "negative_custom.8",
+                  "negative_custom.9",
+                  "negative_custom.10",
+                  "negative_custom.11",
+                  "negative_custom.12",
+                  "negative_custom.13",
+                  "negative_custom.14",
+                  "negative_custom.15",
+                  "negative_custom.16",
+                  "negative_custom.17",
+                  "negative_custom.18",
+                  "negative_custom.19",
+                  "negative_custom.20"
                 ]
               }
             }
@@ -693,6 +713,20 @@
           ]
         }
       }
+    },
+    "scenarios": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "negative_custom"
+      ],
+      "properties": {
+        "negative_custom": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        }
+      }
     }
   },
   "$defs": {
@@ -811,6 +845,26 @@
           }
         }
       }
-    }
+    },
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 1}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.1"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 2}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.2"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 3}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.3"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 4}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.4"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 5}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.5"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 6}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.6"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 7}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.7"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 8}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.8"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 9}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.9"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 10}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.10"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 11}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.11"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 12}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.12"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 13}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.13"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 14}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.14"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 15}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.15"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 16}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.16"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 17}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.17"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 18}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.18"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 19}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.19"}}}}}}},
+    {"if": {"required": ["scenarios"], "properties": {"scenarios": {"properties": {"negative_custom": {"minimum": 20}}}}}, "then": {"properties": {"details": {"contains": {"properties": {"assertion": {"const": "negative_custom.20"}}}}}}}
   ]
 }
