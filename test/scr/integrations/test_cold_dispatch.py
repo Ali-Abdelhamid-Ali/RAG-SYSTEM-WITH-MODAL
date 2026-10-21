@@ -5,13 +5,13 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select
 
-from contracts.assistant_v2.models import ErrorCode
-from contracts.assistant_v2.rules import ContractRefusal
+from contracts.assistant_v2.models import ErrorCode, JobStatus
+from contracts.assistant_v2.rules import ContractRefusal, canonical_json, validate_response_binding, validate_response_bytes
 from scr.DB.crud.jobs import RagChatJobRepository, bound_job, db_now, millis
 from scr.DB.models.assistant_v2 import Permit
 from scr.runner.dispatcher import Dispatcher
 from test.scr.integrations.test_v2_runner import run_world
-from test.scr.v2_support import deployment, envelope, pins
+from test.scr.v2_support import deployment, envelope, pins, request
 
 
 def dispatcher(world, gateway, **kwargs):
@@ -25,6 +25,100 @@ def accept_claim(world, budget=600_000):
         RagChatJobRepository(session).accept(job)
         claim = RagChatJobRepository(session).claim_next_generation()
     return claim
+
+
+def signed_status(world, *, owner='owner-a'):
+    """Exercise authenticated HTTP, response signing and the closed wire model."""
+    payload = request([], purpose='chat-metadata')
+    world.clear_rate()
+    response = world.send(payload, owner=owner)
+    assert response.status_code == 200
+    assert response.headers['cache-control'] == 'no-store' and 'signature' in response.headers
+    wire = validate_response_bytes(response.content)
+    validate_response_binding(wire, request=payload, request_body=canonical_json(payload.model_dump(mode='json')),
+                              owner=owner, channel='channel-a')
+    statuses = [event for event in wire.events if isinstance(event, JobStatus)]
+    assert 'TEST question canary' not in response.text
+    assert all(set(event.model_dump()) == {'type', 'event_id', 'binding', 'status', 'code', 'sequence'} for event in statuses)
+    assert all(event.status != 'ready' for event in statuses)
+    return statuses[0] if statuses else None
+
+
+def test_cold_status_wire_sequences_survive_rewarm_recovery_and_terminal_states(world):
+    claim = accept_claim(world)
+    events = [signed_status(world)]
+    for phase, state in [(1, 'warming'), (2, 'ready'), (3, 'warming')]:
+        with world.sessions.begin() as session:
+            job = bound_job(session, claim.envelope.binding)
+            job.ack_json = {'cold_status': state, 'cold_phase': phase}
+        event = signed_status(world)
+        assert event.status == ('warming' if state == 'warming' else 'accepted')
+        assert signed_status(world) == event
+        events.append(event)
+    assert events[1].event_id != events[3].event_id  # Another warm interval is a new event.
+    assert signed_status(world, owner='owner-b') is None
+    with world.sessions.begin() as session:
+        job = bound_job(session, claim.envelope.binding)
+        job.lease_expires_at = db_now(session) - timedelta(seconds=1)
+        recovered = RagChatJobRepository(session).claim_next_generation()
+    assert recovered.fence > claim.fence
+    events.append(signed_status(world))
+    assert events[-1].status == 'warming'
+    with world.sessions.begin() as session:
+        job = bound_job(session, claim.envelope.binding)
+        job.state = 'generating'
+        job.generation_started_at = db_now(session)
+    events.append(signed_status(world))
+    assert events[-1].status == 'generating'  # Stale warming metadata cannot mask dispatch.
+    with world.sessions.begin() as session:
+        job = bound_job(session, claim.envelope.binding)
+        job.state, job.failure_kind = 'failed', 'unavailable'
+    events.append(signed_status(world))
+    assert events[-1].status == 'failed' and events[-1].code == ErrorCode.UNAVAILABLE
+    assert all(left.sequence < right.sequence for left, right in zip(events, events[1:], strict=False))
+
+
+def test_unnegotiated_job_keeps_legacy_sequence_despite_cold_metadata(world):
+    claim = world.accept(envelope(status_protocol='question-card-v1'))
+    with world.sessions.begin() as session:
+        job = bound_job(session, claim.envelope.binding)
+        job.ack_json = {'cold_status': 'warming', 'cold_phase': 1}
+    event = signed_status(world)
+    assert event.status == 'accepted' and event.sequence == claim.fence * 10 + 1
+
+
+@pytest.mark.parametrize('state', ['failed', 'cancelled', 'expired', 'uncertain'])
+def test_stale_warming_never_masks_closed_job_states(world, state):
+    claim = accept_claim(world)
+    with world.sessions.begin() as session:
+        job = bound_job(session, claim.envelope.binding)
+        job.ack_json = {'cold_status': 'warming', 'cold_phase': 1}
+        job.state, job.failure_kind = state, 'unavailable'
+    event = signed_status(world)
+    assert event.status == ('deferred' if state == 'uncertain' else state)
+    assert event.code == ErrorCode.UNAVAILABLE
+
+
+def test_budget_expires_into_signed_refusal_without_generation_permit(world, monkeypatch):
+    job = envelope(cold_start_budget_ms=600_000, status_protocol='question-card-v1')
+    with world.sessions.begin() as session:
+        RagChatJobRepository(session).accept(job)
+    class Gateway:
+        def readiness(self, *, site): return 'warming'
+    real_sleep = asyncio.sleep
+    async def expire(_seconds):
+        assert signed_status(world).status == 'warming'
+        with world.sessions.begin() as session:
+            row = bound_job(session, job.binding)
+            row.ack_json = {**row.ack_json, 'cold_wait': {**row.ack_json['cold_wait'],
+                'until_ms': millis(db_now(session)) - 1}}
+        await real_sleep(0)
+    monkeypatch.setattr('scr.runner.dispatcher.asyncio.sleep', expire)
+    assert asyncio.run(dispatcher(world, Gateway()).run_once())
+    event = signed_status(world)
+    assert event.status == 'failed' and event.code == ErrorCode.DEADLINE_EXCEEDED
+    with world.sessions() as session:
+        assert session.scalars(select(Permit)).all() == []
 
 
 def test_warming_resumes_same_job_with_no_permits_or_reset_deadline(world, monkeypatch):
@@ -44,6 +138,9 @@ def test_warming_resumes_same_job_with_no_permits_or_reset_deadline(world, monke
             assert job.ack_json['cold_status'] == 'warming'
             assert job.ack_json['cold_phase'] == 1
             assert millis(job.deadline_at) == claim.envelope.deadline_ms + 600_000
+        warming = signed_status(world)
+        assert warming.status == 'warming'
+        assert signed_status(world) == warming
         await real_sleep(0)
     monkeypatch.setattr('scr.runner.dispatcher.asyncio.sleep', quick_sleep)
     resumed = asyncio.run(runner.ready_claim(claim))

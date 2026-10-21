@@ -66,6 +66,7 @@ See [gateway readiness](../scr/gpu_modal/gateway/README.md) and the
 heartbeat, provider fallback, or memory-snapshot capture. Snapshot approval
 and clean pre-student capture remain the separate #33 rollout prerequisite.
 Press redeploy + gateway/app rebuild required: yes.
-The exchange work package must project the runner's durable `cold_status` and
-`cold_phase` before activation; keep all flags off until that status integration
-is reviewed. Existing endpoint signatures/count remain unchanged.
+The signed exchange projects the runner's durable `cold_status` and
+`cold_phase`; native consumption retains increasing sequence checks, live
+source authorization, and status-only realtime. Existing endpoint signatures
+and count remain unchanged.

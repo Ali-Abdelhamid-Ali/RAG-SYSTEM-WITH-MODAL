@@ -117,8 +117,7 @@ See [bridge configuration](../../../bridge/README.md) and
 [schedule policy](../schedule/README.md). This feature neither changes the
 600s scaledown nor enables memory snapshots; #33 owns clean snapshot approval.
 
-Activation dependency: `scr/exchange/service.py` must project durable
-`ack_json.cold_status == "warming"` and `cold_phase` into sequenced JobStatus
-responses for negotiated cold-budget jobs. That file belongs to the exchange
-work package and remains untouched here. Until its projection is reviewed,
-keep all cold/wake flags off; the native warming renderer alone is insufficient.
+The exchange projects durable `cold_status`/`cold_phase` into signed, monotonic
+JobStatus events for explicitly negotiated cold-budget jobs. Replayed polls
+retain the same event identity; another cold transition or recovered claim
+advances it. Status metadata cannot claim ready or override a terminal state.

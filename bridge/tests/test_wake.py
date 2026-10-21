@@ -90,15 +90,24 @@ def test_warming_is_sequenced_metadata_and_cannot_claim_ready(site, tmp_path):
     _, control, models, _, result, job = sealed(site, tmp_path)
     status = importlib.import_module('raven_chat_bridge.ui_actions')
     control.submit(job)
-    status.publish(result.binding, A, 'warming', backend_sequence=13)
+    wire = models.JobStatus(event_id='cold-warming', binding=result.binding, status='warming', sequence=1_000_012)
+    assert control._status_event(models.JobStatus.model_validate_json(wire.model_dump_json()), job)
     event = site.realtime[-1][1]
     assert event['status'] == 'warming' and event['answer_id'] is None
+    assert set(event) == {'job_id', 'channel_id', 'source_id', 'source_revision', 'sequence',
+                          'status', 'card_id', 'answer_id', 'answer_mode'}
+    before = len(site.realtime)
+    assert control._status_event(wire, job)
+    assert len(site.realtime) == before  # Poll replay is idempotent locally, too.
     with pytest.raises(ValueError):
         models.JobStatus(event_id='warming', binding=result.binding, status='warming')
     with pytest.raises(PermissionError): status.publish(result.binding, A, 'ready')
-    status.publish(result.binding, A, 'generating', backend_sequence=14)
-    status.publish(result.binding, A, 'warming', backend_sequence=15)
+    generating = wire.model_copy(update={'event_id': 'cold-generating', 'status': 'generating', 'sequence': 1_000_024})
+    assert control._status_event(generating, job)
+    assert control._status_event(wire, job)  # Delayed warming cannot rewind generating.
+    assert control._status_event(wire.model_copy(update={'sequence': 1_000_025}), job)
     assert site.realtime[-1][1]['status'] == 'generating'
+    assert status.snapshot(A, result.binding.channel_id)[0]['status'] == 'generating'
 
 
 def test_typing_trigger_reads_no_text_and_wake_protocol_mirrors_are_exact():
