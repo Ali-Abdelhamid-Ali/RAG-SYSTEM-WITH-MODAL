@@ -419,7 +419,7 @@ def test_retention_expires_labelled_derivatives_and_keeps_unrelated_files(tmp_pa
     assert all((now - datetime.strptime(p.name, '%Y%m%dT%H%M%SZ').replace(tzinfo=timezone.utc)).days < 30 for p in tmp_path.iterdir() if p.name[0].isdigit() and not p.is_symlink())
 
 
-def test_restore_fence_requires_current_complete_replay(tmp_path):
+def test_restore_fence_requires_current_complete_replay(tmp_path, monkeypatch):
     directory = tmp_path / 'external-journal'
     directory.mkdir()
     journal = directory / 'tombstones.jsonl'
@@ -430,6 +430,9 @@ def test_restore_fence_requires_current_complete_replay(tmp_path):
         runtime_guard.check(directory)
     receipt = tmp_path / 'receipt.json'
     state = dr.journal_state(directory)
+    monkeypatch.setattr(dr, 'readiness_proof', lambda: {**dr.journal_state(directory), 'format': dr.READINESS_FORMAT,
+                        'schema_revision': dr.SCHEMA_REVISION,
+                        'pins': {'ASSISTANT_PIN_MANIFEST_FILE': '1' * 64, 'ASSISTANT_RETRIEVAL_MANIFEST_FILE': '2' * 64}})
     receipt.write_text(json.dumps({**state, 'reconciled': True, 'writers_drained': True, 'readback_verified': True}))
     receipt.chmod(0o600)
     dr.approve(directory, receipt)

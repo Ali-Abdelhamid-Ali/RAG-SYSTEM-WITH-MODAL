@@ -106,8 +106,15 @@ file hashes or infer successful inference from the contract tests.
    rm /dev/shm/replay-receipt.json
    dc up -d
    ```
-   The marker matches journal hash + sequence; missing/stale receipt fails
-   startup. Do not synthesize a receipt on production. Runtime guard validates
+   Approval independently inspects the stopped target via a mediated-writer
+   one-shot (`python -m infrastructure.production.dr attest /run/rag-dr`).
+   It requires the current Alembic head, every current ledger/ciphertext/job
+   column, matching approved assistant/retrieval pins and schema registry, and
+   no active/unknown producer slots or claimed jobs, even with an empty journal.
+   Legacy receipts alone cannot create readiness. The `RAG-READY/3` marker binds
+   journal hash/sequence, schema revision and both manifest hashes. Old markers
+   are refused; repeat reconciliation/approval after this upgrade. Missing/stale
+   receipts fail startup. Do not synthesize a receipt on production. Runtime guard validates
    the actual API bind as well. Fresh live authorization is still WP2/3/4's
    responsibility; the marker is never an authorization grant.
 9. Run synthetic acceptance and security canaries, the int8/fp32 benchmarks
@@ -186,6 +193,122 @@ Bridge. Test an old snapshot followed by a later delete and a failed replay.
 An interrupted component restore may use the printed `--only`/replace flags;
 a tombstone replay failure requires rerunning the complete restore with the
 appropriate replace flags while retaining the journal and fence.
+
+### Scheduled encrypted backups
+
+From the reviewed checkout, with the same exported `RAG_*` file-path settings
+as the commands above:
+
+```sh
+python3 -m tools.production.dr_backup scheduled
+python3 -m tools.production.dr_backup verify /encrypted/backups/20261021T030000Z
+python3 -m tools.production.dr_backup restore /encrypted/backups/20261021T030000Z
+```
+
+`scheduled` creates the existing authenticated encrypted format, runs the full
+offline dump/snapshot/archive verifier, and always attempts retention pruning,
+including when backup or verification fails. It returns nonzero on any failure.
+The backup shell command already serializes concurrent backups. No keys, journal,
+readiness markers, or production credentials enter the archive. Scheduler setup
+belongs to operations; this patch does not install or enable a job. Example root
+crontab (the private environment file contains exported paths, never key values):
+
+```cron
+*/15 * * * * cd /srv/rag/current && . /srv/rag/config/backup-host.env && /usr/bin/python3 -m tools.production.dr_backup scheduled
+7 2 * * * cd /srv/rag/current && . /srv/rag/config/backup-host.env && tools/production/backup.sh --prune-only
+```
+
+Monitor nonzero exits and the last successful verified backup timestamp. This
+command does not establish independent key/journal escrow or off-host replication.
+
+### Schema and AES migration after restore
+
+DRD1 restored a ten-table plaintext legacy snapshot. Re-encryption queried
+`rag_writer_slots` before discovering that the snapshot predated v2. The committed
+replacement validates schema/head **before any ORM data query**, and refuses with
+`schema_upgrade_required` and an explicit instruction to keep fenced and run
+`alembic upgrade head` on the isolated restore. It never stamps a schema or treats
+missing tables as successful zero-row encryption. Upgrade schema explicitly, then
+run with v1-retiring/v2-active recovery rings containing the correct purpose keys:
+
+```sh
+python3 infrastructure/production/dr.py fence /scratch-current-journal
+dc run --rm --no-deps --entrypoint python -e PYTHONPATH=/app \
+  -v "$PWD/tools/production/reencrypt.py:/run/reencrypt.py:ro" \
+  -v /private/recovery-rings:/run/rotate:ro mediated-writer /run/reencrypt.py \
+  --text-keyring /run/rotate/text-recovery.keyring \
+  --parts-keyring /run/rotate/parts-recovery.keyring --result-keyring /run/rotate/result-recovery.keyring
+# Repeat the same command with --apply, then --verify-only.
+```
+
+Here `dc` must refer exclusively to the isolated recovery stack and mount the
+same `/scratch-current-journal` at `/run/rag-dr`. All its readers/writers must be
+stopped; the CLI refuses a present readiness marker before connecting. The tool
+is explicitly mounted because existing app Dockerfiles do not copy it. Never
+pass a database password/key value in argv. This
+authenticates chunks, derivative registry copies, staged parts and retained result
+outbox rows with their original AAD; apply re-seals under active purpose keys with
+fresh nonces and updates result digests in one transaction. A failed row rolls
+back the transaction; TTLs and bindings stay intact. Verify-only additionally
+refuses old-key references. Runtime rings are not rewritten by this tool. Native
+Answer Vault and native replay/inbox records are outside its scope: preserve
+`result-aes-v1` decrypt-only escrow and coordinate any native rotation separately.
+Never infer key retirement from a zero-row report or a legacy diagnostic.
+
+### One-command isolated drill
+
+Run as root on a maintenance host with the reviewed images already loaded,
+OpenSSL, Docker Compose, Python 3.12+, and sufficient encrypted/no-swap scratch.
+No image pull, build, production Compose file, production env, production volume,
+published port, application endpoint or routed network is used. The MariaDB UID
+is 999 for the reviewed image; scratch-only password files are owned accordingly.
+The two datastore containers and one-shot app are capped at 0.5 CPU/768 MiB each;
+datastore storage is bounded tmpfs. Large recovery sets require a separately
+reviewed capacity profile; this bounded drill refuses/fails rather than falling
+back to production storage. Inputs must be private files, including the manifests.
+
+```sh
+python3 infrastructure/production/dr.py drill \
+  --backup /encrypted/backups/20261021T030000Z --backup-key /private/backup.key \
+  --journal /replicated-current/tombstones.jsonl --scratch /private-tmpfs/dr \
+  --app-image rag-assistant-app:reviewed-dr-fix \
+  --db-image mariadb:11.8@sha256:6422478cb8e159f080fb1d8ccf65101e26fe51385787fde7d16c3b165a331f15 \
+  --qdrant-image qdrant/qdrant:v1.13.6@sha256:bd67306b6cc77c98122cada2321eb60b20d00b19d26cb61c86681e7bd5951498 \
+  --site motc.albasarcamp.org --pins /private/pins.json --retrieval-pins /private/retrieval.json \
+  --text-keyring /private/text-recovery.keyring --parts-keyring /private/parts-recovery.keyring \
+  --result-keyring /private/result-recovery.keyring
+```
+
+The command authenticates/validates the recovery set, creates only a random
+`rag-dr-*` isolated project with fresh datastore credentials, restores and reads
+back SQL/Qdrant/files, explicitly upgrades the scratch schema, dry-runs/applies
+AES migration, verifies active-key authentication, runs the real tombstone replay,
+independently approves readiness, and destroys scratch containers/network/files.
+Cleanup runs on failure and SIGINT/SIGTERM/SIGHUP; interrupted SIGKILL/host loss
+still needs operator cleanup of the isolated `rag-dr-*` project/scratch directory.
+Logs on scratch containers are disabled; the final JSON contains counts/status
+only. Cleanup failure returns nonzero and preserves private scratch for diagnosis.
+The external journal is copied outside the rollback tree and checked for source
+changes before approval. Use a current independently replicated complete journal.
+
+For DRD1 diagnosis only, `--legacy` accepts a checksum-validated plaintext legacy
+set **inside this isolated drill**. Normal restore still refuses plaintext. A
+legacy run or zero-ciphertext/empty-journal run always reports `recovery_proven:
+false`. Global recovery requires an authenticated current set with real encrypted
+rows plus a later nonempty tombstone replay/deletion readback, and independently
+verified native/off-host recovery. No run authorizes erasing old decrypt keys.
+
+### Release propagation
+
+`dr.py` is used by host backup/restore tools and by the new in-container readiness
+attestation. It is copied into the application image, so **rebuild/release the app
+image** before approval/drills; the drill bind-mounts its reviewed re-encryption
+tool. `runtime_guard.py` is bind-mounted at `/opt/rag/runtime_guard.py` for API,
+dispatcher, mediated-writer, library-worker and gateway. Recreate these services
+after replacing the file (atomic replacement leaves existing bind inodes stale).
+Retrieval/datastores do not load it. Host tools/README require checkout deployment;
+no Press/Frappe image change is required. Gateway uses the same host guard mount;
+no gateway image rebuild is needed solely for this change.
 
 API additionally joins an `ingress` bridge: Docker internal-only bridges cannot
 provide a general reply route for externally initiated connections. This bridge
