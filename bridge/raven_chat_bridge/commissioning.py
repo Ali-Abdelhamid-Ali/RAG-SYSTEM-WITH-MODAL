@@ -22,7 +22,7 @@ import frappe
 
 from . import config, policy, provisioning, service_auth, storage, ui_actions
 from . import library_selection as general
-from .v2_models import AcademicTuple, Binding, GenerationProvenance, PromptManifest
+from .v2_models import AcademicTuple, Binding, CatalogEvent, GenerationProvenance, PromptManifest
 
 
 def _operator():
@@ -224,7 +224,7 @@ def linkage_status(bot_name=None):
 RELEASES = (('grounded', 'scope'), ('grounded', 'text-rerank'), ('grounded', 'generation'),
             ('grounded', 'delivery'), ('grounded', 'view'), ('general', 'scope'),
             ('general', 'generation'), ('general', 'delivery'), ('general', 'view'))
-KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors')
+KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors', 'acceptance-resource', 'acceptance-fault-ready')
 INSTANCE = secrets.token_hex(32)
 STATUS_KEYS = ('job_id', 'channel_id', 'source_id', 'source_revision', 'sequence', 'status', 'card_id', 'answer_id', 'answer_mode')
 
@@ -285,7 +285,23 @@ def bind(binding):
             return found
         previous = rows('acceptance-source', cursor=run_id, stream_owner=owner)
         ordinal = max((r['fence'] for r in previous), default=0) + 1
-        mode, stage = RELEASES[ordinal - 3] if is_a and 3 <= ordinal <= 11 else ('general' if is_a and ordinal == 2 else 'grounded', '')
+        release_ordinals = value.get('release_source_ordinals', list(range(3, 12)))
+        if (not isinstance(release_ordinals, list) or len(release_ordinals) != len(RELEASES)
+                or any(type(n) is not int or not 3 <= n <= 99 for n in release_ordinals)
+                or sorted(set(release_ordinals)) != release_ordinals):
+            policy.deny()
+        mode, stage = RELEASES[release_ordinals.index(ordinal)] if is_a and ordinal in release_ordinals else ('general' if is_a and ordinal == 2 else 'grounded', '')
+        recording_ordinals = value.get('record_source_ordinals', [])
+        if (not isinstance(recording_ordinals, list) or any(type(n) is not int or not 1 <= n <= 100 for n in recording_ordinals)
+                or len(set(recording_ordinals)) != len(recording_ordinals)):
+            policy.deny()
+        if is_a and ordinal in recording_ordinals and not stage:
+            stage = 'record-generation'
+        fault_ordinal = value.get('fault_source_ordinal')
+        if fault_ordinal is not None and (type(fault_ordinal) is not int or not 12 <= fault_ordinal <= 100 or fault_ordinal in release_ordinals):
+            policy.deny()
+        if is_a and ordinal == fault_ordinal:
+            stage = 'fault-generation'
         storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-source', event_id=name,
             job_id=b['job_id'], source_revision=b['source_revision'], stream_owner=owner, stream_channel=b['channel_id'],
             result_id=b['source_id'], stage=stage, refusal_code=mode, cursor=run_id, fence=ordinal,
@@ -317,6 +333,11 @@ def hold(binding, stage, checkpoint_id, *, mode=None):
     of evidence do not arm/release holds or mint stage permits.
     """
     bound = source(binding)
+    if bound is not None and bound['stage'] in {'fault-generation', 'record-generation'} and stage == 'generation':
+        # Before a permit exists: the controller installs the signed gateway
+        # action first, then explicitly releases this exact local job.
+        ready = storage.row(storage.INBOX, storage.identity('acceptance-fault-ready', bound['cursor'], binding.job_id, bound['stage']))
+        return ready is None
     if bound is None or bound['stage'] != stage:
         return False
     if mode is not None and mode != bound['refusal_code']:
@@ -489,10 +510,89 @@ def refresh_views():
             storage.update(storage.INBOX, row['name'], {'outcome': 'refused', 'permit_consumed_at': storage.utc(storage.now_ms())})
 
 
+def release_fault(run_id, binding):
+    """Bench-only handshake after the signed exact-job fault arm is installed."""
+    return _release_generation(run_id, binding, 'fault-generation')
+
+
+def release_recording(run_id, binding):
+    """Bench-only handshake after a signed transport observation is attached."""
+    return _release_generation(run_id, binding, 'record-generation')
+
+
+def _release_generation(run_id, binding, expected_stage):
+    require_operator()
+    value = run(run_id)
+    binding = Binding.model_validate(binding)
+    bound = source(binding)
+    if (bound is None or bound['cursor'] != run_id or bound['stage'] != expected_stage
+            or binding.owner_pseudonym != policy.opaque('owner', value['student_a'])
+            or binding.channel_id != value['channel_a']):
+        policy.deny()
+    name = storage.identity('acceptance-fault-ready', run_id, binding.job_id, expected_stage)
+    if not storage.row(storage.INBOX, name, lock=True):
+        storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-fault-ready', event_id=name,
+            job_id=binding.job_id, cursor=run_id, fence=0, committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return {'binding': binding.model_dump(mode='json'), 'run_id': run_id}
+
+
+def installed_resource(run_id):
+    value = run(run_id)
+    saved = storage.row(storage.INBOX, storage.identity('acceptance-resource', run_id))
+    if not saved:
+        return value.get('resource')
+    catalog = storage.row(storage.OUTBOX, saved['result_id'])
+    if not catalog or catalog['site'] != config.site():
+        policy.deny()
+    event = CatalogEvent.model_validate_json(catalog['payload_json'])
+    if event.catalog.source_digest != saved['payload_digest']:
+        policy.deny()
+    return event.catalog.resource.model_dump(mode='json')
+
+
+def bind_resource(run_id, file_id, pdf_sha256, resource):
+    """Bench-only fresh File/catalog handoff; never mutate Press site_config.
+
+    The normal REST File creation remains the harness/operator's operation.
+    Install one immutable exact resource for cleanup after its native catalog
+    exists. A bootstrap resource in site_config cannot override this binding.
+    """
+    require_operator()
+    value = run(run_id)
+    selected = AcademicTuple.model_validate(resource)
+    snapshot = canary(run_id)
+    file = frappe.get_doc('File', file_id)
+    if (snapshot['file_id'] != file_id or snapshot['pdf_sha256'] != pdf_sha256
+            or storage.microseconds(file.creation) < value['started_at_ms'] * 1000):
+        policy.deny()
+    with policy.gate():
+        if not any(r == selected and name == file_id for r, name, _ in policy.resources(None, value['course'])):
+            policy.deny()
+        candidates = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'catalog'},
+            fields=['name', 'payload_json'], limit_page_length=801)
+        if len(candidates) > 800:
+            policy.deny()
+        matches = [row for row in candidates if (event := CatalogEvent.model_validate_json(row['payload_json'])).catalog.resource == selected
+            and event.catalog.source_digest == pdf_sha256]
+        if len(matches) != 1:
+            policy.deny()
+        name = storage.identity('acceptance-resource', run_id)
+        saved = storage.row(storage.INBOX, name, lock=True)
+        if saved and (saved['result_id'], saved['payload_digest']) != (matches[0]['name'], pdf_sha256):
+            policy.deny()
+        if not saved:
+            storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-resource', event_id=name,
+                result_id=matches[0]['name'], payload_digest=pdf_sha256, cursor=run_id, fence=0,
+                committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return {'run_id': run_id, 'resource': installed_resource(run_id), 'pdf_sha256': pdf_sha256}
+
+
 def vault_cleanup(run_id):
     """Count remaining canary Vault rows; GET never erases a Vault."""
     value = run(run_id)
-    resource = value.get('resource')
+    resource = installed_resource(run_id)
     if not isinstance(resource, dict) or resource.get('site') != config.site():
         policy.deny()
     resource = AcademicTuple.model_validate(resource).model_dump(mode='json')
@@ -512,7 +612,7 @@ def purge_vaults(run_id):
     """Explicit bench/operator cleanup after native tombstone, not a web route."""
     require_operator()
     value = run(run_id)
-    resource = value.get('resource', {})
+    resource = installed_resource(run_id)
     vault_cleanup(run_id)  # Validate exact approved course/lesson tuple first.
     jobs = {r['job_id'] for r in rows('acceptance-source', cursor=run_id)}
     if not frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': resource.get('resource_id')}):

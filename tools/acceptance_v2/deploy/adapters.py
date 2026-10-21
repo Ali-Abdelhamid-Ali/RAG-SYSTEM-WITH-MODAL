@@ -1,0 +1,149 @@
+"""Executable composition for operator Collectors; no web-side mutations."""
+from __future__ import annotations
+
+import base64
+import json
+import time
+
+from scr.gpu_modal.gateway.acceptance import GatewayAcceptance, Journal, action_name, exclusive_json, now_ms, private_bytes, require
+from tools.acceptance_v2.deploy.controllers import Approval, Bench, FaultController, ProcessController, PurgeController, command
+from tools.acceptance_v2.deploy.flow import verify_window
+from tools.acceptance_v2.deploy.sources import GatewayNetwork, ModalAdapter, NineComponentSampler
+from tools.raven_linkage.client import Client, load_token
+
+
+class CommandWriter:
+    def __init__(self, argv, scope_file):
+        self.argv, self.scope_file = argv, scope_file
+
+    def evidence(self, *, scope):
+        require(json.loads(private_bytes(self.scope_file)) == scope.model_dump(mode='json'))
+        return json.loads(command([*self.argv, '--scope-file', self.scope_file]))
+
+
+class DeploymentAdapters:
+    def __init__(self, operator, configuration, action_file):
+        self.operator, self.config, self.action_file = operator, configuration, action_file
+        self.binding = configuration['binding']
+        operator.require_binding(self.binding)
+        require(configuration['run_id'] == operator.run_id)
+        self.journal = Journal(configuration['audit_directory'])
+
+    def approval(self, operation):
+        return Approval(self.action_file, self.config['public_key_file'], operation=operation,
+            run_id=self.operator.run_id, binding=self.binding)
+
+    def native(self):
+        config = self.config['native']
+        return Client(config['origin'], load_token('', config['token_file']))
+
+    def read(self, path, params):
+        return self.native().request('GET', path, params=params)
+
+    def bench(self):
+        return Bench(self.config['bench_prefix'])
+
+    def writer(self):
+        return CommandWriter(self.config['writer_command'], self.config['scope_file'])
+
+    def record(self, *, timeout=90):
+        approval = self.approval('modal_execution')
+        action = approval.claim(self.config['state_directory'])
+        require(action['parameters'] == {})
+        gateway = GatewayAcceptance(self.config['gateway_configuration'])
+        path = gateway.actions / action_name('modal_execution', self.binding)
+        exclusive_json(path, approval.item)
+        try:
+            self.bench().call('release_recording', run_id=self.operator.run_id, binding=self.binding)
+            deadline = time.monotonic() + timeout
+            while True:
+                approval.check()
+                records = [r for r in gateway.journal.read() if r.get('action_id') == action['action_id']
+                    and r.get('binding') == self.binding and r.get('run_id') == self.operator.run_id
+                    and r['event'] in {'transport-completed', 'transport-failed'}]
+                if records:
+                    require(len(records) == 1 and records[0]['event'] == 'transport-completed' and records[0]['execution_id'])
+                    return {k: records[0][k] for k in ('request_id', 'http_request_id', 'execution_id', 'started_at_ms', 'completed_at_ms')}
+                require(time.monotonic() < deadline)
+                time.sleep(0.25)
+        finally:
+            if path.exists():
+                require(json.loads(private_bytes(path)) == approval.item)
+                path.unlink()
+            self.journal.append({'event': 'recording-restored', 'at_ms': now_ms(), 'action_id': action['action_id']})
+
+    def modal(self, data):
+        return ModalAdapter(self.config['modal']).collect(operator=self.operator, approval=self.approval('modal_execution'), **data)
+
+    def network(self, data):
+        return GatewayNetwork(self.config['gateway_journal']).collect(operator=self.operator,
+            approval=self.approval('modal_execution'), **data)
+
+    def fault(self, data, *, timeout=90):
+        controller = FaultController(self.config['gateway_configuration'], self.approval('failure'), self.read)
+        try:
+            with self.operator.modal_fault(self.binding, arm=controller.arm, restore=controller.restore, inspect_fault=controller.inspect_fault):
+                self.bench().call('release_fault', run_id=self.operator.run_id, binding=self.binding)
+                deadline = time.monotonic() + timeout
+                while True:
+                    controller.approval.check()
+                    records = controller.gateway.journal.read()
+                    if any(r.get('event') == 'transport-failed' and r.get('binding') == self.binding
+                           and r.get('run_id') == self.operator.run_id and r.get('action_id') == controller.action['action_id'] and r.get('fault_injected') is True for r in records):
+                        break
+                    require(time.monotonic() < deadline)
+                    time.sleep(0.25)
+        finally:
+            self.journal.append({'event': 'fault-controller-finished', 'at_ms': now_ms(), 'binding': self.binding})
+        # Join actual backend/native termination and a real gateway sample.
+        require(set(data) == {'canaries'} and len(set(data['canaries'])) == 4)
+        deadline = time.monotonic() + timeout
+        while True:
+            controller.approval.check()
+            backend = json.loads(command(self.config['backend_command']))
+            native = self.read('/api/method/raven_chat_bridge.commissioning.acceptance_chain',
+                {'source_id': self.binding['source_id'], 'source_revision': self.binding['source_revision']})['message']
+            require(backend['binding'] == native['binding'] == self.binding)
+            status = native['status_evidence']['reconnect']['status']
+            require(backend['result'] is None)
+            if backend['state'] in {'failed', 'uncertain'} and status in {'refused', 'deferred'}:
+                break
+            require(time.monotonic() < deadline)
+            time.sleep(0.25)
+        require(backend['negative']['fallback_used'] is False and backend['negative']['general_fallback_requests'] == 0)
+        sample = command(self.config['failure_sample_command']).decode('utf-8', errors='replace')
+        require(bool(sample) and all(c not in sample for c in data['canaries']))
+        failures = [r for r in records if r.get('event') == 'transport-failed' and r.get('binding') == self.binding
+            and r.get('run_id') == self.operator.run_id and r.get('action_id') == controller.action['action_id'] and r.get('fault_injected') is True]
+        require(len(failures) == self.operator.last_fault['transport_failures'] == 1)
+        dispatches = [{'binding': self.binding, 'upstream_attempted': True, 'outcome': 'failed',
+            'fallback_requests': 0, 'general_fallback_requests': backend['negative']['general_fallback_requests'], 'plaintext_logged': False}]
+        return self.operator.failure(binding=self.binding, dispatches=dispatches, native_status=status, status_evidence=native['status_evidence'])
+
+    def restart(self):
+        config = self.config['process']
+        controller = ProcessController(approval=self.approval('lifecycle'), bench=self.bench(), read=self.read,
+            journal=self.journal, state_directory=self.config['state_directory'], **config)
+        observed = self.operator.restart(self.binding, snapshot=controller.snapshot, restart=controller.restart, reconnect=controller.reconnect)
+        backend = json.loads(command(self.config['lifecycle_backend_command']))
+        dispatches = [{'binding': r['binding']} for r in Journal(self.config['gateway_journal']).read()
+            if r['event'] == 'transport-start' and r['run_id'] == self.operator.run_id]
+        return self.operator.lifecycle_sources(read=self.read, backend=backend, dispatches=dispatches, restart=observed)
+
+    def hygiene(self, data):
+        public = json.loads(private_bytes(self.config['observer_public_key_file']))
+        data = {**data, 'flow_window': verify_window(data['flow_window'], base64.b64decode(public['network'], validate=True),
+            run_id=self.operator.run_id, start=data['started_at_ms'], end=data['finished_at_ms'])}
+        return NineComponentSampler(self.config['sample_commands']).collect(operator=self.operator,
+            approval=self.approval('hygiene'), **data)
+
+    def purge(self):
+        controller = PurgeController(approval=self.approval('purge'), bench=self.bench(), native=self.read,
+            writer=self.writer(), journal=self.journal, state_directory=self.config['state_directory'])
+        return controller.collect(self.operator, json.loads(private_bytes(self.config['scope_file'])))
+
+    def bind_file(self, data):
+        action = self.approval('install').check()
+        require(action['parameters'] == {'pdf_sha256': data['pdf_sha256'], 'lesson': data['lesson']})
+        return self.bench().call('bind_resource', run_id=self.operator.run_id,
+            **{key: data[key] for key in ('file_id', 'pdf_sha256', 'resource')})

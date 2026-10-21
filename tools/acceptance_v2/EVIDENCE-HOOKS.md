@@ -26,12 +26,16 @@ approved canary run remain necessary.
 `observations.py`, `platform_audit.py` and `collector_store.py` live under
 `scr/exchange/`. `OperatorRun` lives in `tools/acceptance_v2/operator_collectors.py`;
 operator controllers execute on the operator host, not in
-RAG request handlers. Their deployment-specific network/process adapters must
-be bound to the approved canary at commissioning. The source implements the
-collection, joins, restoration and validation; it does not guess host service
-names, restart production, change firewall rules or invoke a provider here.
+RAG request handlers. The deployable adapters in [deploy/README.md](deploy/README.md) bind these
+sources to private configuration and signed, four-hour operator actions.
+`deploy/runtime.py` composes the SDK/network, fault, process, hygiene and purge
+controllers; `infrastructure/production/acceptance.compose.yml` and
+`acceptance-controller@.service` provide opt-in authority-host launchers.
+They do not guess production service names or change live serving flags.
 
-The join keys are our body `request_id` and observed `execution_id`. Modal may
+The join keys are our body `request_id` and observed `execution_id`.
+The platform collector now requires both IDs in the separately signed network
+record; legacy request-only network records are refused. Modal may
 rewrite `X-Request-ID`: the collector retains its value as `modal_http_request_id`,
 while `http_request_id` remains the gateway's own ID. Different platform HTTP
 IDs are valid; foreign body request/execution IDs are refused. The signed
@@ -165,3 +169,26 @@ then reconcile verified cleanup. Optional additions are the alternate job-ID/
 standalone-library selectors and a separate Error Log CLI invocation. The
 underlying index/purge/error facts and all twelve hooks remain mandatory.
 Release DR/performance/isolation/rollout drills remain separate release gates.
+
+## Deployment-adapter handoff
+
+Follow [the exact adapter installation and per-hook commands](deploy/README.md)
+before advertising the five newly supplied sources. Bridge now provides
+bench-only `bind_resource` (fresh native File/catalog binding), `release_fault`
+and `release_recording` (distinct pre-permit handshakes). Configure the actual `release_source_ordinals` and
+`fault_source_ordinal` for custom-prompt plans. Re-export Bridge through Press;
+rebuild gateway, app/API and operator images. Existing source projections and
+GETs remain read-only. The gateway fault enters a synthetic unreachable
+transport after permit consumption, with `socket_attempted=false`; no claim of
+a real provider outage is made. It cannot change a shared breaker or affect
+another binding, and signed expiry/one-shot persistence bound its lifetime.
+No live deployment, fault or production acceptance was performed here.
+
+The supplied nine-source supervisor (`deploy/window.py`) captures real logs,
+metrics, native reads and authenticated Socket.IO frames in bounded memory.
+It refuses any failed source, disconnect, partial window or overflow; raw samples
+travel only through a private Unix socket/pipe to the sampler. `deploy/flow.py`
+independently signs the actual network-namespace conntrack window. The executable
+`python -m tools.acceptance_v2.deploy.commission --dry-run` exercises all five
+adapters using synthetic sources and verifies 12/12 against the real capability
+projection. It cannot commission or accept a production release.

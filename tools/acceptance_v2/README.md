@@ -262,3 +262,11 @@ records; this harness does not claim to execute those operational drills.
 The standalone deployment classifier is still available:
 `"$PY" -m tools.acceptance_v2.error_log --evidence /secure/commissioning.json`.
 It accepts `phase4` or a standalone Error Log window and emits counts only.
+
+Deployment adapters for all five formerly missing host seams are in
+[deploy/README.md](deploy/README.md). They use signed operator actions,
+authenticated Modal SDK reads, independent request/execution observations,
+exact-job transport faults, native pre-permit release, worker restart/reconnect,
+nine-component memory-only sampling and writer/native purge joins. Installation
+requires a Press Bridge export and rebuilt gateway, API and operator images.
+Offline capability inventory and fixture PASS never assert live commissioning.
