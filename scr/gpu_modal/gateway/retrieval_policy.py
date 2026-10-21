@@ -11,11 +11,10 @@ import json
 import os
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
-from scr.gpu_modal.manifest import load_manifest
+from scr.gpu_modal.manifest import load_manifest, validate_modal_url
 
 
 def cloud_configuration():
@@ -39,11 +38,7 @@ def cloud_configuration():
         url = cloud.get(role + '_url')
         if not url:
             continue
-        parsed = urlsplit(url)
-        if (parsed.scheme != 'https' or not parsed.hostname or not parsed.hostname.startswith(policy.workspace + '--')
-                or not parsed.hostname.endswith('.modal.run') or parsed.port is not None or parsed.username or parsed.password
-                or parsed.path or parsed.query or parsed.fragment):
-            raise ValueError('approved university retrieval origin required')
+        validate_modal_url(url, workspace=policy.workspace, routing_region=policy.routing_region)
     return configuration
 
 

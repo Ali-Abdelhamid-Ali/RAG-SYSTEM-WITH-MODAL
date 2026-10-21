@@ -123,3 +123,26 @@ def test_run_requires_yes_and_redacts_sdk_errors(retrieval_manifest):
 
     assert prepare_retrieval.main(['run', '--yes'], execute=fails, out=output) == 2
     assert 'synthetic-sensitive-marker' not in output.getvalue()
+
+
+@pytest.mark.parametrize('host,accepted', [
+    ('university--university-assistant-reranker-prod-server.eu-west.modal.direct', True),
+    ('other--university-assistant-reranker-prod-server.eu-west.modal.direct', False),
+    ('university--university-assistant-reranker-prod-server.us-east.modal.direct', False),
+    ('university--other-server.eu-west.modal.direct', False),
+    ('university--university-assistant-reranker-prod-server.eu-west.modal.direct:443', False),
+    ('university--university-assistant-reranker-prod-server.eu-west.modal.direct/', False),
+])
+def test_retrieval_server_direct_origin_requires_identity_and_shared_pin(retrieval_manifest, monkeypatch, host, accepted):
+    url = 'https://' + host
+    manifest = replace(retrieval_manifest, modal_url=url)
+    path = Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE'])
+    configuration = json.loads(path.read_bytes())
+    configuration['cloud']['reranker_url'] = url
+    path.write_text(json.dumps(configuration))
+    monkeypatch.setenv('ASSISTANT_RETRIEVAL_MANIFEST_SHA256', hashlib.sha256(path.read_bytes()).hexdigest())
+    if accepted:
+        assert manifest.require_ready() == cloud_configuration()
+    else:
+        with pytest.raises(ValueError):
+            manifest.require_ready()

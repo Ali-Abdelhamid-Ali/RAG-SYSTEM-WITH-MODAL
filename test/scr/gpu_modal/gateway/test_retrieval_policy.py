@@ -102,3 +102,29 @@ def test_remote_rerank_requires_signed_class_before_any_outbound_and_uses_separa
 def test_local_default_still_refuses_a_public_retrieval_url():
     with pytest.raises(ValueError, match='local retrieval'):
         replace(_gateway_settings(), reranker_url='https://university--rerank.modal.run').validate_egress()
+
+
+@pytest.mark.parametrize('role', ['embedding', 'reranker'])
+@pytest.mark.parametrize('origin,accepted', [
+    ('https://university--retrieval-server.eu-west.modal.direct', True),
+    ('https://other--retrieval-server.eu-west.modal.direct', False),
+    ('https://university--retrieval-server.us-east.modal.direct', False),
+    ('https://university--retrieval-server.eu-west.modal.direct:443', False),
+    ('https://university--retrieval-server.eu-west.modal.direct/', False),
+    ('https://university--a.b.modal.run', False),
+])
+def test_retrieval_origins_share_modal_workspace_and_region_rule(retrieval_cloud, monkeypatch, role, origin, accepted):
+    configuration, path = retrieval_cloud
+    configuration['cloud'][role + '_url'] = origin
+    path.write_text(json.dumps(configuration))
+    monkeypatch.setenv('ASSISTANT_RETRIEVAL_MANIFEST_SHA256', hashlib.sha256(path.read_bytes()).hexdigest())
+    settings = replace(_gateway_settings(), service_auth_mode='signed',
+                       **{role + '_backend': 'modal', ('reranker_url' if role == 'reranker' else 'embedding_url'): origin})
+    if accepted:
+        assert cloud_configuration() == configuration
+        settings.validate_egress()
+    else:
+        with pytest.raises(ValueError):
+            cloud_configuration()
+        with pytest.raises(ValueError):
+            settings.validate_egress()
