@@ -339,6 +339,186 @@ def approve(directory: Path, receipt: Path):
     os.replace(temporary, directory / 'readers-ready.json')
 
 
+def synthetic_tombstone_proof(*, sessions, client, schema, library, writer, directory):
+    """Disposable delta recovery test. Caller must supply isolated scratch ports.
+
+    This exercises the RAG vault/result projection, never the native Frappe vault.
+    The incremental rollback set excludes the append-only deletion journal.
+    """
+    from uuid import UUID, uuid4  # noqa: PLC0415
+
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: PLC0415
+    from qdrant_client.models import PointStruct  # noqa: PLC0415
+    from sqlalchemy import MetaData, delete, select  # noqa: PLC0415
+
+    from contracts.assistant_v2.models import PrivateTuple, TupleFilter  # noqa: PLC0415
+    from scr.DB.models.assistant_v2 import Dependency, Result  # noqa: PLC0415
+    from scr.DB.models.library_v2 import DerivativeText, EncryptedChunkRow, TombstoneRow, TupleCatalogRow, WriterSlotRow  # noqa: PLC0415
+    from scr.DB.models.rag_chat_job import RagChatJob  # noqa: PLC0415
+    from scr.integrations.library_writer import reconcile  # noqa: PLC0415
+    from scr.stores.library.qdrant_boundary import IndexPoint  # noqa: PLC0415
+    from scr.stores.library.tuple_schema import chunk_id, chunk_payload, mandatory_filter, tuple_tag  # noqa: PLC0415
+
+    def encode(value):
+        if isinstance(value, bytes):
+            return {'$bytes': value.hex()}
+        if isinstance(value, datetime):
+            return {'$datetime': value.isoformat()}
+        if isinstance(value, UUID):
+            return {'$uuid': str(value)}
+        raise TypeError('unsupported scratch snapshot value')
+
+    def decode(value):
+        if set(value) == {'$bytes'}:
+            return bytes.fromhex(value['$bytes'])
+        if set(value) == {'$datetime'}:
+            return datetime.fromisoformat(value['$datetime'])
+        if set(value) == {'$uuid'}:
+            return UUID(value['$uuid'])
+        return value
+
+    def packed(value):
+        return json.dumps(value, default=encode, sort_keys=True, separators=(',', ':'))
+
+    site = 'dr-' + uuid4().hex + '.invalid'
+    resource = PrivateTuple(site=site, owner_pseudonym='synthetic-owner', resource_id='synthetic-resource', resource_version=1)
+    scope = TupleFilter(site=site, owner_pseudonym=resource.owner_pseudonym, any_of=[resource])
+    tag, identity = tuple_tag(resource), chunk_id(resource, 0)
+    collection = schema.collection('private')
+    metadata = MetaData()
+    metadata.reflect(bind=sessions.kw['bind'])
+
+    def unrelated():
+        # Compare exact row/point digests, including payloads and vector values.
+        sql, vectors = {}, {}
+        with sessions.kw['bind'].connect() as connection:
+            for table in metadata.sorted_tables:
+                rows = [dict(row) for row in connection.execute(select(table)).mappings()
+                        if site not in row.values()]
+                sql[table.name] = hashlib.sha256(packed(sorted(packed(row) for row in rows)).encode()).hexdigest()
+        for entry in client.get_collections().collections:
+            rows, offset = [], None
+            while True:
+                points, offset = client.scroll(collection_name=entry.name, offset=offset, limit=100,
+                                                with_payload=True, with_vectors=True)
+                rows.extend(point.model_dump(mode='json') for point in points if (point.payload or {}).get('tenant') != site)
+                if offset is None:
+                    break
+            vectors[entry.name] = hashlib.sha256(packed(sorted(packed(row) for row in rows)).encode()).hexdigest()
+        return {'sql': sql, 'vectors': vectors}
+
+    baseline = unrelated()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    expiry = now + timedelta(hours=1)
+    nonce = os.urandom(12)
+    created_ms = int(now.replace(tzinfo=timezone.utc).timestamp()*1000)
+    expires_ms = int(expiry.replace(tzinfo=timezone.utc).timestamp()*1000)
+    ciphertext = AESGCM(AESGCM.generate_key(bit_length=256)).encrypt(nonce, b'DR synthetic fixture', b'DR scratch only')
+    digest = hashlib.sha256(b'DR synthetic fixture').hexdigest()
+    job_id = uuid4()
+    with sessions.begin() as session:
+        session.add(TupleCatalogRow(site=site, tuple_tag=tag, resource_json=resource.model_dump(mode='json'), generation=1, catalog_version=1, state='active'))
+        session.add(EncryptedChunkRow(tenant=site, chunk_id=identity, tuple_tag=tag, chunk_index=0, chunk_digest=digest,
+            key_id='scratch-only', nonce=nonce, ciphertext=ciphertext, created_at_ms=created_ms, expires_at_ms=expires_ms))
+        session.add(DerivativeText(site=site, dependency_id=identity, version=1, resource_json=resource.model_dump(mode='json'), digest=digest,
+            generation=1, key_id='scratch-only', nonce=nonce, ciphertext=ciphertext, created_at=now, expires_at=expiry, state='active'))
+        session.add(RagChatJob(id=job_id, job_key=hashlib.sha256(site.encode()).hexdigest(), kind='answer', owner_user_id='synthetic@example.invalid',
+            site=site, channel_id='synthetic-channel', question_message_id='synthetic-question', source_revision=1, state='generated',
+            v2_site=site, wire_job_id='synthetic-job', v2_owner='synthetic-owner', v2_channel='synthetic-channel'))
+        session.flush()
+        session.add(Dependency(site=site, job_id='synthetic-job', source_revision=1, dependency_hash=digest, dependency_id=identity,
+            ordinal=0, kind='chunk', digest=digest, dependency_version=1, resource_kind='private', resource_id=resource.resource_id,
+            resource_version=1, owner_pseudonym=resource.owner_pseudonym, derived_from_json=[], expires_at=expiry))
+        session.add(Result(site=site, job_id='synthetic-job', source_revision=1, owner_pseudonym='synthetic-owner', channel_id='synthetic-channel',
+            result_id='synthetic-result', event_id='synthetic-event', dependency_hash=digest, manifest_json={}, algorithm='AES-256-GCM',
+            key_id='scratch-only', nonce=nonce, ciphertext=ciphertext, ciphertext_digest=hashlib.sha256(ciphertext).hexdigest(), aad_digest=digest,
+            state='receipted', stream_sequence=1, vault_id='synthetic-vault', created_at=now, expires_at=expiry, next_attempt_at=now))
+    point = PointStruct(id=identity, vector=[1.0] + [0.0]*1023, payload=chunk_payload(resource, chunk_index=0, chunk_digest=digest))
+    writer.publish(collection=collection, scope=scope, generation=1,
+                   points=[IndexPoint(identity, point.payload, tuple(point.vector))])
+    models = (RagChatJob, TupleCatalogRow, WriterSlotRow, EncryptedChunkRow, DerivativeText, Dependency, Result)
+    delta = {}
+    with sessions() as session:
+        for model in models:
+            column = model.tenant if model is EncryptedChunkRow else model.site
+            delta[model.__tablename__] = [dict(row) for row in session.execute(select(model.__table__).where(column == site)).mappings()]
+    snapshot = directory / 'synthetic-incremental.json'
+    atomic_json(snapshot, {'rows': json.loads(packed(delta)), 'point': point.model_dump(mode='json')})
+    journal = directory / 'synthetic-tombstones.jsonl'
+    record = {'sequence': 1, 'site': site, 'resource_ref': resource.resource_id, 'tombstone': {
+        'resource_id': resource.resource_id, 'resource_version': 1, 'generation': 2, 'catalog_version': 2,
+        'reason': 'revoked', 'occurred_at_ms': int(now.replace(tzinfo=timezone.utc).timestamp()*1000)}}
+    journal.write_text(json.dumps(record) + '\n')
+    journal.chmod(0o600)
+
+    def readback(deleted):
+        with sessions() as session:
+            chunk = session.get(EncryptedChunkRow, (site, identity))
+            derivative = session.get(DerivativeText, (site, identity, 1))
+            result = session.get(Result, (site, 'synthetic-result'))
+            catalog = session.get(TupleCatalogRow, (site, tag))
+            points = client.retrieve(collection_name=collection, ids=[identity], with_payload=True, with_vectors=True)
+            count = client.count(collection_name=collection, count_filter=mandatory_filter(scope), exact=True).count
+            valid = (chunk is None and derivative is None and result.ciphertext == b'' and result.state == 'refused'
+                     and catalog.state == 'purged' and not points and count == 0) if deleted else (
+                         chunk is not None and chunk.ciphertext == ciphertext and derivative is not None
+                         and derivative.ciphertext == ciphertext and result.ciphertext == ciphertext
+                         and catalog.state == 'active' and len(points) == 1 and count == 1)
+            if not valid:
+                raise Refused('synthetic_tombstone_readback_failed')
+
+    readback(False)
+    reconcile(journal=journal, sessions=sessions, library=library, writer=writer)
+    readback(True)
+    # Restore the saved delta, deliberately resurrecting pre-revocation state.
+    saved = json.loads(private_file(snapshot), object_hook=decode)
+    with sessions.begin() as session:
+        session.execute(delete(TombstoneRow).where(TombstoneRow.site == site))
+        for model in reversed(models):
+            column = model.tenant if model is EncryptedChunkRow else model.site
+            session.execute(delete(model).where(column == site))
+        for model in models:
+            for row in saved['rows'][model.__tablename__]:
+                session.execute(model.__table__.insert().values(**row))
+    client.upsert(collection_name=collection, points=[PointStruct.model_validate(saved['point'])], wait=True)
+    readback(False)
+    receipt = reconcile(journal=journal, sessions=sessions, library=library, writer=writer)
+    readback(True)
+    if unrelated() != baseline:
+        raise Refused('synthetic_tombstone_unrelated_state_changed')
+    return {'proven': True, 'sequence': receipt['sequence'], 'sql_verified': True,
+            'vault_projection_verified': True, 'qdrant_verified': True, 'unrelated_unchanged': True}
+
+
+def run_synthetic_tombstone():
+    """Only callable in the generated isolated Compose with scratch credentials."""
+    from qdrant_client import QdrantClient  # noqa: PLC0415
+
+    from scr.DB.database import create_session_factory  # noqa: PLC0415
+    from scr.exchange.library import LibraryPush  # noqa: PLC0415
+    from scr.shared.secret_keys import load_keys  # noqa: PLC0415
+    from scr.stores.library.mediated_writer import MediatedWriter  # noqa: PLC0415
+    from scr.stores.library.qdrant_boundary import QdrantBoundary  # noqa: PLC0415
+    from scr.stores.library.sql_v2 import SQLDerivativePurger, SQLWriterLedger  # noqa: PLC0415
+    from scr.stores.library.tuple_schema import EmbeddingSchema  # noqa: PLC0415
+
+    if os.environ.get('RAG_DR_SYNTHETIC_ISOLATED') != '1':
+        raise Refused('synthetic_requires_isolated_drill')
+    config = json.loads(Path(os.environ['ASSISTANT_RETRIEVAL_MANIFEST_FILE']).read_bytes())
+    schemas = [EmbeddingSchema(**value) for value in config['index_schemas']]
+    sessions = create_session_factory()
+    client = QdrantClient(url=os.environ['RAVEN_LIBRARY_QDRANT_URL'], api_key=Path(os.environ['RAVEN_LIBRARY_QDRANT_API_KEY_FILE']).read_text().strip())
+    try:
+        boundaries = [QdrantBoundary(client=client, schema=schema, writable=True) for schema in schemas]
+        writer = MediatedWriter(boundary=boundaries[0], ledger=SQLWriterLedger(sessions), derivatives=SQLDerivativePurger(sessions), purge_boundaries=tuple(boundaries))
+        return synthetic_tombstone_proof(sessions=sessions, client=client, schema=schemas[0],
+            library=LibraryPush(sessions, load_keys(os.environ['ASSISTANT_FILES_KEY_FILE'])), writer=writer,
+            directory=Path('/var/lib/rag-sandbox/output'))
+    finally:
+        client.close()
+        sessions.kw['bind'].dispose()
+
+
 def main():
     if len(os.sys.argv) > 1 and os.sys.argv[1] == 'drill':
         os.sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
