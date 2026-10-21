@@ -320,3 +320,76 @@ unchanged. The baseline0 controller from WP-SCHEDULE-R2 supports the new cold-st
 policy and retains its scaledown600, wake evidence and all-worker drain checks. Non-serving-test still refuses inference. Shared Deployment wire
 schemas must be updated together by their owners before serving new resource
 values; readiness/pin comparisons continue to fail closed on schema mismatch.
+
+## Runtime cost evidence (read-only)
+
+`python tools/check_modal_runtime_cost.py --json` lists the current Modal
+profile/environment without waking a GPU. Production generation, reranker and
+historical serving names are protected from the guarded stop command. App age
+is never used as billed runtime. Repeat collection for **each** environment.
+
+For a cost gate, keep an owner-approved JSON budget outside **all repository
+checkouts**, owned by the invoking uid, mode `0600` (no symlinks). No budget or
+spending approval is supplied by default. Example structure (rates are the
+cost-plan reference assumptions; the owner must verify current prices/factors):
+
+```json
+{"schema":"university-modal-budget-v1","monthly_budget_usd":100,
+ "gpu_usd_per_second":{"L4":0.000222,"L40S":0.000542,"T4":0.000164},
+ "region_factors":{"us-east":1.75,"eu":1.15},
+ "thresholds":{"warm_minutes_per_day":180,"wake_count":20,
+               "cold_start_p95_seconds":180,"gpu_minutes_per_answer":10}}
+```
+
+Supply a complete observation window as metadata-only JSON, collected from
+operator container lifecycle/Billing evidence and gateway metrics; this tool
+does not fetch Billing or persist a lifecycle history. Include generation **and**
+retrieval, stopped containers, loading time and idle tails, all workers and
+all intended environments. Use unique opaque container/wake IDs for deduplication.
+Do not feed raw logs, user IDs, prompts, chunks, answers or query hashes.
+
+```json
+{"schema":"university-modal-usage-v1",
+ "window_start":"2026-10-01T00:00:00Z","window_end":"2026-10-02T00:00:00Z",
+ "containers":[{"container_id":"ct-opaque1","gpu":"L4","compute_region":"us-east",
+                "started_at":"2026-10-01T10:00:00Z","ready_at":"2026-10-01T10:01:00Z",
+                "stopped_at":"2026-10-01T10:20:00Z"}],
+ "wakes":[{"wake_id":"opaque1","started_at":"2026-10-01T09:59:00Z",
+           "ready_at":"2026-10-01T10:01:00Z"}],
+ "successful_answers":2,"billing_total_usd":0.6}
+```
+
+`ready_at: null` means readiness was never observed; `stopped_at: null` clips an
+active container to the window end. Lifetimes spanning window boundaries are
+clipped. Warm minutes sum ready **container** minutes per UTC date, including
+busy time and concurrent containers, rather than counting elapsed wall minutes.
+Wake time-to-ready includes capacity wait; failed/incomplete wakes are counted
+separately and excluded from successful percentiles. Deduplicate successful
+answers across restarts and retries using the existing execution/result evidence;
+`gateway_sealed_answers_total` counts seals, not unique delivery or student views.
+
+```sh
+python tools/check_modal_runtime_cost.py --usage-file /secure/usage.json \
+  --budget-file /secure/owner-budget.json --json
+```
+
+This mode is offline and cannot be combined with stop arguments. Exit `0` means
+configured thresholds passed, `1` means exceeded (or a required metric has no
+samples), `2` means unavailable/invalid evidence or budget. Monthly cost is a
+30-day linear **GPU-only** projection from summed actual container lifetimes and
+configured region factors. CPU/RAM, builds, snapshots, storage, plan, credits and
+taxes are excluded. Optional `billing_total_usd` must cover the same window and
+scope; compare its delta against the GPU estimate. Alerts at 50/80/95 percent
+use the higher of projected GPU cost and the independent Billing total; a Billing
+total over the monthly budget also fails the gate. No service is automatically stopped or admission
+changed; operators must follow the approved admission/drain procedure.
+
+Gateway `/metrics` adds label-free wake-cycle/failure counters, explicit readiness
+probe count, readiness histograms and sealed-answer count. They use the existing
+private metrics route; no endpoint or external telemetry is added. Cached/follower
+readiness calls do not increment leader wake cycles. A health GET can hit a warm
+container, and a 503 can reflect capacity: neither is proof of a billed GPU wake.
+Use actual lifecycle evidence for cost and wake reports. Metrics are process-local;
+collect counter deltas across every worker/restart using the existing internal
+collector. Readiness probes are observed only when already requested; cost
+collection never polls a sleeping upstream.

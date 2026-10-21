@@ -781,6 +781,9 @@ class _MedMoReadinessGate:
         attempt = 0
         health_http_total_ms = 0
         last_health_status: int | None = None
+        saw_unavailable = False
+        cycle_started: float | None = None
+        cycle_ready = False
         last_health_error_class: str | None = None
 
         def log_not_dispatched(*, lock_wait_ms: int) -> None:
@@ -844,6 +847,9 @@ class _MedMoReadinessGate:
                 if remaining <= 0:
                     log_not_dispatched(lock_wait_ms=lock_wait_ms)
                     raise _admission_error(503, "Modal model service is still warming", retry_after="2")
+                if attempt == 0:
+                    cycle_started = time.perf_counter()
+                    telemetry.WAKE_CYCLES.inc()
                 attempt += 1
                 started = time.perf_counter()
                 try:
@@ -884,10 +890,16 @@ class _MedMoReadinessGate:
                     raise _admission_error(503, "Modal model service is unavailable before dispatch", retry_after="2") from None
                 status_code = response.status_code
                 last_health_status = status_code
+                saw_unavailable = saw_unavailable or status_code == 503
                 duration_ms = int((time.perf_counter() - started) * 1000)
                 health_http_total_ms += duration_ms
                 await response.aclose()
                 if 200 <= status_code < 300:
+                    elapsed = max(0.0, time.perf_counter() - cycle_started)
+                    cycle_ready = True
+                    telemetry.READINESS_SECONDS.observe(elapsed)
+                    if saw_unavailable:
+                        telemetry.COLD_READY_SECONDS.observe(elapsed)
                     self._ready_until = _cold_start_monotonic() + settings.medmo_readiness_ttl_seconds
                     UPSTREAM_REQUESTS.labels(MEDMO_MODEL, "health_" + str(status_code)).inc()
                     _gateway_stage(
@@ -924,6 +936,8 @@ class _MedMoReadinessGate:
                 COLD_START_RETRIES.labels(MEDMO_MODEL).inc()
                 await asyncio.sleep(min(2 ** (attempt - 1), 16, remaining))
         finally:
+            if cycle_started is not None and not cycle_ready:
+                telemetry.WAKE_FAILURES.inc()
             self._lock.release()
 
 
@@ -1095,6 +1109,7 @@ class _UpstreamReadiness:
         settings: GatewaySettings = app.state.settings
         timeout = settings.readyz_probe_timeout_seconds
         started = time.perf_counter()
+        telemetry.EXPLICIT_PROBES.inc()
         try:
             probe = app.state.http.build_request(
                 "GET",
@@ -1503,7 +1518,9 @@ def create_app(settings: GatewaySettings | None = None, *, transport: httpx.Asyn
                     # May be absent on Servers. Never invent a platform ID.
                     'execution_id': upstream.headers.get('x-university-execution-id') or upstream.headers.get('x-modal-call-id'),
                 }
-                return JSONResponse(await seal_result(request, answer.encode("utf-8")), headers={"Cache-Control": "no-store"})
+                sealed = await seal_result(request, answer.encode("utf-8"))
+                telemetry.SEALED_ANSWERS.inc()
+                return JSONResponse(sealed, headers={"Cache-Control": "no-store"})
             return Response(content=upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type", "application/json"))
         finally:
             # No-op when already settled; otherwise this request produced no
