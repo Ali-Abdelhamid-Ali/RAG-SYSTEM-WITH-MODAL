@@ -178,6 +178,10 @@ class Harness:
         self.plan, self.transport, self.journal, self.context = plan, transport, journal, context
         self.timeout, self.interval, self.sleep, self.clock = timeout, interval, sleep, clock
         self.touched = False
+        self.completed_actions = set()
+        self.uncertain_actions = set()
+        self.recovery_actions = {}
+        self.cleanup_verified = False
         self.started_ms = context["started_ms"]
         self.manifest_path = manifest_path
         self.flow_mode = "grounded"
@@ -224,6 +228,63 @@ class Harness:
                 return body
             return reply.body
 
+    def capture(self, spec, body):
+        # Validate the whole capture before publishing any bindings.
+        values = {key: at(body, path) for key, path in spec.get("capture", {}).items()}
+        if any(key in self.context and self.context[key] != value for key, value in values.items()):
+            raise Refused("binding_overwrite")
+        self.context.update(values)
+
+    def reconcile(self, spec):
+        """A reviewed exact GET recovers committed writes; never retry blindly."""
+        readback = spec.get("reconcile")
+        if not readback:
+            raise Refused("canary_write_outcome_unknown")
+        reply = self.transport.send(readback["request"], self.context)
+        if reply.status != 200:
+            raise Refused("canary_reconciliation_failed")
+        body = reply.body
+        # Lists must identify exactly one run-owned document, never a first match.
+        if isinstance(body.get("data"), list):
+            if len(body["data"]) != 1:
+                raise Refused("canary_reconciliation_ambiguous")
+            body = {"data": body["data"][0]}
+        expected = expand(readback["expected"], self.context)
+        if not expected or any(at(body, key) != value for key, value in expected.items()):
+            raise Refused("canary_reconciliation_mismatch")
+        self.capture(spec, body)
+        return body
+
+    def wait_delete(self, spec):
+        proof = spec.get("delete_evidence")
+        if not proof:
+            raise Refused("delete_evidence_required")
+        deadline = self.clock() + self.timeout
+        expected = expand(proof["resource"], self.context)
+        while True:
+            reply = self.transport.send(proof["request"], self.context)
+            if self.clock() >= deadline:
+                raise Refused("delete_evidence_timeout")
+            if reply.status == 200:
+                data = reply.body
+                valid = (data.get("run_id") == self.context["run_id"] and data.get("resource") == expected
+                    and bool(data.get("tombstone_id")) and data.get("writer_fenced") is True)
+                if data.get("state") == "purged":
+                    valid = (valid and data.get("producers_drained") is True and data.get("readback_verified") is True
+                        and all(type(data.get(k)) is int and data[k] == 0 for k in ("vector_count", "text_count", "vault_count")))
+                elif data.get("state") != "tombstoned":
+                    valid = False
+                if not valid:
+                    raise Refused("delete_evidence_mismatch")
+                return
+            if reply.status != 202:
+                raise Refused("delete_evidence_unavailable")
+            if self.clock() >= deadline:
+                raise Refused("delete_evidence_timeout")
+            self.sleep(min(self.interval, max(0, deadline - self.clock())))
+            if self.clock() >= deadline:
+                raise Refused("delete_evidence_timeout")
+
     def action(self, spec):
         """Version-specific LMS writes are an explicit, reviewed REST plan."""
         if any(key not in self.context for key in spec.get("if_bound", [])) or any(self.context.get(key) for key in spec.get("unless", [])):
@@ -233,16 +294,43 @@ class Harness:
             raise Refused("canary_action_not_native_resource")
         if request["method"] not in {"GET", "POST", "PUT", "DELETE"}:
             raise Refused("canary_method_refused")
-        # Mark before the send: a network timeout can still have committed.
-        self.touched = self.touched or request["method"] != "GET"
-        reply = self.transport.send(request, self.context)
-        if reply.status not in (200, 201):
-            raise Refused("canary_action_failed")
-        for key, path in spec.get("capture", {}).items():
-            if key in self.context:
-                raise Refused("binding_overwrite")
-            self.context[key] = at(reply.body, path)
-        return reply.body
+        identity = canonical(expand(request, self.context))
+        if identity in self.completed_actions and (request["method"] == "DELETE" or getattr(self, "in_cleanup", False)):
+            return {}
+        if identity in self.uncertain_actions:
+            if request["method"] == "DELETE":
+                self.wait_delete(spec)
+                body = {}
+            else:
+                body = self.reconcile(spec)
+        else:
+            self.touched = self.touched or request["method"] != "GET"
+            try:
+                reply = self.transport.send(request, self.context)
+                accepted = (200, 202, 204) if request["method"] == "DELETE" else (200, 201)
+                if reply.status not in accepted:
+                    raise Refused("canary_action_failed")
+                self.capture(spec, reply.body)
+                if reply.status == 202:
+                    # Accepted is not complete: authenticated, bound evidence is mandatory.
+                    self.uncertain_actions.add(identity)
+                    self.wait_delete(spec)
+                body = reply.body
+            except TRANSPORT_ERRORS:
+                if request["method"] in {"POST", "PUT"} and spec.get("reconcile"):
+                    self.uncertain_actions.add(identity)
+                    self.recovery_actions[identity] = spec
+                    # Recover IDs for finally-cleanup even when setup must stop.
+                    self.reconcile(spec)
+                    self.recovery_actions.pop(identity, None)
+                elif request["method"] != "GET":
+                    self.uncertain_actions.add(identity)
+                raise
+        if request["method"] == "DELETE" or getattr(self, "in_cleanup", False):
+            self.completed_actions.add(identity)
+        self.uncertain_actions.discard(identity)
+        self.recovery_actions.pop(identity, None)
+        return body
 
     def preflight_probe(self, assertion, operation, validate):
         try:
@@ -604,14 +692,33 @@ class Harness:
         self.ids("hygiene", {s["component"]: s['content_sha256'] if compact else digest(s["content"]) for s in samples})
 
     def cleanup(self):
+        if self.cleanup_verified:
+            return
+        failures = False
+        # Retry readback, never the write, if setup could not recover committed IDs.
+        for identity, spec in list(self.recovery_actions.items()):
+            try:
+                self.reconcile(spec)
+                self.recovery_actions.pop(identity, None)
+            except TRANSPORT_ERRORS:
+                failures = True
+        self.in_cleanup = True
         for spec in self.plan["cleanup"]:
-            self.action(spec)
+            try:
+                self.action(spec)
+            except TRANSPORT_ERRORS:
+                # File failure must not prevent independent enrollment restoration.
+                failures = True
+        self.in_cleanup = False
+        if failures:
+            raise Refused("cleanup_actions_unverified")
         purge = self.call("purge", poll=True)
         self.require("tombstone_purge", purge.get("run_id") == self.context["run_id"] and bool(self.context.get("resource")) and purge.get("resource") == self.context["resource"]
             and purge.get("tombstone_id") and purge.get("writer_fenced") is True and purge.get("producers_drained") is True
             and purge.get("state") == "purged" and purge.get("vector_count") == 0 and purge.get("text_count") == 0
             and purge.get("vault_count") == 0 and purge.get("readback_verified") is True)
         self.ids("cleanup", {"tombstone_id": purge["tombstone_id"], "writer_receipt_id": purge["writer_receipt_id"]})
+        self.cleanup_verified = True
 
     def run(self):
         try:

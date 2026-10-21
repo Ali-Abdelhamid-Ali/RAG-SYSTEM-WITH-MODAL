@@ -89,6 +89,42 @@ class Replay:
             raise Refused("fixture_not_consumed")
 
 
+class NativeClient(Client):
+    """Keep native HTTP status, including Frappe's DELETE 202/message envelope."""
+    def request_reply(self, method, path, *, params=None, data=None):
+        if not path.startswith("/api/") or "?" in path or "#" in path:
+            raise Refused("invalid_rest_path")
+        url = self.site + path + ("?" + urlencode(params) if params else "")
+        request = Request(url, method=method, data=None if data is None else json.dumps(data).encode(), headers={
+            "Authorization": "token " + self._token, "Accept": "application/json", "Content-Type": "application/json"})
+        try:
+            with self._opener.open(request, timeout=20) as response:
+                status = response.status
+                allowed = (200, 202, 204) if method == "DELETE" else (200, 201)
+                if status not in allowed:
+                    return Reply(status, {})
+                if response.headers.get("Content-Encoding"):
+                    raise Refused("compressed_response_refused")
+                raw = response.read(MAX_BYTES + 1)
+        except HTTPError as error:
+            status = error.code
+            error.close()
+            return Reply(status, {})
+        except (URLError, TimeoutError, OSError, HTTPException):
+            raise Refused("transport_unavailable") from None
+        if len(raw) > MAX_BYTES:
+            raise Refused("response_too_large")
+        if status == 204 and not raw:
+            return Reply(status, {})
+        try:
+            body = json.loads(raw, object_pairs_hook=unique_object)
+        except (ValueError, UnicodeError, RecursionError):
+            raise Refused("invalid_response_json") from None
+        if not isinstance(body, dict) or "exc" in body or "exception" in body:
+            raise Refused("invalid_rest_envelope")
+        return Reply(status, body)
+
+
 class Live:
     def __init__(self, targets):
         self.targets = targets
@@ -110,10 +146,9 @@ class Live:
             raise Refused("invalid_request_path")
         if target in {"admin", "student_a", "student_b"}:
             if target not in self.clients:
-                self.clients[target] = Client(origin, load_token(config["token_env"], config.get("token_file")))
+                self.clients[target] = NativeClient(origin, load_token(config["token_env"], config.get("token_file")))
             try:
-                body = self.clients[target].request(method, path, params=spec.get("params"), data=spec.get("data"))
-                return Reply(200, body)
+                return self.clients[target].request_reply(method, path, params=spec.get("params"), data=spec.get("data"))
             except RestError as error:
                 return Reply(error.status, {})
         if method != "GET":

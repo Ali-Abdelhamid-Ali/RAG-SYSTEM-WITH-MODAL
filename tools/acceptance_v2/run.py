@@ -96,10 +96,38 @@ def validate_plan(plan):
             if (request["target"] != "admin" or len(parts) not in (4, 5) or parts[1:3] != ["api", "resource"]
                     or parts[3] not in RESOURCES or request["method"] not in {"GET", "POST", "PUT", "DELETE"}):
                 raise Refused("unsafe_lifecycle_request")
+            if request["method"] == "DELETE" and action.get("capture"):
+                raise Refused("delete_has_no_document_capture")
+            proof = action.get("delete_evidence")
+            if proof is not None:
+                evidence = proof.get("request", {})
+                if (request["method"] != "DELETE" or evidence.get("method") != "GET"
+                        or evidence.get("target") != "evidence" or not proof.get("resource")
+                        or not evidence.get("path", "").startswith("/v2/")
+                        or any(c in evidence["path"] for c in ("?", "#", ".."))):
+                    raise Refused("unsafe_delete_evidence")
+            readback = action.get("reconcile")
+            if readback is not None:
+                probe = readback.get("request", {})
+                if (request["method"] not in {"POST", "PUT"} or probe.get("method") != "GET"
+                        or probe.get("target") != "admin" or not readback.get("expected")
+                        or probe.get("path") != request["path"]):
+                    raise Refused("unsafe_canary_reconciliation")
             # Existing students are reused; the harness never creates credentials,
             # sends welcome mail, changes roles or deletes a native user.
             if parts[3] in {"Student", "User"} and request["method"] != "GET":
                 raise Refused("students_must_be_preprovisioned")
+
+
+def validate_live_recovery(plan):
+    """Before any network/write, require evidence and recovery for live actions."""
+    for group in ("canary", "revoke", "restore_enrollment", "cleanup"):
+        for action in plan[group]:
+            method = action["request"]["method"]
+            if method == "DELETE" and not action.get("delete_evidence"):
+                raise Refused("delete_evidence_required")
+            if method in {"POST", "PUT"} and not action.get("reconcile"):
+                raise Refused("canary_reconciliation_required")
 
 
 def deployment_projection(manifest):
@@ -154,6 +182,7 @@ def main(argv=None):
                 raise Refused("live_evidence_requires_hmac")
             if any(config.get("keyring_file") and not config.get("response_keyring_file") for config in plan["targets"].values()):
                 raise Refused("response_keyring_required")
+            validate_live_recovery(plan)
         report = Harness(plan, transport, journal, context, manifest_path=manifest_path, timeout=args.timeout).run()
     except TRANSPORT_ERRORS:
         if journal:

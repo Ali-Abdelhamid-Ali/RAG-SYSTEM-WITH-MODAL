@@ -270,3 +270,59 @@ exact-job transport faults, native pre-permit release, worker restart/reconnect,
 nine-component memory-only sampling and writer/native purge joins. Installation
 requires a Press Bridge export and rebuilt gateway, API and operator images.
 Offline capability inventory and fixture PASS never assert live commissioning.
+
+### DELETE completion and failed-setup recovery
+
+Native DELETE accepts only HTTP 200, 202 or 204. The native transport preserves
+Frappe v1's actual `202 {"message":"ok"}` envelope; DELETE has no document to
+capture, so `capture: {"...":"data"}` is refused during plan validation.
+200/204 finish the native action synchronously. Final derivative purge proof is
+still mandatory for the complete run.
+
+A 202 acknowledges acceptance only. Each live DELETE action must include:
+
+```json
+{
+  "request": {"target":"admin", "method":"DELETE", "path":"/api/resource/File/${file_id}"},
+  "delete_evidence": {
+    "request": {"target":"evidence", "method":"GET", "path":"/v2/acceptance/purge", "params":{"run_id":"${run_id}"}},
+    "resource":"${resource}"
+  }
+}
+```
+
+The reviewed evidence request must observe the **specific deleted resource**.
+The example uses the existing purge observer for an indexed canary; enrollment
+changes need their own commissioned, signed tombstone observation and exact
+identity binding, not an unrelated File purge record. Do not copy this example
+for an enrollment. The evidence target uses the existing request/response HMAC
+keys and replay validation. Pending 202 is polled within `--timeout`; any other
+non-200 status, invalid signature, wrong run/resource, or expired deadline
+refuses. Completion requires `tombstone_id`, `writer_fenced=true`, and state
+`tombstoned` or `purged`. Purged additionally requires producers drained,
+verified readback, and integer zero vector/text/Vault counts. A native `message`
+acknowledgement never substitutes for this proof. A timeout stops setup and
+starts cleanup; it never grants permission to continue the student scenarios.
+
+Every live POST/PUT lifecycle action also needs `reconcile` with a read-only
+admin resource request at the same path and a nonempty `expected` map of dotted
+response fields. Use exact run-owned identifiers/filters (File name, attachment,
+course/member, etc.) in the reviewed plan. A POST list response must identify
+exactly one matching document; zero/multiple/foreign matches refuse. Capture
+bindings are published atomically. If a write commits but its response times
+out or capture fails, reconciliation recovers its ID for finally-cleanup while
+the original setup still fails. An uncertain write is never blindly resent.
+
+Cleanup attempts every independent action even when another fails, retains a
+failed acceptance result, and requires final purge evidence. Completed cleanup
+actions and verified DELETEs are skipped on repeated cleanup in the same run;
+an uncertain DELETE retries evidence only. Cleanup restoration POSTs also need
+reconciliation, so a lost response cannot cause duplicate enrollments. This is
+in-process idempotency, not permission to resume an old run/journal. Reissue a
+new reviewed plan with current enrollment IDs and a fresh commissioning window.
+If reconciliation itself is unavailable, cleanup remains unverified; operators
+must resolve that closed refusal before commissioning another run.
+
+Regression checks owned by this work package live under
+`tools/acceptance_v2/tests/` (the shared `test/` tree is outside its write scope):
+`python -m pytest tools/acceptance_v2/tests test/tools/acceptance_v2 test/end_to_end -q`.
