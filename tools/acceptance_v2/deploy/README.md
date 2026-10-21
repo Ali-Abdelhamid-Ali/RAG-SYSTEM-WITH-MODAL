@@ -257,6 +257,16 @@ python -m tools.acceptance_v2.deploy.runtime --config /secure/config.json \
   must cover the same window and contain real nonempty records. Hashes/counts
   alone enter signed evidence. Any forbidden match fails acceptance.
 
+  The native `commissioning.error_window` compares an inclusive UTC interval
+  against Error Log `creation` values interpreted in the configured Frappe
+  System Settings `time_zone`. Preserve its `site_timezone`, `started_at_utc`
+  and `finished_at_utc` fields alongside the epoch-millisecond boundaries in
+  the signed hygiene `error_log` object. The baseline ledger remains UTC.
+  An unresolved site zone, nonexistent local timestamp, or repeated DST hour
+  with uncertain interval membership refuses evidence. The reader bounds its
+  candidate query to the UTC interval plus 24 hours at each end, then checks
+  exact UTC membership; more than 10,000 candidates or a count mismatch refuses.
+
 ## Commission and restore
 
 Run per-adapter smoke tests against the actual approved canary, then pass the

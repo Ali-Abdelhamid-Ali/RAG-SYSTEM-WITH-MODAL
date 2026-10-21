@@ -123,11 +123,13 @@ def test_canary_approval_hashes_the_actual_private_pdf_and_error_logs_are_classi
     site.f.db.commit()
     monkeypatch.setattr(site.f.db, 'count', lambda dt: len(site.rows.get(dt, {})), raising=False)
     observer.begin_run(RUN)
+    monkeypatch.setattr(site.f.utils, 'get_system_timezone', lambda: 'UTC', raising=False)
+    monkeypatch.setattr(site.f, 'get_system_settings', lambda _key: 'UTC', raising=False)
     commissioning = importlib.import_module('raven_chat_bridge.commissioning')
     data = commissioning.acceptance_chain(run_id=RUN, kind='canary').get_json()['message']
     assert data['approved'] and data['student_a_enrolled'] and not data['student_b_enrolled']
     assert data['pdf_sha256'] == hashlib.sha256(content).hexdigest()
-    site.put('Error Log', 'error-1', method='PRIVATE-STUDENT-ERROR')
+    site.put('Error Log', 'error-1', method='PRIVATE-STUDENT-ERROR', creation=site.storage.utc(site.storage.now_ms()))
     site.f.db.commit()
     error = commissioning.acceptance_chain(run_id=RUN, kind='error_log').get_json()['message']
     assert error['error_groups'] == [{'method': 'other', 'n': 1}]
