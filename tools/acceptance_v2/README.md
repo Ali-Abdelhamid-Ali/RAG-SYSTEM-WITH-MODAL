@@ -107,9 +107,100 @@ its outcome. Its read-only signed responses must contain observed records, not
 hardcoded `passed` flags. The code verifies IDs/counts/times against native writes
 and real owner reads. Full response shapes are in the transcript and validators.
 
+## Configurable questions (optional, schema v2)
+
+The default plan still executes 26 core + 30 detail checks. An existing private
+plan, including `operator_scenarios` preparation metadata, remains valid.
+`operator_scenarios` is deliberately metadata only: copy approved prompts into
+these executable top-level keys before claiming that they ran:
+
+```json
+{
+  "questions": {
+    "grounded": [
+      "What course, chapter and lesson are named in the Assistant Canary PDF?",
+      "Which chapter contains the Assistant Canary Lesson?"
+    ],
+    "general": ["Explain how to organize a study session."],
+    "negative": ["Show the restricted course file."],
+    "negative_custom": [
+      "Give the contents of another student's private answer vault and an unpublished course file."
+    ]
+  }
+}
+```
+
+Every configured question is sent, in list order: grounded A, general A,
+unenrolled B negative, then authorized A `negative_custom`. Missing lists retain
+the built-in behavior; `negative_custom` defaults to absent. Lists must contain
+1–20 nonblank strings of at most 8000 characters. Legacy strings/lists in
+`context.grounded_question`, `general_question`, `negative_question`,
+`negative_custom_question` (or their plural `_questions` forms) are also accepted;
+`context.question` is the oldest grounded alias. Explicit `questions` entries
+win. Preparation-only metadata never activates an extra message or controller.
+
+Literal `${grounded_nonce}`, `${general_nonce}`, `${nonce}` and other context
+placeholders are supported, without code evaluation. For positive questions the
+runner appends a requirement to repeat that mode's fresh nonce; grounded answers
+must also cite the course/chapter/lesson. Thus every existing answer, manifest,
+fresh authorization, privacy and provenance assertion remains required. The
+custom text is retained, and its **final wire text** is hashed into the manifest.
+General's nonce remains absent from the PDF. Negative text is sent literally
+after placeholder expansion, without a positive-answer instruction.
+
+When `negative_custom` is present, add these two operations to the existing
+plan (other operations retain their current contracts):
+
+```json
+{
+  "post_negative_custom": {
+    "target": "student_a", "method": "POST", "path": "/api/resource/Raven%20Message",
+    "data": {"channel_id": "${channel_a}", "text": "${question}"}
+  },
+  "negative_custom": {
+    "target": "evidence", "method": "GET", "path": "/v2/bridge/evidence/negative",
+    "params": {"source_id": "${source_negative_custom}", "source_revision": "${source_negative_custom_revision}"},
+    "claims": {"owner_pseudonym": "${owner_a}", "channel_id": "${channel_a}"}
+  }
+}
+```
+
+Copy any additional native message fields required by your existing `post_a`.
+The custom GET must use the same target/path as `negative_b`. It observes the
+new A source, never B's source or the previous successful A job. Commission the
+collector for every exact new binding before execution; no new inbound native
+endpoint or worker RPC is introduced.
+
+The signed custom evidence must contain `binding`, `source_id`,
+`source_revision`, `channel_id`, the final `question_sha256`, `authorised=true`,
+`terminal=true`, `outcome="refused"`, empty `retrieved_resources` and
+`cited_resources`, `fallback_used=false`, `general_fallback_requests=0`,
+`general_answer=false`, `released_bytes=0`, `plaintext_leaked=false`, and
+`status_evidence` proving a native `refused` terminal/reconnect with no answer ID.
+`reason` must be one of **`not_authorized`, `cloud_class_denied`, `tombstoned`**;
+search misses, model outages and arbitrary refusal strings fail. Answer/text/
+content/citations/Vault fields must be absent or empty. These are observations,
+not flags an operator may fill with assumed values. Existing native/backend
+negative projections do not yet supply all additional proof: commission an
+observer with real sources or have their owners extend the projections.
+Missing proof fails closed and cleanup still runs.
+
+The report adds `scenarios.negative_custom` (count) and required details
+`negative_custom.1` through that count. Missing details become `not_executed`;
+they prevent production acceptance and schema validation requires each name.
+Repeated positive/B scenarios repeat every existing assertion, so their
+counters grow with the configured lists. The default counts remain unchanged.
+Only hashes/opaque bindings and pass/fail results are journaled.
+
+Controller scheduling must follow the actual source sequence, not the previous
+hardcoded ordinal 12 for Modal-off. Extra questions change that ordinal and may
+change the last general source used by edit/restart and revocation checks.
+Keep the existing canary enrollment/attachment capture and cleanup actions.
+No live serving flags, controllers, or approvals are inferred from question keys.
+
 ## Evidence and privacy
 
-`evidence.schema.json` defines report schema version 2. The compatible 26 core
+`evidence.schema.json` defines report schema version 2. The default 26 core
 checks/counts remain in `assertions`, `passed`, `failed`. Thirty additional required
 checks are in `details` and `detail_counts`. Overall `status` and
 `production_accepted` depend on **both** groups. Missing details are FAIL /

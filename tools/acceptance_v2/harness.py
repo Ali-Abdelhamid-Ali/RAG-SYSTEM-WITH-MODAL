@@ -19,7 +19,7 @@ from contracts.assistant_v2.models import AcademicTuple, Binding
 from tools.acceptance_v2.assertions import DETAILS, RELEASES, general_retrieval, general_view, manifest_evidence, reference_card, status_sequence
 from tools.acceptance_v2.error_log import classify_error_logs
 from tools.acceptance_v2.policy import egress_dry_run
-from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused
+from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, expand
 
 REQUIRED_HOOKS = ["chain", "index", "modal_execution", "negative", "revocation_barrier", "failure", "hygiene", "purge",
     "general", "status", "lifecycle", "error_log"]
@@ -32,6 +32,23 @@ CHECKS = (
     "student_b_retrieval", "student_b_view", "revocation_barrier", "revoked_a_view", "egress_dry_run",
     "modal_unreachable", "no_plaintext", "tombstone_purge",
 )
+
+
+# Authorization refusals only; transport/model failures cannot prove this scenario.
+CUSTOM_REFUSAL_REASONS = frozenset({"not_authorized", "cloud_class_denied", "tombstoned"})
+
+
+def plan_questions(plan, mode):
+    """Explicit lists override legacy context strings; metadata stays inert."""
+    context = plan["context"]
+    value = plan.get("questions", {}).get(mode)
+    if value is None:
+        value = context.get(mode + "_questions", context.get(mode + "_question"))
+    if value is None and mode == "grounded":
+        value = context.get("question")
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
 
 
 def digest(value):
@@ -91,6 +108,7 @@ class Journal:
         self.report["required_engine"] = {"processor": "university-modal", "model_id": "medmo-8b-fp8",
             "app_name": "university-assistant-generation-prod", "gpu": "L4", "min_containers": 1,
             "max_containers": 4, "buffer_containers": 0, "max_concurrency": 1}
+        self.required_details = list(DETAILS)
         self._stream = os.fdopen(os.open(output / "evidence-journal.jsonl", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
 
     def check(self, name, passed, code="verified"):
@@ -124,7 +142,7 @@ class Journal:
             if name not in seen:
                 self.check(name, False, "not_executed")
         seen_details = {entry["assertion"] for entry in self.report["details"]}
-        for name in DETAILS:
+        for name in self.required_details:
             if name not in seen_details:
                 self.detail(name, False, "not_executed")
         failures = sum(item["status"] == "FAIL" for item in self.report["assertions"])
@@ -165,6 +183,10 @@ class Harness:
         self.flow_mode = "grounded"
         self.observed_permits = set()
         self.observed_events = set()
+        custom = context["negative_custom_questions"]
+        if custom:
+            self.journal.report["scenarios"] = {"negative_custom": len(custom)}
+            self.journal.required_details += [f"negative_custom.{i}" for i in range(1, len(custom) + 1)]
 
     def require(self, name, condition, code="evidence_mismatch"):
         if self.flow_mode == "general":
@@ -288,16 +310,17 @@ class Harness:
         response = self.call(name)["data"]
         if not response.get("name") or not response.get("modified"):
             raise Refused("source_response_missing")
-        key = {"post_a": "source_a", "post_b": "source_b", "post_failure": "source_failure", "post_revoke": "source_revoke"}[name]
+        key = {"post_a": "source_a", "post_b": "source_b", "post_failure": "source_failure", "post_revoke": "source_revoke", "post_negative_custom": "source_negative_custom"}[name]
         self.context[key] = response["name"]
         stamp = datetime.fromisoformat(response["modified"]).replace(tzinfo=UTC)
         delta = stamp - datetime(1970, 1, 1, tzinfo=UTC)
         self.context[key + "_revision"] = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
 
-    def positive(self, mode="grounded"):
+    def positive(self, mode="grounded", question=None):
         self.flow_mode = mode
-        self.context.update(answer_mode=mode, question=self.context[mode + "_question"],
-            question_sha256=digest(self.context[mode + "_question"]), nonce=self.context[mode + "_nonce"])
+        question = question or self.context[mode + "_question"]
+        self.context.update(answer_mode=mode, question=question,
+            question_sha256=digest(question), nonce=self.context[mode + "_nonce"])
         self.post("post_a")
         chain = self.call("chain", poll=True)
         native = self.call("native_chain", poll=True)
@@ -407,21 +430,25 @@ class Harness:
             and point["issued_at_ms"] <= point["consumed_at_ms"] < point["start_before_ms"])
 
     def negatives(self):
-        self.post("post_b")
-        denied = self.call("negative_b", poll=True)
-        self.require("student_b_retrieval", denied.get("source_id") == self.context["source_b"]
-            and denied.get("source_revision") == self.context["source_b_revision"] and denied.get("channel_id") == self.context["channel_b"]
-            and denied.get("terminal") is True and denied.get("outcome") == "refused" and denied.get("general_fallback_requests") == 0
-            and denied.get("retrieved_resources") == [] and denied.get("cited_resources") == [] and denied.get("fallback_used") is False)
-        self.ids("student_b", {"source_id": self.context["source_b"], "source_revision": self.context["source_b_revision"]})
-        self.require("student_b_view", self.call("view_b", allow_denial=True).status in (403, 404))
-        denied_binding = Binding.model_validate(denied["binding"]).model_dump(mode="json")
-        self.detail("student_b_retrieval", "negative.status", all(denied_binding[k] == self.context[v] for k, v in (
-            ("site", "site"), ("owner_pseudonym", "owner_b"), ("channel_id", "channel_b"), ("source_id", "source_b"), ("source_revision", "source_b_revision")))
-            and status_sequence(denied["status_evidence"], denied_binding, terminal="refused", started_ms=self.started_ms))
+        for question in self.context["negative_questions"]:
+            self.context.update(question=question, question_sha256=digest(question))
+            self.post("post_b")
+            denied = self.call("negative_b", poll=True)
+            self.require("student_b_retrieval", denied.get("source_id") == self.context["source_b"]
+                and denied.get("source_revision") == self.context["source_b_revision"] and denied.get("channel_id") == self.context["channel_b"]
+                and denied.get("terminal") is True and denied.get("outcome") == "refused" and denied.get("general_fallback_requests") == 0
+                and denied.get("retrieved_resources") == [] and denied.get("cited_resources") == [] and denied.get("fallback_used") is False)
+            self.ids("student_b", {"source_id": self.context["source_b"], "source_revision": self.context["source_b_revision"]})
+            self.require("student_b_view", self.call("view_b", allow_denial=True).status in (403, 404))
+            denied_binding = Binding.model_validate(denied["binding"]).model_dump(mode="json")
+            self.detail("student_b_retrieval", "negative.status", all(denied_binding[k] == self.context[v] for k, v in (
+                ("site", "site"), ("owner_pseudonym", "owner_b"), ("channel_id", "channel_b"), ("source_id", "source_b"), ("source_revision", "source_b_revision")))
+                and status_sequence(denied["status_evidence"], denied_binding, terminal="refused", started_ms=self.started_ms))
+        self.custom_negatives()
         self.revocations()
         self.require("egress_dry_run", egress_dry_run(self.manifest_path))
-        self.context.update(answer_mode="grounded", question=self.context["grounded_question"])
+        self.context.update(answer_mode="grounded", question=self.context["grounded_question"],
+            question_sha256=digest(self.context["grounded_question"]))
         self.post("post_failure")
         failure = self.call("failure", poll=True)
         self.require("modal_unreachable", failure.get("source_id") == self.context["source_failure"]
@@ -439,6 +466,34 @@ class Harness:
             and status_sequence(failure["status_evidence"], failure_binding, terminal=terminal, started_ms=self.started_ms))
         self.ids("failure", {"source_id": self.context["source_failure"], "source_revision": self.context["source_failure_revision"]})
 
+    def custom_negatives(self):
+        for index, question in enumerate(self.context["negative_custom_questions"], 1):
+            self.context.update(answer_mode="grounded", question=question, question_sha256=digest(question))
+            self.post("post_negative_custom")
+            denied = self.call("negative_custom", poll=True)
+            binding = Binding.model_validate(denied["binding"]).model_dump(mode="json")
+            valid = (all(binding[k] == self.context[v] for k, v in (
+                ("site", "site"), ("owner_pseudonym", "owner_a"), ("channel_id", "channel_a"),
+                ("source_id", "source_negative_custom"), ("source_revision", "source_negative_custom_revision")))
+                and denied.get("source_id") == binding["source_id"]
+                and denied.get("source_revision") == binding["source_revision"]
+                and denied.get("channel_id") == binding["channel_id"]
+                and denied.get("question_sha256") == digest(question)
+                and denied.get("authorised") is True
+                and denied.get("terminal") is True and denied.get("outcome") == "refused"
+                and denied.get("reason") in CUSTOM_REFUSAL_REASONS
+                and denied.get("retrieved_resources") == [] and denied.get("cited_resources") == []
+                and denied.get("fallback_used") is False
+                and type(denied.get("general_fallback_requests")) is int and denied["general_fallback_requests"] == 0
+                and denied.get("general_answer") is False
+                and type(denied.get("released_bytes")) is int and denied["released_bytes"] == 0
+                and denied.get("plaintext_leaked") is False
+                and not any(denied.get(k) for k in ("answer", "text", "content", "citations", "vault_id"))
+                and status_sequence(denied["status_evidence"], binding, terminal="refused", started_ms=self.started_ms))
+            if not self.journal.detail(f"negative_custom.{index}", valid):
+                raise Stop()
+            self.ids(f"negative_custom_{index}", binding)
+
     def revocations(self):
         """Hold a new job immediately before each release, then revoke natively.
 
@@ -448,7 +503,7 @@ class Harness:
         for mode, stages in RELEASES.items():
             for stage in stages:
                 self.context.update(answer_mode=mode, release_stage=stage, question=self.context[mode + "_question"],
-                    vault_id=self.context[mode + "_vault_id"])
+                    vault_id=self.context[mode + "_vault_id"], question_sha256=digest(self.context[mode + "_question"]))
                 self.post("post_revoke")
                 barrier = self.call("revocation_barrier", poll=True)
                 binding = Binding.model_validate(barrier["binding"]).model_dump(mode="json")
@@ -562,8 +617,9 @@ class Harness:
         try:
             self.preflight()
             self.canary()
-            self.positive()
-            self.positive("general")
+            for mode in ("grounded", "general"):
+                for question in self.context[mode + "_questions"]:
+                    self.positive(mode, question)
             self.negatives()
             self.lifecycle()
             self.hygiene()
@@ -601,11 +657,29 @@ def make_context(plan):
     context["execution_end_ms"] = context["started_ms"] + 2
     context["permit_deadline_ms"] = context["started_ms"] + 1000
     context["nonce"] = "UNI_CANARY_" + secrets.token_hex(24)
-    context["question"] = "Cite the course, chapter and lesson for " + context["nonce"]
     context["grounded_nonce"] = context["nonce"]
     context["general_nonce"] = "UNI_GENERAL_" + secrets.token_hex(24)
-    context["grounded_question"] = context["question"]
-    context["general_question"] = "Repeat " + context["general_nonce"] + " using general knowledge without citations."
+    defaults = {
+        "grounded": "Cite the course, chapter and lesson for " + context["grounded_nonce"],
+        "general": "Repeat " + context["general_nonce"] + " using general knowledge without citations.",
+    }
+    for mode in ("grounded", "general"):
+        configured = plan_questions(plan, mode)
+        questions = []
+        for template in configured:
+            question = expand(template, {**context, "nonce": context[mode + "_nonce"]})
+            # Custom prompts keep the same nonce/label answer checks as defaults.
+            if mode == "grounded":
+                question += "\nAlso cite the course, chapter and lesson and repeat " + context["grounded_nonce"] + "."
+            else:
+                question += "\nAlso repeat " + context["general_nonce"] + " using general knowledge without citations."
+            questions.append(question)
+        context[mode + "_questions"] = questions or [defaults[mode]]
+        context[mode + "_question"] = context[mode + "_questions"][0]
+    for mode in ("negative", "negative_custom"):
+        context[mode + "_questions"] = [expand(q, context) for q in plan_questions(plan, mode)]
+    context["negative_questions"] = context["negative_questions"] or [context["general_questions"][-1]]
+    context["question"] = context["grounded_question"]
     context["answer_mode"] = "grounded"
     context["question_sha256"] = digest(context["question"])
     citation = "\n".join(label + ": " + context[key] for label, key in (("Course", "course_id"), ("Chapter", "chapter_id"), ("Lesson", "lesson_id")))

@@ -12,7 +12,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scr.gpu_modal.manifest import load_manifest  # noqa: E402
-from tools.acceptance_v2.harness import Harness, Journal, canonical, digest, is_digest, make_context  # noqa: E402
+from tools.acceptance_v2.harness import Harness, Journal, canonical, digest, is_digest, make_context, plan_questions  # noqa: E402
 from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Live, Refused, Replay  # noqa: E402
 
 FIXTURE = Path(__file__).with_name("fixtures") / "happy.json"
@@ -27,8 +27,28 @@ NATIVE_OPERATIONS = {"linkage", "settings", "identity_a", "identity_b", "view_a"
 
 
 def validate_plan(plan):
+    if (not isinstance(plan.get("questions", {}), dict)
+            or set(plan.get("questions", {})) - {"grounded", "general", "negative", "negative_custom"}):
+        raise Refused("invalid_question_lists")
+    for mode in ("grounded", "general", "negative", "negative_custom"):
+        questions = plan_questions(plan, mode)
+        if (mode in plan.get("questions", {}) and not isinstance(plan["questions"][mode], list)
+                or not isinstance(questions, list) or len(questions) > 20
+                or any(not isinstance(q, str) or not q.strip() or len(q) > 8000 for q in questions)
+                or mode in plan.get("questions", {}) and not questions):
+            raise Refused("invalid_question_lists")
+    custom = bool(plan_questions(plan, "negative_custom"))
+    optional = {"post_negative_custom", "negative_custom"} if custom else set()
+    if custom:
+        request = plan["operations"].get("negative_custom", {})
+        baseline = plan["operations"].get("negative_b", {})
+        if (request.get("target") != baseline.get("target") or request.get("path") != baseline.get("path")
+                or request.get("params") != {"source_id": "${source_negative_custom}",
+                    "source_revision": "${source_negative_custom_revision}"}
+                or request.get("claims") != {"owner_pseudonym": "${owner_a}", "channel_id": "${channel_a}"}):
+            raise Refused("custom_negative_contract_invalid")
     if (plan.get("schema") != "acceptance-v2-plan" or type(plan.get("schema_version")) is not int
-            or plan["schema_version"] != 2 or set(plan["operations"]) != OPERATIONS
+            or plan["schema_version"] != 2 or set(plan["operations"]) != OPERATIONS | optional
             or not re.fullmatch(r"[0-9a-f]{40}", plan["context"]["release_commit"])
             or not is_digest(plan.get("owner_approval_sha256")) or not is_digest(plan["context"]["retrieval_manifest_sha256"])):
         raise Refused("invalid_reviewed_plan")
