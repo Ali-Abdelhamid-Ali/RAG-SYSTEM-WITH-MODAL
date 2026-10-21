@@ -156,17 +156,43 @@ must be encrypted/no-swap, capacity-limited and cleaned after interrupted runs.
 It is never included in an off-host backup. Do not use an unencrypted /tmp.
 
 ```sh
-tools/production/backup.sh --label pre-upgrade --min-free-mb 5120
-tools/production/backup.sh --prune-only --keep 96
-tools/production/restore.sh --verify-only /encrypted/backups/20261019T030000Z
+python3 -m tools.production.dr_backup backup --min-free-mb 61440
+python3 -m tools.production.dr_backup prune
+python3 -m tools.production.dr_backup verify /encrypted/backups/20261021T030000Z
 # On an empty isolated recovery stack, with ALL app readers/writers stopped:
-tools/production/restore.sh /encrypted/backups/20261019T030000Z
+python3 -m tools.production.dr_backup restore /encrypted/backups/20261021T030000Z
+# Explicit maintenance-only legacy mode (stops five services):
+python3 -m tools.production.dr_backup offline-backup --label pre-upgrade
 ```
 
-Every backup pauses API/dispatcher/sandbox/mediated-writer, dumps only local
-MariaDB-RAG, snapshots Qdrant, archives originals/reports and verifies row,
-point and file hashes. An unpublished partial is atomically renamed only after
-encryption succeeds. Ciphertext is AES-256-CBC/PBKDF2 with independent
+`backup` and `scheduled` are online: they issue no service stop/start/restart,
+including during retries and failure cleanup. Only `offline-backup`/`backup.sh`
+use the old maintenance outage. The online SQL dump uses `--single-transaction`
+and requires InnoDB/current schema. Outboxes, inboxes, receipts, parts, jobs and
+writer ledgers are included by dumping the complete local RAG database.
+Qdrant uses its snapshot API. Originals/reports and both sandbox input/output
+volumes are archived with content listings. A private `online-fence.json`
+observation marker and journal copy are included; live `readers-ready.json`
+is never removed or archived by capture.
+
+Cross-store consistency uses an optimistic certificate spanning the entire
+dump/snapshot/file capture: no incomplete/unknown writer slots, no deleting
+catalogs, no extracting/indexing library jobs, and unchanged durable completed
+slot IDs, catalog generations, tombstones and library job revisions. Completed
+slots survive 30 days; a same-count upsert/delete pair still changes the
+certificate. File hashes are compared before/after copy and again at completion;
+journal hash/sequence and marker must remain unchanged. A changed fence discards
+**all** components and retries at most three times (configurable `--attempts
+1..10`). It never stops admission or holds SQL locks across file/HTTP work.
+Chat traffic can continue; sustained indexing/purge can exhaust retries and must
+alert. Unknown slots require investigation, never lease-expiry-based approval.
+This relies on the enforced mediated-writer-only Qdrant credential boundary and
+monotonic SQL publication/deletion fences; out-of-band index writes are unsupported.
+Deployments/DDL must hold `$RAG_BACKUP_DIR/.backup.lock` (the same kernel flock
+as offline backups). No lock is broken automatically.
+
+An unpublished partial is atomically renamed only after validation, encryption,
+fsync and disk-floor checks. Ciphertext is AES-256-CBC/PBKDF2 with independent
 HMAC-SHA256 (encrypt-then-MAC); verify authentication before decryption. The
 key is passed by private file path, never by value. Ciphertext has no plaintext
 manifest or original filenames. Unknown/plaintext/modified archives fail before
@@ -176,9 +202,11 @@ also verifies deletion of an original that existed in the older snapshot.
 Run an external host scheduler for 15-minute RPO targets and **daily retention
 pruning even during backup failures**. Every derivative backup expires by age
 <=30 days, including `--label` backups; count retention may remove it sooner.
-The source student's native Raven messages are never touched. Do not archive
-the external tombstone journal, readiness marker, replay Redis state or keys
-inside this rollback set. Archives of derivatives on off-host destinations must
+The source student's native Raven messages are never touched. The archived journal
+is checkpoint evidence only: **never overwrite the current external journal on
+restore**. Replicate a complete current journal independently, including deletes
+after the snapshot. Readiness markers, replay Redis and keys stay outside archives.
+Archives of derivatives on off-host destinations must
 follow the same deadline. RTO<=4h, RPO<=15min and purge<=24h after drain are
 acceptance targets, not measurements from the fake drill.
 
@@ -205,21 +233,161 @@ python3 -m tools.production.dr_backup verify /encrypted/backups/20261021T030000Z
 python3 -m tools.production.dr_backup restore /encrypted/backups/20261021T030000Z
 ```
 
-`scheduled` creates the existing authenticated encrypted format, runs the full
-offline dump/snapshot/archive verifier, and always attempts retention pruning,
-including when backup or verification fails. It returns nonzero on any failure.
-The backup shell command already serializes concurrent backups. No keys, journal,
-readiness markers, or production credentials enter the archive. Scheduler setup
-belongs to operations; this patch does not install or enable a job. Example root
-crontab (the private environment file contains exported paths, never key values):
+`scheduled` creates an online snapshot, authenticates/decrypts and validates it,
+and attempts retention pruning even if capture or verification fails. `verify
+BACKUP` retains its CLI and fail-closed behavior, accepts both manifest versions,
+and requires no Docker access. Online manifests are `rag-assistant-backup/2`
+inside the unchanged `RAG-DR/2` encryption envelope. Old shell restore/verify
+refuse /2 before target access, preventing a partial restore that omits sandbox
+state. Use the Python commands for online archives.
 
-```cron
-*/15 * * * * cd /srv/rag/current && . /srv/rag/config/backup-host.env && /usr/bin/python3 -m tools.production.dr_backup scheduled
-7 2 * * * cd /srv/rag/current && . /srv/rag/config/backup-host.env && tools/production/backup.sh --prune-only
+`RAG_BACKUP_KEEP=96` retains a dense 24-hour window at 15-minute cadence;
+`RAG_BACKUP_RETENTION_DAYS=30` is an unconditional maximum, not an extended TTL.
+This snapshot-based strategy has no incremental chain to lose. Provision disk
+capacity for the dense window; the 60 GiB floor applies before and after capture.
+Never substitute the old daily/weekly bucket-only pruner: it discards intraday
+recovery points. Extra daily/weekly copies, if retained by operations, also expire
+within 30 days. Prune local and ERP stores independently even during failures.
+
+Use a **separate pinned tools checkout**, for example
+`/srv/rag/src-tools/RAG-SYSTEM-MVP-UNI`; do not fetch/change `/srv/rag/current` or
+any checkout supplying live code binds. In the root-only `backup-host.env`, set
+absolute paths for `RAG_ROOT`, `RAG_COMPOSE_FILE`, `RAG_ENV_FILE`, `RAG_RELEASE_ENV`,
+`RAG_DR_STATE_DIR`, `RAG_DR_SCRATCH_DIR`, `RAG_BACKUP_KEY_FILE`, `RAG_BACKUP_DIR`,
+`RAG_JOURNAL_BACKUP_DIR`, `RAG_ORIGINALS_VOLUME`, `RAG_LMS_REPORTS_VOLUME`,
+`RAG_SANDBOX_INPUT_VOLUME` and `RAG_SANDBOX_OUTPUT_VOLUME` to the **actual** host
+resources. Production has host-specific volume names; defaults are not discovery.
+Scratch/root/journal backup directories must exist with mode 0700. Scratch must
+be a bounded private tmpfs (1 GiB initially), or an encrypted/no-swap filesystem
+explicitly attested by `RAG_DR_ENCRYPTED_SCRATCH=1`. Set `RAG_BACKUP_KEEP=96`.
+Do not place secret values in this file; only paths and nonsecret settings.
+Preload the reviewed helper image; these tools do not install dependencies.
+
+Example replacement `rag-backup.service` (retain the installed isolation,
+read-only mounts, free-space preflight and alert integration):
+
+```ini
+[Unit]
+Description=Online encrypted RAG snapshot and verified ERP copy
+OnFailure=rag-backup-alert@%n.service
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/rag/src-tools/RAG-SYSTEM-MVP-UNI
+EnvironmentFile=/srv/rag/config/backup-host.env
+UMask=0077
+Slice=rag.slice
+CPUQuota=100%
+MemoryMax=2G
+MemorySwapMax=0
+TimeoutStartSec=720
+ExecStart=/usr/bin/python3 -m tools.production.dr_backup scheduled
+ExecStartPost=/usr/local/sbin/rag-dr-copy-verified main
 ```
 
-Monitor nonzero exits and the last successful verified backup timestamp. This
-command does not establish independent key/journal escrow or off-host replication.
+`rag-dr-copy-verified` is an operator-owned script to install/review, **not** a
+shipped executable. Its required ERP steps are below. An absent/failing script
+must fail the service. Do not reuse the old runner containing `backup.sh`.
+
+```ini
+# /etc/systemd/system/rag-backup.timer.d/online.conf
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* *:00/15:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=true
+```
+
+For independent later-delete coverage, a `rag-journal.service` uses the same
+working directory, EnvironmentFile, limits and alert unit, with
+`ExecStart=/usr/bin/python3 -m tools.production.dr_backup journal` and
+`ExecStartPost=/usr/local/sbin/rag-dr-copy-verified journal`. Its timer is:
+
+```ini
+[Unit]
+Description=Replicate current encrypted tombstone journal every minute
+[Timer]
+OnCalendar=*-*-* *:*:00 UTC
+AccuracySec=1s
+Persistent=true
+[Install]
+WantedBy=timers.target
+```
+
+`journal` authenticates its encrypted full-journal checkpoint separately from
+the main archive; it never truncates the authoritative journal. Its archived
+copies default to `RAG_JOURNAL_BACKUP_KEEP=1440`, maximum 30 days; every new
+copy retains the entire journal prefix, including tombstones older than 30 days.
+Preserve that live complete journal longer than every restorable backup/job,
+including legacy sets not covered by automated pruning.
+
+Add an independent daily `rag-backup-prune.service` with
+`ExecStart=/usr/bin/python3 -m tools.production.dr_backup prune` and the same
+environment/working directory, plus ERP pruning even if capture fails. Its timer
+can use `OnCalendar=*-*-* 02:07:00 Africa/Cairo`. Keep weekly authenticated
+verification, changing its runner to Python `verify` for online /2 archives.
+
+ERP copy contract for `/usr/local/sbin/rag-dr-copy-verified`:
+
+1. Acquire the source backup lock while selecting/validating the point and copying
+   it (main `/srv/rag/backups/.backup.lock`, journal equivalent). Select only a
+   complete timestamp directory; authenticate main with Python `verify`, journal
+   with `dr.py unseal` into private tmpfs and `dr.journal_state`. Reject stale,
+   nonmonotonic journal prefixes and missing payload/envelope files.
+2. Check **both hosts** have at least 62 GiB free before transfer and 60 GiB after.
+   Over authenticated tailnet SSH, copy only `payload.enc` and `envelope.json` to
+   a root-only `/srv/backups/rag/TIMESTAMP.partial/` on ERP (journal destination
+   `/srv/backups/rag-journals/TIMESTAMP.partial/`). Use bounded bandwidth/IO and
+   a timeout; never copy plaintext scratch, keys, readiness or native credentials.
+3. Compare SHA256 and size of **both files** on both hosts, fsync remote files,
+   then atomically rename the remote partial to `TIMESTAMP` and fsync its parent.
+   Recheck remote digests. A transfer/hash/space failure exits nonzero without a
+   success receipt or advancing the last-off-host timestamp. Retry the same point
+   idempotently; never overwrite a different completed pair.
+4. Record a private metadata-only receipt tying source timestamp, both hashes,
+   journal sequence/hash and remote verification time. Count a recovery point only
+   after **both** its main pair and a current complete journal are durable on ERP.
+   Prune main ERP copies using the same dense count/30-day maximum; do not delete
+   legacy/native/Press archives through this policy. Prune journal archives only
+   while retaining a verified complete current journal and required recovery horizon.
+
+Exact switch order (operations; these commands are not run by this patch):
+
+1. Install the reviewed pinned tools checkout, private environment, copy/prune
+   runners, alert unit and systemd files. Review actual Compose/volume mappings.
+   Have deployments use the shared flock. Do not update runtime binds/images here.
+2. `systemctl stop rag-backup.timer rag-backup-verify.timer`; let any active
+   backup/verify service finish naturally. Do not interrupt a held lock.
+3. Run one Python `backup`, `verify`, `journal`, both ERP copy modes, and the
+   isolated `drill` below using the reviewed DR-capable app image and independent
+   escrow. Check all production container IDs/start times/readiness unchanged.
+4. `systemctl daemon-reload`; `systemctl start rag-backup.service`; require
+   successful authenticated ERP copy/receipt. Then
+   `systemctl enable --now rag-backup.timer rag-journal.timer rag-backup-prune.timer rag-backup-verify.timer`.
+5. `systemctl list-timers --all 'rag-*'`; confirm the daily calendar was cleared,
+   next 15-minute/minutely triggers and retained weekly verification. Observe at
+   least two runs under chat/indexing load with unchanged production containers.
+   On failure, stop the new timers and investigate; re-enabling the old daily
+   outage runner requires an explicit maintenance window.
+
+Alarm on nonzero exits and the age of the last **verified off-host** main point
+and journal (main 900 seconds, journal 120 seconds), not file mtimes or timer
+activation. Install/test delivery of `rag-backup-alert@.service`; journald alone
+does not prove notification. A 15-minute *start interval* plus capture/copy time
+can exceed a 15-minute RPO: shorten the timer (e.g. `*:00/10:00`) to leave a measured
+completion budget before claiming RPO≤15min. Sustained retry exhaustion, missing
+escrow or an empty-journal drill leaves D-04/D-05 open; no local test certifies
+production RPO/RTO, ERP replication, Native/Press recovery or key retirement.
+
+Online `restore BACKUP` requires empty SQL/Qdrant/volumes with all app services
+stopped beforehand. Mount the supplied overlap recovery rings read-only at
+`/run/config/{text,parts,result}-recovery.keyring` in the operator's recovery
+Compose; it bind-mounts the reviewed reencrypt tool and uses the DR-capable app
+image. It restores all four volumes, upgrades schema, terminally fences lost
+in-flight chat attempts, rotates/verifies AES and replays the **current** external
+journal before approval. It refuses a current journal that does not extend the
+archived prefix. It never starts services. Use a fresh isolated target after a
+partial failure; there is no implicit destructive replace flag for online sets.
 
 ### Schema and AES migration after restore
 
@@ -290,6 +458,11 @@ Logs on scratch containers are disabled; the final JSON contains counts/status
 only. Cleanup failure returns nonzero and preserves private scratch for diagnosis.
 The external journal is copied outside the rollback tree and checked for source
 changes before approval. Use a current independently replicated complete journal.
+Each shell helper now supplies its own private `QDRANT_RAW` path, fixing DRH1's
+`set -u` refusal. Deterministic helper/configuration errors refuse immediately;
+transient readiness failures retry with a bounded timeout and identify the
+unavailable scratch datastore. Host tooling cannot supply missing in-image
+attestation functions: the reviewed DR-capable image remains required.
 
 For DRD1 diagnosis only, `--legacy` accepts a checksum-validated plaintext legacy
 set **inside this isolated drill**. Normal restore still refuses plaintext. A
@@ -297,6 +470,11 @@ legacy run or zero-ciphertext/empty-journal run always reports `recovery_proven:
 false`. Global recovery requires an authenticated current set with real encrypted
 rows plus a later nonempty tombstone replay/deletion readback, and independently
 verified native/off-host recovery. No run authorizes erasing old decrypt keys.
+For online archives, recovery proof also requires the external journal sequence
+to be **newer** than the captured fence. Schema migration is distinct from AES
+v2 migration. Lost in-flight chat jobs become terminal `failed` with incremented
+lease fences on the isolated restored database; result outboxes/receipts and TTLs
+are preserved, and no ambiguous model call is automatically redispatched.
 
 ### Release propagation
 
