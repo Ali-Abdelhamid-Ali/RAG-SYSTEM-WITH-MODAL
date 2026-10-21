@@ -14,9 +14,10 @@ import os
 import re
 import secrets
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import frappe
 
@@ -458,6 +459,39 @@ def canary(run_id):
         'file_id': files[0]['name'], 'course_id': value['course'], 'chapter_id': value['chapter'], 'lesson_id': value['lesson']}
 
 
+def _error_timezone():
+    try:
+        name = frappe.utils.get_system_timezone()
+        # Frappe's utility has a historical default when System Settings is
+        # empty; that fallback is not evidence of this site's configured zone.
+        if not isinstance(name, str) or not name.strip() or frappe.get_system_settings('time_zone') != name:
+            policy.deny()
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001 - unavailable/invalid site timezone must refuse without error text
+        policy.deny()
+
+
+def _error_in_window(creation, timezone, started, finished):
+    """Native creation is site-local; never let the host timezone infer an offset.
+
+    Round trips reject nonexistent wall times. At a repeated DST hour, either
+    both possible instants agree about membership or the evidence is refused.
+    """
+    try:
+        local = datetime.fromisoformat(creation) if isinstance(creation, str) else creation
+        if not isinstance(local, datetime) or local.tzinfo is not None:
+            policy.deny()
+        candidates = {local.replace(tzinfo=timezone, fold=fold).astimezone(UTC) for fold in (0, 1)}
+        candidates = {stamp for stamp in candidates
+            if stamp.astimezone(timezone).replace(tzinfo=None) == local}
+        membership = {started <= stamp <= finished for stamp in candidates}
+        if len(membership) != 1:
+            policy.deny()
+        return membership.pop()
+    except (ValueError, TypeError, OverflowError):
+        policy.deny()
+
+
 def error_window(run_id):
     run(run_id)
     baseline = storage.row(storage.INBOX, storage.identity('acceptance-errors', run_id))
@@ -465,18 +499,29 @@ def error_window(run_id):
         policy.deny()
     started = storage.milliseconds(baseline['committed_at'])
     finished = storage.now_ms()
+    timezone = _error_timezone()
+    start_utc, finish_utc = (storage.utc(stamp).replace(tzinfo=UTC) for stamp in (started, finished))
+    if finish_utc < start_utc:
+        policy.deny()
     after = frappe.db.count('Error Log')
     # No native method/error text leaves this process. Counts are complete or fail.
-    records = frappe.get_all('Error Log', filters={'creation': ['between', [storage.utc(started), storage.utc(finished)]]},
-        fields=['method'], limit_page_length=10001)
+    # All legal UTC offsets are strictly within 24 hours. This bounded superset
+    # avoids losing records when a DST rollback reverses the local endpoints;
+    # exact inclusive membership is checked in UTC below, at full DB precision.
+    records = frappe.get_all('Error Log', filters={'creation': ['between',
+        [(start_utc - timedelta(days=1)).replace(tzinfo=None), (finish_utc + timedelta(days=1)).replace(tzinfo=None)]]},
+        fields=['method', 'creation'], limit_page_length=10001)
     if len(records) > 10000:
         policy.deny()
     groups = {'Session Stopped': 0, 'other': 0}
     for record in records:
+        if not _error_in_window(record.get('creation'), timezone, start_utc, finish_utc):
+            continue
         groups['Session Stopped' if record['method'] == 'Session Stopped' else 'other'] += 1
-    if after - baseline['fence'] != len(records):
+    if after - baseline['fence'] != sum(groups.values()):
         policy.deny()
     return {'run_id': run_id, 'started_at_ms': started, 'finished_at_ms': finished,
+        'site_timezone': timezone.key, 'started_at_utc': start_utc.isoformat(), 'finished_at_utc': finish_utc.isoformat(),
         'error_count_before': baseline['fence'], 'error_count_after': after,
         'error_groups': [{'method': key, 'n': n} for key, n in groups.items() if n]}
 
