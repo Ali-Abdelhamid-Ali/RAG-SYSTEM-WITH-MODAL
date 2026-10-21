@@ -15,7 +15,7 @@ from test.scr.gpu_modal.schedule.test_contract import hours
 
 def fake_sdk(monkeypatch, workspace='university', url='https://university--generation.modal.run'):
     calls = []
-    settings = SimpleNamespace(min_containers=1, max_containers=4, buffer_containers=0, target_concurrency=1)
+    settings = SimpleNamespace(min_containers=1, max_containers=4, buffer_containers=0, target_concurrency=1, scaledown_window=600)
     server = SimpleNamespace(get_url=lambda: url, autoscaler=SimpleNamespace(
         settings=lambda: settings, update=lambda **kw: calls.append(kw)))
     def from_name(*args, **kw):
@@ -38,7 +38,7 @@ def test_sdk_targets_approved_server_and_updates_only_floor(monkeypatch, tmp_pat
     capacity.scale(0)
     capacity.scale(1)
     assert calls == [(('university-assistant-generation-prod', 'Server'), {'environment_name': 'production'}),
-                     {'min_containers': 0}, {'min_containers': 1}]
+                     {'min_containers': 0, 'scaledown_window': 600}, {'min_containers': 1, 'scaledown_window': 600}]
     settings.max_containers = 5
     with pytest.raises(ValueError, match='autoscaler'):
         capacity.minimum()
@@ -100,3 +100,25 @@ def test_cli_offline_plan_and_fail_closed_configuration(approved_manifest, tmp_p
     assert json.loads(capsys.readouterr().out) == {'error': 'schedule_configuration_refused'}
     path.write_text('unapproved contract changes')
     assert main(args) == 2
+
+
+@pytest.mark.parametrize('target,maximum', [(1, 2), (2, 2), (2, 4), (4, 4)])
+def test_concurrency_comes_from_manifest(monkeypatch, tmp_path, target, maximum):
+    _, settings = fake_sdk(monkeypatch)
+    settings.target_concurrency = target
+    policy = replace(load_manifest(), target_concurrency=target, max_concurrency=maximum)
+    capacity = ModalCapacity(policy, workspace='university', environment='production',
+        proxy_token_file=tmp_path / 'proxy', drain_file=tmp_path / 'drain', drain_grace_seconds=2)
+    assert capacity.minimum() == 1
+    settings.target_concurrency = 3
+    with pytest.raises(ValueError, match='autoscaler'):
+        capacity.minimum()
+
+
+def test_scaledown_drift_refused_even_when_floor_already_zero(monkeypatch, tmp_path):
+    _, settings = fake_sdk(monkeypatch)
+    capacity = adapter(tmp_path)
+    settings.min_containers = 0
+    settings.scaledown_window = 1200
+    with pytest.raises(ValueError, match='autoscaler'):
+        capacity.minimum()

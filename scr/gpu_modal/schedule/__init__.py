@@ -1,1 +1,1 @@
-"""Opt-in generation service hours; importing this package performs no I/O."""
+"""All-day min0 generation floor with optional approved peak warming; no import I/O."""

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from scr.gpu_modal.manifest import load_manifest
 
-from .contract import load_hours
+from .contract import WakeMeasurement, load_hours
 from .controller import reconcile
 from .modal_capacity import ModalCapacity
 
@@ -20,6 +20,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--proxy-token-file', type=Path)
     parser.add_argument('--workspace', help='verified university workspace of the active deployer account')
     parser.add_argument('--environment', help='explicit approved Modal environment')
+    parser.add_argument('--wake-evidence', type=Path, help='trusted lifecycle measurement JSON; never probes GPU')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args(argv)
     try:
@@ -38,7 +39,12 @@ def main(argv: list[str] | None = None) -> int:
             capacity = ModalCapacity(manifest, workspace=args.workspace, environment=args.environment,
                                      proxy_token_file=args.proxy_token_file, drain_file=args.drain_evidence,
                                      drain_grace_seconds=hours.drain_grace_seconds)
-        result = reconcile(hours, manifest.schedule_contract_sha256, args.state_file, capacity, dry_run=not args.apply)
+        wake = None
+        if args.wake_evidence:
+            if args.wake_evidence.stat().st_size > 4096:
+                raise ValueError('wake evidence size limit')
+            wake = WakeMeasurement.model_validate_json(args.wake_evidence.read_bytes())
+        result = reconcile(hours, manifest.schedule_contract_sha256, args.state_file, capacity, dry_run=not args.apply, wake=wake)
     except Exception:  # noqa: BLE001 -- control-plane SDK errors must never print credentials/response bodies
         # Never print config input, paths, SDK exception bodies or credentials.
         print(json.dumps({'error': 'schedule_configuration_refused'}))

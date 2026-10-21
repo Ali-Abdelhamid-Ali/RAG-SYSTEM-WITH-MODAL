@@ -15,8 +15,8 @@ class ModalCapacity:
                  proxy_token_file: Path, drain_file: Path, drain_grace_seconds: int) -> None:
         manifest.require_ready(workspace=workspace)
         if (manifest.profile != 'production' or not environment
-                or (manifest.target_concurrency, manifest.max_concurrency) != (1, 1)):
-            raise ValueError('schedule requires production Server, explicit environment and concurrency1')
+                or manifest.scaledown_window != 600):
+            raise ValueError('schedule requires production Server, explicit environment and scaledown600')
         import modal  # noqa: PLC0415 -- SDK is absent from the gateway image
 
         active_workspace = modal.Workspace.from_context()
@@ -32,14 +32,16 @@ class ModalCapacity:
 
     def minimum(self) -> int:
         settings = self.server.autoscaler.settings()
-        if (settings.max_containers, settings.buffer_containers, settings.target_concurrency) != (4, 0, 1):
-            raise ValueError('live Server autoscaler differs from approved max4/buffer0/concurrency1')
+        if (settings.max_containers, settings.buffer_containers, settings.target_concurrency,
+                settings.scaledown_window) != (
+                self.manifest.max_containers, self.manifest.buffer_containers, self.manifest.target_concurrency, 600):
+            raise ValueError('live Server autoscaler differs from approved manifest')
         return settings.min_containers
 
     def scale(self, minimum: int) -> None:
         if minimum not in (0, 1):
             raise ValueError('schedule permits only min0/min1')
-        self.server.autoscaler.update(min_containers=minimum)
+        self.server.autoscaler.update(min_containers=minimum, scaledown_window=600)
 
     def ready(self) -> bool:
         token = self.proxy_token_file.read_text().strip()

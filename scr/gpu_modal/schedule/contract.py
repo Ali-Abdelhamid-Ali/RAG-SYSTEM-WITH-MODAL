@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -37,14 +37,36 @@ class WeeklyWindow(Window):
     weekday: int = Field(strict=True, ge=0, le=6)  # Monday = 0
 
 
+class WakeMeasurement(Contract):
+    """Trusted lifecycle collector metadata; never inferred from deployment age."""
+    contract: Literal['generation-wake-v1'] = 'generation-wake-v1'
+    wake_id: str = Field(pattern='^[a-zA-Z0-9_-]{1,64}$')
+    requested_at: float = Field(ge=0, allow_inf_nan=False)
+    allocated_at: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    ready_at: float = Field(ge=0, allow_inf_nan=False)
+
+    @model_validator(mode='after')
+    def ordered(self) -> Self:
+        if self.ready_at < self.requested_at or (self.allocated_at is not None and
+                not self.requested_at <= self.allocated_at <= self.ready_at):
+            raise ValueError('wake timestamps must be ordered')
+        return self
+
+    def evidence(self) -> dict[str, object]:
+        return {**self.model_dump(), 'time_to_ready_seconds': self.ready_at - self.requested_at,
+                'capacity_wait_seconds': None if self.allocated_at is None else
+                    self.allocated_at - self.requested_at}
+
+
 class ServiceHours(Contract):
-    contract: Literal['service-hours-v1'] = 'service-hours-v1'
+    contract: Literal['generation-floor-v2'] = 'generation-floor-v2'
     enabled: bool = Field(default=False, strict=True)
     timezone: str = 'UTC'
     weekly: tuple[WeeklyWindow, ...] = ()
     exceptions: dict[date, tuple[Window, ...]] = Field(default_factory=dict)
     holidays: frozenset[date] = frozenset()
-    warm_lead_seconds: int = Field(default=600, strict=True, ge=0, le=86400)
+    scaledown_window: Literal[600] = 600
+    canary_wake: WakeMeasurement | None = None
     lease_seconds: int = Field(default=30, strict=True, ge=1, le=60)
     drain_grace_seconds: int = Field(default=2, strict=True, ge=2, le=3600)
     operations_owner: str = ''
@@ -58,14 +80,19 @@ class ServiceHours(Contract):
         except (ZoneInfoNotFoundError, ValueError):
             raise ValueError('timezone must be an installed IANA name') from None
         if self.enabled and not all(s.strip() for s in (self.operations_owner, self.budget_owner, self.approval_version)):
-            raise ValueError('enabled service hours require operations/budget owners and approval')
+            raise ValueError('peak warm requires operations/budget owners and approval')
+        if self.enabled and (self.canary_wake is None or
+                self.canary_wake.ready_at - self.canary_wake.requested_at <= 60):
+            raise ValueError('peak warm requires measured canary time-to-ready above 60 seconds')
+        if self.enabled and not (self.weekly or self.exceptions):
+            raise ValueError('peak warm requires explicit windows')
         return self
 
     def is_open(self, now: datetime) -> bool:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError('an aware instant is required')
         if not self.enabled:
-            return True
+            return False
         local = now.astimezone(ZoneInfo(self.timezone))
         day = local.date()
         if day in self.holidays:
@@ -74,20 +101,9 @@ class ServiceHours(Contract):
         clock = local.hour * 60 + local.minute
         return any(minute(w.start) <= clock < minute(w.end) for w in windows)
 
-    def desired(self, now: datetime) -> Literal['open', 'prewarm', 'closed']:
-        if self.is_open(now):
-            return 'open'
-        now = now.astimezone(UTC)
-        # Minute precision belongs to the contract. Iterating real UTC minutes
-        # handles skipped/repeated local times without constructing imaginary
-        # wall times. Work is bounded by the <=24h warm lead, not a calendar year.
-        boundary = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        until = now + timedelta(seconds=self.warm_lead_seconds)
-        while boundary <= until:
-            if self.is_open(boundary):
-                return 'prewarm'
-            boundary += timedelta(minutes=1)
-        return 'closed'
+    def desired(self, now: datetime) -> Literal['warm', 'baseline']:
+        # Peak windows govern the warm floor only; generation admission is all day.
+        return 'warm' if self.is_open(now) else 'baseline'
 
 
 def load_hours(path: Path, expected_sha256: str) -> ServiceHours:
