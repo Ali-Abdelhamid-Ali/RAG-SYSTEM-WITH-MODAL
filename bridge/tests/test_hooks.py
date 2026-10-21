@@ -17,8 +17,10 @@ def test_no_after_request_or_raven_class_rpc_overrides():
 
 def test_tiny_raven_hooks_have_no_network_enqueue_or_provisioning():
     hooks = runpy.run_path(str(ROOT / 'hooks.py'))
-    assert hooks['doc_events']['Raven Message'] == {'before_insert': 'raven_chat_bridge.raven_message_guard.validate_message',
-        'before_save': 'raven_chat_bridge.raven_message_guard.validate_message', 'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
+    assert hooks['doc_events']['Raven Message'] == {'before_insert': ['raven_chat_bridge.raven_message_guard.validate_message',
+            'raven_chat_bridge.ui_actions.validate_creation_metadata'],
+        'before_save': ['raven_chat_bridge.raven_message_guard.validate_message',
+            'raven_chat_bridge.ui_actions.validate_creation_metadata'], 'after_insert': 'raven_chat_bridge.events.enqueue_student_message',
         'on_update': 'raven_chat_bridge.events.enqueue_edited_student_message'}
     source = (ROOT / 'events.py').read_text()
     assert 'frappe.enqueue' not in source and 'requests' not in source and 'ensure_assistant(' not in source

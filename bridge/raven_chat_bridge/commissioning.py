@@ -796,7 +796,10 @@ def chain(source_id, source_revision):
                 and json.loads(card['text']) == expected)
         except (ValueError, TypeError, KeyError):
             pass
+    creation_card = storage.row('Raven Message', storage.identity('card', binding.job_id, binding.source_revision))
+    creation_metadata = ui_actions.verify_creation_metadata(creation_card) if creation_card else None
     return {'binding': b,
+        'assistant_creation_metadata': creation_metadata,
         'outbox': {**b, **{k: source[k] for k in ('event_id', 'payload_digest', 'state', 'attempt_count')}, 'outbox_id': source['name']},
         'receipt': {**b, **{k: receipt.get(k) for k in ('result_id', 'vault_id', 'card_id', 'dependency_hash', 'outcome', 'committed_at')},
             'receipt_id': receipt.get('name'), 'receipt_count': len(receipts), 'card_count': len(cards),

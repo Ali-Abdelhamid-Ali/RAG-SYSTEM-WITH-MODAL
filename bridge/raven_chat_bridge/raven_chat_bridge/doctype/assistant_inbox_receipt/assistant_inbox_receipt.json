@@ -36,7 +36,8 @@
     "poll_nonce",
     "leadership_owner",
     "leadership_until",
-    "fence"
+    "fence",
+    "creation_metadata_json"
   ],
   "fields": [
     {
@@ -270,6 +271,15 @@
       "label": "Fence",
       "fieldtype": "Long Int",
       "reqd": 1,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
+    },
+    {
+      "fieldname": "creation_metadata_json",
+      "label": "Signed Card Creation Metadata",
+      "fieldtype": "Long Text",
+      "reqd": 0,
       "read_only": 1,
       "no_copy": 1,
       "hidden": 1

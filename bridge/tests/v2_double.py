@@ -91,7 +91,7 @@ def site(monkeypatch, tmp_path):
             result = [dict(row) for row in rows.get(doctype, {}).values() if matches(row, filters)]
             count = limit_page_length or limit
             if count:
-                result = result[:count]
+                result = result[kw.get('limit_start', 0):kw.get('limit_start', 0) + count]
             if pluck:
                 return [row.get(pluck) for row in result]
             return [{key: row.get(key) for key in fields} for row in result] if fields else result
@@ -172,6 +172,17 @@ def site(monkeypatch, tmp_path):
         attached_to_doctype='Course Lesson', attached_to_name='L1', attached_to_field='content')
     identity = tmp_path / 'identity.json'; identity.write_text(json.dumps({'key_b64': base64.b64encode(secrets.token_bytes(32)).decode()})); identity.chmod(0o600)
     f.conf['assistant_identity_keyring_file'] = str(identity)
+    card_key = tmp_path / 'card-metadata.json'
+    card_key.write_text(json.dumps({'active_key_id': 'card-test', 'keys': {'card-test': base64.b64encode(secrets.token_bytes(32)).decode()}}))
+    card_key.chmod(0o600)
+    f.conf['assistant_card_metadata_keyring_file'] = str(card_key)
+    f.conf['assistant_manifest_pins'] = {
+        'pins': dict(model_id='medmo-8b-fp8', template_version='1', policy_version='1',
+            **{name: 'a' * 64 for name in ('model_digest', 'tokenizer_digest', 'image_digest', 'template_digest',
+                'policy_digest', 'embedding_digest', 'reranker_digest')}),
+        'deployment': dict(workspace_id='university', app_id='medmo', deployment_id='medmo-prod',
+            compute_region='approved', routing_region='approved', data_class='approved', approval_version='1')}
+
     storage = importlib.import_module('raven_chat_bridge.storage')
     policy = importlib.import_module('raven_chat_bridge.policy')
     policy.provision_site_lock()

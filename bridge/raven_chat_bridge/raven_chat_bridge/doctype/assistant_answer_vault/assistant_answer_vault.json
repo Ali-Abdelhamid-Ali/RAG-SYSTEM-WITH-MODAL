@@ -34,7 +34,8 @@
     "created_at",
     "expires_at",
     "state",
-    "delivery_receipt_id"
+    "delivery_receipt_id",
+    "creation_metadata_json"
   ],
   "fields": [
     {
@@ -251,6 +252,15 @@
       "no_copy": 1,
       "hidden": 1,
       "length": 128
+    },
+    {
+      "fieldname": "creation_metadata_json",
+      "label": "Signed Card Creation Metadata",
+      "fieldtype": "Long Text",
+      "reqd": 0,
+      "read_only": 1,
+      "no_copy": 1,
+      "hidden": 1
     }
   ]
 }
