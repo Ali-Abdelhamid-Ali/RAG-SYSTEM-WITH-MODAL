@@ -24,6 +24,8 @@ COPY --chown=appuser:appuser alembic.ini /app/alembic.ini
 COPY --chown=appuser:appuser contracts /app/contracts
 COPY --chown=appuser:appuser tools/production/semantic_preflight.py /app/tools/production/semantic_preflight.py
 COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /app/infrastructure/production/
+# The local production build overlay must ship the same startup policy path.
+COPY --chown=appuser:appuser infrastructure/production/runtime_guard.py infrastructure/production/dr.py /opt/rag/
 
 USER 10001
 CMD ["uvicorn", "scr.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers"]

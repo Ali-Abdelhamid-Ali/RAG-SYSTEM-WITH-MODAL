@@ -85,13 +85,6 @@ services:
       read_only: true
       bind:
         create_host_path: false
-    - &id007
-      type: bind
-      source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/../current/infrastructure/production/runtime_guard.py
-      target: /opt/rag/runtime_guard.py
-      read_only: true
-      bind:
-        create_host_path: false
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/internal-ca.crt
       target: /run/secrets/internal-ca.crt
@@ -226,7 +219,6 @@ services:
       required: true
     volumes:
     - *id006
-    - *id007
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/internal-ca.crt
       target: /run/secrets/internal-ca.crt
@@ -345,7 +337,6 @@ services:
       required: true
     volumes:
     - *id006
-    - *id007
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/internal-ca.crt
       target: /run/secrets/internal-ca.crt
@@ -435,7 +426,6 @@ services:
     - rag-sandbox-input:/var/lib/rag-sandbox/input:ro
     - rag-sandbox-output:/var/lib/rag-sandbox/output
     - *id006
-    - *id007
     healthcheck:
       test:
       - CMD
@@ -516,7 +506,6 @@ services:
       ASSISTANT_RESULT_SEALING_KEY_FILE: /run/secrets/sealing.keyring
     volumes:
     - *id006
-    - *id007
     - type: bind
       source: ${RAG_SECRETS_DIR:?absolute secrets directory required}/files/gateway-tls.crt
       target: /run/secrets/gateway-tls.crt

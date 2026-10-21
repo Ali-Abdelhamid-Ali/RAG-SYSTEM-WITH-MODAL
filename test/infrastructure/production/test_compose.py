@@ -5,6 +5,7 @@ proof that those routes, credentials, switches and network access are absent.
 The old RUNBOOK is owned by WP8; README.md is the A0 bring-up contract.
 """
 import re
+import shlex
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 
@@ -165,9 +166,83 @@ def test_native_deny_firewall_preserves_inbound_replies():
 
 
 def test_restore_startup_guard_on_all_data_readers_and_writers():
-    for name in ('api', 'dispatcher', 'mediated-writer', 'gateway'):
+    for name in ('api', 'dispatcher', 'mediated-writer', 'library-worker', 'gateway'):
         assert SERVICES[name]['command'][1] == '/opt/rag/runtime_guard.py'
         assert any(isinstance(m, dict) and m['target'] == '/run/rag-dr' and m['read_only'] for m in SERVICES[name]['volumes'])
+
+
+def assert_runtime_mount_boundary(services):
+    """Allow deployment inputs only; read-only source mounts still change code."""
+    inputs = {
+        '${RAG_DR_STATE_DIR:?external DR state directory required}': '/run/rag-dr',
+        '${RAG_MODELS_DIR:?verified offline model directory required}': '/models',
+        '${RAG_ASSISTANT_PIN_MANIFEST_FILE:?approved assistant pins required}': '/run/config/pins.json',
+        '${RAG_RETRIEVAL_CLIENT_MANIFEST_FILE:?approved retrieval pins required}': '/run/config/retrieval.json',
+    }
+    operator_inputs = {
+        '${ACCEPTANCE_NETWORK_PRIVATE:?private 0600 files}:/operator/private:ro',
+        '${ACCEPTANCE_MODAL_PRIVATE:?private 0600 files}:/operator/private:ro',
+        '${ACCEPTANCE_GATEWAY_JOURNAL:?gateway owned journal}:/operator/gateway:ro',
+        '${ACCEPTANCE_OBSERVATIONS:?private observations}:/operator/observations:rw',
+        '${ACCEPTANCE_STATE:?private state}:/operator/state:rw',
+    }
+    secrets = '${RAG_SECRETS_DIR:?absolute secrets directory required}/'
+    for service in services.values():
+        for mount in service.get('volumes', []):
+            if isinstance(mount, str):
+                # Only declared data volumes and exact operator data inputs.
+                assert mount in operator_inputs or mount.split(':')[0] in COMPOSE['volumes']
+                continue
+            assert mount['type'] == 'bind'
+            source, target = mount['source'], mount['target']
+            assert '..' not in source.split('/')
+            if source.startswith(secrets):
+                relative = source.removeprefix(secrets)
+                assert relative.startswith(('files/', 'runtime/'))
+                assert target.startswith('/run/secrets/')
+                assert not source.endswith(('.py', '.sh'))
+            else:
+                assert inputs.get(source) == target
+
+
+def test_production_services_never_mount_a_source_checkout():
+    assert_runtime_mount_boundary(SERVICES)
+    # Overlays must not reintroduce mounts hidden by the base configuration.
+    for path in PRODUCTION.rglob('*.yml'):
+        overlay = yaml.safe_load(path.read_text())
+        assert_runtime_mount_boundary(overlay.get('services', {}))
+
+
+@pytest.mark.parametrize('mount', [
+    {'type': 'bind', 'source': '/srv/rag/src/RAG-SYSTEM-MVP-UNI', 'target': '/app'},
+    {'type': 'bind', 'source': '/srv/rag/current/infrastructure/production/runtime_guard.py', 'target': '/opt/rag/runtime_guard.py'},
+    {'type': 'bind', 'source': '/srv/rag/releases/runtime-e7212ad/runtime_guard.py', 'target': '/opt/rag/runtime_guard.py'},
+    {'type': 'bind', 'source': '${RAG_SECRETS_DIR:?absolute secrets directory required}/../current/infrastructure/production/dr.py', 'target': '/opt/rag/dr.py'},
+    {'type': 'bind', 'source': '${RAG_DR_STATE_DIR:?external DR state directory required}', 'target': '/opt/rag'},
+    '/srv/rag/current:/app:ro',
+    './runtime_guard.py:/opt/rag/runtime_guard.py:ro',
+])
+def test_mount_boundary_refuses_checkout_and_guard_overrides(mount):
+    with pytest.raises(AssertionError):
+        assert_runtime_mount_boundary({'dispatcher': {'volumes': [mount]}})
+
+
+@pytest.mark.parametrize('dockerfile', [
+    'infrastructure/images/api.Dockerfile', 'scr/gpu_modal/gateway/Dockerfile',
+    'infrastructure/raven_isolated/api.Dockerfile',
+])
+def test_runtime_guard_and_dr_are_packaged_in_each_runtime_image(dockerfile):
+    instructions = [shlex.split(line) for line in (ROOT / dockerfile).read_text().splitlines() if line.startswith('COPY ')]
+    for name in ('runtime_guard.py', 'dr.py'):
+        source = f'infrastructure/production/{name}'
+        assert any(source in args[1:-1] and args[-1] == '/opt/rag/' for args in instructions)
+        assert (ROOT / source).is_file()
+
+
+def test_local_build_uses_an_image_with_the_packaged_guard():
+    overlay = yaml.safe_load((PRODUCTION / 'compose.build.yml').read_text())
+    for service in ('api', 'gateway'):
+        test_runtime_guard_and_dr_are_packaged_in_each_runtime_image(overlay['services'][service]['build']['dockerfile'])
 
 
 def test_ingress_bridge_is_api_only_and_outbound_is_explicitly_denied():

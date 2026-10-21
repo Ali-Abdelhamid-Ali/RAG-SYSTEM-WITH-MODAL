@@ -478,15 +478,39 @@ are preserved, and no ambiguous model call is automatically redispatched.
 
 ### Release propagation
 
-`dr.py` is used by host backup/restore tools and by the new in-container readiness
-attestation. It is copied into the application image, so **rebuild/release the app
-image** before approval/drills; the drill bind-mounts its reviewed re-encryption
-tool. `runtime_guard.py` is bind-mounted at `/opt/rag/runtime_guard.py` for API,
-dispatcher, mediated-writer, library-worker and gateway. Recreate these services
-after replacing the file (atomic replacement leaves existing bind inodes stale).
-Retrieval/datastores do not load it. Host tools/README require checkout deployment;
-no Press/Frappe image change is required. Gateway uses the same host guard mount;
-no gateway image rebuild is needed solely for this change.
+`runtime_guard.py` and `dr.py` ship at `/opt/rag/` inside both the application
+and gateway images. The guard version changes only with the image digest;
+moving `/srv/rag/current` or updating a source checkout cannot replace it.
+`dr.py` also remains at `/app/infrastructure/production/` in the application
+image for readiness attestation and is used by the host backup/restore tools.
+The isolated DR drill bind-mounts its reviewed re-encryption tool; that scratch
+project is not a production service.
+
+**Rebuild/release both app and gateway images** from the reviewed commit, record
+their immutable image digests, and recreate API, dispatcher, mediated-writer,
+library-worker and gateway. Retrieval/datastores and the Press bridge need no
+image change for this fix. The local build overlay's isolated API Dockerfile
+also packages the same guard; release builds use `infrastructure/images/api.Dockerfile`.
+
+Before redeploy, remove guard/source mounts from **every** host override and
+redeploy/rollback script, including incident recovery mounts under
+`/srv/rag/releases/runtime-*`. Review the merged `docker compose config` and
+container `Mounts`: production mounts are data, secrets, approved manifests,
+models or external DR state only; no checkout, Python file, `/app` or `/opt/rag`
+overlay is permitted. Host redeploy scripts/overrides are external to this repo
+and must preserve this boundary. Replacing Compose alone does not remove a
+mount from an existing container; recreation is required.
+
+Rollback selects the recorded compatible app **and** gateway image digests and
+the matching reviewed Compose configuration, without restoring source mounts.
+Keep current secrets, Vault/receipts and the external tombstone journal intact.
+The packaged guard's readiness/schema/pin requirements must match the approved
+DR state: preflight the image against that state before recreation and retain
+fail-closed refusal on mismatch. Never fabricate readiness or weaken the guard
+to make a rollback start. Older images lacking `/opt/rag/runtime_guard.py` are
+incompatible with this Compose configuration; prepare a reviewed compatible
+rollback image before rollout. Host backup/restore tools still require their
+reviewed checkout deployment.
 
 API additionally joins an `ingress` bridge: Docker internal-only bridges cannot
 provide a general reply route for externally initiated connections. This bridge
