@@ -9,6 +9,14 @@ import pytest
 def approved_manifest(tmp_path, monkeypatch):
     source = Path(__file__).resolve().parents[3] / 'infrastructure/modal/manifest.toml'
     text = source.read_text().replace('image_source = "modal_build"', 'image_source = "registry"')
+    # Operator capacity approvals must not become defaults for unrelated
+    # baseline tests, or duplicate the opt-in fields those tests append.
+    for field in ('cold_start_policy', 'cold_start_approval_version', 'gpu_fallback',
+                  'enable_memory_snapshot', 'enable_gpu_snapshot', 'snapshot_policy_version'):
+        text = re.sub(r'^' + field + r'\s*=.*\n?', '', text, flags=re.M)
+    for field, value in (('min_containers', 1), ('max_containers', 4),
+                         ('buffer_containers', 0), ('target_concurrency', 1), ('max_concurrency', 1)):
+        text = re.sub(r'^' + field + r'\s*=.*$', f'{field} = {value}', text, flags=re.M)
     for field in ('dockerfile_sha256', 'requirements_sha256', 'build_context_sha256'):
         text = re.sub(r'^' + field + r' = .*$', field + ' = ""', text, flags=re.M)
     values = {'compute_region': 'eu-west', 'routing_region': 'eu-west', 'workspace': 'university',

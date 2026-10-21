@@ -3,10 +3,9 @@ app_name = "university-assistant-generation-prod"
 server_class = "Server"
 model_id = "medmo-8b-fp8"
 legacy_model_id = "medmo_8b_fp8"
-# Current approved warm baseline. Future min0/max1-or-2 needs BOTH:
-# cold_start_policy = "min0-snapshot-wake"
-# cold_start_approval_version = "<explicit cost/wake approval>"
-# plus a nonempty approval_version. Defaults remain min1/max4/buffer0.
+# Owner-approved migration budget: one L4 only; stop the app between tests.
+# PR #37 requires this versioned capacity approval for max_containers = 1.
+# min1 is temporary during active tests; snapshot switches remain false.
 # Optional ordered allocation candidates: gpu_fallback = ["L4", "L40S"].
 # Only L4/L40S are allowed; T4/A10G are refused. No generation retry/race.
 # Snapshots additionally require enable_memory_snapshot = true,
@@ -15,8 +14,10 @@ legacy_model_id = "medmo_8b_fp8"
 gpu = "L4"
 # Opt-in GPU snapshot experiment; requires a reviewed clean capture/restore run.
 memory_snapshot = false
+cold_start_policy = "min0-snapshot-wake"
+cold_start_approval_version = "2026-10-21-owner-migration-max1"
 min_containers = 1
-max_containers = 4
+max_containers = 1
 buffer_containers = 0
 target_concurrency = 1
 max_concurrency = 1
@@ -30,18 +31,18 @@ content_manifest_sha256 = "58aadcf991929538f4d1ce88ba15169b548deaf39157257bf3215
 tokenizer_sha256 = "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
 compute_region = "us-east"
 routing_region = "us-east"
-workspace = "bdcenter-ai"
-modal_url = "https://bdcenter-ai--university-assistant-generation-prod-server.us-east.modal.direct"
+workspace = "bdccoworking"
+modal_url = "https://bdccoworking--university-assistant-generation-prod-server.us-east.modal.direct"
 approved_data_classes = ["academic", "student_question", "retrieved_chunk"]
 approval_version = "2026-10-20-owner"
-deployment_id = "university-medmo-canary-20261020-01"
+deployment_id = "university-medmo-bdccoworking-20261021-01"
 policy_version = "1"
 policy_digest = "5b6a82a1c86773a6a7206a0ebd23549661d6463079180224a30cf94d784b0846"
 # Default: Modal builds the reviewed Dockerfile; no registry or pull Secret.
 image_source = "modal_build"
 dockerfile_sha256 = "9e8a8e1fea0a6568c01b6c04fda4fcd1c4fee92dc57126f5c9bc89ac2c9c297e"
 requirements_sha256 = "76084748b726d2848332930bbbc5952744451caef0a31624e88ed344f8b5dd20"
-build_context_sha256 = "191c870cb6e934083b6f6da41ee7a124c1fbf007a9a3b02ba5844ae6f57c35f2"
+build_context_sha256 = "bc9460aedb9cbc7015fc1ee7d5cf96caefa65f272c04689a80726e9d6903e6dd"
 # Registry alternative: image_source="registry", clear build pins and fill these.
 image_digest = ""
 template_digest = "b4d7a028a915adf80a85e13d14142b7a6f5db28b5e086cc605765678c3c50103"

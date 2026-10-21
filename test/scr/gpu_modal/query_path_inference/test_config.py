@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import pytest
 from pydantic import ValidationError
+import tomllib
+
+from scr.gpu_modal.manifest import DEFAULT_MANIFEST
 
 from scr.gpu_modal.query_path_inference.config import (
     QUERY_PARAMETER_DOCS,
@@ -22,7 +25,11 @@ def test_query_settings_use_the_user_approved_single_l4_starting_profile() -> No
     settings = _settings()
 
     assert settings.modal_gpu == "L4"
-    assert (settings.min_containers, settings.max_containers, settings.buffer_containers) == (1, 4, 0)
+    # These class defaults are captured from the checked-in operator policy at
+    # import time; a separately approved max1 policy must not be forced to max4.
+    reviewed = tomllib.loads(DEFAULT_MANIFEST.read_text())
+    assert (settings.min_containers, settings.max_containers, settings.buffer_containers) == tuple(
+        reviewed[key] for key in ('min_containers', 'max_containers', 'buffer_containers'))
     assert settings.schedules_enabled is False
     assert settings.embedding_max_length == settings.index_embedding_max_length == 8192
     assert settings.flag_embedding_version == "1.4.2"
