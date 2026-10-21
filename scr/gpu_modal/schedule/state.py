@@ -13,7 +13,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from scr.gpu_modal.manifest import load_manifest
 
-from .contract import Contract
+from .contract import Contract, WakeMeasurement
 
 
 class AdmissionState(Contract):
@@ -22,6 +22,7 @@ class AdmissionState(Contract):
     phase: Literal['open', 'prewarm', 'closed', 'draining']
     observed_at: float = Field(allow_inf_nan=False, ge=0)
     valid_until: float = Field(allow_inf_nan=False, ge=0)
+    last_wake: WakeMeasurement | None = None
     closed_since: float | None = Field(default=None, allow_inf_nan=False, ge=0)
 
     @model_validator(mode='after')

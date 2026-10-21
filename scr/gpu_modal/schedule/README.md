@@ -1,126 +1,142 @@
-# Generation service hours (ADR V2-03)
+# All-day generation floor (WP-SCHEDULE-R2)
 
-Disabled by default: deployment and serving manifests remain min1/max4/buffer0,
-concurrency1. This controller only overrides the live Server's minimum. It never
-uses `non-serving-test` to serve and never changes historical answer pins.
-No account, GPU, region, timezone or schedule is inferred from the operator's host.
+The owner cost plan supersedes ADR V2-03's service-hours floor. The base mode is
+**min0 all day, scaledown 600 seconds**, with all-day generation admission.
+`enabled=false` disables optional peak warming; it never restores min1. min0 is
+an autoscaling floor, not an immediate stop or proof of zero billable containers.
+No schedule tick sends a readiness request in base mode: that would keep waking
+an idle Server. Request-triggered wake and cold readiness belong to the separate
+bridge/dispatch work packages. No prompt, identity or chunk enters this policy.
 
-`example.json` is an **unapproved, disabled example**, not the university calendar.
-The separate JSON contract has these fields:
+## Pinned policy
 
-| Field | Meaning |
-| --- | --- |
-| `contract` | `service-hours-v1` |
-| `enabled` | Boolean; default false (always warm) |
-| `timezone` | Installed IANA name; explicitly approve the university's timezone |
-| `weekly` | `{weekday: 0..6, start: "HH:MM", end: "HH:MM"}`; Monday=0 |
-| `exceptions` | ISO local date → replacement window list; `[]` closes the day |
-| `holidays` | ISO local dates; deny even an exception window |
-| `warm_lead_seconds` | 0..86400; measured cold p95 plus owner-approved margin |
-| `lease_seconds` | 1..60, default30; reconcile more often than this |
-| `drain_grace_seconds` | >=2; exceeds the 1s generation permit start window |
-| `operations_owner`, `budget_owner`, `approval_version` | Mandatory nonblank identities when enabled |
-
-Windows are local, start-inclusive/end-exclusive, minute precision. Split an
-overnight window at midnight (`24:00` is a valid end). Multiple windows and
-overlaps form a union. Spring-forward nonexistent minutes never serve; any
-remaining valid part of a window serves. Fall-back repeated minutes follow the
-same wall-clock predicate in both folds, including closing/reopening when needed.
-Warm lead is elapsed UTC time. Dates/holidays use the university timezone.
-
-Add only these optional fields to the **operational copy** of the deployment TOML:
+`example.json` is an unapproved, disabled example. `generation-floor-v2` replaces
+`service-hours-v1`; old contracts are refused, not silently reinterpreted. Pin
+the exact JSON bytes with SHA256 in the operational deployment manifest:
 
 ```toml
 schedule_enabled = false
-schedule_contract_file = "/etc/assistant/hours.json"
-schedule_contract_sha256 = "<sha256 of the exact approved JSON bytes>"
+schedule_contract_file = "/etc/assistant/floor.json"
+schedule_contract_sha256 = "<sha256 of exact approved JSON bytes>"
 ```
 
-Do not change `min_containers=1`, profile, identity or serving pins. When enabled,
-both contract and manifest must say true. Pin changes require coordinated rollout;
-new gateway pins reject old state until the controller reconciles the new policy.
+`enabled` and manifest `schedule_enabled` must agree. False means all-day min0;
+true means optional peak min1. Enabling requires nonblank `operations_owner`,
+`budget_owner`, `approval_version`, explicit windows and `canary_wake` with a
+measured time-to-ready **strictly greater than 60 seconds**. An approval does not
+prove the collector's observations: operations must review canary evidence for
+the approved deployment and the relevant peaks before signing the contract.
+Changing the contract requires coordinated digest rollout to all gateway workers.
+Do not use `non-serving-test` to control production.
 
-Commands (Python3.12; the SDK is needed only for apply):
+| Field | Meaning |
+| --- | --- |
+| `timezone` | Installed IANA timezone (example Africa/Cairo); no host inference |
+| `weekly` | `{weekday: 0..6, start: "HH:MM", end: "HH:MM"}`; Monday=0 |
+| `exceptions` | ISO local date → replacement windows; `[]` means no warm floor |
+| `holidays` | ISO local dates; always suppress warming |
+| `scaledown_window` | Exactly600 seconds |
+| `lease_seconds` | 1..60, default30; reconcile more frequently |
+| `drain_grace_seconds` | 2..3600; exceeds the generation permit start window |
+| `canary_wake` | Trusted lifecycle measurement; required only for peak approval |
+
+Windows are local, start-inclusive/end-exclusive, minute precision. Split
+night-spanning windows at midnight; `24:00` is a valid end. Overlaps form a union.
+Nonexistent spring minutes never warm; valid remaining parts do. Both fall folds
+obey the same local predicate. Holidays and exceptions use the approved timezone.
+**No prewarm lead**: min1 applies only inside configured peaks. Late readiness
+leaves admission closed during the peak; count it as availability loss. Outside
+peaks all-day min0 admission resumes after any required drain.
+
+## Reconciliation and drain
 
 ```sh
 python -m scr.gpu_modal.schedule --manifest /etc/assistant/modal.toml --state-file /run/assistant-hours/state.json
 python -m scr.gpu_modal.schedule --manifest /etc/assistant/modal.toml --state-file /run/assistant-hours/state.json --apply --workspace UNIVERSITY_WORKSPACE --environment APPROVED_ENVIRONMENT --proxy-token-file /run/secrets/modal-proxy-token --drain-evidence /run/assistant-hours/drain.json
 ```
 
-The first command is dry-run: no SDK import, network, state write or lock. The
-second performs **one** reconciliation. Operations must run it on one controller
-host, e.g. every5s for a30s lease, with an outer process timeout below the lease.
-The local advisory lock serializes restarts/overlapping timers; do not use NFS.
-The controller needs deployer-scoped Modal credentials; never mount them in the
-gateway or bench. The active workspace and resolved Server URL must match the
-approved manifest. The runtime proxy token is read from a separate file.
+Planning performs no SDK import, network, state write or lock. Apply performs one
+reconciliation; run on one managed controller host, e.g. every5s for a30s lease,
+with an outer timeout shorter than the lease. Local advisory locking serializes
+overlapping ticks/restarts; do not use NFS. Mount the state **directory**, not the
+atomic-replaced inode, read-only to all gateway workers with suitable UID access.
+Keep controller Modal deployer credentials out of gateway/bench. The active
+workspace, Server URL, manifest limits and production profile are checked.
+Concurrency and container limits come from the manifest; no concurrency1 or max4
+assumption is imposed here. Autoscaler writes change only minimum and scaledown600.
 
-Mount the **directory**, not the atomic-replaced state file inode, read-only into
-every gateway replica/worker. Ensure the controller's mode0600 state is readable
-by the gateway UID, while no gateway can write it. Configure every gateway with:
+Before reducing an existing min1 floor, persist closed admission and require a
+trusted collector acknowledgment from **all** gateway workers:
+
+```json
+{"contract":"service-hours-drain-v1","closed_since":1792418400.0,"observed_at":1792418403.0,"all_gateways":true,"inflight":0}
+```
+
+Evidence must match the barrier, follow grace, be no more than30s old and not be
+from the future. Unknown workers, missing/stale evidence or nonzero inflight keep
+the existing floor and admission closed. After drain, min0 and all-day admission
+resume. A redeploy resetting the floor to min1 requires a new drain; a historical
+closed receipt cannot authorize lowering a reset floor. An already-min0 Server
+requires no drain or health probe. Peak entry persists prewarm before SDK calls,
+sets min1 and authenticates `/health` without redirects or prompt data. Failures
+leave closed state or an expiring lease. Missing, corrupt, oversized, mismatched,
+expired or future admission state fails closed. Leases end at the next wall minute.
+
+Configure every gateway:
 
 ```text
 GATEWAY_SCHEDULE_STATE_FILE=/run/assistant-hours/state.json
 GATEWAY_SCHEDULE_SHA256=<same contract digest>
 ```
 
-`GATEWAY_CLOSED_HOURS=true` is an emergency close; false never bypasses a closed,
-expired or invalid state. Missing/malformed/oversized state, digest mismatch,
-clock rollback or expired lease closes admission. An enabled manifest without
-gateway state configuration also closes. Without schedule configuration the
-default remains min1. Liveness and retrieval work outside generation hours;
-upstream gateway readiness probing returns a typed503 while closed.
+`GATEWAY_CLOSED_HOURS=true` remains an emergency close. Retrieval/liveness remain
+available while generation is closed. Without a configured controller, this WP
+cannot change deployment defaults: the currently checked-in serving manifest is
+still min1, owned by WP-COST-CONTRACTS. Install the controller and change/pin the
+manifest together before claiming the production min0 target is deployed.
 
-Reconciliation closes admission durably before draining. A trusted local
-collector must atomically publish metadata evidence for **all** gateway workers,
-including every admitted/outbound generation task, after acknowledging the exact
-`closed_since` barrier. Do not use a single process's Prometheus gauge as proof:
+## Cold-start evidence without accidental warming
+
+Pass `--wake-evidence /run/assistant-hours/wake.json` to ingest one trusted,
+completed wake observation from the bridge/dispatch lifecycle collector:
 
 ```json
-{"contract":"service-hours-drain-v1","closed_since":1792418400.0,"observed_at":1792418403.0,"all_gateways":true,"inflight":0}
+{"contract":"generation-wake-v1","wake_id":"canary-wake-1","requested_at":100,"allocated_at":150,"ready_at":175}
 ```
 
-The observation must be after grace, not in the future, and <=30s old. Missing,
-stale, mismatched or nonzero evidence keeps min1 indefinitely; this is an explicit
-integration port, not an assumption that requests drained. Accepted requests
-finish or terminate under their existing deadlines; no morning queue or enlarged
-job deadline is introduced. The collector must honor the same clock and all
-workers must enforce the <=1s permit start window. An incomplete deployment or
-unknown worker must never produce `all_gateways=true`.
+Times are UTC epoch seconds from a common clock: wake request, GPU/container
+allocation, authenticated readiness. `allocated_at` may be null when unobserved;
+capacity wait then remains **null**, never an invented zero. Ordered finite times,
+bounded metadata ID, <=4096-byte input and nonfuture readiness are enforced.
+Controller JSON `cold_start` exposes `time_to_ready_seconds` (75 here) and
+`capacity_wait_seconds` (50). It retains the newest completed wake in atomic state
+across restarts, ignores duplicate/older observations and emits it on subsequent
+ticks. Consumers deduplicate by wake ID and retain per-wake controller output as
+canary evidence. This is metadata, not a GPU-hours or billing estimate. A new
+policy digest starts fresh evidence state. Missing evidence is reported as null.
+The same raw measurement shape is used for `canary_wake` in the approved policy.
+The schedule controller does not infer allocation time from readiness, deployment
+age, or a failed HTTP request, and never polls to manufacture cold-start samples.
 
-After proof, set min0. The persisted closed receipt remains valid while the same
-policy keeps admission closed; an aged collector sample never reheats a drained
-pool. Subsequent closed ticks query the SDK control plane only;
-no inference/readiness/canary request warms the Server. Modal may retain idle
-containers until its approved scaledown window elapses: min0 is a floor, not an
-immediate kill or a promise of zero billing. Operators must remove independent
-direct-to-Modal health/canary probes outside service hours.
+## Integration requests / rollout gate
 
-Prewarm sets min1 and probes the authenticated existing `/health` route without
-redirects or prompt data. Admission opens only during the window and after
-readiness. A late model remains closed (`prewarm`); record that as availability
-loss, not an SLO exemption. The lease ends at the next minute at the latest, so a
-controller crash cannot leave service open across a closing boundary. Errors
-leave a closed state or an expiring lease. Redeploy-reset autoscaler overrides
-are reconciled from the SDK rather than trusted from a local min0 receipt.
+- WP-COST-CONTRACTS: `scr/gpu_modal/manifest.py` and
+  `infrastructure/modal/manifest.toml`: permit/pin production min0, scaledown600
+  and approved capacity/concurrency limits. Serving manifest changes are outside
+  this WP's paths; the controller accepts the manifest's reviewed values.
+- WP-BRIDGE-WAKE / WP-COLD-DISPATCH: emit trusted `generation-wake-v1` lifecycle
+  samples including allocation timing when available. Enforce actual cold
+  readiness before dispatch for all-day min0 admission; no inference retries on
+  ambiguous POST. Keep raw canary samples bound to the release for owner review.
+- Deployment owner: package/pin SDK on a managed controller host, wire the mounted
+  directory/all-worker drain collector, ingest and retain per-wake metadata,
+  remove periodic direct-to-Modal probes in base mode, measure actual container
+  scale-to-zero and billing after600s. Do not enable peaks without approval.
+- Existing typed `closed_hours` refusal and schema integration remain owned by
+  the contracts/gateway WPs. No morning queue or enlarged job deadline is added.
 
-The gateway image includes `scr/gpu_modal/schedule`, and the inventory classifies
-it as `generation_service_hours` without increasing the ratchet baseline.
-Rollout dependencies owned elsewhere: install/pin the controller SDK on its own host, wire shared state
-and the all-worker drain collector, and add `closed_hours` to shared refusal
-enums/readers. The local typed refusal preserves Refusal's field shape without
-editing other WPs' wire contracts. Do not enable until those integrations and
-production timezone/owners/budget/lead-time approvals are complete.
-
-Exact cross-WP edits requested:
-
-- `contracts/assistant_v2/models.py` and
-  `scr/gpu_modal/gateway/assistant_v2.py`: add `CLOSED_HOURS = "closed_hours"`
-  to `ErrorCode`, regenerate affected `contracts/assistant_v2/schemas/*.json`
-  with the existing generator, and retain a terminal non-dispatched refusal in
-  runner readers. Do not queue jobs until morning.
-- `infrastructure/production/compose.yml` (and managed deployment env):
-  package the controller separately, mount a shared state directory with the
-  gateway UID, configure both gateway schedule variables, and wire a trusted
-  all-worker drain collector. Enforce an outer tick timeout below the lease and
-  prohibit independent direct-to-Modal probes off-hours.
+No production GPU calls, deployment changes or live acceptance are part of the
+local tests. A standalone controller rollout and a gateway image rebuild/redeploy are
+required: gateway readers must understand the added `last_wake` state field.
+Deploy the compatible reader before publishing the new state. No Press bridge
+or API app image deployment is required for this schedule-only diff.

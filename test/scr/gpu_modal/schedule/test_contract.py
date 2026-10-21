@@ -8,7 +8,8 @@ from scr.gpu_modal.schedule.contract import ServiceHours, Window, load_hours
 
 def hours(**updates):
     return ServiceHours.model_validate(dict(enabled=True, timezone='Africa/Cairo',
-        operations_owner='ops', budget_owner='university', approval_version='hours-1',
+        operations_owner='ops', budget_owner='university', approval_version='peak-1',
+        canary_wake=dict(wake_id='canary-1', requested_at=100, allocated_at=150, ready_at=161),
         weekly=[dict(weekday=0, start='09:00', end='17:00')], **updates))
 
 
@@ -16,17 +17,17 @@ def at(value):
     return datetime.fromisoformat(value).astimezone(UTC)
 
 
-def test_default_disabled_is_always_open():
-    assert ServiceHours().desired(at('2026-10-19T03:00:00Z')) == 'open'
+def test_default_disabled_is_all_day_baseline():
+    assert ServiceHours().desired(at('2026-10-19T03:00:00Z')) == 'baseline'
 
 
-def test_cairo_boundaries_and_lead():
+def test_cairo_peak_boundaries_without_early_warming():
     policy = hours()
-    assert policy.desired(at('2026-10-19T05:49:59Z')) == 'closed'
-    assert policy.desired(at('2026-10-19T05:50:00Z')) == 'prewarm'
-    assert policy.desired(at('2026-10-19T06:00:00Z')) == 'open'
-    assert policy.desired(at('2026-10-19T13:59:59Z')) == 'open'
-    assert policy.desired(at('2026-10-19T14:00:00Z')) == 'closed'
+    assert policy.desired(at('2026-10-19T05:49:59Z')) == 'baseline'
+    assert policy.desired(at('2026-10-19T05:50:00Z')) == 'baseline'
+    assert policy.desired(at('2026-10-19T06:00:00Z')) == 'warm'
+    assert policy.desired(at('2026-10-19T13:59:59Z')) == 'warm'
+    assert policy.desired(at('2026-10-19T14:00:00Z')) == 'baseline'
 
 
 def test_exception_replaces_weekly_and_holiday_denies_override():
@@ -37,13 +38,13 @@ def test_exception_replaces_weekly_and_holiday_denies_override():
     assert not hours(holidays=['2026-10-19'], exceptions=policy.model_dump()['exceptions']).is_open(at('2026-10-19T07:00:00Z'))
 
 
-def test_spring_gap_skips_imaginary_times_and_warms_for_actual_opening():
+def test_spring_gap_skips_imaginary_times_and_never_warms_early():
     policy = ServiceHours.model_validate({**hours().model_dump(), 'timezone': 'America/New_York',
         'weekly': [{'weekday': 6, 'start': '02:30', 'end': '03:30'}]})
-    assert policy.desired(at('2026-03-08T06:49:59Z')) == 'closed'
-    assert policy.desired(at('2026-03-08T06:50:00Z')) == 'prewarm'
-    assert policy.desired(at('2026-03-08T07:00:00Z')) == 'open'  # 03:00 EDT
-    assert policy.desired(at('2026-03-08T07:30:00Z')) == 'closed'
+    assert policy.desired(at('2026-03-08T06:49:59Z')) == 'baseline'
+    assert policy.desired(at('2026-03-08T06:50:00Z')) == 'baseline'
+    assert policy.desired(at('2026-03-08T07:00:00Z')) == 'warm'  # 03:00 EDT
+    assert policy.desired(at('2026-03-08T07:30:00Z')) == 'baseline'
 
 
 def test_fall_fold_both_occurrences_obey_wall_clock():
@@ -52,11 +53,12 @@ def test_fall_fold_both_occurrences_obey_wall_clock():
     for hour in ('05', '06'):
         assert policy.is_open(at(f'2026-11-01T{hour}:30:00Z'))
         assert not policy.is_open(at(f'2026-11-01T{hour}:45:00Z'))
-    assert policy.desired(at('2026-11-01T06:20:00Z')) == 'prewarm'
+    assert policy.desired(at('2026-11-01T06:20:00Z')) == 'baseline'
 
 
 @pytest.mark.parametrize('update', [dict(timezone='university/local'), dict(operations_owner=''),
-    dict(budget_owner=''), dict(approval_version=''), dict(warm_lead_seconds=-1), dict(lease_seconds=61),
+    dict(budget_owner=''), dict(approval_version=''), dict(scaledown_window=120), dict(canary_wake=None),
+    dict(canary_wake=dict(wake_id="threshold", requested_at=100, ready_at=160)), dict(lease_seconds=61),
     dict(enabled='true'), dict(unrecognized=True)])
 def test_invalid_contract_is_refused(update):
     with pytest.raises(ValidationError):
@@ -84,3 +86,26 @@ def test_contract_digest_pin(tmp_path):
     path.write_text('{}')
     with pytest.raises(ValueError, match='digest'):
         load_hours(path, digest)
+
+
+def test_legacy_service_hours_refused_instead_of_reinterpreted():
+    with pytest.raises(ValidationError):
+        ServiceHours.model_validate({**hours().model_dump(), 'contract': 'service-hours-v1'})
+
+
+@pytest.mark.parametrize('update', [dict(ready_at=99), dict(allocated_at=99),
+    dict(allocated_at=176), dict(ready_at=float('nan')), dict(wake_id='student@example.com')])
+def test_malformed_wake_measurement_refused(update):
+    from scr.gpu_modal.schedule.contract import WakeMeasurement
+
+    with pytest.raises(ValidationError):
+        WakeMeasurement.model_validate(dict(wake_id='wake-1', requested_at=100, allocated_at=150,
+                                             ready_at=175) | update)
+
+
+def test_unknown_capacity_wait_is_not_zero():
+    from scr.gpu_modal.schedule.contract import WakeMeasurement
+
+    evidence = WakeMeasurement(wake_id='wake-1', requested_at=100, ready_at=175).evidence()
+    assert evidence['time_to_ready_seconds'] == 75
+    assert evidence['capacity_wait_seconds'] is None

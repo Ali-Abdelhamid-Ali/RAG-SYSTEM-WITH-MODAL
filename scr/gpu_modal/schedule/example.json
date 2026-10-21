@@ -1,5 +1,5 @@
 {
-  "contract": "service-hours-v1",
+  "contract": "generation-floor-v2",
   "enabled": false,
   "timezone": "Africa/Cairo",
   "weekly": [
@@ -11,7 +11,8 @@
   ],
   "exceptions": {},
   "holidays": [],
-  "warm_lead_seconds": 600,
+  "scaledown_window": 600,
+  "canary_wake": null,
   "lease_seconds": 30,
   "drain_grace_seconds": 2,
   "operations_owner": "",
