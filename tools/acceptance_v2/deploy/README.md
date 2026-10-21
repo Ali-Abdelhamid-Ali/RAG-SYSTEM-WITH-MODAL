@@ -357,3 +357,170 @@ private approval/observer keys never enter the production gateway.
 
 The exact db-server quiesce/copy/recreate/rollback sequence is in
 [`infrastructure/production/README.md`](../../../infrastructure/production/README.md#acceptance-controller-volume-migration-on-db-server).
+
+## DELETE completion producers and reviewed-plan migration
+
+`delete-completion-v1` supplies two executable watchers. They run on different
+university authority hosts with different single-role private keys. Host3 API
+only verifies their files; it never connects to Frappe or invokes cleanup.
+
+After setting the native run's immutable window/approval and release pin, run
+`commissioning.begin_run(run_id)` once, then bench-only
+`commissioning.commission_delete(run_id)`. The latter checks the installed hooks,
+verifies key availability, commits initial A/B enrollment intents, and returns
+`cleanup_course_id` for the reviewed plan. This is the **opaque course hash**;
+`context.course_id` remains the original native course document ID. Neither
+operation enables serving flags, sends a student question or invokes a model.
+Never reset the Error Log baseline when retrying idempotent commissioning.
+
+Use an existing signed `install` action, dedicated to this cleanup controller,
+with exactly these parameters (the normal File-install action cannot substitute):
+
+```json
+{"delete_completion":"delete-completion-v1",
+ "owner_approval_sha256":"<reviewed owner approval SHA256>",
+ "delete_principals":{"<owner_a>":"<channel_a>","<owner_b>":"<channel_b>"}}
+```
+
+The action retains the existing signature schema, approved `binding`, fresh
+`action_id`, exact run ID and at-most-four-hour window. The binding is the fixed
+commissioning approval anchor, not evidence that a new question executed. Both
+private operator configs set the same `delete_principals`,
+`owner_approval_sha256`, `run_id`, `release_commit`, `expires_at_ms`, and optional
+`delete_poll_seconds` (0.25–5; default 0.5). The signed action must cover that
+exact roster and expire no earlier than the configured watcher. Never extend
+an intent or resurrect an expired run by changing config.
+
+Native authority host (only the `native` observer private key, native REST token
+and fixed bench prefix; no RAG SQL credentials):
+
+```sh
+python -m tools.acceptance_v2.deploy.runtime --config /operator/private/native-delete.json \
+  --action /operator/private/delete-action.json --operation delete-native --watch
+```
+
+Writer authority host (only the `writer` observer private key, existing writer
+SQL/read-only Qdrant mounts, read-only gateway journal and sandbox directories;
+**no native token, native origin or bench prefix**):
+
+```sh
+python -m tools.acceptance_v2.deploy.runtime --config /operator/private/writer-delete.json \
+  --action /operator/private/delete-action.json --operation delete-writer --watch
+```
+
+Omit `--watch` for one bounded tick. Native inventory discovers signed intents
+immediately after File/enrollment creation, including a failed setup before
+index-ready. A present document publishes only `cleanup_intent`. Committed
+consumption plus primary absence publishes the tombstone `delete_native` frame.
+The writer verifies that frame and the intent, then reads every bound File
+version through the actual all-schema mediated writer. Nonzero vectors/chunks,
+remaining SQL original bytes, parser spill files, unknown producers, and
+ambiguous generations refuse a receipt. File deletion relies on the normal
+writer's existing tombstone/drain/sweep; this observer never invents a vector
+count from SQL. An empty, native-signed catalog inventory covers a File that
+never reached catalog creation. Enrollments have no vector collection: cleanup
+fences and erases the exact held-job SQL derivatives, preserving shared course
+vectors and baseline answers needed by lifecycle checks.
+
+A durable completed result proves a generation ended. Otherwise the writer
+requires every exact run/binding/request in its actual gateway journal to have
+a unique matching HTTP-attempt completion, or the approved injected transport failure with
+`socket_attempted=false`. A timeout, lease expiry, unmatched start, foreign
+binding, duplicate/orphan attempt or network failure after a socket attempt
+remains pending. An idempotent retry without result rows requires the durable
+cleanup marker written only after proving that generation ended. The native
+watcher verifies the writer's signed receipt before `purge_delete_vaults`, then
+publishes the final native readback. Subsequent ticks recover committed cleanup
+by readback and preserve the original receipt/time; they do not repeat bench
+mutations. The API independently joins both signatures on every completion GET.
+
+Commission `delete` alongside the existing twelve hooks only after both watcher
+attachments have passed real readiness checks. `commissioned_hooks` accepts the
+additional smoke entry; it refuses a missing/false entry. The capability index
+then exposes the exact `delete_completion` contract with `operator_required=[]`.
+The harness and verified Live transport both refuse mutations without it.
+Historical synthetic fixtures stay offline-only and cannot authorize Live.
+
+### Plan keys the operator must set
+
+Keep the reviewed original native write/reconciliation requests. Change **all**
+live DELETE proofs and add creation intents; partial migration fails before the
+first mutation, including malformed actions near the end of `cleanup`.
+
+- `context.run_id`: fresh approved 32-hex run, never a consumed run.
+- `context.release_commit`: actual signed API/collector release commit.
+- `context.cleanup_course_id`: opaque hash returned by native commissioning;
+  preserve native `context.course_id`, `chapter_id`, `lesson_id` and deployment pins.
+- `context.owner_a`, `owner_b`, `channel_a`, `channel_b`: native derived roster.
+- `owner_approval_sha256`: exactly the native run and signed action approval.
+- Every File/enrollment creation in `canary[]`, `restore_enrollment[]`, or
+  `cleanup[]`: capture its `data.name` once and add `cleanup_intent` with
+  `request.path=/v2/acceptance/cleanup_intent`, exact resource and matching selectors.
+- Every DELETE in `canary[]`, `revoke[]`, and `cleanup[]`:
+  `delete_evidence.request.path=/v2/acceptance/native_delete`,
+  `request.params={run_id,doctype,name}`, and exact `delete_evidence.resource`.
+- For **both** proof kinds: `request.target=evidence`, `method=GET`, explicit
+  `request.claims={owner_pseudonym,channel_id}` for A/File or the exact A/B enrollment.
+- Preserve `reconcile.request`, `reconcile.expected`, `capture`, `if_bound` and
+  restoration guards. Early File proofs use `${file_id}`, never `${resource}`.
+
+Exact File DELETE example (creation's `cleanup_intent` uses the same resource,
+selectors and claims with only the observer path changed):
+
+```json
+{"request":{"target":"admin","method":"DELETE","path":"/api/resource/File/${file_id}"},
+ "delete_evidence":{
+  "request":{"target":"evidence","method":"GET","path":"/v2/acceptance/native_delete",
+   "params":{"run_id":"${run_id}","doctype":"File","name":"${file_id}"},
+   "claims":{"owner_pseudonym":"${owner_a}","channel_id":"${channel_a}"}},
+  "resource":{"site":"${site}","run_id":"${run_id}","doctype":"File","name":"${file_id}"}}}
+```
+
+An enrollment resource has exactly `site`, `run_id`, `doctype="LMS Enrollment"`,
+`name`, `owner_pseudonym`, `course_id="${cleanup_course_id}"`. Its name is the
+exact deleted enrollment ID (`${enrollment_id}` for current A, the explicitly
+captured B ID for B); owner/channel claims must match that student. A restored
+creation's intent uses `${restored_enrollment_id}` until the harness promotes it
+to `${enrollment_id}`. POST capture keys and proof names must agree. Do not pass
+raw member emails or native course names to Host3 evidence. The harness verifies
+intent approval/window/digest before DELETE, including every 200/204 DELETE,
+and requires matching ordered writer/native completion evidence afterwards.
+The final academic `operations.purge` contract and complete derivative purge
+remain required.
+
+### Ops mounts and release pins — names/paths only
+
+| Authority/config name | Mount path |
+|---|---|
+| Frappe `assistant_cleanup_intent_keyring_file` | `/run/secrets/assistant-cleanup-intents.json` |
+| Frappe `assistant_acceptance_observer_public_key_file` | `/run/secrets/acceptance-observer-public.json` |
+| Native `observer_private_key_file` | `/operator/private/acceptance-native-private.json` |
+| Writer `observer_private_key_file` | `/operator/private/acceptance-writer-private.json` |
+| Both `observer_public_key_file` | `/operator/private/acceptance-observer-public.json` |
+| Both `public_key_file` | `/operator/private/operator-public.b64` |
+| Both `--action` | `/operator/private/delete-action.json` |
+| Both `observations_directory` | `/operator/observations` |
+| Writer `gateway_journal` | `/operator/gateway` |
+| Writer `delete_sandbox_input_root` | `/var/lib/rag-sandbox/input` |
+| Writer `delete_sandbox_output_root` | `/var/lib/rag-sandbox/output` |
+| API `ASSISTANT_ACCEPTANCE_COLLECTORS_FILE` | `/run/secrets/acceptance-collectors.json` |
+| API collector `observer_public_key_file` | `/run/secrets/acceptance-observer-public.json` |
+
+Release/window pin names:
+
+- `context.release_commit`
+- `ASSISTANT_RELEASE_COMMIT`
+- API collector config `release_commit`
+- Native/writer operator config `release_commit`
+- Frappe `assistant_acceptance_runs[run_id].release_commit`
+- `operator_runtime_commit` / reviewed operator image digest
+- Frappe `assistant_acceptance_runs[run_id].{started_at_ms,expires_at_ms,owner_approval_sha256}`
+- Operator config `{run_id,expires_at_ms,owner_approval_sha256,delete_principals}`
+- Signed action `{run_id,starts_at_ms,expires_at_ms,parameters}`
+
+The first five release pins identify the same API/collector source release;
+the operator image revision and exported Press app revision remain separately
+tracked. Preserve #51's rollout-owned observation volume, config inode/lease,
+source bind validation and reload guards; attach these producers to that same
+approved store rather than replacing another run's state. No secret values,
+keys, production plan edits, model starts or deployment are performed here.

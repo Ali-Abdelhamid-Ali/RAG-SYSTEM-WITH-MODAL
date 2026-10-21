@@ -275,34 +275,40 @@ Offline capability inventory and fixture PASS never assert live commissioning.
 
 Native DELETE accepts only HTTP 200, 202 or 204. The native transport preserves
 Frappe v1's actual `202 {"message":"ok"}` envelope; DELETE has no document to
-capture, so `capture: {"...":"data"}` is refused during plan validation.
-200/204 finish the native action synchronously. Final derivative purge proof is
-still mandatory for the complete run.
+capture. All three statuses acknowledge the native action; **every live DELETE**
+first verifies its signed cleanup intent and then polls exact completion. The
+final complete academic derivative purge remains a separate requirement.
 
-A 202 acknowledges acceptance only. Each live DELETE action must include:
+Each live DELETE action must include an exact native resource proof:
 
 ```json
 {
   "request": {"target":"admin", "method":"DELETE", "path":"/api/resource/File/${file_id}"},
   "delete_evidence": {
-    "request": {"target":"evidence", "method":"GET", "path":"/v2/acceptance/purge", "params":{"run_id":"${run_id}"}},
-    "resource":"${resource}"
+    "request":{"target":"evidence", "method":"GET", "path":"/v2/acceptance/native_delete",
+      "params":{"run_id":"${run_id}", "doctype":"File", "name":"${file_id}"},
+      "claims":{"owner_pseudonym":"${owner_a}", "channel_id":"${channel_a}"}},
+    "resource":{"site":"${site}", "run_id":"${run_id}", "doctype":"File", "name":"${file_id}"}
   }
 }
 ```
 
-The reviewed evidence request must observe the **specific deleted resource**.
-The example uses the existing purge observer for an indexed canary; enrollment
-changes need their own commissioned, signed tombstone observation and exact
-identity binding, not an unrelated File purge record. Do not copy this example
-for an enrollment. The evidence target uses the existing request/response HMAC
-keys and replay validation. Pending 202 is polled within `--timeout`; any other
-non-200 status, invalid signature, wrong run/resource, or expired deadline
-refuses. Completion requires `tombstone_id`, `writer_fenced=true`, and state
-`tombstoned` or `purged`. Purged additionally requires producers drained,
-verified readback, and integer zero vector/text/Vault counts. A native `message`
-acknowledgement never substitutes for this proof. A timeout stops setup and
-starts cleanup; it never grants permission to continue the student scenarios.
+Enrollments use `doctype="LMS Enrollment"`, the exact native enrollment name,
+and additional resource fields `owner_pseudonym` and
+`course_id="${cleanup_course_id}"`. Claims must identify that exact student's
+owner/channel. Native `context.course_id` remains for LMS REST writes; it cannot
+replace the opaque cleanup course hash. An academic File purge tuple cannot
+acknowledge an enrollment or an early File deletion. See the deployment README
+for creation intent keys and the full plan migration.
+
+The evidence target uses dedicated evidence-purpose requests and result-write
+response keys with freshness/replay validation. Signed202 means pending within
+`--timeout`; wrong status, signature, run/resource, intent digest, expired window,
+nonzero counts or missing writer/native cleanup refuses. Completion requires
+`state="purged"`, native absence, the matching intent/tombstone/receipt IDs,
+ordered cleanup timestamps, drained/fenced writers and verified integer zero
+vector/text/Vault counts. Missing proof stops setup and starts independent
+cleanup; native `message` acknowledgements never supply proof.
 
 Every live POST/PUT lifecycle action also needs `reconcile` with a read-only
 admin resource request at the same path and a nonempty `expected` map of dotted
@@ -323,6 +329,23 @@ new reviewed plan with current enrollment IDs and a fresh commissioning window.
 If reconciliation itself is unavailable, cleanup remains unverified; operators
 must resolve that closed refusal before commissioning another run.
 
-Regression checks owned by this work package live under
-`tools/acceptance_v2/tests/` (the shared `test/` tree is outside its write scope):
+Regression checks cover native, collector, transport and recovery paths; run:
 `python -m pytest tools/acceptance_v2/tests test/tools/acceptance_v2 test/end_to_end -q`.
+
+For early File recovery, use the additive `delete-completion-v1` contract in
+[EVIDENCE-HOOKS.md](EVIDENCE-HOOKS.md#per-resource-delete-completion-delete-completion-v1).
+Its intent is bound by native `after_insert`, before index-ready or `${resource}`
+exists. A File DELETE can therefore observe `/v2/acceptance/native_delete` using
+its reconciled `${file_id}` and an exact native File identity. Enrollment DELETEs
+use the same route with their own native identity, owner and course. Update the
+reviewed plan's `delete_evidence.resource` and selectors together; an academic
+File purge proof cannot acknowledge an enrollment or substitute for this early
+binding. The final complete academic derivative purge remains mandatory.
+
+Live plans now require the signed `delete_completion` capability before any mutation.
+See [producer launch, exact plan migration, mounts and pins](deploy/README.md#delete-completion-producers-and-reviewed-plan-migration).
+Use `context.cleanup_course_id` for the opaque enrollment proof course, preserving
+`context.course_id` for native LMS REST requests. Every File/enrollment POST binds
+and observes `cleanup_intent` before continuing; every DELETE acknowledgement
+(including 200/204) waits for exact completion. Historical dry-run recordings
+remain synthetic and never arm the Live transport.

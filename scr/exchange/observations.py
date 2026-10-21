@@ -154,3 +154,67 @@ def network(*, run_id, request_id, deployment_id, approved_url, flows, native_pe
     native = sum(flow['initiator'] == 'backend' and flow['destination'] in native_peers for flow in flows)
     return {'run_id': run_id, 'request_id': request_id, 'deployment_id': deployment_id, 'destination_allowed': allowed,
         'backend_to_frappe_connections': native, 'evidence_sha256': sha256(canonical_json(flows)).hexdigest()}
+
+
+DELETE_KEYS = ('run_id', 'resource', 'intent_id', 'intent_sha256', 'tombstone_id', 'deleted_at_ms', 'expires_at_ms')
+
+
+def delete_identity(payload, selectors, principal):
+    """Exact native identities, never an unrelated academic tuple or owner."""
+    require(isinstance(payload, dict))
+    resource = payload.get('resource', {})
+    require(isinstance(resource, dict))
+    require(resource.get('site') == principal.site and resource.get('doctype') in ('File', 'LMS Enrollment'))
+    require(all(resource.get(key) == selectors.get(key) for key in ('run_id', 'doctype', 'name')))
+    require(payload.get('run_id', resource['run_id']) == resource['run_id'])
+    expected = {'site', 'run_id', 'doctype', 'name'}
+    if resource['doctype'] == 'LMS Enrollment':
+        expected |= {'owner_pseudonym', 'course_id'}
+        require(resource.get('owner_pseudonym') == principal.owner_user_id and bool(resource.get('course_id')))
+    require(set(resource) == expected)
+    require(all(isinstance(payload.get(key), str) and bool(payload[key]) for key in ('intent_id', 'intent_sha256')))
+    require(type(payload.get('expires_at_ms')) is int)
+
+
+def delete_completion(*, native, writer, now_ms):
+    """Join independent signed native and writer snapshots, in cleanup order.
+
+    This collector runs on the operator authority host. No native connection or
+    cleanup mutation is made in an API handler. A tombstone alone cannot pass.
+    """
+    require(all(native.get(key) == writer.get(key) and native.get(key) is not None for key in DELETE_KEYS))
+    require(native.get('native_absent') is True and native.get('vault_count') == 0 and type(native.get('vault_count')) is int)
+    require(writer.get('writer_fenced') is True and writer.get('producers_drained') is True
+            and writer.get('readback_verified') is True and bool(writer.get('writer_receipt_id')))
+    require(all(type(writer.get(key)) is int and writer[key] == 0 for key in ('vector_count', 'text_count')))
+    require(native.get('writer_receipt_id') == writer['writer_receipt_id'])
+    times = [native['deleted_at_ms'], writer.get('writer_cleanup_at_ms'), native.get('native_cleanup_at_ms'),
+             native.get('observed_at_ms'), now_ms, native['expires_at_ms']]
+    require(all(type(t) is int and t >= 0 for t in times) and times == sorted(times) and now_ms < native['expires_at_ms'])
+    require(native.get('resources') == writer.get('resources') and isinstance(native.get('resources'), list))
+    require(native.get('job_ids') == writer.get('job_ids') and isinstance(native.get('job_ids'), list))
+    return {**{key: native[key] for key in DELETE_KEYS}, 'state': 'purged', 'native_absent': True,
+        'writer_fenced': True, 'producers_drained': True, 'readback_verified': True,
+        'writer_receipt_id': writer['writer_receipt_id'], 'writer_cleanup_at_ms': writer['writer_cleanup_at_ms'],
+        'native_cleanup_at_ms': native['native_cleanup_at_ms'], 'vector_count': 0, 'text_count': 0, 'vault_count': 0}
+
+
+def collect_delete_completion(*, store, principal, selectors, now_ms):
+    """Existing local CollectorStore signers; read back both authority records.
+
+    The writer signs delete_writer only after its exact enrollment-scoped job
+    cleanup or all bound File catalogs have drained and verified zero readback.
+    Never erase a shared course index to acknowledge an enrollment deletion.
+    """
+    value = read_delete_completion(store=store, principal=principal, selectors=selectors, now_ms=now_ms)
+    store.publish('native_delete', principal, selectors, value, observed_at_ms=now_ms,
+                  expires_at_ms=value['expires_at_ms'])
+    return value
+
+
+def read_delete_completion(*, store, principal, selectors, now_ms):
+    native = store.read('delete_native', principal, selectors)
+    writer = store.read('delete_writer', principal, selectors)
+    delete_identity(native, selectors, principal)
+    delete_identity(writer, selectors, principal)
+    return delete_completion(native=native, writer=writer, now_ms=now_ms)

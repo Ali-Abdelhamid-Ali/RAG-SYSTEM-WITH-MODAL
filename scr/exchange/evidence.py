@@ -36,6 +36,9 @@ def capabilities():
     return {'schema': 'acceptance-v2-evidence', 'schema_version': 2, 'content_free': True,
             'release_commit': commit if re.fullmatch('[0-9a-f]{40}', commit) else None,
             'hooks': hooks,
+            'delete_completion': ({'revision': 'delete-completion-v1', 'route': '/v2/acceptance/native_delete',
+                'intent_route': '/v2/acceptance/cleanup_intent', 'selectors': ['run_id', 'doctype', 'name'],
+                'resources': ['File', 'LMS Enrollment'], 'signed': True} if 'delete' in hooks and 'purge' in hooks else None),
             'operator_required': [h for h in ('index', 'purge', 'revocation_barrier', 'failure', 'modal_execution', 'hygiene', 'status', 'lifecycle', 'error_log') if h not in hooks]}
 
 

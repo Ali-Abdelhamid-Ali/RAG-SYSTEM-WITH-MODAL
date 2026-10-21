@@ -7,11 +7,20 @@ accepted by the RAG API. Controller operations always restore in finally.
 """
 from __future__ import annotations
 
+import json
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 
-from contracts.assistant_v2.models import Binding
+from sqlalchemy import delete, select
+
+from contracts.assistant_v2.models import Binding, TupleFilter
+from contracts.assistant_v2.rules import canonical_json, sha256
+from scr.DB.models.assistant_v2 import Checkpoint, Dependency, Result
+from scr.DB.models.rag_chat_job import RagChatJob
+from scr.DB.models.rag_library import RagLibraryJob
 from scr.exchange import observations
+from scr.exchange.collector_store import private_bytes
 from scr.exchange.platform_audit import collect_modal
 from tools.acceptance_v2.deploy.adapters import DeploymentAdapters
 
@@ -21,6 +30,87 @@ class OperatorRun:
         self.run_id, self.store, self.principal = run_id, store, principal
         self.bindings = [Binding.model_validate(b).model_dump(mode='json') for b in approved_bindings]
         self.expires_at_ms = expires_at_ms
+
+    def delete_principal(self, resource):
+        # The approved roster includes B even before B has posted a source.
+        owner = resource.get('owner_pseudonym', self.principal.owner_user_id)
+        roster = getattr(self, 'delete_principals', {self.principal.owner_user_id: self.principal.channel_id})
+        observations.require(owner in roster)
+        return SimpleNamespace(site=self.principal.site, owner_user_id=owner, channel_id=roster[owner])
+
+    def delete_native(self, *, read, cleanup):
+        """Native-authority watch tick. Discover early intents without a File ID handoff."""
+        observations.require(time.time_ns() // 1_000_000 < self.expires_at_ms)
+        inventory = read('/api/method/raven_chat_bridge.commissioning.acceptance_chain',
+            {'kind': 'cleanup_inventory', 'run_id': self.run_id})['message']
+        observations.require(inventory['run_id'] == self.run_id and len(inventory['intents']) <= 1000)
+        count = 0
+        for item in inventory['intents']:
+            intent = item['intent']
+            resource = intent['resource']
+            selectors = {k: resource[k] for k in ('run_id', 'doctype', 'name')}
+            observations.require(selectors['run_id'] == self.run_id)
+            principal = self.delete_principal(resource)
+            observations.delete_identity(intent, selectors, principal)
+            if getattr(self, 'delete_approval_sha256', None) is not None:
+                observations.require(intent['owner_approval_sha256'] == self.delete_approval_sha256)
+            expiry = min(self.expires_at_ms, intent['expires_at_ms'])
+            self.store.publish('cleanup_intent', principal, selectors, intent,
+                observed_at_ms=time.time_ns() // 1_000_000, expires_at_ms=expiry)
+            snapshot = item['deletion']
+            if snapshot is None:
+                continue
+            observations.require(all(snapshot.get(k) == intent[k] for k in ('resource', 'intent_id', 'intent_sha256', 'expires_at_ms')))
+            # Publish the pre-cleanup tombstone so the writer can work independently.
+            self.store.publish('delete_native', principal, selectors, snapshot,
+                observed_at_ms=time.time_ns() // 1_000_000, expires_at_ms=expiry)
+            try:
+                writer = self.store.read('delete_writer', principal, selectors)
+            except observations.ContractRefusal:
+                continue  # No writer proof is ordinary pending, not native RPC failure.
+            observations.require(all(writer.get(k) == snapshot[k] for k in (*observations.DELETE_KEYS, 'resources', 'job_ids')))
+            frame = json.loads(private_bytes(self.store.path('delete_writer', principal, selectors)))
+            final = (snapshot if snapshot.get('writer_receipt_id') == writer['writer_receipt_id']
+                and type(snapshot.get('native_cleanup_at_ms')) is int else
+                cleanup(run_id=self.run_id, doctype=resource['doctype'], name=resource['name'], writer_evidence=frame))
+            observations.delete_identity(final, selectors, principal)
+            observations.delete_completion(native=final, writer=writer, now_ms=time.time_ns() // 1_000_000)
+            self.store.publish('delete_native', principal, selectors, final,
+                observed_at_ms=time.time_ns() // 1_000_000, expires_at_ms=expiry)
+            count += 1
+        return {'run_id': self.run_id, 'completed': count}
+
+    def delete_writer(self, *, selectors, sessions, evidence, generation_ended=None):
+        """Writer-authority tick: authenticated native snapshot, real scoped readback."""
+        observations.require(selectors['run_id'] == self.run_id)
+        # Resolve B from the approved roster; never trust caller-supplied claims.
+        candidates = [SimpleNamespace(site=self.principal.site, owner_user_id=owner, channel_id=channel)
+            for owner, channel in getattr(self, 'delete_principals', {self.principal.owner_user_id: self.principal.channel_id}).items()]
+        matches = []
+        for principal in candidates:
+            try:
+                snapshot = self.store.read('delete_native', principal, selectors)
+                matches.append((principal, snapshot))
+            except observations.ContractRefusal:
+                continue
+        observations.require(len(matches) == 1)
+        principal, snapshot = matches[0]
+        intent = self.store.read('cleanup_intent', principal, selectors)
+        if getattr(self, 'delete_approval_sha256', None) is not None:
+            observations.require(intent['owner_approval_sha256'] == self.delete_approval_sha256)
+        observations.require(all(snapshot.get(k) == intent[k] for k in ('resource', 'intent_id', 'intent_sha256', 'expires_at_ms')))
+        value = delete_writer_payload(snapshot=snapshot, principal=principal, sessions=sessions, evidence=evidence, generation_ended=generation_ended)
+        # Preserve the receipt/time across retries, after rechecking real storage.
+        try:
+            previous = self.store.read('delete_writer', principal, selectors)
+        except observations.ContractRefusal:
+            previous = None
+        if previous is not None:
+            observations.require(all(previous.get(k) == value[k] for k in (*observations.DELETE_KEYS, 'resources', 'job_ids', 'writer_receipt_id')))
+            value['writer_cleanup_at_ms'] = previous['writer_cleanup_at_ms']
+        self.store.publish('delete_writer', principal, selectors, value,
+            observed_at_ms=time.time_ns() // 1_000_000, expires_at_ms=min(self.expires_at_ms, value['expires_at_ms']))
+        return value
 
     def deployment(self, configuration, action_file):
         return DeploymentAdapters(self, configuration, action_file)
@@ -152,3 +242,89 @@ class OperatorRun:
             'sequence_before': before['sequence'], 'sequence_after': after['sequence'],
             'cursor_before': before['cursor'], 'cursor_after': after['cursor'],
             'reconnect': current, 'durable_snapshot': after['durable_snapshot']}
+
+
+def delete_writer_payload(*, snapshot, principal, sessions, evidence, generation_ended=None):
+    """Local writer authority only. Fence/erase exact derivatives, then read back.
+
+    No lease expiry proves drain. An ambiguous started generation stays pending.
+    Enrollment identities have no vector schema; their held jobs are fenced in
+    SQL without touching shared course vectors or the baseline lifecycle jobs.
+    Files use real all-schema mediated-writer readback, including retired tuples.
+    An empty, native-signed File catalog inventory proves no catalog was sent.
+    """
+    resource = snapshot['resource']
+    observations.require(snapshot.get('native_absent') is True and resource['site'] == principal.site)
+    observations.require(time.time_ns() // 1_000_000 < snapshot['expires_at_ms'])
+    scopes = snapshot['resources']
+    observations.require(isinstance(scopes, list) and len(scopes) <= 100)
+    if resource['doctype'] == 'LMS Enrollment':
+        observations.require(not scopes and resource['owner_pseudonym'] == principal.owner_user_id)
+    else:
+        observations.require(resource['doctype'] == 'File' and not snapshot['job_ids'])
+    vector_count, text_count = 0, 0
+    for raw in scopes:
+        scope = TupleFilter(site=principal.site, owner_pseudonym=principal.owner_user_id, any_of=[raw])
+        proof = evidence(scope)
+        entries = proof['resources']
+        observations.require(proof['readback_verified'] is True and type(proof['vector_count']) is int
+            and proof['vector_count'] == 0 and bool(entries))
+        observations.require(any(v['resource'] == raw for row in entries for v in row['versions']))
+        observations.require(all(row['state'] == 'purged' and row['writer_fenced'] is True and row['producers_drained'] is True
+            and all(type(row[k]) is int and row[k] == 0 for k in ('text_count', 'encrypted_chunk_count')) for row in entries))
+        vector_count += proof['vector_count']
+        text_count += sum(row['text_count'] + row['encrypted_chunk_count'] for row in entries)
+    requested = snapshot['job_ids']
+    observations.require(isinstance(requested, list) and len(requested) <= 1000 and len(set(requested)) == len(requested))
+    resource_ids = {row['resource_id'] for row in scopes}
+    with sessions.begin() as session:
+        originals = session.scalars(select(RagLibraryJob).where(RagLibraryJob.v2_site == principal.site,
+            RagLibraryJob.v2_resource_id.in_(resource_ids)).limit(1001)).all()
+        observations.require(len(originals) <= 1000 and all(row.v2_bytes is None and row.state == 'cancelled' for row in originals))
+        jobs = set(requested)
+        if resource_ids:
+            jobs.update(session.scalars(select(Dependency.job_id).where(Dependency.site == principal.site,
+                Dependency.resource_id.in_(resource_ids)).limit(1001)))
+        observations.require(len(jobs) <= 1000)
+        for job_id in sorted(jobs):
+            job = session.scalar(select(RagChatJob).where(RagChatJob.v2_site == principal.site,
+                RagChatJob.record_kind == 'job', RagChatJob.wire_job_id == job_id).with_for_update())
+            observations.require(job is not None)
+            if resource['doctype'] == 'LMS Enrollment':
+                observations.require((job.v2_owner, job.v2_channel) == (principal.owner_user_id, principal.channel_id))
+                if job.envelope_json:
+                    observations.require(job.envelope_json.get('course_id') == resource['course_id'])
+            results = session.scalars(select(Result).where(Result.site == principal.site, Result.job_id == job_id).with_for_update()).all()
+            # A durable complete result proves generation ended; cancelled jobs
+            # with erased results are an idempotent retry. Unknown sends refuse.
+            if job.generation_started_at is not None or job.state == 'uncertain':
+                complete = ((job.state in {'generated', 'delivered', 'failed'} and bool(results))
+                    or job.state == 'cancelled' and (bool(results) or (job.ack_json or {}).get('delete_completion_ended') is True)
+                    and all(not row.ciphertext for row in results))
+                binding = dict(site=job.v2_site, owner_pseudonym=job.v2_owner, channel_id=job.v2_channel,
+                    source_id=job.question_message_id, source_revision=job.source_revision, job_id=job.wire_job_id)
+                observations.require(complete or generation_ended is not None and generation_ended(binding) is True)
+            if job.state != 'cancelled':
+                job.lease_fence += 1
+            job.state = 'cancelled'
+            job.ack_json = {**(job.ack_json or {}), 'delete_completion_ended': True}
+            job.envelope_json = job.question = job.answer_content = job.rag_library_selection_json = None
+            for row in results:
+                row.ciphertext, row.manifest_json, row.state = b'', {}, 'expired'
+            for row in session.scalars(select(Checkpoint).where(Checkpoint.site == principal.site, Checkpoint.job_id == job_id)):
+                if row.state in {'pending', 'allowed'}:
+                    row.state = 'cancelled'
+                row.dependencies_json = []
+            session.execute(delete(Dependency).where(Dependency.site == principal.site, Dependency.job_id == job_id))
+        session.flush()
+        observations.require(not session.scalar(select(Dependency.job_id).where(Dependency.site == principal.site,
+            Dependency.job_id.in_(jobs)).limit(1)))
+        for row in session.scalars(select(Result).where(Result.site == principal.site, Result.job_id.in_(jobs))):
+            observations.require(not row.ciphertext and row.manifest_json == {} and row.state == 'expired')
+    value = {key: snapshot[key] for key in (*observations.DELETE_KEYS, 'resources', 'job_ids')}
+    # Receipt identity is independent of timestamps/lease increments and cannot
+    # acknowledge a different enrollment, intent, File version or held job set.
+    receipt = sha256(canonical_json(value))
+    return {**value, 'writer_receipt_id': receipt, 'writer_cleanup_at_ms': time.time_ns() // 1_000_000,
+        'writer_fenced': True, 'producers_drained': True, 'readback_verified': True,
+        'vector_count': vector_count, 'text_count': text_count}

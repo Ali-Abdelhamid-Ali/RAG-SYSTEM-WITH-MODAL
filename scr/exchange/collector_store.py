@@ -22,9 +22,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from contracts.assistant_v2.models import ErrorCode
 from contracts.assistant_v2.rules import ContractRefusal, canonical_json
-from scr.exchange.observations import HOOKS
+from scr.exchange.observations import HOOKS, delete_identity
 
-AUTHORITIES = {'index': 'writer', 'purge': 'writer', 'modal_execution': 'modal', 'failure': 'fault',
+AUTHORITIES = {'delete_writer': 'writer', 'native_delete': 'native', 'delete_native': 'native', 'cleanup_intent': 'native',
+    'index': 'writer', 'purge': 'writer', 'modal_execution': 'modal', 'failure': 'fault',
     'lifecycle': 'lifecycle', 'hygiene': 'hygiene', 'status': 'native', 'negative': 'native',
     'revocation_barrier': 'native', 'revocation_state': 'native', 'error_log': 'native', 'network': 'network'}
 FORBIDDEN = {'question', 'answer', 'prompt', 'text', 'content', 'ciphertext', 'ciphertext_b64', 'nonce', 'nonce_b64',
@@ -43,7 +44,8 @@ complete samples component collected records content_sha256 forbidden_matches sc
 error_log finished_at_ms error_count_before error_count_after error_groups method n tombstone_id writer_receipt_id writer_fenced
 producers_drained vector_count text_count vault_count duplicate edit restart event_id replayed_event_id submissions_observed job_count
 receipt_count card_count upstream_dispatches vault_id previous_binding previous_release stale_events_applied instance_before instance_after
-sequence_before sequence_after cursor_before cursor_after durable_snapshot destination_allowed evidence_sha256'''.split())
+sequence_before sequence_after cursor_before cursor_after durable_snapshot destination_allowed evidence_sha256 doctype name resources job_ids intent_id intent_sha256 owner_approval_sha256
+created_at_ms expires_at_ms deleted_at_ms observed_at_ms native_absent native_cleanup_at_ms writer_cleanup_at_ms'''.split())
 MAX_BYTES = 98304
 COUNTS = set('''source_revision resource_version sequence released_bytes_after_revoke general_fallback_requests fallback_requests
 records forbidden_matches backend_to_frappe_connections error_count_before error_count_after n vector_count text_count vault_count
@@ -51,7 +53,7 @@ submissions_observed job_count receipt_count card_count upstream_dispatches stal
 cursor_before cursor_after min_containers max_containers buffer_containers target_concurrency max_concurrency'''.split())
 FLAGS = set('''readback_verified account_verified network_destination_verified held_before_release held_before_view enrolled
 hold_released authorised upstream_attempted plaintext_logged card_plaintext fault_restored terminal fallback_used complete
-collected writer_fenced producers_drained destination_allowed'''.split())
+collected writer_fenced producers_drained destination_allowed native_absent'''.split())
 
 
 def refused():
@@ -76,7 +78,7 @@ def metadata(value, depth=0):
         for item in value:
             metadata(item, depth + 1)
     elif isinstance(value, str):
-        if value != 'Session Stopped' and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,255}', value) is None:
+        if value not in ('Session Stopped', 'LMS Enrollment') and re.fullmatch(r'[A-Za-z0-9_.:/-]{1,255}', value) is None:
             refused()
     elif value is not None and type(value) not in (bool, int):
         refused()
@@ -107,7 +109,9 @@ class CollectorStore:
         self.keys, self.release_commit = keys, release_commit
         self.signing_keys = signing_keys or {}
         self.hooks = tuple(commissioned_hooks)
-        if not set(self.hooks).issubset(HOOKS) or (set(self.hooks) == set(HOOKS) and not set(AUTHORITIES.values()).issubset(keys)):
+        if 'delete' in self.hooks and not {'native', 'writer'}.issubset(keys):
+            refused()
+        if not set(self.hooks).issubset((*HOOKS, 'delete')) or (set(HOOKS).issubset(self.hooks) and not set(AUTHORITIES.values()).issubset(keys)):
             refused()
 
     @classmethod
@@ -187,8 +191,12 @@ class CollectorStore:
             # Operator collectors use source-specific routing claims for bound
             # observations, just like the existing SQL chain projection.
             refused()
-        for name in ('run_id', 'source_id', 'source_revision', 'stage', 'answer_mode', 'request_id'):
+        for name in ('run_id', 'source_id', 'source_revision', 'stage', 'answer_mode', 'request_id', 'doctype', 'name'):
             if name in selectors and name in payload and payload[name] != selectors[name]:
+                refused()
+        if kind in ('native_delete', 'delete_native', 'delete_writer', 'cleanup_intent'):
+            delete_identity(payload, selectors, principal)
+            if not now < frame['expires_at_ms'] <= payload['expires_at_ms']:
                 refused()
         return payload
 

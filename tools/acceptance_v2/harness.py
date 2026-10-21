@@ -19,7 +19,7 @@ from contracts.assistant_v2.models import AcademicTuple, Binding
 from tools.acceptance_v2.assertions import DETAILS, RELEASES, general_retrieval, general_view, manifest_evidence, reference_card, status_sequence
 from tools.acceptance_v2.error_log import classify_error_logs
 from tools.acceptance_v2.policy import egress_dry_run
-from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, expand
+from tools.acceptance_v2.transport import TRANSPORT_ERRORS, Refused, delete_capability, expand, validate_cleanup_proof, validate_delete_plan
 
 REQUIRED_HOOKS = ["chain", "index", "modal_execution", "negative", "revocation_barrier", "failure", "hygiene", "purge",
     "general", "status", "lifecycle", "error_log"]
@@ -179,6 +179,8 @@ class Harness:
         self.timeout, self.interval, self.sleep, self.clock = timeout, interval, sleep, clock
         self.touched = False
         self.completed_actions = set()
+        self.delete_ready = False
+        self.cleanup_intents = {}
         self.uncertain_actions = set()
         self.recovery_actions = {}
         self.cleanup_verified = False
@@ -253,7 +255,47 @@ class Harness:
         if not expected or any(at(body, key) != value for key, value in expected.items()):
             raise Refused("canary_reconciliation_mismatch")
         self.capture(spec, body)
+        if self.live_delete() and spec.get('cleanup_intent'):
+            self.wait_intent(spec['cleanup_intent'])
         return body
+
+    def live_delete(self):
+        return self.journal.report['mode'] == 'live'
+
+    def wait_intent(self, proof):
+        expected = expand(proof['resource'], self.context)
+        validate_cleanup_proof(expand(proof, self.context), doctype=expected['doctype'], name=expected['name'], kind='cleanup_intent')
+        if expected['site'] != self.context['site'] or expected['run_id'] != self.context['run_id']:
+            raise Refused('cleanup_intent_mismatch')
+        deadline = self.clock() + self.timeout
+        while True:
+            reply = self.transport.send(proof['request'], self.context)
+            if self.clock() >= deadline:
+                raise Refused('cleanup_intent_timeout')
+            if reply.status == 200:
+                data = reply.body
+                now = time.time_ns() // 1_000_000
+                if (data.get('resource') != expected or not is_digest(data.get('intent_sha256')) or not data.get('intent_id')
+                    or data.get('owner_approval_sha256') != self.plan['owner_approval_sha256']
+                    or any(type(data.get(k)) is not int for k in ('started_at_ms', 'created_at_ms', 'expires_at_ms'))
+                    or not data['started_at_ms'] <= data['created_at_ms'] <= now < data['expires_at_ms']):
+                    raise Refused('cleanup_intent_mismatch')
+                key = canonical(expected)
+                previous = self.cleanup_intents.get(key)
+                if previous is not None and previous != data:
+                    raise Refused('cleanup_intent_changed')
+                self.cleanup_intents[key] = data
+                return data
+            if reply.status != 202:
+                raise Refused('cleanup_intent_unavailable')
+            self.sleep(min(self.interval, max(0, deadline - self.clock())))
+
+    def deletion_intent(self, spec):
+        proof = expand(spec['delete_evidence'], self.context)
+        expected = proof['resource']
+        validate_cleanup_proof(proof, doctype=expected['doctype'], name=expected['name'], kind='native_delete')
+        request = {**proof['request'], 'path': '/v2/acceptance/cleanup_intent'}
+        return self.wait_intent({'request': request, 'resource': expected})
 
     def wait_delete(self, spec):
         proof = spec.get("delete_evidence")
@@ -274,6 +316,14 @@ class Harness:
                         and all(type(data.get(k)) is int and data[k] == 0 for k in ("vector_count", "text_count", "vault_count")))
                 elif data.get("state") != "tombstoned":
                     valid = False
+                if self.live_delete():
+                    intent = self.cleanup_intents.get(canonical(expected), {})
+                    times = [data.get(k) for k in ('deleted_at_ms', 'writer_cleanup_at_ms', 'native_cleanup_at_ms')]
+                    valid = (valid and data.get('state') == 'purged' and data.get('native_absent') is True
+                        and bool(data.get('writer_receipt_id')) and bool(intent)
+                        and all(data.get(k) == intent.get(k) for k in ('intent_id', 'intent_sha256', 'expires_at_ms'))
+                        and all(type(t) is int for t in times) and times == sorted(times)
+                        and intent['created_at_ms'] <= times[0] <= times[-1] <= time.time_ns() // 1_000_000 < intent['expires_at_ms'])
                 if not valid:
                     raise Refused("delete_evidence_mismatch")
                 return
@@ -294,9 +344,13 @@ class Harness:
             raise Refused("canary_action_not_native_resource")
         if request["method"] not in {"GET", "POST", "PUT", "DELETE"}:
             raise Refused("canary_method_refused")
+        if self.live_delete() and request['method'] != 'GET' and not self.delete_ready:
+            raise Refused('delete_capability_required_before_mutation')
         identity = canonical(expand(request, self.context))
         if identity in self.completed_actions and (request["method"] == "DELETE" or getattr(self, "in_cleanup", False)):
             return {}
+        if self.live_delete() and request['method'] == 'DELETE':
+            self.deletion_intent(spec)
         if identity in self.uncertain_actions:
             if request["method"] == "DELETE":
                 self.wait_delete(spec)
@@ -311,7 +365,9 @@ class Harness:
                 if reply.status not in accepted:
                     raise Refused("canary_action_failed")
                 self.capture(spec, reply.body)
-                if reply.status == 202:
+                if self.live_delete() and request['method'] == 'POST' and spec.get('cleanup_intent'):
+                    self.wait_intent(spec['cleanup_intent'])
+                if reply.status == 202 or self.live_delete() and request['method'] == 'DELETE':
                     # Accepted is not complete: authenticated, bound evidence is mandatory.
                     self.uncertain_actions.add(identity)
                     self.wait_delete(spec)
@@ -340,6 +396,8 @@ class Harness:
         return self.journal.check(assertion, passed, "verified" if passed else "missing_or_invalid_evidence")
 
     def preflight(self):
+        if self.live_delete():
+            validate_delete_plan(self.plan)
         expected = {"profile": "a0", "raven_version": "3.0.0", "bot_ready": True, "native_dispatch_blocked": True,
             "native_ai_dispatch_disabled": True, "control_queue": "ai_chat", "files_queue": "assistant_files",
             "vault_mode": True, "fallback_enabled": False, "stream_enabled": False, "shared_cache_enabled": False,
@@ -365,7 +423,8 @@ class Harness:
             self.preflight_probe("retrieval_ready", "retrieval_ready", lambda r: r.get("status") == "ready" and r.get("manifest_sha256") == self.context["retrieval_manifest_sha256"]),
             self.preflight_probe("api_ready", "api_ready", lambda r: r.get("status") == "ready"),
             self.preflight_probe("evidence_hooks", "capabilities", lambda r: r.get("schema") == "acceptance-v2-evidence" and type(r.get("schema_version")) is int and r["schema_version"] == 2 and all(h in r.get("hooks", []) for h in REQUIRED_HOOKS)
-                and r.get("release_commit") == self.context["release_commit"] and r.get("content_free") is True)]
+                and r.get("release_commit") == self.context["release_commit"] and r.get("content_free") is True
+                and (not self.live_delete() or delete_capability(r, self.context)))]
         try:
             a, b = self.call("identity_a")["message"], self.call("identity_b")["message"]
             identities = a == self.context["user_a"] and b == self.context["user_b"] and a != b
@@ -374,6 +433,7 @@ class Harness:
         outcomes.append(self.journal.check("student_identities", identities, "verified" if identities else "credential_identity_mismatch"))
         if not all(outcomes):
             raise Stop()
+        self.delete_ready = True
 
     def canary(self):
         for spec in self.plan["canary"]:

@@ -18,7 +18,7 @@ def query_conditions(user=None):  # noqa: ARG001 - native hook signature
 class AssistantDocument(Document):
     def validate(self):
         permission()
-        if getattr(self, 'record_kind', None) == 'card-creation' and not self.is_new():
+        if getattr(self, 'record_kind', None) in ('card-creation', 'acceptance-cleanup', 'acceptance-delete', 'acceptance-cleaned') and not self.is_new():
             raise frappe.PermissionError('Assistant creation evidence is immutable')
 
     def on_trash(self):

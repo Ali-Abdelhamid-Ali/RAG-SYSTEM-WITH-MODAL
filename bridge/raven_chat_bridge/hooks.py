@@ -48,6 +48,14 @@ for _doctype in ('LMS Course', 'Course', 'Course Chapter', 'Course Lesson', 'Cha
         _prior = _prior if isinstance(_prior, list) else ([_prior] if _prior else [])
         _events[_event] = _prior + ['raven_chat_bridge.lms_sync_notify.enqueue_lms_content_notice']
 
+# Acceptance cleanup is bound atomically at native creation, before indexing.
+# These hooks only write signed IDs/times and a consumed marker, never network.
+for _doctype in ('File', 'LMS Enrollment'):
+    for _event, _handler in (('after_insert', 'cleanup_created'), ('on_trash', 'cleanup_deleting')):
+        _prior = doc_events[_doctype].get(_event, [])
+        _prior = _prior if isinstance(_prior, list) else [_prior]
+        doc_events[_doctype][_event] = _prior + ['raven_chat_bridge.commissioning.' + _handler]
+
 scheduler_events = {'cron': {'* * * * *': ['raven_chat_bridge.control.tick']}}
 has_permission = {'Raven Channel': 'raven_chat_bridge.raven_message_guard.channel_permission',
                   'Raven Message': 'raven_chat_bridge.ui_actions.message_permission'}

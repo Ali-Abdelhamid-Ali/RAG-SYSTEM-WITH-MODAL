@@ -20,6 +20,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import frappe
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from . import config, policy, provisioning, service_auth, storage, ui_actions
 from . import library_selection as general
@@ -107,6 +109,15 @@ def _chain(source_id, source_revision):
 def acceptance_chain(source_id=None, source_revision=None, run_id=None, kind='chain'):
     _operator()
     storage.begin_fresh()
+    if kind == 'cleanup_inventory':
+        if source_id is not None or source_revision is not None:
+            policy.deny()
+        return _evidence(cleanup_inventory(run_id))
+    if kind in ('cleanup_intent', 'native_delete'):
+        # Reuse the frozen native endpoint signature: source_id is the native
+        # name and source_revision is the closed doctype for these two kinds.
+        return _evidence(cleanup_intent(run_id, source_revision, source_id) if kind == 'cleanup_intent'
+                         else native_delete(run_id, source_revision, source_id))
     if kind in ('process', 'lifecycle'):
         if kind == 'lifecycle':
             return _evidence(lifecycle_snapshot(run_id, source_id))
@@ -225,7 +236,7 @@ def linkage_status(bot_name=None):
 RELEASES = (('grounded', 'scope'), ('grounded', 'text-rerank'), ('grounded', 'generation'),
             ('grounded', 'delivery'), ('grounded', 'view'), ('general', 'scope'),
             ('general', 'generation'), ('general', 'delivery'), ('general', 'view'))
-KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors', 'acceptance-resource', 'acceptance-fault-ready')
+KINDS = ('acceptance-source', 'acceptance-status', 'acceptance-hold', 'acceptance-revoke', 'acceptance-process', 'acceptance-stale', 'acceptance-errors', 'acceptance-resource', 'acceptance-fault-ready', 'acceptance-cleanup', 'acceptance-delete', 'acceptance-cleaned')
 INSTANCE = secrets.token_hex(32)
 STATUS_KEYS = ('job_id', 'channel_id', 'source_id', 'source_revision', 'sequence', 'status', 'card_id', 'answer_id', 'answer_mode')
 
@@ -855,3 +866,312 @@ def chain(source_id, source_revision):
             for row in inbox if row['record_kind'] == 'permit'],
         'sealed_result': sealed_metadata,
         'revocation_barrier': {'held': False, 'supported': False}, 'content_free': True}
+
+
+# Native intent signatures have their own key mount and domain. Collector
+# observations continue to use the existing native/writer Ed25519 authorities.
+CLEANUP_DOMAIN = b'assistant-cleanup-intent-v1\0'
+
+
+def cleanup_bytes(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode()
+
+
+def _cleanup_signature(snapshot, key_id=None):
+    ring = config.keyring('assistant_cleanup_intent_keyring_file')
+    key_id = ring['active_key_id'] if key_id is None else key_id
+    key = base64.b64decode(ring['keys'][key_id], validate=True)
+    if len(key) != 32 or not isinstance(key_id, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', key_id):
+        policy.deny()
+    return {'key_id': key_id, 'snapshot': snapshot,
+        'signature': hmac.new(key, CLEANUP_DOMAIN + cleanup_bytes([key_id, snapshot]), hashlib.sha256).hexdigest()}
+
+
+def _cleanup_scope(value, doc):
+    if doc.doctype == 'LMS Enrollment':
+        return (getattr(doc, 'course', None) == value['course']
+                and getattr(doc, 'member', None) in (value['student_a'], value['student_b']))
+    if doc.doctype == 'File':
+        return (getattr(doc, 'file_name', None) == value.get('cleanup_file_name', 'acceptance-' + value['run_id'] + '.pdf')
+                and getattr(doc, 'is_private', None) == 1
+                and getattr(doc, 'attached_to_doctype', None) == 'Course Lesson'
+                and getattr(doc, 'attached_to_name', None) == value['lesson']
+                and storage.milliseconds(doc.creation) >= value['started_at_ms'])
+    return False
+
+
+def _cleanup_resource(run_id, doc):
+    resource = {'site': config.site(), 'run_id': run_id, 'doctype': doc.doctype, 'name': doc.name}
+    if doc.doctype == 'LMS Enrollment':
+        resource.update(owner_pseudonym=policy.opaque('owner', doc.member), course_id=policy.opaque('course', doc.course))
+    return resource
+
+
+def _cleanup_row(run_id, doctype, name, *, lock=False):
+    if doctype not in ('File', 'LMS Enrollment') or not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}', name):
+        policy.deny()
+    return storage.row(storage.INBOX, storage.identity('acceptance-cleanup', run_id, doctype, name), lock=lock)
+
+
+def _verify_cleanup(run_id, doctype, name, *, lock=False):
+    try:
+        return _verify_cleanup_value(run_id, doctype, name, lock=lock)
+    except (KeyError, TypeError, ValueError):
+        policy.deny()
+
+
+def _verify_cleanup_value(run_id, doctype, name, *, lock=False):
+    value = run(run_id)
+    row = _cleanup_row(run_id, doctype, name, lock=lock)
+    if not row or row['record_kind'] != 'acceptance-cleanup' or row['site'] != config.site():
+        policy.deny()
+    sealed = json.loads(row['creation_metadata_json'])
+    if set(sealed) != {'key_id', 'snapshot', 'signature'} or not hmac.compare_digest(_cleanup_signature(sealed['snapshot'], sealed['key_id'])['signature'], sealed['signature']):
+        policy.deny()
+    snapshot = sealed['snapshot']
+    resource = snapshot['resource']
+    if (resource['site'], resource['run_id'], resource['doctype'], resource['name']) != (config.site(), run_id, doctype, name):
+        policy.deny()
+    if (snapshot['started_at_ms'], snapshot['expires_at_ms'], snapshot['owner_approval_sha256']) != (
+            value['started_at_ms'], value['expires_at_ms'], value['owner_approval_sha256']):
+        policy.deny()
+    if not value['started_at_ms'] <= snapshot['created_at_ms'] < value['expires_at_ms']:
+        policy.deny()
+    if hashlib.sha256(cleanup_bytes(snapshot)).hexdigest() != row['payload_digest']:
+        policy.deny()
+    return row, snapshot
+
+
+def _bind_cleanup(run_id, doc):
+    value = dict(run(run_id), run_id=run_id)
+    if not _cleanup_scope(value, doc):
+        policy.deny()
+    previous = _cleanup_row(run_id, doc.doctype, doc.name, lock=True)
+    if previous:
+        row, snapshot = _verify_cleanup(run_id, doc.doctype, doc.name)
+        if storage.row(storage.INBOX, storage.identity('acceptance-delete', row['name'])):
+            policy.deny()  # A consumed document identity cannot be recreated.
+        if snapshot['resource'] != _cleanup_resource(run_id, doc):
+            policy.deny()
+        return row
+    snapshot = {'resource': _cleanup_resource(run_id, doc), 'created_at_ms': storage.now_ms(),
+        'started_at_ms': value['started_at_ms'], 'expires_at_ms': value['expires_at_ms'],
+        'owner_approval_sha256': value['owner_approval_sha256']}
+    name = storage.identity('acceptance-cleanup', run_id, doc.doctype, doc.name)
+    values = dict(site=config.site(), record_kind='acceptance-cleanup', event_id=name,
+        cursor=run_id, creation_metadata_json=cleanup_bytes(_cleanup_signature(snapshot)).decode(),
+        payload_digest=hashlib.sha256(cleanup_bytes(snapshot)).hexdigest(), fence=0,
+        committed_at=storage.utc(snapshot['created_at_ms']))
+    if storage.hook_row_size({**values, 'committed_at': snapshot['created_at_ms']}) > 2048:
+        policy.deny()
+    storage.insert(storage.INBOX, name, **values)
+    return storage.row(storage.INBOX, name)
+
+
+def bind_cleanup(run_id, doctype, name):
+    """Bench-only pre-bind for initial enrollments; creation hooks bind new rows.
+
+    The caller owns commit. Never call begin_fresh/commit inside a document hook.
+    """
+    require_operator()
+    run(run_id)
+    _cleanup_row(run_id, doctype, name)  # Validate closed selectors before get_doc.
+    doc = frappe.get_doc(doctype, name)
+    _bind_cleanup(run_id, doc)
+    return cleanup_intent(run_id, doctype, name)
+
+
+def cleanup_created(doc, method=None):  # noqa: ARG001 - tiny native after_insert hook
+    matches = [(run_id, value) for run_id, value in runs().items()
+               if _cleanup_scope(dict(value, run_id=run_id), doc)]
+    if len(matches) > 1:
+        policy.deny()
+    for run_id, _ in matches:
+        _bind_cleanup(run_id, doc)
+
+
+def cleanup_deleting(doc, method=None):  # noqa: ARG001 - tiny on_trash hook, same native TX
+    for run_id, value in runs().items():
+        row = _cleanup_row(run_id, doc.doctype, doc.name, lock=True)
+        if not row and not _cleanup_scope(dict(value, run_id=run_id), doc):
+            continue
+        row, snapshot = _verify_cleanup(run_id, doc.doctype, doc.name, lock=True)
+        if snapshot['resource'] != _cleanup_resource(run_id, doc):
+            policy.deny()
+        name = storage.identity('acceptance-delete', row['name'])
+        if not storage.row(storage.INBOX, name, lock=True):
+            storage.insert(storage.INBOX, name, site=config.site(), record_kind='acceptance-delete', event_id=name,
+                cursor=run_id, result_id=row['name'], payload_digest=row['payload_digest'], fence=0,
+                committed_at=storage.utc(storage.now_ms()))
+
+
+def cleanup_intent(run_id, doctype, name):
+    row, snapshot = _verify_cleanup(run_id, doctype, name)
+    return {**snapshot, 'intent_id': row['name'], 'intent_sha256': row['payload_digest']}
+
+
+def _delete_catalogs(doctype, name):
+    if doctype != 'File':
+        return []
+    candidates = frappe.get_all(storage.OUTBOX, filters={'site': config.site(), 'event_type': 'catalog', 'source_id': name},
+        fields=['payload_json'], limit_page_length=101)
+    if len(candidates) > 100:
+        policy.deny()
+    return sorted([CatalogEvent.model_validate_json(row['payload_json']).catalog.resource.model_dump(mode='json')
+                   for row in candidates], key=cleanup_bytes)
+
+
+def _delete_vaults(snapshot, resources):
+    jobs = set(snapshot['job_ids'])
+    found = frappe.get_all(storage.VAULT, filters={'site': config.site()},
+        fields=['name', 'job_id', 'manifest_json', 'owner_pseudonym'], limit_page_length=1001)
+    if len(found) > 1000:
+        policy.deny()
+    return [r for r in found if r['job_id'] in jobs or any(d.get('resource') in resources
+        for d in json.loads(r['manifest_json']).get('dependencies', []))]
+
+
+def native_delete(run_id, doctype, name):
+    """Read-only exact native observation. Missing intent/commit/absence refuses.
+
+    The operator relay signs this with its existing native authority. Host3
+    joins it to separately writer-signed cleanup; this alone is NOT completion.
+    """
+    row, snapshot = _verify_cleanup(run_id, doctype, name)
+    consumed = storage.row(storage.INBOX, storage.identity('acceptance-delete', row['name']))
+    if (not consumed or consumed['payload_digest'] != row['payload_digest']
+            or consumed['result_id'] != row['name'] or storage.row(doctype, name, lock=True)):
+        policy.deny()
+    resources = _delete_catalogs(doctype, name)
+    # Enrollment removal is permission revocation, not deletion of every answer
+    # this principal ever owned. Only the explicit held canary jobs belong to
+    # this drill's derivative cleanup; baseline lifecycle receipts remain.
+    cleaned = storage.row(storage.INBOX, storage.identity('acceptance-cleaned', row['name']))
+    job_ids = (json.loads(cleaned['creation_metadata_json'])['job_ids'] if cleaned else
+        sorted({r['job_id'] for r in rows('acceptance-hold', cursor=run_id)
+               if doctype == 'LMS Enrollment' and r['stream_owner'] == snapshot['resource']['owner_pseudonym']}))
+    snapshot = {**snapshot, 'job_ids': job_ids}
+    return {**cleanup_intent(run_id, doctype, name), 'run_id': run_id, 'tombstone_id': consumed['name'],
+        'deleted_at_ms': storage.milliseconds(consumed['committed_at']), 'native_absent': True,
+        'resources': resources, 'job_ids': job_ids, 'vault_count': len(_delete_vaults(snapshot, resources)), 'observed_at_ms': storage.now_ms(),
+        'writer_receipt_id': cleaned['checkpoint_id'] if cleaned else None,
+        'native_cleanup_at_ms': storage.milliseconds(cleaned['committed_at']) if cleaned else None}
+
+
+def purge_delete_vaults(run_id, doctype, name, writer_evidence):
+    """Bench-only final cleanup, after independent writer receipts are available.
+
+    Enrollment revocation never removes shared course vectors. File resources
+    must already carry the normal native catalog tombstones. Originals stay.
+    """
+    require_operator()
+    observed = native_delete(run_id, doctype, name)
+    writer = _verify_delete_writer(run_id, observed, writer_evidence)
+    for resource in observed['resources']:
+        if not frappe.db.exists(storage.TOMBSTONE, {'site': config.site(), 'scope_id': resource['resource_id']}):
+            policy.deny()
+    for row in _delete_vaults(observed, observed['resources']):
+        frappe.db.delete(storage.VAULT, {'name': row['name'], 'site': config.site()})
+    cleaned = storage.identity('acceptance-cleaned', observed['intent_id'])
+    saved = storage.row(storage.INBOX, cleaned, lock=True)
+    if saved and saved['checkpoint_id'] != writer['writer_receipt_id']:
+        policy.deny()
+    if not saved:
+        storage.insert(storage.INBOX, cleaned, site=config.site(), record_kind='acceptance-cleaned', event_id=cleaned,
+            cursor=run_id, result_id=observed['intent_id'], checkpoint_id=writer['writer_receipt_id'],
+            payload_digest=observed['intent_sha256'], creation_metadata_json=cleanup_bytes({'job_ids': observed['job_ids']}).decode(),
+            fence=0, committed_at=storage.utc(storage.now_ms()))
+    frappe.db.commit()
+    return native_delete(run_id, doctype, name)
+
+
+def _verify_delete_writer(run_id, observed, evidence):
+    """Verify the existing writer Ed25519 authority BEFORE native erasure.
+
+    Pass the CollectorStore on-disk frame through the operator relay; neither
+    private writer keys nor native credentials are installed on Host3's API.
+    """
+    value = run(run_id)
+    try:
+        frame = evidence['observation']
+        keys = config.keyring('assistant_acceptance_observer_public_key_file')
+        key = Ed25519PublicKey.from_public_bytes(base64.b64decode(keys['writer'], validate=True))
+        key.verify(base64.b64decode(evidence['signature'], validate=True),
+                   b'acceptance-observation-v2\0' + cleanup_bytes(frame))
+        expected = {'run_id': run_id, 'doctype': observed['resource']['doctype'], 'name': observed['resource']['name']}
+        release = value.get('release_commit')
+        if (not isinstance(release, str) or not re.fullmatch('[0-9a-f]{40}', release)
+                or frame['release_commit'] != release or frame['kind'] != 'delete_writer'
+                or frame['selectors'] != expected or frame['site'] != config.site()
+                or not observed['deleted_at_ms'] <= frame['observed_at_ms'] <= storage.now_ms() < frame['expires_at_ms'] <= observed['expires_at_ms']):
+            policy.deny()
+        resource = observed['resource']
+        student = value['student_a']
+        if resource['doctype'] == 'LMS Enrollment' and resource['owner_pseudonym'] == policy.opaque('owner', value['student_b']):
+            student = value['student_b']
+        channel = value['channel_a'] if student == value['student_a'] else value['channel_b']
+        if (frame['owner_pseudonym'], frame['channel_id']) != (policy.opaque('owner', student), channel):
+            policy.deny()
+        writer = frame['payload']
+        if any(writer.get(k) != observed[k] for k in ('run_id', 'resource', 'intent_id', 'intent_sha256', 'tombstone_id',
+                                                     'deleted_at_ms', 'expires_at_ms', 'resources', 'job_ids')):
+            policy.deny()
+        if (any(writer.get(k) is not True for k in ('writer_fenced', 'producers_drained', 'readback_verified'))
+                or any(type(writer.get(k)) is not int or writer[k] != 0 for k in ('vector_count', 'text_count'))
+                or not isinstance(writer.get('writer_receipt_id'), str) or not writer['writer_receipt_id']
+                or type(writer.get('writer_cleanup_at_ms')) is not int
+                or not observed['deleted_at_ms'] <= writer['writer_cleanup_at_ms'] <= frame['observed_at_ms']):
+            policy.deny()
+        return writer
+    except (KeyError, TypeError, ValueError, InvalidSignature):
+        policy.deny()
+
+
+def commission_delete(run_id):
+    """Bench-only, idempotent preparation of initial enrollment cleanup intents.
+
+    Call after begin_run, before any live DELETE. Restored enrollments and fresh
+    Files bind in their creation TX; this handles the two pre-existing rows.
+    No baseline reset, inference, network, queue or permission is introduced.
+    """
+    require_operator()
+    value = run(run_id)
+    if not re.fullmatch('[0-9a-f]{40}', value.get('release_commit', '')):
+        policy.deny()
+    events = frappe.get_hooks('doc_events', {}) or {}
+    for doctype in ('File', 'LMS Enrollment'):
+        for event, handler in (('after_insert', 'cleanup_created'), ('on_trash', 'cleanup_deleting')):
+            if 'raven_chat_bridge.commissioning.' + handler not in set(_strings(events.get(doctype, {}).get(event))):
+                policy.deny()
+    keys = config.keyring('assistant_acceptance_observer_public_key_file')
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(keys['writer'], validate=True))
+    intents = []
+    for member in (value['student_a'], value['student_b']):
+        found = frappe.get_all('LMS Enrollment', filters={'course': value['course'], 'member': member},
+            fields=['name'], limit_page_length=2)
+        if len(found) != 1:
+            policy.deny()
+        intents.append(bind_cleanup(run_id, 'LMS Enrollment', found[0]['name'])['intent_id'])
+    frappe.db.commit()
+    return {'run_id': run_id, 'revision': 'delete-completion-v1', 'hooks': ['purge', 'delete'],
+        'cleanup_course_id': policy.opaque('course', value['course']), 'intent_ids': intents}
+
+
+
+def cleanup_inventory(run_id):
+    """Operator-local discovery, including failed setup before index-ready.
+
+    No polling error is generated for a still-present document. Hooks own the
+    intent and consumption; this GET only projects their committed metadata.
+    """
+    run(run_id)
+    found = []
+    for row in rows('acceptance-cleanup', cursor=run_id):
+        saved = storage.row(storage.INBOX, row['name'])
+        resource = json.loads(saved['creation_metadata_json'])['snapshot']['resource']
+        intent = cleanup_intent(run_id, resource['doctype'], resource['name'])
+        consumed = storage.row(storage.INBOX, storage.identity('acceptance-delete', row['name']))
+        deletion = (native_delete(run_id, resource['doctype'], resource['name'])
+                    if consumed and not storage.row(resource['doctype'], resource['name'], lock=True) else None)
+        found.append({'intent': intent, 'deletion': deletion})
+    return {'run_id': run_id, 'intents': found}

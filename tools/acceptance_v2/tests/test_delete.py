@@ -165,7 +165,9 @@ def test_live_native_transport_preserves_real_frappe_status_and_message(status, 
     client._opener = SimpleNamespace(open=lambda *_args, **_kwargs: Response(status, raw))
     live = Live({"admin": {"origin": "https://native.invalid"}})
     live.clients["admin"] = client
-    assert live.send(DELETE, {}) == Reply(status, body)
+    with pytest.raises(Refused, match='delete_capability_required_before_mutation'):
+        live.send(DELETE, {})
+    assert client.request_reply('DELETE', DELETE['path']) == Reply(status, body)
 
 
 def test_delete_capture_of_nonexistent_data_is_refused_before_mutation():
